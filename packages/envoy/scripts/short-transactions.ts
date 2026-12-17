@@ -35,6 +35,9 @@
 //              postmaster runs there and, once, the block device under the data directory
 //   prime      runs the embedding commit's statement once with no rows, in the form whose queryid
 //              is its pg_stat_statements entry's, before a cold case's baseline read
+//   await-read waits, before a failover's stop, until a backend of the Dispatch role runs a read,
+//              so the crash cuts one in flight
+//   acknowledged-writes  reads back, after a cold case, every write the load got a success for
 //
 // No subcommand reads a credential from its command line: a database connection string and the
 // agent bearer each come from an environment variable that the caller names.
@@ -97,11 +100,12 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   docs      --url URL --token-env NAME --project KEY --count N --large-every N --out FILE
   preflight --url URL --token-env NAME --fixture FILE --commit SHA --out FILE [--server-log FILE]
   fills     --log FILE --pid N --limit-s N --out FILE
+  key-fill-drive --database-env NAME --logs-file FILE --ready FILE --out FILE
   sample    --database-env NAME --interval-ms N --out FILE --ready FILE
   clock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
   lock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
   load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured|post-window
-            --out DIR [--revisions FILE] [--until FILE] [--ready FILE] [--setup-stop FILE]
+            --out DIR [--revisions FILE] [--until FILE] [--ready FILE]
   capture   install|remove --database-env NAME --record FILE
   rollback-rows --database-env NAME --run DIR --out FILE
   lock-waits --url URL --token-env NAME --database-env NAME --stats-env NAME --inputs FILE
@@ -115,9 +119,20 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   window-summary --run DIR --out FILE [--after tail]
   prime     --database-env NAME --statements FILE --out FILE
   commit-drain --database-env NAME --database NAME --quiet-ms N --limit-s N --out FILE
+  await-read --database-env NAME --database NAME --role ROLE --limit-s N --out FILE
+  acknowledged-writes --database-env NAME --requests FILE --fixture FILE --stop-us N --out FILE
   recovery-barrier [--kind failover|restart] --action prepare|snapshot|release|admit|restore
                    --state FILE --out FILE [--database-env NAME --app-database-env NAME --data DIR]
             failover (the default) takes snapshot and release; restart takes admit
+  role-timer --action set|reset|replace|mark --database-env NAME --role ROLE --record FILE
+            --window NAME [--timeout-ms N] [--app-dsn-env NAME] [--at start|end]
+            set makes the role's transaction_timeout (N ms), idle timeout and trace settings in
+            the database; reset removes them; replace ends every backend of the role there and
+            waits until none is listed; mark reads them at a window's start (with the census) or end
+  timer-inventory --repo DIR --commit SHA --out FILE
+  r3-waiver --arm base|head --server-repo DIR --server-commit SHA --out FILE
+            writes FILE where a cold case's control's source holds no R3 observer
+  spans-wait --log FILE --limit-s N
   manifest  --out FILE [--fingerprint yes] -- KEY:TYPE=VALUE...
             TYPE is s (string), n (number), b (true or false), lines (a file's lines), json (a
             file's JSON) or json-member (FILE:MEMBER, one member of a file's JSON object); a
@@ -157,11 +172,14 @@ function main(argv: string[]): Promise<number> {
     "refusal-backlog": runRefusalBacklog,
     "small-cases": runSmallCases,
     "meaning-cases": runMeaningCases,
+    "key-fill-drive": runKeyFillDrive,
     "window-row": runWindowRow,
     "search-exclusion": runSearchExclusion,
     load: runLoad,
     prime: runPrime,
     "commit-drain": runCommitDrain,
+    "await-read": runAwaitRead,
+    "acknowledged-writes": runAcknowledgedWrites,
     "lock-waits": runLockWaits,
     "lock-wait-budget": runLockWaitBudget,
     "post-window-bounds": runPostWindowBounds,
@@ -174,7 +192,12 @@ function main(argv: string[]): Promise<number> {
     "storage-gate": runStorageGate,
     "transaction-evidence": runTransactionEvidence,
     "diagnostic-summary": runDiagnosticSummary,
+    "meaning-summary": runMeaningSummary,
     "page-cache": runPageCache,
+    "role-timer": runRoleTimer,
+    "timer-inventory": runTimerInventory,
+    "r3-waiver": runR3Waiver,
+    "spans-wait": runSpansWait,
     "postgres-record": runPostgresRecord,
     "recovery-barrier": runRecoveryBarrier,
     manifest: runManifest,
@@ -477,6 +500,8 @@ const CACHE_PREPARATION = {
   prewarms: [] as { relation: string; mode: string; blocks: string }[],
   meaning_catalog_generator:
     "a --meaning-catalog-command, where the caller gives one, reads the run's database after the first boot's stop and before the measured boot, so it can warm shared_buffers and the page cache; run.json's meaning_catalog_generation records whether it ran, its command and sha256, the catalog's sha256 and the database's block hits and reads around it, and a head that ran one the compared base did not run is held to the base's 0.521 read-share floor",
+  after_start:
+    "the recipe runs no autoprewarm and calls no pg_prewarm: what warms the caches after a start is the server's own code, the head's cache replay (store.RunCacheReplay) through the extension pg_prewarm, which st_drive creates in the run's copy as the cluster's master role before the first boot, as a deployment's bootstrap creates vector and btree_gin where the Dispatch role is no superuser",
 } as const;
 
 /**
@@ -3369,6 +3394,8 @@ export interface RecoverySnapshot {
   snapshot_completed_us: number;
   client_release_us?: number;
   release_verified_us?: number;
+  /** When a new administrative login was first admitted after the release (firstAdmission). */
+  release_effective_us?: number;
   hba_before_sha256: string;
   hba_restored_sha256?: string;
   auto_before_sha256: string;
@@ -3435,6 +3462,7 @@ export interface RestartAdmission {
   probes: ({ login: "administrative" | "application" } & RecoverySnapshot["probes"][number])[];
   client_release_us?: number;
   release_verified_us?: number;
+  release_effective_us?: number;
   hba_before_sha256: string;
   hba_restored_sha256?: string;
   auto_before_sha256: string;
@@ -3780,6 +3808,13 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
         throw new Error("the restored recovery configuration was not reloaded");
       await Bun.sleep(50);
     }
+    if (releases) {
+      // The restored rules hold for a new login only once the postmaster has reloaded them, after
+      // the release's mark: the outage ends where a new login as the samplers' role is admitted.
+      const record = readJSON<RecoverySnapshot | RestartAdmission>(out);
+      record.release_effective_us = await firstAdmission(state.admin, 10_000);
+      writeFileSync(out, canonical(record));
+    }
   } catch (error) {
     if (action !== "restore") throw error;
     if (existsSync(`${state.data}/postmaster.pid`)) throw error;
@@ -3801,6 +3836,29 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
     await admin.close();
   }
   return 0;
+}
+
+/**
+ * firstAdmission opens a new session with conninfo every 10 ms until one is admitted and answers,
+ * and answers when, within limitMs.
+ */
+async function firstAdmission(conninfo: Conninfo, limitMs: number): Promise<number> {
+  const by = performance.now() + limitMs;
+  for (;;) {
+    const probe = connect(conninfo);
+    try {
+      await probe`select 1`;
+      return nowMicros();
+    } catch (error) {
+      if (performance.now() >= by)
+        throw new Error(
+          `no new login was admitted within ${limitMs} ms of the release: ${messageOf(error)}`
+        );
+    } finally {
+      await probe.close();
+    }
+    await Bun.sleep(10);
+  }
 }
 
 // --- prime ----------------------------------------------------------------------------------------
@@ -3984,6 +4042,8 @@ interface RequestRecord {
   error?: string;
   body?: string;
   summary?: Record<string, unknown>;
+  /** What a 2xx write left to read back after a cold case (acknowledgedWrite). */
+  write?: AcknowledgedWrite;
 }
 
 /** The most of an error body a record keeps; `bytes` holds the whole length. */
@@ -4059,7 +4119,6 @@ async function runLoad(flags: Flags): Promise<number> {
     "--revisions",
     "--until",
     "--ready",
-    "--setup-stop",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -4075,8 +4134,9 @@ async function runLoad(flags: Flags): Promise<number> {
   // A measured load given --until runs its length, the load span, and then on, at the same rates,
   // until that file exists: the lock-wait phase runs inside it after the load span and makes the
   // file once its last site has ended, so every lock wait is driven under the load
-  // (short-transactions.sh st_drive_window). The post-window load runs only until its file exists,
-  // from the revisions the measured load left.
+  // (short-transactions.sh st_drive_window), and a cold case's load runs on through the stop and
+  // the start until the drive makes it a load span after the release (st_cold_window). The
+  // post-window load runs only until its file exists, from the revisions the measured load left.
   const until = optional(flags, "--until");
   if (until !== undefined && phase === "cold")
     throw new InputError("--until is not the cold load's");
@@ -4085,11 +4145,6 @@ async function runLoad(flags: Flags): Promise<number> {
     (until === undefined || optional(flags, "--revisions") === undefined)
   )
     throw new InputError("the post-window load needs --until and --revisions");
-  const setupStop = optional(flags, "--setup-stop");
-  if (setupStop !== undefined && phase !== "measured")
-    throw new InputError(
-      "--setup-stop is only for a pre-crash setup load, never the validation phase"
-    );
   // --ready gets the load's start, once it is about to send, for a caller that starts work inside it.
   const ready = optional(flags, "--ready");
   if (fixture.fingerprint !== inputs.fixture_fingerprint) {
@@ -4186,6 +4241,7 @@ async function runLoad(flags: Flags): Promise<number> {
       error: answer.error,
       body,
       summary: ok ? responseSummary(kind, answer) : undefined,
+      write: ok ? acknowledgedWrite(kind, request.path, request.body, answer.text) : undefined,
     });
     return answer;
   };
@@ -4323,8 +4379,7 @@ async function runLoad(flags: Flags): Promise<number> {
     let count = 0;
     for (
       let index = 0;
-      (index * intervalMs < durationMs || (until !== undefined && !existsSync(until))) &&
-      (setupStop === undefined || !existsSync(setupStop));
+      index * intervalMs < durationMs || (until !== undefined && !existsSync(until));
       index++
     ) {
       const wait = startMs + index * intervalMs - performance.now();
@@ -4379,7 +4434,6 @@ async function runLoad(flags: Flags): Promise<number> {
       load_start_us: startUs,
       last_scheduled_us: lastScheduledUs,
       load_end_us: endUs,
-      setup_only: setupStop !== undefined,
       // How many of each kind with a rate the load scheduled, kept apart from the tallies, which
       // hold only the kinds that sent something (an upload whose every read failed sent no upload).
       scheduled,
@@ -4400,6 +4454,239 @@ function quantiles(values: number[]): Record<string, number | null> {
   const at = (q: number) =>
     sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? null;
   return { p50: at(0.5), p90: at(0.9), p99: at(0.99), max: sorted[sorted.length - 1] ?? null };
+}
+
+// --- a cold case's writes and reads across the stop ---------------------------------------------
+
+/**
+ * AcknowledgedWrite is what a write the load got a success answer for left to read back after a
+ * cold case: a document version (an edit that changed its document, or an upload) as its answer
+ * names it, or the Inbox mark it moved forward through a time on one project's threads, with how
+ * many threads the answer says it changed. A success whose answer names neither is unreadable,
+ * and no read back can show it present.
+ */
+export type AcknowledgedWrite =
+  | {
+      version: { artifact_id: string; number: number; summary: string | null; created_at: string };
+    }
+  | { mark: { project: string; through: string; changed: number } }
+  | { unreadable: string };
+
+/**
+ * acknowledgedWrite is the AcknowledgedWrite of a 2xx answer of kind to the request at path with
+ * body, or undefined where the request wrote nothing to read back: a read, an edit whose answer
+ * names no version because it left its document as it was (api's editArtifact), or a mark that
+ * changed no thread.
+ */
+export function acknowledgedWrite(
+  kind: string,
+  path: string,
+  body: unknown,
+  answer: string
+): AcknowledgedWrite | undefined {
+  const parsed = parseJSON(answer);
+  if (kind === "edit" || kind === "upload") {
+    const version = member(parsed, "version");
+    if (kind === "edit" && version === null) return undefined;
+    const artifact =
+      kind === "edit"
+        ? /^\/api\/v1\/artifacts\/([^/]+)\/edits$/.exec(path)?.[1]
+        : stringMember(member(parsed, "artifact"), "id");
+    const number = member(version, "number");
+    const created = stringMember(version, "created_at");
+    const summary = member(version, "summary");
+    if (artifact === undefined || typeof number !== "number" || created === undefined)
+      return { unreadable: `the ${kind}'s answer names no artifact, version number and time` };
+    return {
+      version: {
+        artifact_id: artifact,
+        number,
+        summary: typeof summary === "string" ? summary : null,
+        created_at: created,
+      },
+    };
+  }
+  if (kind === "inbox-read" || kind === "inbox-dismiss") {
+    const through = stringMember(body, kind === "inbox-read" ? "read_through" : "dismiss_through");
+    const projects = member(body, "project");
+    const project =
+      Array.isArray(projects) && projects.length === 1 && typeof projects[0] === "string"
+        ? projects[0]
+        : undefined;
+    const changed = member(parsed, kind === "inbox-read" ? "marked" : "dismissed");
+    if (through === undefined || project === undefined || typeof changed !== "number")
+      return { unreadable: `the ${kind}'s request or answer names no project, mark and count` };
+    return changed > 0 ? { mark: { project, through, changed } } : undefined;
+  }
+  return undefined;
+}
+
+/** One acknowledged write the database did not hold after the case, and why. */
+export interface MissingWrite {
+  kind: string;
+  index: number;
+  end_us: number;
+  write: AcknowledgedWrite;
+  why: string;
+}
+
+/**
+ * AcknowledgedWrites is acknowledged-writes.json: every write a cold case's load got a success
+ * answer for, counted by kind before the stop (its answer ended before it) and after, and each one
+ * the database does not hold once the case has ended.
+ */
+export interface AcknowledgedWrites {
+  stop_us: number;
+  read_us: number;
+  before_stop: Record<string, number>;
+  after_stop: Record<string, number>;
+  present: number;
+  missing: MissingWrite[];
+}
+
+/**
+ * runAcknowledgedWrites reads back, once a cold case's load and server have stopped, every write
+ * --requests (the load's records) holds a success answer for: each version by its artifact and
+ * number, with the summary and the creation time its answer named, and each Inbox mark by the
+ * count of the fixture's person's threads of its project marked through its time or later, which
+ * no later mark lowers, at least as many as its answer changed.
+ */
+async function runAcknowledgedWrites(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--requests", "--fixture", "--stop-us", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const person = readJSON<Fixture>(required(flags, "--fixture")).person;
+  const stopUs = Number(required(flags, "--stop-us"));
+  if (!Number.isFinite(stopUs)) throw new InputError("--stop-us takes microseconds");
+  const writes: { kind: string; index: number; end_us: number; write: AcknowledgedWrite }[] = [];
+  for await (const line of gzipLines(required(flags, "--requests"))) {
+    const record = parseJSON(line) as RequestRecord | undefined;
+    if (record?.write !== undefined)
+      writes.push({
+        kind: record.kind,
+        index: record.index,
+        end_us: record.end_us,
+        write: record.write,
+      });
+  }
+  const record: AcknowledgedWrites = {
+    stop_us: stopUs,
+    read_us: 0,
+    before_stop: {},
+    after_stop: {},
+    present: 0,
+    missing: [],
+  };
+  const sql = connect(conninfo);
+  try {
+    await sql`select set_config('application_name', 'short-transactions-acknowledged-writes', false)`;
+    const versions = writes.flatMap(({ write }) => ("version" in write ? [write.version] : []));
+    const held: {
+      artifact_id: string;
+      number: number;
+      summary: string | null;
+      created_us: number;
+    }[] = await sql`
+        select v.artifact_id::text as artifact_id, v.number, v.summary,
+          (extract(epoch from v.created_at) * 1000000)::float8 as created_us
+        from artifact_versions v
+        join jsonb_to_recordset(${JSON.stringify(versions)}::text::jsonb) as w(artifact_id uuid, number int)
+          on v.artifact_id = w.artifact_id and v.number = w.number`;
+    const byKey = new Map(held.map((row) => [`${row.artifact_id}#${row.number}`, row]));
+    for (const one of writes) {
+      const tally = one.end_us < stopUs ? record.before_stop : record.after_stop;
+      tally[one.kind] = (tally[one.kind] ?? 0) + 1;
+      let why: string | null = null;
+      if ("unreadable" in one.write) {
+        why = one.write.unreadable;
+      } else if ("version" in one.write) {
+        const { artifact_id, number, summary, created_at } = one.write.version;
+        const row = byKey.get(`${artifact_id}#${number}`);
+        if (row === undefined) why = `artifact ${artifact_id} holds no version ${number}`;
+        else if (row.summary !== summary || row.created_us !== rfc3339Micros(created_at))
+          why = `artifact ${artifact_id}'s version ${number} is another write's (summary ${JSON.stringify(row.summary)}, created ${isoOf(row.created_us)}), not the one answered`;
+      } else {
+        const { project, through, changed } = one.write.mark;
+        const counted: { marked: number }[] = await sql`
+          select count(*)::int as marked from user_threads
+          where lower(login) = lower(${person}) and project_key = ${project}
+            and read_through >= ${through}::timestamptz`;
+        const marked = counted[0]?.marked ?? 0;
+        if (marked < changed)
+          why = `${marked} of ${person}'s threads of ${project} are marked through ${through}, fewer than the ${changed} the answer changed`;
+      }
+      if (why === null) record.present++;
+      else record.missing.push({ ...one, why });
+    }
+    record.read_us = await serverClockUs(sql);
+  } finally {
+    await sql.close();
+  }
+  writeFileSync(required(flags, "--out"), canonical(record));
+  console.log(
+    `acknowledged writes: ${record.present} present, ${record.missing.length} missing of ${writes.length}`
+  );
+  return 0;
+}
+
+/** The read a failover's stop waits for (runAwaitRead), as pg_stat_activity showed it running. */
+export interface AwaitedRead {
+  pid: number;
+  application: string;
+  query_start_us: number;
+  at_us: number;
+  query: string;
+}
+
+const AWAIT_READ_POLL_MS = 20;
+
+/**
+ * runAwaitRead waits, for at most --limit-s, until a client backend of --role in --database runs
+ * a statement that begins with select or with and names no insert, update, delete or merge, the
+ * reads of Dispatch's requests among them, and answers at once, so the failover's stop comes while
+ * that read is in flight (Verification v34, c-cold-index). await-read.json records the read or,
+ * where none ran by the limit, null; exit 1 then.
+ */
+async function runAwaitRead(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--database", "--role", "--limit-s", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const database = required(flags, "--database");
+  const role = required(flags, "--role");
+  const limitS = integer(required(flags, "--limit-s"), "--limit-s", 1, 3_600);
+  const out = required(flags, "--out");
+  const start = performance.now();
+  let seen: AwaitedRead | null = null;
+  let polls = 0;
+  const sql = connect(conninfo);
+  try {
+    await sql`select set_config('application_name', 'short-transactions-await-read', false)`;
+    while (seen === null && performance.now() - start < limitS * 1000) {
+      polls++;
+      const rows: AwaitedRead[] = await sql`
+        select pid, coalesce(application_name, '') as application,
+          (extract(epoch from query_start) * 1000000)::float8 as query_start_us,
+          (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us,
+          left(query, 300) as query
+        from pg_stat_activity
+        where datname = ${database} and usename = ${role} and backend_type = 'client backend'
+          and state = 'active' and query ~* '^[[:space:]]*(select|with)[[:space:](]'
+          and query !~* '(^|[^a-z_])(insert|update|delete|merge)([^a-z_]|$)'
+        order by query_start limit 1`;
+      seen = rows[0] ?? null;
+      if (seen === null) await Bun.sleep(AWAIT_READ_POLL_MS);
+    }
+  } finally {
+    await sql.close();
+  }
+  writeFileSync(
+    out,
+    canonical({ seen, polls, waited_ms: Math.round(performance.now() - start), limit_s: limitS })
+  );
+  console.log(
+    seen === null
+      ? `no read of ${role} ran within ${limitS} s`
+      : `a read of ${role} runs: pid ${seen.pid}, ${JSON.stringify(seen.query.slice(0, 120))}`
+  );
+  return seen === null ? 1 : 0;
 }
 
 // --- lock-waits -----------------------------------------------------------------------------------
@@ -4529,7 +4816,14 @@ type LockKind =
   | "merge-bot-outcome-claim"
   | "meaning-owner"
   | "meaning-default"
-  | "meaning-vector-row";
+  | "meaning-vector-row"
+  | "head-row"
+  | "github-snippet-cache"
+  | "github-snippet-row"
+  | "github-account-row"
+  | "link-read-row"
+  | "delivery-row"
+  | "document-removal-row";
 
 /**
  * Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same in the baseline
@@ -4597,7 +4891,7 @@ function advisoryHold(key: string, keyed: boolean): HoldStatements {
 const MEANING_OWNER_KEY = "hashtextextended('meaning_vectors:' || $1::text, 0)";
 
 /** The holder's statements for each advisory lock kind: take, and give back answering `freed`. */
-const HOLDS: Record<
+export const HOLDS: Record<
   Exclude<LockKind, "cursor" | "claim" | "meaning-default" | "meaning-vector-row" | RowLockKind>,
   HoldStatements
 > = {
@@ -4641,6 +4935,10 @@ const HOLDS: Record<
     true
   ),
   "meaning-owner": advisoryHold(MEANING_OWNER_KEY, true),
+  // The GitHub snippet cache's lock (store.GitHubSnippetCacheKey: the hashtext of
+  // `dispatch-github-snippet-cache`, and 0), which a publication of snippet files takes, at main
+  // inside its transaction, at the head before BEGIN.
+  "github-snippet-cache": advisoryHold("hashtext('dispatch-github-snippet-cache'), 0", false),
 };
 
 /**
@@ -4685,19 +4983,26 @@ export const MAIN_WAITS_REFUSAL =
  * The request writers that wait for their rows before BEGIN, take them NOWAIT with their write,
  * and write again on 55P03 until the request context ends (MainWaitsFix3): the issue title PATCH
  * (api writeIssueAgainOnStale, writeIssueRow), the comment delete (deleteCommentAs) and the message
- * delete (deleteMessageAs, deleteMessageAttempt). Each rewrite is a refusal the request itself
+ * delete (deleteMessageAs, deleteMessageAttempt); the issue link write whose owed merge window
+ * read found its row held (AMoves: QueueLinkedReads' try, then store.Pool.WaitForRefusedTry); and
+ * the removal of an untouched document whose try found a row of what the document leaves held
+ * (api.removeArtifact, owner the document's id). Each rewrite is a refusal the request itself
  * retries, so it leaves no backlog to follow; the refusal-backlog section counts them by writer.
  */
-export const NOWAIT_REWRITE_WRITERS = ["issue-title-patch", "comment-delete", "message-delete"];
+export const NOWAIT_REWRITE_WRITERS = [
+  "issue-title-patch",
+  "comment-delete",
+  "message-delete",
+  "issue-link-reads",
+  "artifact-removal",
+];
 
 /**
- * PENDING (MainWaitsFix3): the INFO line each NOWAIT_REWRITE_WRITERS writer logs for each write it
- * runs again on 55P03; null while the server logs none, so their counts are null. The line the
- * recipe reads once it exists: msg="dispatch: a write found its rows held; writing it again"
- * writer=<issue-title-patch|comment-delete|message-delete> owner=<the issue key, the comment id or
- * the message id> error=<the 55P03 error>.
+ * The INFO line each NOWAIT_REWRITE_WRITERS writer logs each time its write found a row its hold
+ * waited for taken again and it writes again (api rowsHeldRewrite), with writer= naming the write,
+ * owner= the issue key or the post's id, and error=.
  */
-export const NOWAIT_REWRITE_LINE: string | null = null;
+export const NOWAIT_REWRITE_LINE = "dispatch: a write found its rows held; writing it again";
 
 /**
  * The task-progress publish's own INFO line of its refusal (MainWaitsFix), with site=task-progress,
@@ -4768,16 +5073,6 @@ export const MAIN_WAITS_BASELINES: Record<string, string | null> = {
 };
 
 /**
- * The no-op probe a request route or window write sends in tries of SessionLockTry, each beside
- * RowTryBound in an implicit transaction of its own, after the default partition refused its hold
- * step (`lock table only meaning_vectors_default in row exclusive mode nowait`) and its
- * transaction rolled back (store.meaningVectorsDefaultWait). B4 tells such a try by its own
- * transaction (defaultWaitGrade), not by this text alone.
- */
-export const MEANING_DEFAULT_PROBE =
-  /^\s*delete\s+from\s+only\s+public\.meaning_vectors_default\s+where\s+false\s*$/i;
-
-/**
  * The statements of main's meaning vector partition attach (store.attachMeaningVectorPartitionInTx,
  * migration 20261212052520's table), before and after its move to a try: main's lock of the
  * default partition, the head's `lock table only` of the parent and then of the default partition,
@@ -4818,6 +5113,29 @@ const TASK_PROGRESS_DRIFT = `(i.tasks_version is distinct from (
     where a.issue_key = i.key and a.is_primary)
   or not exists (select 1 from issue_task_progress_rules r where r.issue_key = i.key
     and r.counted_version = i.tasks_version and r.rule = 'paragraph-task-markers-v1'))`;
+
+/**
+ * taskProgressProof is W9's proof of work after the release. At the head, whose setup removed the
+ * issue's stamp under the hold (c.o.stampRemoved), a later publish must have stamped it again for
+ * the count of its latest version, so the issue no longer drifts (TASK_PROGRESS_DRIFT): the
+ * version alone stood all along. At the base, which has no stamp, its count's version must be the
+ * latest again.
+ */
+export function taskProgressProof(c: Pick<SiteContext, "o">): SiteProof {
+  return c.o.stampRemoved === "true"
+    ? rowProof(
+        "a later pass published the issue's counts of its latest version and stamped them again",
+        `select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}`,
+        [c.o.key ?? ""]
+      )
+    : rowProof(
+        "a later pass published the issue's counts of its latest version on its row",
+        `select 1 from issues i where i.key = $1 and i.tasks_version is not distinct from (
+           select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
+           where a.issue_key = i.key and a.is_primary)`,
+        [c.o.key ?? ""]
+      );
+}
 
 /**
  * meaningOwnerContention is an owner key site's contention drive: the holder lets go 1 s after the
@@ -4949,28 +5267,123 @@ export interface TryRefusal {
 }
 
 /**
- * tryRefusals reads every refusal line of a serving process's log: a meaning vector try's
- * (MAIN_WAITS_REFUSAL), its owner as the line names it; the task-progress publish's
- * (TASK_PROGRESS_REFUSAL), one refusal for each issue its issues= names (slog's `[A B]`); and,
- * once the server logs it, a NOWAIT writer's write again on 55P03 (NOWAIT_REWRITE_LINE), its site
- * the writer= it names.
+ * RefusalLine is the shape of a server line that says a try of a site was refused and its write
+ * left for later: its message, where its site comes from (a key of the line, or the one site the
+ * message stands for), and where its owner comes from (a key, keys joined by `#`, a key holding a
+ * list in slog's `[A B]`, or a key holding a list whose entries each open with `<repo>#<number>:`
+ * and go on in words).
  */
+export interface RefusalLine {
+  msg: string;
+  site: { key: string } | { name: string };
+  owner: { key: string } | { keys: string[] } | { list: string } | { named: string };
+}
+
+/**
+ * The CI record watch's line where a head row it would write is held: it marks the pull request's
+ * issues instead, whose settle keeps the record's expiry (the A-moves' A6, delivery.recordWatch.
+ * writeRecord).
+ */
+export const RECORD_WATCH_REFUSAL =
+  "dispatch delivery: the CI record watch found a head row held; it marks the pull request's issues, whose settle keeps the record's expiry";
+
+/**
+ * The CI reconcile pass's line where a head row one of its writes tries is held, which it leaves
+ * for its next pass (cireconcile headWriteTry); its write= names the write (noteHeadWrite).
+ */
+export const RECONCILE_HEAD_REFUSAL =
+  "ci reconcile left a head row another transaction holds for its next pass";
+
+/**
+ * The line a delivery write of head rows logs where its try found a row held (delivery
+ * headRowTry): its site= names the write; its owner is the pull request (repository, pr) or, for
+ * a push's write, the branch (repository, branch).
+ */
+export const DELIVERY_HEAD_REFUSAL =
+  "dispatch delivery: a write of head rows found one held and left it for its next pass";
+
+/**
+ * The line a head write logs where a lock it tries is held, before it waits for that lock outside
+ * its transaction and writes again (delivery upsertPullRequestHead, headWriteHeld): its site= names
+ * the try (head-link-read, head-row, move-owners, drop-second-head-row or follow-head-issue), its
+ * owner the pull request (repository, pr).
+ */
+export const HEAD_WRITE_HELD =
+  "dispatch delivery: a head write found a lock it tries held; it waits for it outside its transaction and writes again";
+
+/**
+ * The line the store of a completed pull request logs where its head link read lock is held,
+ * before it waits for it outside its transaction and stores again (delivery
+ * storeCompletedPullRequest, completionHeld; site store-completed-pull-request).
+ */
+export const COMPLETION_HELD =
+  "dispatch delivery: the store of a completed pull request found its head link read lock held; it waits for it outside its transaction and stores again";
+
+/**
+ * The line a slice of the walk of the stored pull requests logs where a lock of a pull request it
+ * would write is held, which it leaves for a later pass (delivery writeStoredSlice,
+ * storedAttributionHeld; site attribute-pull-requests): pull_requests= lists each as
+ * `<repo>#<number>: <the lock held>`, its repository in lower case.
+ */
+export const STORED_ATTRIBUTION_HELD =
+  "dispatch delivery: the walk of the stored pull requests found locks of pull requests held and left them for a later pass";
+
+/**
+ * REFUSAL_LINES is every refusal line the phase reads as a turned try's reach or a moved wait's
+ * held line (Site.held): a meaning vector try's (MAIN_WAITS_REFUSAL), the task-progress publish's
+ * (TASK_PROGRESS_REFUSAL, one refusal for each issue it names), a NOWAIT writer's write again
+ * (NOWAIT_REWRITE_LINE, its site the writer it names), the CI record watch's
+ * (RECORD_WATCH_REFUSAL, its owner the pull request), the CI reconcile's (RECONCILE_HEAD_REFUSAL,
+ * its site the write it names, its owner the pull request), a delivery write of head rows
+ * (DELIVERY_HEAD_REFUSAL, one refusal for each pull request its pulls= names, as
+ * `<repo>#<number>`, where it names them), a head write's and a completion's waits outside
+ * (HEAD_WRITE_HELD, COMPLETION_HELD, their owner the pull request), and the walk of the stored
+ * pull requests (STORED_ATTRIBUTION_HELD, one refusal for each `<repo>#<number>:` its
+ * pull_requests= names). A message may have several shapes, one for each set of keys its owner is
+ * told by; a line yields the refusal of each shape whose keys it holds.
+ */
+export const REFUSAL_LINES: RefusalLine[] = [
+  { msg: MAIN_WAITS_REFUSAL, site: { key: "site" }, owner: { key: "owner" } },
+  { msg: TASK_PROGRESS_REFUSAL, site: { key: "site" }, owner: { list: "issues" } },
+  { msg: NOWAIT_REWRITE_LINE, site: { key: "writer" }, owner: { key: "owner" } },
+  {
+    msg: RECORD_WATCH_REFUSAL,
+    site: { name: "record-watch" },
+    owner: { keys: ["repository", "pr"] },
+  },
+  { msg: RECONCILE_HEAD_REFUSAL, site: { key: "write" }, owner: { keys: ["repository", "pr"] } },
+  { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { keys: ["repository", "pr"] } },
+  { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { keys: ["repository", "branch"] } },
+  { msg: DELIVERY_HEAD_REFUSAL, site: { key: "site" }, owner: { list: "pulls" } },
+  { msg: HEAD_WRITE_HELD, site: { key: "site" }, owner: { keys: ["repository", "pr"] } },
+  { msg: COMPLETION_HELD, site: { key: "site" }, owner: { keys: ["repository", "pr"] } },
+  { msg: STORED_ATTRIBUTION_HELD, site: { key: "site" }, owner: { named: "pull_requests" } },
+];
+
+/** tryRefusals reads every refusal line of a serving process's log (REFUSAL_LINES). */
 export function tryRefusals(log: string): TryRefusal[] {
   return log.split("\n").flatMap((line) => {
     const msg = slogField(line, "msg");
-    const rewrite = NOWAIT_REWRITE_LINE !== null && msg === NOWAIT_REWRITE_LINE;
-    if (msg !== MAIN_WAITS_REFUSAL && msg !== TASK_PROGRESS_REFUSAL && !rewrite) return [];
-    const at = rfc3339Micros(slogField(line, "time") ?? "");
-    const site = slogField(line, rewrite ? "writer" : "site");
-    if (Number.isNaN(at) || site === null) return [];
-    if (msg === TASK_PROGRESS_REFUSAL)
-      return (slogField(line, "issues") ?? "")
-        .replace(/^\[|\]$/g, "")
-        .split(/[\s,]+/)
-        .filter((issue) => issue !== "")
-        .map((owner) => ({ at_us: at, site, owner, line }));
-    const owner = slogField(line, "owner");
-    return owner === null ? [] : [{ at_us: at, site, owner, line }];
+    return REFUSAL_LINES.filter((one) => one.msg === msg).flatMap((shape) => {
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      const site = "name" in shape.site ? shape.site.name : slogField(line, shape.site.key);
+      if (Number.isNaN(at) || site === null) return [];
+      if ("list" in shape.owner)
+        return (slogField(line, shape.owner.list) ?? "")
+          .replace(/^\[|\]$/g, "")
+          .split(/[\s,]+/)
+          .filter((owner) => owner !== "")
+          .map((owner) => ({ at_us: at, site, owner, line }));
+      if ("named" in shape.owner)
+        return [
+          ...(slogField(line, shape.owner.named) ?? "").matchAll(/(?:^\[|\s)(\S+#\d+):/g),
+        ].map((match) => ({ at_us: at, site, owner: match[1] ?? "", line }));
+      const parts = ("keys" in shape.owner ? shape.owner.keys : [shape.owner.key]).map((key) =>
+        slogField(line, key)
+      );
+      if (parts.some((part) => part === null)) return [];
+      return [{ at_us: at, site, owner: parts.join("#"), line }];
+    });
   });
 }
 
@@ -5031,7 +5444,13 @@ type RowLockKind =
   | "watermark-row"
   | "comment-attempt-row"
   | "comment-watermark-unowned"
-  | "publisher-hold-row";
+  | "publisher-hold-row"
+  | "head-row"
+  | "github-snippet-row"
+  | "github-account-row"
+  | "link-read-row"
+  | "delivery-row"
+  | "document-removal-row";
 const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: string }> = {
   "legion-position": { table: "legion_event_cursors", columns: ["project"], mode: "update" },
   "legion-setting": { table: "legion_settings", columns: ["project"], mode: "update" },
@@ -5064,6 +5483,41 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
     mode: "update",
   },
   "publisher-hold-row": { table: "duty_holds", columns: ["name"], mode: "no key update" },
+  // A pull request's head row, which the check-states settle's expiry, the CI reconcile's head
+  // writes and the CI record watch write (the A-moves' A1b, A2, A5, A6) update.
+  "head-row": { table: "pull_request_heads", columns: ["repo", "number"], mode: "update" },
+  // A repository's snippet generation, which a GitHub authority event ends (A9) and a snippet
+  // publication reads (A8, A11).
+  "github-snippet-row": {
+    table: "github_repository_generations",
+    columns: ["repository"],
+    mode: "update",
+  },
+  // A GitHub connection, which the link flow, the unlink and the token refresh write (A10).
+  "github-account-row": {
+    table: "github_connections",
+    columns: ["issuer", "subject"],
+    mode: "update",
+  },
+  // A merge window's owed link read of a pull request, whose insert an issue write's link change
+  // tries (issue-link-reads). The merge window's park also holds the head link read lock, which no
+  // statement of that write takes, so the drive holds the row alone.
+  "link-read-row": {
+    table: "pull_request_link_reads",
+    columns: ["repo", "number"],
+    mode: "update",
+  },
+  // A merged pull request's delivery row, whose issue a head write copies from the head row last
+  // (followHeadIssue): main's in a statement of the head write's transaction, the merge's a try.
+  "delivery-row": {
+    table: "delivery_pull_requests",
+    columns: ["repo", "number"],
+    mode: "update",
+  },
+  // An untouched document's owed scope row of the reference grammar's queue, which its removal
+  // deletes (refs.ForgetDocument) and the reference index's rebuild holds: main's removal waits
+  // for it inside its transaction, the merge's tries it.
+  "document-removal-row": { table: "refs_grammar_owed", columns: ["kind", "id"], mode: "update" },
 };
 
 function isRowLock(lock: LockKind): lock is RowLockKind {
@@ -5417,7 +5871,7 @@ type SetupName =
   | "comment-event-pending"
   | "unloadable-history"
   | "empty-document"
-  | "deleted-document"
+  | "removal-owed-scope"
   | "cursor-suggestion"
   | "closed-issue"
   | "open-ask-on-closed-issue"
@@ -5447,6 +5901,26 @@ type SetupName =
   | "spec-tree"
   | "approved-spec"
   | "intake-pull-request"
+  | "intake-pull-request-two-spellings"
+  | "check-states-owed"
+  | "github-authority-repository"
+  | "intake-head-record"
+  | "intake-head-record-put"
+  | "ci-verification"
+  | "ci-linked-issues"
+  | "reconcile-head"
+  | "reconcile-intake"
+  | "github-refused-head"
+  | "github-refused-window-head"
+  | "window-owed-read"
+  | "github-overtaken-head"
+  | "overtaken-second-spelling"
+  | "overtaken-owed-read"
+  | "intake-closed-push"
+  | "intake-pull-request-row"
+  | "intake-delivery-row"
+  | "intake-head-applied"
+  | "github-stored-walk"
   | "intake-shipped"
   | "intake-run"
   | "published-controller"
@@ -5635,13 +6109,51 @@ interface Site {
    */
   expiry?: (c: SiteContext) => { event_id: string; role: string };
   /**
-   * A site the head turns into a try (MainWaitsFix): it never waits, and the server logs each
-   * refusal with its site and its owner (MAIN_WAITS_REFUSAL). Its reach is a refusal of its own
-   * owner in a serving process's log after the hold (tryRefusal), its drive shows no request of
+   * A site the head turns into a try (MainWaitsFix, the A-moves): it never waits, and the server
+   * logs each refusal with its site and its owner (REFUSAL_LINES). Its reach is a refusal of its
+   * own owner in a serving process's log after the hold (tryRefusal), its drive shows no request of
    * its writer (Site.writer) waiting while the holder holds and its work done after the release
-   * (contentionVerdict's "no-wait"), and the liveness case times its success (meaning-cases).
+   * (contentionVerdict's "no-wait"), and the liveness case times the success of a MainWaitsFix
+   * writer's (MAIN_WAITS_TRY_SITES, meaning-cases).
    */
-  tries?: { site: TrySite; owner: (c: SiteContext) => string };
+  tries?: { site: string; owner: (c: SiteContext) => string };
+  /**
+   * A moved wait whose head tries its lock and, where it is held, logs the line of its own site
+   * and owner (REFUSAL_LINES) before it waits for it outside its transaction (main's #9622 sites
+   * and the untouched document's removal, moved by the merge). The head's drive must show that
+   * line after the hold (WaitRecord.held_line), which ties its wait outside to the site and its
+   * owner; the base logs none.
+   */
+  held?: { site: string; owner: (c: SiteContext) => string };
+  /**
+   * A publish once the hold is released, before the proof is read: the next put of what the
+   * request put, which a turned try that left its write for the next put needs (the CI record
+   * watch's, A6).
+   */
+  afterRelease?: (c: SiteContext) => { subject: string; body: string };
+  /**
+   * A refresh a link change overtakes, staged in two stages (the overtaken pair): the second holder
+   * (Phase.second) takes the refreshed head's row before the request, so the refresh's write waits
+   * for it; once a backend of the waiting application is seen waiting on the second holder, the
+   * issue's link to the pull request is committed and the second holder lets go. The write then
+   * lands with the attribution its read made, and its recheck finds the link, under the hold of the
+   * site's own lock, which the drive is judged by.
+   */
+  overtake?: (c: SiteContext) => { row: string[]; issue: string; url: string };
+  /**
+   * How often the afterHold setups are staged again, from the hold until the proof is read: their
+   * pass is one another process of the drive can take in the intended writer's place and end with
+   * nothing to write (the measured server's check-states settle, which runs with NATS off and so
+   * reads no CI record), where every process of a deployment would write.
+   */
+  restageMs?: number;
+  /**
+   * A no-wait site's further pass (v33): once a later pass has committed the work the held one
+   * left, one further pass of the writer runs with no new input and writes nothing again
+   * (furtherPass). state reads the work's recorded values and times as one text; passMs is how
+   * long the drive lets the writer run, its own period with a margin, so at least one pass runs.
+   */
+  further?: { state: (c: SiteContext) => { sql: string; params: string[] }; passMs: number };
   /**
    * The Go test at main's tip that is the site's baseline where the base has no code path for it
    * (baseAbsent): it reads the waiting backend's transaction age and fails there over 5 s. Null
@@ -5654,6 +6166,8 @@ interface ExpectedAnswer {
   status: number;
   wait_ms: number;
   reason: string;
+  /** "send": a try site's server starts its bound at its first refused try, before any statement waits. */
+  from?: "send";
 }
 
 /**
@@ -5843,6 +6357,8 @@ const EXPIRY_RECORD_BOUND: BaseBound = {
 /**
  * expiryUndelivered is the proof of the record of an owed expiry whose copy is gone: the expiry
  * settled undelivered, and its event's one role.undelivered record appended on the event's owner.
+ * $1 is typed bigint by its first use, so the payload's text is compared with it cast back to text:
+ * an uncast `->> 'event_id' = $1` is text = bigint, which PostgreSQL refuses as it parses.
  */
 function expiryUndelivered(c: SiteContext): SiteProof {
   return rowProof(
@@ -5850,7 +6366,7 @@ function expiryUndelivered(c: SiteContext): SiteProof {
     `select 1 from outbox_role_copy_expiries
      where event_id = $1::bigint and role = $2 and keep_attempt = 1 and outcome = 'undelivered'
        and (select count(*) from events where type = 'role.undelivered'
-              and payload ->> 'event_id' = $1 and payload ->> 'role' = $2) = 1`,
+              and payload ->> 'event_id' = $1::bigint::text and payload ->> 'role' = $2) = 1`,
     [c.o.expiryEvent ?? "0", c.o.expiryRole ?? ""]
   );
 }
@@ -5862,19 +6378,6 @@ function expiryUndelivered(c: SiteContext): SiteProof {
  */
 export const PUBLISHER_HOLD_SHARE_STATEMENT =
   "\\bfrom\\s+duty_holds\\s+where\\s+name\\s*=\\s*\\$1\\s+for\\s+share\\b";
-
-/**
- * deletedDocumentSQL is a proof statement, `select <before> <marked> <after>`, where <marked> is
- * whether the document $1 is marked deleted in artifact_deletions. The base build has no such
- * table, where <marked> is false: its text is read only where to_regclass finds the table, since a
- * statement naming a table that does not exist fails as it is parsed.
- */
-function deletedDocumentSQL(before: string, after: string): string {
-  return `select ${before} (case when to_regclass('public.artifact_deletions') is null then false
-    else (xpath('/row/marked/text()', query_to_xml(format(
-      'select exists (select 1 from artifact_deletions where artifact_id = %L::uuid and deleted_at is not null) as marked',
-      $1::text), false, true, '')))[1]::text::boolean end) ${after}`;
-}
 
 const issueKey = (c: SiteContext) => `issue:${c.o.key}`;
 /** The meaning vector owner of the site's issue and of its comment's windows (MEANING_OWNER_KEY). */
@@ -5912,12 +6415,44 @@ const MAINTENANCE_APPLICATION = "short-transactions-maintenance";
 const INTAKE_OWNER = "short-transactions";
 const INTAKE_NAME = "intake";
 const INTAKE_REPO = `${INTAKE_OWNER}/${INTAKE_NAME}`;
+/** Another spelling of INTAKE_REPO, as a rename or a case change of the repository leaves it. */
+const INTAKE_REPO_FIRST_SPELLING = "Short-Transactions/Intake";
 const INTAKE_DEPLOY_WORKFLOW = ".github/workflows/deploy.yml";
 const INTAKE_DEPLOY_SEGMENT = "deploy_yml";
 const INTAKE_PR_CHECKS_WORKFLOW = ".github/workflows/pr-checks.yml";
 const INTAKE_RELEASE_JOB = "lock-wait-release / lock-wait-release";
 const INTAKE_AUTHOR = "octocat";
 const INTAKE_APPLICATION = "short-transactions-intake";
+
+/**
+ * How often a reconcile intake runs the CI reconcile pass, a test process's setting. The interval
+ * is also each pass's own bound (cireconcile Reconciler.PassTimeout), so it stands past the role's
+ * 5 s transaction_timeout and the hold after the reach: at main a write waiting for a held row is
+ * then ended by the 25P04, not by its pass's deadline.
+ */
+const INTAKE_RECONCILE_EVERY_S = 15;
+
+/** The application name of mark-head-checked's boot, whose delivery reconcile waits at main. */
+const MARK_HEAD_APPLICATION = "short-transactions-mark-head";
+
+/**
+ * The application name of stamp-refused-window-head's boot: mark-head-checked's delivery reconcile
+ * with the merge window for the refused head's repository, so the stamp also owes the window a read.
+ */
+const WINDOW_HEAD_APPLICATION = "short-transactions-window-head";
+
+/**
+ * The application name of attribute-pull-requests' boot: mark-head-checked's delivery reconcile,
+ * whose pass ends with the walk of the stored pull requests (AttributePullRequests).
+ */
+const WALK_APPLICATION = "short-transactions-walk";
+
+/**
+ * How often mark-head-checked's boot runs the delivery reconcile, a test process's setting: past
+ * the role's 5 s and the hold after the reach, as the CI reconcile's (INTAKE_RECONCILE_EVERY_S),
+ * so a pass's own bound never ends a wait at main before the 25P04.
+ */
+const MARK_HEAD_RECONCILE_EVERY_S = 15;
 
 /**
  * The merge window's boot (park-link-reads): its application name, the head commit of
@@ -7211,7 +7746,7 @@ export const SITES: Site[] = [
   },
   {
     id: "document-removal",
-    site: "api.removeArtifact's room hold (DELETE /api/v1/artifacts/{id}): inside the transaction at the base, deleteHold's before BEGIN at the head",
+    site: "api.removeArtifact's room hold (DELETE /api/v1/artifacts/{id}): inside the transaction at the base, removalRoomHold's before BEGIN at the head",
     lock: "room",
     key: (c) => c.o.document ?? "",
     setup: ["issue", "document"],
@@ -7219,54 +7754,69 @@ export const SITES: Site[] = [
       status: 500,
       wait_ms: 5000,
       reason:
-        "The server's own 5 s room-wait bound refuses it: lock_timeout inside the transaction at the base, deleteHold's HoldStep.Within before BEGIN at the head.",
+        "The server's own 5 s room-wait bound refuses it: lock_timeout inside the transaction at the base, removalRoomHold's HoldStep.Within before BEGIN at the head.",
     },
     request: (c) => ({ method: "DELETE", path: `/api/v1/artifacts/${c.o.document}`, as: "person" }),
-    proof: (c) => ({
-      what: "the document remains, and is not marked deleted, after the server's own room-wait bound refused its delete",
-      sql: deletedDocumentSQL(
-        "exists (select 1 from artifacts where id = $1::text::uuid) and not",
-        "as ok"
+    proof: (c) =>
+      rowProof(
+        "the document remains after the server's own room-wait bound refused its removal",
+        "select 1 from artifacts where id = $1::uuid",
+        [c.o.document ?? ""]
       ),
-      params: [c.o.document ?? ""],
-    }),
     contention: {
       release_after_ms: 1000,
       deadline_ms: 5000,
       reason:
-        "The holder lets go 1 s after the delete is seen waiting, inside its 5 s room-wait bound, so the delete goes on: the base removes the document and the head marks it deleted.",
+        "The holder lets go 1 s after the removal is seen waiting, inside its 5 s room-wait bound, so the removal goes on and removes the document.",
     },
-    // The base removes only a document holding one empty version (api.artifactIsUntouched), so the
-    // drive whose delete goes on deletes one made by its title alone, which the head deletes too.
+    // A removal removes only a document holding one empty version (api.artifactIsUntouched), so the
+    // drive whose removal goes on removes one made by its title alone.
     contentionSetup: ["issue", "empty-document"],
     contentionProof: (c) => ({
-      what: "the document is gone at the base, or marked deleted at the head, after the holder let go inside the room-wait bound",
-      sql: deletedDocumentSQL(
-        "not exists (select 1 from artifacts where id = $1::text::uuid) or",
-        "as ok"
-      ),
+      what: "the document is gone after the holder let go inside the room-wait bound",
+      sql: "select not exists (select 1 from artifacts where id = $1::text::uuid) as ok",
       params: [c.o.document ?? ""],
     }),
   },
+  // The same removal of an untouched document while another transaction holds a row of what the
+  // document leaves, its owed scope row of the reference grammar's queue, as the reference index's
+  // rebuild holds it with neither the issue's owner lock nor the room. The removal's reads of what
+  // the document holds are tries too, refused only by a table another transaction holds in access
+  // exclusive mode, as a migration does; that second path of the same wait is the merge's Go test's
+  // (removal_indexed_check_test.go), not a drive of the recipe's.
   {
-    id: "document-restore",
-    site: "api.restoreArtifact's room hold through the document's live-write reservation (POST /api/v1/artifacts/{id}/restores)",
-    lock: "room",
-    key: (c) => c.o.document ?? "",
-    baseAbsent:
-      "605c67fb removes a document rather than marking it deleted, and has no restore route: the delete's mark and its restore came with main's commit b91375c6c8.",
-    setup: ["issue", "empty-document", "deleted-document"],
-    request: (c) => ({
-      method: "POST",
-      path: `/api/v1/artifacts/${c.o.document}/restores`,
-      as: "person",
-    }),
+    id: "document-removal-row",
+    site: "api.removeArtifactOnce, the removal's delete of a row of what an untouched document leaves (DELETE /api/v1/artifacts/{id}; its owed scope row of refs_grammar_owed, refs.ForgetDocument): at main inside the removal's transaction under its 5 s lock_timeout, at the head a try (store.TryWrite, lock_timeout 1 ms) whose refusal rolls the removal back, logs its write again (writer artifact-removal) and waits for the row outside any transaction (store.Pool.WaitForRefusedTry) before it removes again, within artifactRemovalLockWait's 5 s all told",
+    lock: "document-removal-row",
+    key: (c) => `scope/${c.o.document ?? ""}`,
+    rowKey: (c) => ["scope", c.o.document ?? ""],
+    setup: ["issue", "empty-document", "removal-owed-scope"],
+    held: { site: "artifact-removal", owner: (c) => c.o.document ?? "" },
+    expectedAnswer: {
+      status: 500,
+      wait_ms: 5000,
+      from: "send",
+      reason:
+        "The server's own 5 s bound refuses it: the 5 s lock_timeout inside the transaction at main, artifactRemovalLockWait over the waits outside it at the head.",
+    },
+    request: (c) => ({ method: "DELETE", path: `/api/v1/artifacts/${c.o.document}`, as: "person" }),
     proof: (c) =>
       rowProof(
-        "the restored document's row of artifact_deletions with its mark cleared",
-        "select 1 from artifact_deletions where artifact_id = $1::uuid and deleted_at is null",
+        "the document and its owed scope row remain after the server's own bound refused its removal",
+        "select 1 from artifacts a where a.id = $1::uuid and exists (select 1 from refs_grammar_owed o where o.kind = 'scope' and o.id = a.id)",
         [c.o.document ?? ""]
       ),
+    contention: {
+      release_after_ms: 1000,
+      deadline_ms: 5000,
+      reason:
+        "The holder lets go 1 s after the removal is seen waiting, inside its 5 s bound, so the removal goes on and removes the document and its owed scope row.",
+    },
+    contentionProof: (c) => ({
+      what: "the document and its owed scope row are gone after the holder let go inside the bound",
+      sql: "select not exists (select 1 from artifacts where id = $1::text::uuid) and not exists (select 1 from refs_grammar_owed where kind = 'scope' and id = $1::text::uuid) as ok",
+      params: [c.o.document ?? ""],
+    }),
   },
   {
     id: "project-document-upload",
@@ -8172,7 +8722,7 @@ export const SITES: Site[] = [
     reach: "boot",
     eventual: true,
     waitingApplication: "short-transactions-deployed",
-    request: (c) => githubWaitBoot(c, false),
+    request: (c) => githubWaitBoot(c, "deployed"),
     proof: (c) =>
       rowProof(
         "the shipped pull request marked with its issue.deployed event after release",
@@ -8183,6 +8733,311 @@ export const SITES: Site[] = [
       ),
   },
   {
+    id: "head-write",
+    site: "delivery.upsertPullRequestHeadOnce, the intake's write of a pull request's head from its envelope (delivery/pull_request_heads.go UpsertPullRequestHead), on a row no head link read lock covers: at main it waits for the head row inside its transaction, at the head in tries outside any transaction and writes once the row is free",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-pull-request", "intake-pull-request-row"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    held: { site: "head-row", owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the envelope's close written on the pull request's head row once it was free (closed_at, which the setup left null)",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and closed_at is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? ""]
+      ),
+  },
+  {
+    id: "follow-head-issue",
+    site: "delivery.upsertPullRequestHeadOnce, the head write's copy of the head row's issue to the pull request's delivery row, its last statement (delivery/pull_request_heads.go followHeadIssue), through the intake: at main a statement waiting for the delivery row inside the write's transaction, at the head a try (store.TryWrite) whose refusal the write logs (site follow-head-issue) and waits for outside its transaction (store.Pool.WaitForRefusedTry)",
+    lock: "delivery-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-pull-request", "intake-delivery-row"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    held: {
+      site: "follow-head-issue",
+      owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue the envelope's title names copied to the delivery row the setup left under none, after the release",
+        "select 1 from delivery_pull_requests where repo = $1 and number = $2::int and issue_key = $3",
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "store-completed-pull-request",
+    site: "delivery.Attributor.storeCompletedPullRequestOnce, the store of a merged pull request's complete delivery row (delivery/stored_attribution.go storeCompletedPullRequest), through the intake, for a delivery whose head write had committed: at main the head link read lock inside its transaction (refs.PullRequestHeadLock), at the head a try (refs.TryPullRequestHeadLock) whose refusal it logs (site store-completed-pull-request) and waits for outside its transaction (passHeld)",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    setup: ["issue", "intake-pull-request", "intake-head-applied"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    held: {
+      site: "store-completed-pull-request",
+      owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the merged pull request's complete delivery row, with its attribution inputs, stored after the release (no row stood before the envelope)",
+        `select 1 from delivery_pull_requests where repo = $1 and number = $2::int and not partial
+           and merged_at is not null and attribution_title_keys is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? ""]
+      ),
+  },
+  {
+    id: "leave-closed-heads-unread",
+    site: "delivery.Attributor.LeaveClosedHeadsUnread, a push's mark of the open heads whose branch it deleted as unread (delivery/pull_request_heads.go, Intake.handlePushEnvelope), through the intake: at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the rows for their next event",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-closed-push"],
+    on: "intake",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+checked_at\\s*=\\s*null\\b"],
+    tries: {
+      site: "leave-closed-heads-unread",
+      owner: (c) => `${INTAKE_REPO}#${c.o.closedBranch ?? ""}`,
+    },
+    // The next event of the branch: the same push delivered again, under a delivery of its own.
+    afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBodyAgain ?? "" }),
+    further: { state: headRowState, passMs: 10_000 },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the open head whose branch the push deleted left unread (checked_at cleared) once the row was free",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and checked_at is null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  {
+    id: "mark-head-checked",
+    site: "delivery.MarkPullRequestHeadChecked, the delivery reconcile's stamp of a head whose pull request GitHub no longer answers (delivery/pull_request_heads.go, Attributor.refreshPullRequestHead): at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the head for its next pass",
+    lock: "head-row",
+    key: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    rowKey: (c) => [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""],
+    setup: ["issue", "github-refused-head"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: MARK_HEAD_APPLICATION,
+    writer: [
+      "\\bupdate\\s+pull_request_heads\\s+set\\s+checked_at\\s*=\\s*\\$3,\\s*attribution_rule\\s*=\\s*\\$4\\b",
+    ],
+    tries: {
+      site: "mark-head-checked",
+      owner: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    },
+    further: {
+      state: (c) => headRowStateOf(c.o.githubRepo ?? "", c.o.refusedNumber ?? ""),
+      passMs: (MARK_HEAD_RECONCILE_EVERY_S + 5) * 1000,
+    },
+    request: (c) => githubWaitBoot(c, "mark-head"),
+    proof: (c) =>
+      rowProof(
+        "the head the setup left unchecked stamped checked under the current attribution rule, after the hold",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int
+           and checked_at is not null and attribution_rule > 0`,
+        [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""]
+      ),
+  },
+  {
+    id: "attribute-pull-requests",
+    site: "delivery.writeStoredSlice, a slice of the delivery reconcile's walk of the stored pull requests, which moves a merged head row to the issue its stored inputs name (delivery/stored_attribution.go AttributePullRequests): at main the pull request's head link read lock inside the walk's transaction, at the head a try (pg_try_advisory_xact_lock) in the slice's transaction, whose refusal leaves the pull request to a later pass, logged at INFO (storedAttributionHeld)",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${c.o.githubRepo ?? ""}#${c.o.walkNumber ?? ""}`,
+    setup: ["issue", "github-stored-walk"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WALK_APPLICATION,
+    // Main's walk takes every lock of the pull requests it writes in one statement.
+    writer: [
+      "\\bselect\\s+pg_advisory_xact_lock\\(key\\)\\s+from\\s+\\(select\\s+distinct\\s+hashtextextended\\('pull-request-link-read:'\\s*\\|\\|\\s*lower\\(pr\\.repo\\)",
+    ],
+    // The walk names each pull request by its repository in lower case.
+    tries: {
+      site: "attribute-pull-requests",
+      owner: (c) => `${(c.o.githubRepo ?? "").toLowerCase()}#${c.o.walkNumber ?? ""}`,
+    },
+    further: {
+      state: (c) => headRowStateOf(c.o.githubRepo ?? "", c.o.walkNumber ?? ""),
+      passMs: (MARK_HEAD_RECONCILE_EVERY_S + 5) * 1000,
+    },
+    request: (c) => githubWaitBoot(c, "walk"),
+    proof: (c) =>
+      rowProof(
+        "the merged head row the setup left crediting no issue moved to the issue its stored inputs name, with its delivery row, after the hold",
+        `select 1 from pull_request_heads h join delivery_pull_requests p on p.repo = h.repo and p.number = h.number
+           where h.repo = $1 and h.number = $2::int and h.issue_key = $3 and p.issue_key = $3`,
+        [c.o.githubRepo ?? "", c.o.walkNumber ?? "", c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "stamp-refused-window-head",
+    site: "delivery.stampRefusedWindowHead, the delivery reconcile's stamp of a head of a merge window repository whose pull request GitHub no longer answers, with the window's owed link read (delivery/pull_request_heads.go, Attributor.freshPullRequestHead): at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the head and the read for its next pass",
+    lock: "head-row",
+    key: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    rowKey: (c) => [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""],
+    setup: ["issue", "github-refused-window-head"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_HEAD_APPLICATION,
+    writer: [
+      "\\bupdate\\s+pull_request_heads\\s+set\\s+checked_at\\s*=\\s*\\$3,\\s*attribution_rule\\s*=\\s*\\$4\\b",
+    ],
+    tries: {
+      site: "stamp-refused-window-head",
+      owner: (c) => `${c.o.githubRepo ?? ""}#${c.o.refusedNumber ?? ""}`,
+    },
+    further: {
+      state: (c) => headRowStateOf(c.o.githubRepo ?? "", c.o.refusedNumber ?? ""),
+      passMs: (MARK_HEAD_RECONCILE_EVERY_S + 5) * 1000,
+    },
+    request: (c) => githubWaitBoot(c, "window-head"),
+    proof: (c) =>
+      rowProof(
+        "the head the setup left unchecked and unattributed stamped checked under the current attribution rule, with the merge window's read of it owed, after the hold",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int
+           and h.checked_at is not null and h.attribution_rule > 0
+           and exists (select 1 from pull_request_link_reads l where l.repo = lower($1) and l.number = $2::bigint)`,
+        [c.o.githubRepo ?? "", c.o.refusedNumber ?? ""]
+      ),
+  },
+  {
+    id: "leave-linked-heads-unread",
+    site: "delivery.Attributor.LeaveLinkedHeadsUnread, an issue write's mark of the heads its changed links name as unread, after its commit (api/issue_patch.go): at main it waits for the head row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the row for its pull request's next event",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-pull-request", "intake-pull-request-row"],
+    on: "intake",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+h\\s+set\\s+checked_at\\s*=\\s*null\\b"],
+    tries: {
+      site: "leave-linked-heads-unread",
+      owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    },
+    // The next event of the pull request: the envelope of its merge, which the setup prepared.
+    afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBody ?? "" }),
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key ?? ""}`,
+      as: "agent",
+      body: withActor(c, {
+        external_links: [{ url: intakePullURL(c), kind: "github_pull_request" }],
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue's link to the pull request committed, and the pull request's next event (its merge, published after the release) written on the head row the refused mark left as it was",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int and h.closed_at is not null
+           and exists (select 1 from issue_external_links l where l.issue_key = $3 and lower(l.url) = lower($4))`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.key ?? "", intakePullURL(c)]
+      ),
+  },
+  {
+    id: "issue-link-reads",
+    site: "api.writeIssue, an issue write of its links on a server with the merge window, which owes the window a read of each pull request they name in the write's transaction (delivery.Attributor.QueueLinkedReads, store.WriteBatch.QueueTry): at main the transaction waits for the owed read's row, at the head the try's refusal rolls the write back, which waits for the row outside any transaction (store.Pool.WaitForRefusedTry) and writes again",
+    lock: "link-read-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.linkRead ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.linkRead ?? ""],
+    setup: ["issue", "window-owed-read"],
+    on: "window-intake",
+    eventual: true,
+    // No waiting application: at main the write's transaction is named dispatch-issue-patch, at
+    // the head its wait for the refused row runs on a connection of the intake's own name.
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key ?? ""}`,
+      as: "agent",
+      body: withActor(c, {
+        external_links: [{ url: linkReadPullURL(c), kind: "github_pull_request" }],
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue's link and the window's read of the pull request it names, owed again under a new generation, committed once the row was free",
+        `select 1 from issue_external_links l where l.issue_key = $1 and lower(l.url) = lower($2)
+           and exists (select 1 from pull_request_link_reads r where r.repo = lower($3) and r.number = $4::bigint
+             and r.generation > $5::bigint)`,
+        [
+          c.o.key ?? "",
+          linkReadPullURL(c),
+          INTAKE_REPO,
+          c.o.linkRead ?? "",
+          c.o.linkGeneration ?? "",
+        ]
+      ),
+  },
+  {
+    id: "leave-overtaken-head-unread",
+    site: "delivery.Attributor.tryOweWindowReads, the mark unread of the rows of a refreshed pull request whose write a link change overtook (delivery/pull_request_heads.go, Attributor.leaveUnreadIfOvertaken), in the delivery reconcile's stale-head refresh with the merge window, its try refused by the pull request's row under a second spelling: at main it waits for that row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the rows for the pull request's next read",
+    lock: "head-row",
+    key: (c) => `${c.o.overtakenOther ?? ""}#${c.o.overtakenNumber ?? ""}`,
+    rowKey: (c) => [c.o.overtakenOther ?? "", c.o.overtakenNumber ?? ""],
+    setup: ["issue", "github-overtaken-head", "overtaken-second-spelling"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_HEAD_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+h\\s+set\\s+checked_at\\s*=\\s*null\\b"],
+    tries: { site: "leave-overtaken-head-unread", owner: overtakenOwner },
+    overtake: overtakeOf,
+    request: (c) => githubWaitBoot(c, "window-head"),
+    proof: overtakenProof,
+  },
+  {
+    id: "owe-overtaken-window-read",
+    site: "delivery.Attributor.tryOweWindowReads, the merge window's read owed again for a refreshed pull request whose write a link change overtook (delivery/pull_request_heads.go, Attributor.leaveUnreadIfOvertaken), in the delivery reconcile's stale-head refresh with the merge window, its try refused by the owed read's row: at main it waits for that row in its statement, at the head a try (store.Pool.TryExec) whose refusal leaves the read as it was",
+    lock: "link-read-row",
+    key: (c) => `${c.o.githubRepo ?? ""}#${c.o.overtakenNumber ?? ""}`,
+    rowKey: (c) => [c.o.githubRepo ?? "", c.o.overtakenNumber ?? ""],
+    setup: ["issue", "github-overtaken-head", "overtaken-owed-read"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: WINDOW_HEAD_APPLICATION,
+    writer: [
+      "\\bdo\\s+update\\s+set\\s+generation\\s*=\\s*excluded\\.generation,\\s*due_at\\s*=\\s*excluded\\.due_at\\b",
+    ],
+    tries: { site: "owe-overtaken-window-read", owner: overtakenOwner },
+    overtake: overtakeOf,
+    request: (c) => githubWaitBoot(c, "window-head"),
+    proof: overtakenProof,
+  },
+  {
     id: "pr-close-record",
     site: "prclose.Closer.recordClose in the real delivery reconcile's close pass (prclose/records.go:306-307 at 7401925d)",
     lock: "owner",
@@ -8191,7 +9046,7 @@ export const SITES: Site[] = [
     reach: "boot",
     eventual: true,
     waitingApplication: "short-transactions-pr-close",
-    request: (c) => githubWaitBoot(c, true),
+    request: (c) => githubWaitBoot(c, "close"),
     proof: (c) =>
       rowProof(
         "the recovered close marked closed with its issue.pull_request_closed event after release",
@@ -9652,6 +10507,242 @@ export const SITES: Site[] = [
     expiry: (c) => ({ event_id: c.o.expiryEvent ?? "", role: c.o.expiryRole ?? "" }),
     timedLike: "mention-claim-release",
   },
+  // Main 31c43bc4's waits the A-moves change moves out of their transactions (A1-A11). Main's
+  // writers wait inside them; the head's wait before BEGIN and write NOWAIT.
+  {
+    id: "check-states-publish",
+    site: "api.checkStatesSettler.publishHeld, the check-states settler's publish of an issue's due marks (api/check_states.go), which takes the issue's owner lock: at main inside its transaction (events.LockOwners), at the head before BEGIN (BeginHolding)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    // The mark comes once the owner is held, and its notification wakes every process's settler.
+    afterHold: ["check-states-owed"],
+    reach: "pass",
+    eventual: true,
+    writer: ["\\bowner_lock(?:_hold)?\\b"],
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the issue's due check-states mark settled after the hold",
+        "select not exists (select 1 from check_states_owed where issue_key = $1)",
+        [c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "head-row-drop",
+    site: "delivery.upsertPullRequestHeadOnce, a head write under a pull request's second spelling that lands on its first and drops the other (delivery/pull_request_heads.go rekeyAndDropHead inside the write), through the intake: at main the head link read lock inside its transaction (refs.PullRequestHeadLock), at the head the write's first try of it (refs.TryPullRequestHeadLock), whose refusal it logs (site head-link-read) and waits for outside its transaction (passHeld)",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    setup: ["issue", "intake-pull-request-two-spellings"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    held: { site: "head-link-read", owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the envelope's head landed on the first spelling and the second spelling's row was dropped, after the hold",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int and h.head_sha = $3
+           and not exists (select 1 from pull_request_heads d where d.repo = $4 and d.number = $2::int)`,
+        [INTAKE_REPO_FIRST_SPELLING, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? "", INTAKE_REPO]
+      ),
+  },
+  // Main's #9622 waits the merge moved out of their transactions: each tries its lock where main
+  // takes it, logs the refusal with its site and pull request, and waits outside (Site.held), or
+  // leaves the pull request to a later pass (Site.tries).
+  {
+    id: "drop-second-head-row",
+    site: "delivery.upsertPullRequestHeadOnce, the drop of a pull request's second spelling's head row inside the head write that lands on its first (delivery/pull_request_heads.go rekeyAndDropHead), through the intake: at main both rows for no key update inside the write's transaction, at the head both rows in one try (dropRowsTry), whose refusal the write logs (site drop-second-head-row) and waits for outside its transaction (store.Pool.WaitForRefusedTry)",
+    lock: "head-row",
+    // The dropped row, under the envelope's own spelling, which only the drop takes.
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-pull-request-two-spellings"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    held: {
+      site: "drop-second-head-row",
+      owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    },
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the envelope's head landed on the first spelling and the held second spelling's row was dropped, after the release",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int and h.head_sha = $3
+           and not exists (select 1 from pull_request_heads d where d.repo = $4 and d.number = $2::int)`,
+        [INTAKE_REPO_FIRST_SPELLING, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? "", INTAKE_REPO]
+      ),
+  },
+  {
+    id: "record-watch-write",
+    site: "delivery.recordWatch.writeRecord, the CI record watch's write of a head's record expiry for a put of its CI record (delivery/ci_record_marks.go): at main it waits for the head row in its statement, at the head a try (TryExec) whose refusal marks the pull request's issues, whose settle writes the expiry outside its transaction (recordCIExpiry)",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "intake-head-record"],
+    on: "intake",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+ci_record_expires_at\\b"],
+    tries: { site: "record-watch", owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    further: { state: headRowState, passMs: 10_000 },
+    // The next put of the record, which the watch writes once the row is free.
+    afterRelease: (c) => ({ subject: c.o.publishSubject ?? "", body: c.o.publishBody ?? "" }),
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the head's CI record expiry written once the row was free",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ci_record_expires_at is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  {
+    id: "check-states-expiry",
+    site: "api.checkStatesSettler.recordCIExpiry, the check-states settle's store of when a current head's CI record leaves the bucket (api/check_states.go), before its transaction opens: at main it waits for the head row in its statement, at the head in tries that roll back (store.Pool.RunHolding, store.TryWriteRows) and writes once the row is free",
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: [
+      "issue",
+      "ci-verification",
+      "intake-head-record",
+      "ci-linked-issues",
+      "intake-head-record-put",
+    ],
+    afterHold: ["check-states-owed"],
+    restageMs: 1500,
+    reach: "pass",
+    on: "intake",
+    nats: true,
+    eventual: true,
+    // Only the intake server reads the CI bucket, so only its settle stores an expiry.
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+pull_request_heads\\s+set\\s+ci_record_expires_at\\b"],
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the head's CI record expiry, which the setup cleared, stored by a settle after the hold",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ci_record_expires_at is not null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  reconcileHeadSite({
+    id: "reconcile-advance-expiry",
+    site: "cireconcile.Reconciler.advanceExpiry, the CI reconcile's move on of a head's deadline whose record is still in the bucket (cireconcile/pass.go checkExpired)",
+    write: "ci reconcile did not move on when a head's CI record expires",
+    writer:
+      "\\bset\\s+ci_record_expires_at\\s*=\\s*greatest\\(ci_record_expires_at,\\s*\\$4::timestamptz,\\s*now\\(\\)",
+    proof: { what: "the head's deadline moved on past now", where: "ci_record_expires_at > now()" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-leave-expired",
+    site: "cireconcile.Reconciler.leaveExpired, the CI reconcile's clear of the stamp of a head whose record is gone (cireconcile/pass.go checkExpired)",
+    write: "ci reconcile did not leave unread a head whose CI record is gone",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*null,\\s*ci_record_expires_at\\s*=\\s*coalesce\\(",
+    proof: { what: "the head's stamp cleared", where: "ci_read_sha is null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-give-up",
+    site: "cireconcile.Reconciler.stampGivenUp, the CI reconcile's stamp of a head whose read GitHub refused for good (cireconcile/pass.go giveUp), with its mark of the pull request's issues in one transaction",
+    write: "ci reconcile did not stamp a head it gave up",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*\\$3,\\s*ci_gave_up_sha\\s*=\\s*\\$3\\b",
+    proof: { what: "the head stamped given up", where: "ci_gave_up_sha = head_sha" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-clear-expiry",
+    site: "cireconcile.Reconciler.clearExpiry, the CI reconcile's clear of the deadline of a head it read nothing of and whose record the bucket does not hold (cireconcile/pass.go leftUnstamped)",
+    write: "ci reconcile did not clear when a head's CI record expires",
+    writer: "\\bset\\s+ci_record_expires_at\\s*=\\s*null,\\s*ci_read_sha\\s*=\\s*case\\b",
+    proof: { what: "the head's deadline cleared", where: "ci_record_expires_at is null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-keep-expiry",
+    site: "cireconcile.Reconciler.keepExpiry, the CI reconcile's move of a head's deadline to its record's expiry where it read nothing of the head (cireconcile/pass.go leftUnstamped)",
+    write: "ci reconcile did not keep when a head's CI record expires",
+    writer:
+      "\\bset\\s+ci_record_expires_at\\s*=\\s*greatest\\(ci_record_expires_at,\\s*\\$4::timestamptz\\)\\s+where\\s+repo\\s*=\\s*\\$1\\b",
+    proof: { what: "the head's deadline kept", where: "ci_record_expires_at is not null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-leave-unread",
+    site: "cireconcile.Reconciler.leaveUnread, the CI reconcile's clear of the stamp of a stamped head whose read left a record that carries nothing (cireconcile/pass.go takeUpHead)",
+    write: "ci reconcile did not leave unread a head whose record carries nothing",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*null\\s+where\\s+repo\\s*=\\s*\\$1\\b",
+    proof: { what: "the head's stamp cleared", where: "ci_read_sha is null" },
+  }),
+  reconcileHeadSite({
+    id: "reconcile-stamp-read",
+    site: "cireconcile.Reconciler.stampRead, the CI reconcile's stamp of an unread head whose records carry it on by themselves, with no call to GitHub (cireconcile/pass.go takeUpHead)",
+    write: "ci reconcile did not stamp a head it took up",
+    writer: "\\bset\\s+ci_read_sha\\s*=\\s*\\$3,\\s*ci_record_expires_at\\s*=\\s*greatest\\(",
+    proof: { what: "the head stamped read at its head", where: "ci_read_sha = head_sha" },
+  }),
+  {
+    id: "reconcile-head-link-read",
+    site: "cireconcile.Reconciler.writeUnderHeadLock, the CI reconcile's write of what GitHub answered of a head under its pull request's head link read lock (cireconcile/pass.go takeUpHead, delivery.HoldPullRequestHead): at main the lock is taken inside a transaction, at the head waited for at session level outside any",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    setup: ["issue", "reconcile-head"],
+    afterHold: ["reconcile-intake"],
+    reach: "pass",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    // Under the lock the pass writes to the NATS server alone; its protected database work is the
+    // final check's read of the pull request's rows on the lock's own backend (stillCurrent).
+    readWitness: "pull_request_heads",
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the pass went on past the lock: the deadline of the head, whose record the bucket does not hold, cleared",
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ci_record_expires_at is null`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  },
+  {
+    id: "github-authority-repository",
+    site: "delivery.Intake.endGitHubAuthority, a GitHub repository event's end of the repository's snippet generation through the intake (delivery/github_authority.go, store.EndGitHubAuthority): at main the row is waited for inside its transaction, at the head before BEGIN and written NOWAIT (RunHolding, TryWrite)",
+    lock: "github-snippet-row",
+    key: () => INTAKE_REPO,
+    setup: ["github-authority-repository"],
+    on: "intake",
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: ["\\bupdate\\s+github_repository_generations\\b"],
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the repository's snippet generation ended once, with its delivery recorded, after the hold",
+        `select 1 from github_repository_generations where repository = $1 and generation = 1
+           and exists (select 1 from applied_deliveries where delivery_id = $2 and effect = 'github_authority')`,
+        [INTAKE_REPO, c.o.delivery ?? ""]
+      ),
+  },
   // Main's meaning vector waits (#9277; the audit's W1 to W9) as MainWaitsFix moves them. The base,
   // 605c67fb, has none (MEANING_BASE_ABSENT): each names its baseline at main's tip instead.
   {
@@ -9664,6 +10755,13 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-owner-commit"] ?? null,
     tries: { site: "commit", owner: issueOwnerKey },
+    further: {
+      state: (c) => ({
+        sql: "select md5(to_jsonb(e)::text) as state from embeddings e where e.kind = 'issue' and e.id = $1",
+        params: [c.o.key ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "pass",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -9678,7 +10776,7 @@ export const SITES: Site[] = [
   },
   {
     id: "meaning-owner-comment-delete",
-    site: "api.beginCommentHolding, deleteCommentPrepared's tombstone of the comment's windows (refs.TombstoneItem), whose delete trigger takes the comment's meaning vector key (migration 20261212052520 :188); at the head the key is held in shared mode before BEGIN (DELETE /api/v1/comments/{id})",
+    site: "api.beginOwnerReadHolding, deleteCommentPrepared's transaction (beginCommentDeleteHolding) and its tombstone of the comment's windows (refs.TombstoneItem), whose delete trigger takes the comment's meaning vector key (migration 20261212052520 :188); at the head the key is held in shared mode before BEGIN (refs.OwnerWindowsHold; DELETE /api/v1/comments/{id})",
     lock: "meaning-owner",
     key: commentOwnerKey,
     setup: ["issue", "comment", "windowed-comment", "embedded-comment-windows"],
@@ -9724,6 +10822,13 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-owner-window-write"] ?? null,
     tries: { site: "window-write", owner: commentOwnerKey },
+    further: {
+      state: (c) => ({
+        sql: "select md5(to_jsonb(s)::text) as state from comment_block_state s where s.comment_id = $1::uuid",
+        params: [c.o.comment ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "boot",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -9746,6 +10851,15 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-attach-try"] ?? null,
     tries: { site: "attach", owner: (c) => c.o.project ?? "" },
+    further: {
+      state: () => ({
+        sql: `select string_agg(c.relname || ':' || c.oid, ',' order by c.relname) as state
+              from pg_inherits h join pg_class c on c.oid = h.inhrelid
+              where h.inhparent = 'public.meaning_vectors'::regclass`,
+        params: [],
+      }),
+      passMs: 15_000,
+    },
     reach: "pass",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -9771,23 +10885,26 @@ export const SITES: Site[] = [
     afterHold: ["drifted-task-progress"],
     mainBaseline: MAIN_WAITS_BASELINES["meaning-task-progress-try"] ?? null,
     tries: { site: "task-progress", owner: (c) => c.o.key ?? "" },
+    further: {
+      state: (c) => ({
+        sql: `select jsonb_build_object('done', i.tasks_done, 'total', i.tasks_total, 'version', i.tasks_version,
+                'rules', (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text) from issue_task_progress_rules r
+                          where r.issue_key = i.key))::text as state
+              from issues i where i.key = $1`,
+        params: [c.o.key ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "boot",
     eventual: true,
     request: () => ({ method: "BOOT", path: "boot task-progress reconciliation", as: "agent" }),
-    proof: (c) =>
-      rowProof(
-        "a later pass published the issue's counts of its latest version on its row",
-        `select 1 from issues i where i.key = $1 and i.tasks_version is not distinct from (
-           select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
-           where a.issue_key = i.key and a.is_primary)`,
-        [c.o.key ?? ""]
-      ),
+    proof: taskProgressProof,
     writer: [TASK_PROGRESS_PUBLISH_STATEMENT],
     timedLike: "legacy-issue-patch",
   },
   {
     id: "meaning-repair-try",
-    site: "store.repairOneMeaningVectorOwner, the maintenance pass's repair of a queued owner (meaning_vectors_repair_owner under a 100 ms lock_timeout, store/meaning_vectors_owner_repair.go:63, :125), whose insert of the owner's copy waits on an uncommitted insert of the same key (the audit's W3); at the head a try, the owner left queued when refused (site repair)",
+    site: "store.repairMeaningVectorOwnerBatch, a batch of the maintenance pass's repair of a queued owner (repairOneMeaningVectorOwner; meaning_vectors_repair_owner_batch, store/meaning_vectors_owner_repair.go), whose insert of the owner's copy waits on an uncommitted insert of the same key (the audit's W3); at the head a try, the owner left queued when refused (site repair)",
     lock: "meaning-vector-row",
     key: issueOwnerKey,
     rowKey: (c) => ["issue", c.o.key ?? ""],
@@ -9800,6 +10917,14 @@ export const SITES: Site[] = [
     baseAbsent: MEANING_BASE_ABSENT,
     mainBaseline: MAIN_WAITS_BASELINES["meaning-repair-try"] ?? null,
     tries: { site: "repair", owner: issueOwnerKey },
+    further: {
+      state: (c) => ({
+        sql: `select md5(coalesce((select jsonb_agg(to_jsonb(v) order by to_jsonb(v)::text)::text
+                from meaning_vectors v where v.kind = 'issue' and v.id = $1), '')) as state`,
+        params: [c.o.key ?? ""],
+      }),
+      passMs: 15_000,
+    },
     reach: "pass",
     eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
@@ -9907,7 +11032,9 @@ function githubWaitServer(
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (request) => {
-      const path = new URL(request.url).pathname;
+      // GitHub reads a repository's name without case, and a refresh of a row stored under
+      // another spelling of it (the overtaken pair's) reads by that spelling.
+      const path = new URL(request.url).pathname.toLowerCase();
       let status = 200;
       let body: unknown;
       if (path === "/app") body = { id: 17, slug: "short-transactions" };
@@ -9945,6 +11072,31 @@ function githubWaitServer(
           base: { ref: "main", repo: { full_name: repo, archived: false } },
           user: { login: "short-transactions" },
           merge_commit_sha: sha,
+          additions: 1,
+          deletions: 0,
+          created_at: new Date(Date.now() - 3600000).toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+      } else if (
+        c.o.overtakenNumber !== undefined &&
+        path === `/repos/${repo}/pulls/${c.o.overtakenNumber}`
+      ) {
+        // The overtaken pair's pull request: open, and named by no issue in its title, body,
+        // branch or commits, so only an issue's link can name it.
+        body = {
+          number: Number(c.o.overtakenNumber),
+          state: "open",
+          merged: false,
+          merged_at: null,
+          closed_at: null,
+          locked: false,
+          title: "A lock wait",
+          body: "",
+          html_url: `https://github.com/${repo}/pull/${c.o.overtakenNumber}`,
+          head: { sha: c.o.overtakenSha ?? "", ref: "lock-wait", repo: { full_name: repo } },
+          base: { ref: "main", repo: { full_name: repo, archived: false } },
+          user: { login: "short-transactions" },
+          merge_commit_sha: null,
           additions: 1,
           deletions: 0,
           created_at: new Date(Date.now() - 3600000).toISOString(),
@@ -9994,21 +11146,49 @@ function githubWaitServer(
   c.o.githubPEM = Buffer.from(key.privateKey).toString("base64");
 }
 
-/** Boot the real delivery loop using only the loopback fixture's throwaway App identity. */
-function githubWaitBoot(c: SiteContext, close: boolean): SiteRequest {
+/**
+ * Boot the real delivery loop using only the loopback fixture's throwaway App identity: the
+ * deployed event's recorder, the pull request close's, the stamp of a head GitHub refuses, alone
+ * or with the merge window for the head's repository (which needs NATS, c.o.windowNats), or the
+ * walk of the stored pull requests that ends each pass.
+ */
+function githubWaitBoot(
+  c: SiteContext,
+  kind: "deployed" | "close" | "mark-head" | "window-head" | "walk"
+): SiteRequest {
+  const stamp = kind === "mark-head" || kind === "window-head" || kind === "walk";
   return {
     method: "BOOT",
-    path: close ? "boot PR close recorder" : "boot deployed event recorder",
+    path: {
+      deployed: "boot deployed event recorder",
+      close: "boot PR close recorder",
+      "mark-head": "boot the stamp of a refused head",
+      "window-head": "boot the stamp of a refused head of a merge window repository",
+      walk: "boot the walk of the stored pull requests",
+    }[kind],
     as: "agent",
     env: {
       DISPATCH_TEST_HOOKS: "1",
       DISPATCH_TEST_RECONCILE_AT_START: "1",
-      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: "2s",
+      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: stamp ? `${MARK_HEAD_RECONCILE_EVERY_S}s` : "2s",
       DISPATCH_APP_CLIENT_ID: "short-transactions",
       DISPATCH_APP_PEM_B64: c.o.githubPEM ?? "",
       DISPATCH_GITHUB_API_BASE: c.o.githubURL ?? "",
-      ...(close ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
-      PGAPPNAME: close ? "short-transactions-pr-close" : "short-transactions-deployed",
+      ...(kind === "close" ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
+      ...(kind === "window-head"
+        ? {
+            BASELINE_NATS_URL: c.o.windowNats ?? "",
+            DISPATCH_MERGE_WINDOW_REPOS: c.o.githubRepo ?? "",
+            DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+          }
+        : {}),
+      PGAPPNAME: {
+        deployed: "short-transactions-deployed",
+        close: "short-transactions-pr-close",
+        "mark-head": MARK_HEAD_APPLICATION,
+        "window-head": WINDOW_HEAD_APPLICATION,
+        walk: WALK_APPLICATION,
+      }[kind],
     },
   };
 }
@@ -10056,7 +11236,17 @@ interface IntakeServer {
   window: boolean;
   /** Its pool's backends across its life, which a drain of it reads (recordCohort). */
   cohort: BootCohort;
+  /** Whether it runs the CI reconcile pass every INTAKE_RECONCILE_EVERY_S, from its start. */
+  reconcile: boolean;
 }
+
+/**
+ * How the loopback answers the CI reads of a commit a site names (the CI reconcile's readWhole):
+ * "failing" is GitHub's 502 for each, a failure a later read may mend, and "empty" is no check run
+ * and no suite. A commit no site names reads no check run and a 404 for its suites, which the
+ * reconcile takes as GitHub's refusal for good (permanentVerifyFailure).
+ */
+export type IntakeCommitAnswer = "failing" | "empty";
 
 /**
  * intakeServer is the phase's intake server (IntakeServer), booted the first time a claim site or
@@ -10066,10 +11256,16 @@ interface IntakeServer {
  * INTAKE_REPO, its deploy workflow and production job, and INTAKE_AUTHOR as the population. It
  * answers once the server listens and its log says it took the hold of both durables: the
  * delivery intake's and the Legion state intake's. With window, it also records INTAKE_REPO's
- * merge window facts from the envelopes it takes; an intake booted the other way is stopped first.
+ * merge window facts from the envelopes it takes; with reconcile, it runs the CI reconcile pass
+ * at its start and every INTAKE_RECONCILE_EVERY_S, in place of a deployment's 5 minutes; an
+ * intake booted another way is stopped first.
  */
-async function intakeServer(phase: Phase, window = false): Promise<IntakeServer> {
-  if (phase.intake?.window === window) return phase.intake;
+async function intakeServer(
+  phase: Phase,
+  window = false,
+  reconcile = false
+): Promise<IntakeServer> {
+  if (phase.intake?.window === window && phase.intake.reconcile === reconcile) return phase.intake;
   await stopIntake(phase);
   if (phase.bootScript === undefined || phase.natsUrl === undefined)
     throw new Error("the intake server needs --boot-script and --nats-url");
@@ -10109,6 +11305,11 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
       let pattern = path;
       const pull = /^\/repos\/[^/]+\/[^/]+\/pulls\/([0-9]+)(\/commits)?$/.exec(path);
       const run = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/([0-9]+)(\/jobs)?$/.exec(path);
+      const commitRead =
+        /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/(check-runs|check-suites|status)$/.exec(
+          path
+        );
+      const commitAnswer = phase.commitAnswers.get(commitRead?.[1] ?? "");
       if (path === "/app") body = { id: 17, slug: "short-transactions" };
       else if (path === `${base}/installation` || path === "/app/installations/7")
         body = installation;
@@ -10230,6 +11431,14 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
       } else if (path === `${base}/rules/branches/main`) {
         // The default branch's rules (delivery.readRules): none.
         body = [];
+      } else if (commitRead !== null && commitAnswer !== undefined) {
+        pattern = `${base}/commits/{sha}/${commitRead[2]}`;
+        if (commitAnswer === "failing") {
+          status = 502;
+          body = { message: "Server Error" };
+        } else if (commitRead[2] === "check-runs") body = { total_count: 0, check_runs: [] };
+        else if (commitRead[2] === "check-suites") body = { total_count: 0, check_suites: [] };
+        else body = { state: "pending", total_count: 0, statuses: [] };
       } else if (path.startsWith(`${base}/commits/`) && path.endsWith("/check-runs")) {
         // The check runs published at a head (mergewindow.Evaluator.observePublications): none.
         body = { total_count: 0, check_runs: [] };
@@ -10308,6 +11517,12 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
         // auxiliary server's do (writerReach); the measured server runs without them.
         DISPATCH_TEST_HOOKS: "1",
         PGAPPNAME: INTAKE_APPLICATION,
+        ...(reconcile
+          ? {
+              DISPATCH_TEST_CI_RECONCILE_INTERVAL: `${INTAKE_RECONCILE_EVERY_S}s`,
+              DISPATCH_TEST_CI_RECONCILE_AT_START: "1",
+            }
+          : {}),
         ...(window
           ? {
               DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
@@ -10371,6 +11586,7 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
     githubEnv,
     window,
     cohort,
+    reconcile,
   };
   return phase.intake;
 }
@@ -11302,6 +12518,16 @@ interface SiteTimeRows {
   overhead?: { setup_s: number; prepare_s: number; teardown_s: number };
 }
 
+/** The longest a lock-wait site with no measured time takes (lockWaitSchedule's default). */
+const UNMEASURED_SITE_S = 900;
+
+/**
+ * The lock-wait phase's sites a meaning-only drive runs after its meaning cases' boot: the drives
+ * of the window write and the task-progress publish, the two converted writers no meaning case
+ * stages, so the smoke stage's liveness record covers every writer.
+ */
+export const MEANING_ONLY_SITES = ["meaning-owner-window-write", "meaning-task-progress-try"];
+
 /**
  * lockWaitSchedule assigns ids to waves of at most `lanes` sites, each wave free of any shared
  * resource two of its sites would both use (siteResources; "*" runs alone), and estimates each
@@ -11321,7 +12547,7 @@ export function lockWaitSchedule(
     estimated_s: 0,
   }));
   const seen = new Set<string>();
-  const defaultS = 900;
+  const defaultS = UNMEASURED_SITE_S;
   const missing: string[] = [];
   const measuredS = (id: string): number | null => {
     const rows = table?.rows.filter((row) => row.id === id) ?? [];
@@ -11469,6 +12695,8 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
  * has run a load span's length, durationS), the load's stop by load_stop_s
  * (short-transactions.sh st_post_window_cases) and the comment-list measurement by
  * comment_list_s (st_comment_list_speed); the launcher adds total_s to a diagnostic Job's deadline.
+ * A meaning-only drive bounds its two lock-wait sites (MEANING_ONLY_SITES) by meaning_only_sites_s,
+ * each and the phase's own overhead at an unmeasured site's time, apart from total_s.
  */
 export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT_DURATION_S) {
   const request = REQUEST_TIMEOUT_MS / 1000;
@@ -11503,6 +12731,7 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
   return {
     small_cases_s: smallCases,
     meaning_cases_s: meaningCases,
+    meaning_only_sites_s: (MEANING_ONLY_SITES.length + 1) * UNMEASURED_SITE_S,
     window_row_s: windowRow,
     search_exclusion_s: searchExclusion,
     storage_s: storage,
@@ -11514,24 +12743,42 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
 }
 
 /**
- * meaningCasesLimitS bounds meaning-cases whole, in seconds: the three try drives, each the
- * server's reach, a hold past it, the wait for its cursor to pass and its log's settling reads;
- * B1's span with one kind's cold reset and settling reads past it; B2's copy and graph build, each
- * under its own bound, its cold reset, its PATCH and the wait for its write; B6's cold reset and
- * span; B4's control hold, its drive's reach and hold past it, the wait for the write and the
- * PATCH's own timeout; B3's cold reset and span; B5's span with the last refused owner's bound
- * past it; for each of the twelve statement logs, its open's and its close's reload of 10 s and
- * its settling reads; and 30 statement bounds of slack for the reads and writes between them.
+ * meaningCasesLimitS bounds meaning-cases whole, in seconds: the three fill try drives, each the
+ * server's reach, a hold past it, the wait for its row's copy and its log's settling reads; the
+ * three held writer drives (writerTryDrive: the claim, the owed write and coverage), each its
+ * reach, a hold past it, its writer's bound for the write and the queue's commit's for the work
+ * to come through; the three budget drives (budgetDrive: the renewal, the retry and the owed
+ * retry), each BUDGET_ATTEMPTS stagings of two budget waits with their claim's 30 s, a hold, and
+ * a claim's lapse between, then its writer's bound and the commit's; B1's span with one kind's
+ * cold reset and settling reads past it; B2's copy and graph build, each under its own bound, its
+ * cold reset, its PATCH and the wait for its write; B6's cold reset and span; B3's cold reset and
+ * span; B5's span (B7 runs beside it, within it) with the longest writer's bound past it and the
+ * commit's for the last write to come through; for each of the eleven statement logs, its open's
+ * and its close's reload of 10 s and its settling reads; and 30 statement bounds of slack for the
+ * reads and writes between them.
  */
 export function meaningCasesLimitS(): number {
   const statement = MEANING_STATEMENT_LIMIT_S;
   const cold = MEANING_COLD_LIMIT_S;
   const hold = MEANING_HOLD_MS / 1000;
   const request = REQUEST_TIMEOUT_MS / 1000;
-  const logs = 3 + MEANING_KINDS.length + 4;
+  const logs = 3 + MEANING_KINDS.length + 3;
   const perLog = 2 * 10 + (3 * MEANING_LOG_SETTLE_MS) / 1000;
+  const through = WRITER_BOUNDS.commit.bound_s;
+  const held = (reachS: number, site: TrySite) =>
+    reachS + hold + WRITER_BOUNDS[site].bound_s + through;
+  const budget = (waitS: number, site: TrySite) =>
+    BUDGET_ATTEMPTS * (2 * (30 + waitS + 15) + hold + WRITER_BOUNDS.commit.interval_s) +
+    WRITER_BOUNDS[site].bound_s +
+    through;
   return (
     3 * (MEANING_REACH_S + hold + MEANING_WRITE_AFTER_S) +
+    held(MEANING_REACH_S, "claim") +
+    held(MEANING_REACH_S, "owed") +
+    held(WRITER_BOUNDS.coverage.bound_s, "coverage") +
+    budget(RENEW_WAIT_S, "renew") +
+    budget(BUDGET_WAIT_S, "retry") +
+    budget(BUDGET_WAIT_S, "owed-retry") +
     MEANING_FILL_SPAN_S +
     cold +
     2 * MEANING_INDEX_BUILD_LIMIT_S +
@@ -11540,15 +12787,11 @@ export function meaningCasesLimitS(): number {
     MEANING_WRITE_AFTER_S +
     cold +
     MEANING_REPAIR_SPAN_S +
-    hold +
-    MEANING_REACH_S +
-    hold +
-    MEANING_WRITE_AFTER_S +
-    request +
     cold +
     MEANING_ATTACH_SPAN_S +
     MEANING_LIVENESS_SPAN_S +
-    MEANING_SUCCESS_BOUND_S +
+    LONGEST_WRITER_BOUND_S +
+    through +
     logs * perLog +
     30 * statement
   );
@@ -11572,6 +12815,8 @@ async function runPostWindowBounds(flags: Flags): Promise<number> {
 
 /** The application names of the lock-wait phase's own sessions. */
 const HOLDER_APPLICATION = "short-transactions-holder";
+/** The application name of the phase's second holder (Phase.second, Site.overtake). */
+const SECOND_HOLDER_APPLICATION = "short-transactions-second-holder";
 const WATCH_APPLICATION = "short-transactions-watch";
 const CONTENTION_APPLICATION = "short-transactions-contention";
 
@@ -11596,6 +12841,255 @@ const LOCK_WAIT_VERIFICATION =
 const LOCK_WAIT_PRODUCTION_VERIFICATION =
   `:::check{#k1 surface="cli" subject="production" program="${LOCK_WAIT_DEPLOY_PROGRAM}" run="bun test" negative_control="Hold the lock inside the transaction and watch the wait fail."}\n` +
   "A write waits for its lock before its transaction begins.\n" +
+  ":::\n";
+
+/** The CI job CI_CHECK_VERIFICATION's check names, of which the CI record holds no run. */
+const CI_CHECK_JOB = "recipe-ci";
+
+/** A new pull request number of INTAKE_REPO and head commit, for a head a setup stages. */
+function stagedHead(): { number: number; sha: string } {
+  const number = 200000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+  const sha = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+  return { number, sha };
+}
+
+/**
+ * The recorded state of a staged head's row, every column of it (Site.further): what a write of
+ * the CI record watch, the check-states settle, the CI reconcile or the delivery reconcile leaves
+ * on it.
+ */
+function headRowState(c: SiteContext): { sql: string; params: string[] } {
+  return headRowStateOf(INTAKE_REPO, c.o.intakeNumber ?? "");
+}
+
+/** headRowState of the head row of repo's pull request number. */
+function headRowStateOf(repo: string, number: string): { sql: string; params: string[] } {
+  return {
+    sql: "select to_jsonb(h)::text as state from pull_request_heads h where h.repo = $1 and h.number = $2::int",
+    params: [repo, number],
+  };
+}
+
+/** The URL of the pull request intake-pull-request staged, as an issue links it. */
+function intakePullURL(c: SiteContext): string {
+  return `https://github.com/${INTAKE_REPO}/pull/${c.o.intakeNumber ?? ""}`;
+}
+
+/** The URL of the pull request window-owed-read owes the merge window a read of. */
+function linkReadPullURL(c: SiteContext): string {
+  return `https://github.com/${INTAKE_REPO}/pull/${c.o.linkRead ?? ""}`;
+}
+
+/** The pull request of the overtaken pair (github-overtaken-head), as a refusal line names it. */
+function overtakenOwner(c: SiteContext): string {
+  return `${c.o.overtakenRepo ?? ""}#${c.o.overtakenNumber ?? ""}`;
+}
+
+/** The overtaken pair's two stages (Site.overtake): the refreshed row, and the overtaking link. */
+function overtakeOf(c: SiteContext): { row: string[]; issue: string; url: string } {
+  return {
+    row: [c.o.overtakenRepo ?? "", c.o.overtakenNumber ?? ""],
+    issue: c.o.key ?? "",
+    url: `https://github.com/${c.o.githubRepo ?? ""}/pull/${c.o.overtakenNumber ?? ""}`,
+  };
+}
+
+/**
+ * The overtaken pair's proof: the refreshed row read again after the hold and attributed to the
+ * issue whose link overtook the refresh, which its write had stored as naming none.
+ */
+function overtakenProof(c: SiteContext): SiteProof {
+  return rowProof(
+    "the overtaken head read again and attributed to the issue whose link overtook its refresh",
+    "select 1 from pull_request_heads where repo = $1 and number = $2::int and issue_key = $3",
+    [c.o.overtakenRepo ?? "", c.o.overtakenNumber ?? "", c.o.key ?? ""]
+  );
+}
+
+/**
+ * The put of a CI record of head sha of INTAKE_REPO's pull request number into the CI bucket,
+ * as the listener writes one (cistore.Key: owner.repo.pr<number>.<commit>), holding no check run.
+ * A "plain" record carries nothing on by itself; a "carried" one overflowed, which no read mends:
+ * the one record that carries its head beside a listener that writes no webhook mark, which the
+ * drives' listener is (cireconcile carriesHead).
+ */
+export function ciRecordPut(
+  number: number,
+  sha: string,
+  kind: "plain" | "carried" = "plain"
+): { subject: string; body: string } {
+  return {
+    subject: `$KV.envoy_ci_state.${INTAKE_OWNER}.${INTAKE_NAME}.pr${number}.${sha}`,
+    body: JSON.stringify({
+      owner: INTAKE_OWNER,
+      repo: INTAKE_NAME,
+      number: String(number),
+      sha,
+      checks: {},
+      suites: {},
+      last_event_at: Math.floor(Date.now() / 1000),
+      generation: 1,
+      emitted_count: 0,
+      settled_emitted: false,
+      ...(kind === "carried" ? { overflowed: true } : {}),
+    }),
+  };
+}
+
+/**
+ * A head row staged for one CI reconcile writer (setup reconcile-head): whether it is stamped
+ * read at its head (ci_read_sha); whether a pass takes it up (its event an hour old, past
+ * UnreadGrace, else a day ahead); its deadline (ci_record_expires_at), passed a minute ago, a day
+ * ahead, or none; its CI record in the bucket (ciRecordPut's kind), or none; and how the loopback
+ * answers its CI reads, null for the default, GitHub's refusal for good (IntakeCommitAnswer).
+ */
+export interface ReconcileHead {
+  stamped: boolean;
+  takenUp: boolean;
+  expiry: "passed" | "ahead" | null;
+  record: "plain" | "carried" | null;
+  github: IntakeCommitAnswer | null;
+}
+
+/**
+ * The head each CI reconcile site stages, the state from which a pass's first write of the row is
+ * the site's own: a due head whose record is still there moves its deadline on (advanceExpiry)
+ * and a stamped one whose record is gone loses its stamp (leaveExpired), both before any read of
+ * GitHub (checkExpired); an unread head GitHub refuses for good is given up (stampGivenUp); one
+ * whose read fails clears its deadline where the bucket holds no record (clearExpiry) and keeps
+ * its record's where it does (keepExpiry); a stamped head whose read leaves no record that
+ * carries it loses its stamp (leaveUnread), since beside a listener that writes no webhook mark
+ * the pass reads stamped heads too once it has read the bucket's marks (knowsTheLastHour), and
+ * its record that carries nothing leaves its further pass a deadline already kept to write; and a
+ * read that GitHub answers is written under the head link read lock (writeUnderHeadLock), after
+ * which a head with no record has its deadline cleared. An unread head whose record carries it, an
+ * overflowed one beside the drives' listener, is stamped read with no call to GitHub (stampRead).
+ */
+export const RECONCILE_HEADS: Record<string, ReconcileHead> = {
+  "reconcile-advance-expiry": {
+    stamped: false,
+    takenUp: false,
+    expiry: "passed",
+    record: "plain",
+    github: null,
+  },
+  "reconcile-leave-expired": {
+    stamped: true,
+    takenUp: false,
+    expiry: "passed",
+    record: null,
+    github: null,
+  },
+  "reconcile-give-up": { stamped: false, takenUp: true, expiry: null, record: null, github: null },
+  "reconcile-clear-expiry": {
+    stamped: false,
+    takenUp: true,
+    expiry: "ahead",
+    record: null,
+    github: "failing",
+  },
+  "reconcile-keep-expiry": {
+    stamped: false,
+    takenUp: true,
+    expiry: null,
+    record: "plain",
+    github: "failing",
+  },
+  "reconcile-leave-unread": {
+    stamped: true,
+    takenUp: true,
+    expiry: "ahead",
+    record: "plain",
+    github: "empty",
+  },
+  "reconcile-stamp-read": {
+    stamped: false,
+    takenUp: true,
+    expiry: null,
+    record: "carried",
+    github: null,
+  },
+  "reconcile-head-link-read": {
+    stamped: false,
+    takenUp: true,
+    expiry: "ahead",
+    record: null,
+    github: "empty",
+  },
+};
+
+/**
+ * reconcileHeadSite is the drive of one write the CI reconcile pass makes to a head row: the
+ * holder holds the row of the head staged for it (RECONCILE_HEADS), and an intake whose pass runs
+ * at its start boots under the hold (reconcile-intake). At main the write waits for the row in its
+ * statement; at the head it is a try (store.Pool.TryExec, store.TryWrite) whose refusal the pass
+ * logs (RECONCILE_HEAD_REFUSAL, write= naming it), leaving the write to its next pass. The site
+ * names no server (Site.on): the intake that serves a site's requests boots before its setup.
+ */
+function reconcileHeadSite(spec: {
+  id: string;
+  site: string;
+  write: string;
+  writer: string;
+  proof: { what: string; where: string };
+}): Site {
+  return {
+    id: spec.id,
+    site: spec.site,
+    lock: "head-row",
+    key: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    rowKey: (c) => [INTAKE_REPO, c.o.intakeNumber ?? ""],
+    setup: ["issue", "reconcile-head"],
+    afterHold: ["reconcile-intake"],
+    reach: "pass",
+    nats: true,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    writer: [spec.writer],
+    tries: { site: spec.write, owner: (c) => `${INTAKE_REPO}#${c.o.intakeNumber ?? ""}` },
+    further: { state: headRowState, passMs: (INTAKE_RECONCILE_EVERY_S + 5) * 1000 },
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        spec.proof.what,
+        `select 1 from pull_request_heads where repo = $1 and number = $2::int and head_sha = $3
+           and ${spec.proof.where}`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.intakeHeadSha ?? ""]
+      ),
+  };
+}
+
+/**
+ * How many more issues ci-linked-issues makes, each linking the head's pull request. Every
+ * process runs the check-states settler, and the first to take an issue's lease settles it; the
+ * measured server, which runs with NATS off, settles an issue in some 10 ms with no expiry to
+ * store, so a mark of one issue is nearly always its. It settles the issues of one commit's marks
+ * one at a time, so the intake server, the one that reads the CI bucket, takes one of them.
+ */
+const CI_LINKED_ISSUES = 8;
+
+/** The issues a check-states mark of the site names: its own and those ci-linked-issues made. */
+function checkStatesKeys(c: SiteContext): string[] {
+  return [c.o.key ?? "", ...(c.o.linkedKeys === undefined ? [] : c.o.linkedKeys.split(","))];
+}
+
+/** text with each letter at a position j whose bit j of pattern is set in upper case. */
+export function caseSpelling(text: string, pattern: number): string {
+  return Array.from(text, (char, index) =>
+    (pattern >> index) & 1 ? char.toUpperCase() : char
+  ).join("");
+}
+
+/**
+ * The Verification document of the check-states expiry site: k1, a `before_merge` check CI proves
+ * (no run, its negative control named), so a settle reads the CI record of each of the issue's
+ * heads and stores when it expires (checkStatesCIAt, recordCIExpiry).
+ */
+const CI_CHECK_VERIFICATION =
+  `:::check{#k1 surface="cli" negative_control="Hold the head row inside the settle's statement and watch the wait fail." ci_check="${CI_CHECK_JOB}"}\n` +
+  "CI runs the recipe's job at the head.\n" +
   ":::\n";
 
 /** One more paragraph than the in-request block-index bound, plus the heading. */
@@ -11878,6 +13372,12 @@ export interface WaitRecord {
     by?: Pick<Waiter, "pid" | "backend_start_us" | "vxid" | "query" | "application_name">;
     refusal?: TryRefusal;
   } | null;
+  /**
+   * A moved wait's held line (Site.held): the first line of its own site and owner its server
+   * logged after the hold, read once its work completed; null where none came, absent for a site
+   * that logs none or a base drive.
+   */
+  held_line?: TryRefusal | null;
   /** From the hold to the release, on the monotonic clock. */
   held_ms: number | null;
   /** pg_stat_statements' calls of the cursor's lock statement at the hold and the release. */
@@ -11918,6 +13418,8 @@ export interface WaitRecord {
   paused_attempts?: WaitRecord[];
   /** The no-wait site's three invocations (the cursor's drive), null for every other site. */
   no_wait?: NoWaitRecord | null;
+  /** A no-wait site's further pass at the head (Site.further, furtherPass). */
+  further?: FurtherPassRecord;
   /**
    * A claim site's delivery and effect, and every committed write of that claim's row the row
    * capture recorded from the hold on: the server's claim, committed with its effect's write
@@ -12078,6 +13580,8 @@ interface LockWaitsFile {
    * COPY_RULE_APPLICATIONS, so the phase admits none.
    */
   measured_server?: MeasuredNats;
+  /** The evidence setting's waiver for a base whose source lacks it (evidenceWaiver), or null. */
+  evidence_waiver?: EvidenceWaiver | null;
   /**
    * Base-absent sites a base phase recorded and did not drive (Site.baseAbsent), each with its
    * baseline at main's tip where the site has one (Site.mainBaseline).
@@ -12241,6 +13745,11 @@ const CAPTURE_ROW_TABLES = [
   "comment_watermarks",
   "comment_deliveries",
   "outbox_role_copy_expiries",
+  "pull_request_heads",
+  "github_repository_generations",
+  "pull_request_link_reads",
+  "delivery_pull_requests",
+  "refs_grammar_owed",
 ];
 
 /** How many probe statements each of the capture's calibration's means is over. */
@@ -13118,15 +14627,20 @@ function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[]
     );
   }
   const answer = record.answer;
-  const starts = record.waiters
-    .map((waiter) => waiter.query_start_us)
-    .filter(
-      (start): start is number =>
-        typeof start === "number" &&
-        Number.isFinite(start) &&
-        answer !== null &&
-        start >= answer.sent_us
-    );
+  const starts =
+    expected.from === "send"
+      ? answer === null
+        ? []
+        : [answer.sent_us]
+      : record.waiters
+          .map((waiter) => waiter.query_start_us)
+          .filter(
+            (start): start is number =>
+              typeof start === "number" &&
+              Number.isFinite(start) &&
+              answer !== null &&
+              start >= answer.sent_us
+          );
   if (answer === null || starts.length === 0) {
     problems.push("its bounded refusal has no recorded waiting-query start");
   } else {
@@ -13140,19 +14654,43 @@ function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[]
   return problems;
 }
 
+/** The problem contentionVerdict names where no protected write of a waiting call is known. */
+const NO_PROTECTED_WRITE =
+  "no captured write of a waiting backend holds the lock it waited for, so no protected write of the same call is known";
+
+/**
+ * baseProofApart is whether a wait's own completion and protected write stay out of its problems.
+ * At the base, v34 asks a moved wait's control for a transaction over 5 s (seen and confirmed long,
+ * or cut at the role's 5 s), and asks for the same call's protected write only of a wait the base
+ * bounds itself (Site.baseBound) or of a read-only site (read_witness). A base call that the role's
+ * limit cut and that never wrote again fails nothing by that; the analysis notes it.
+ */
+function baseProofApart(
+  record: WaitRecord,
+  planned: LockPlan["sites"][number] | undefined
+): boolean {
+  return (
+    record.arm === "base" &&
+    planned?.base_bound === undefined &&
+    planned?.read_witness === undefined
+  );
+}
+
 /**
  * waitProblems is why a wait's record does not show its work reaching the held lock while the
  * holder held it more than 5 s, and that work then answering and completing as it does today, or,
  * for a site driven a second time (Site.contention), why that drive does not show the holder
  * letting go before the site's own deadline and the waiting call then succeeding; and why either
  * drive's contention evidence is incomplete (contentionVerdict). It is empty for a wait that was
- * driven whole. The phase's status and the analysis both read it.
+ * driven whole. A base wait's completion and protected write count only where baseProofApart
+ * does not leave them out. The phase's status and the analysis both read it.
  */
 export function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): string[] {
   const problems = [...record.failures];
   if (record.id === "counts-reconcile")
     problems.push(...reconcileProblems(record.reconcile ?? null, record.mode));
   const planned = plan.sites.find((site) => site.id === record.id);
+  const apart = baseProofApart(record, planned);
   if (record.reached === null) {
     problems.push(
       `no work reached the lock within ${reachLimitS(plan, record.id, record.holder.lock)} s of its hold`
@@ -13184,7 +14722,7 @@ export function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = fals
     }
     problems.push(...answerProblems(record, planned?.expected_answer));
   }
-  if (record.completion?.ok !== true) {
+  if (record.completion?.ok !== true && !apart) {
     problems.push(`its work did not complete: ${record.completion?.detail ?? "nothing was read"}`);
   }
   if (record.mode === "hold") {
@@ -13205,10 +14743,18 @@ export function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = fals
       // still answers for its retirements and its witness (contentionVerdict asks the rest).
       if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
     } else {
-      problems.push(...contentionVerdict(record, planned?.read_witness, readOnly).problems);
+      problems.push(
+        ...contentionVerdict(record, planned?.read_witness, readOnly).problems.filter(
+          (problem) => !apart || problem !== NO_PROTECTED_WRITE
+        )
+      );
     }
   } else {
-    problems.push(...contentionVerdict(record, planned?.read_witness, readOnly).problems);
+    problems.push(
+      ...contentionVerdict(record, planned?.read_witness, readOnly).problems.filter(
+        (problem) => !apart || problem !== NO_PROTECTED_WRITE
+      )
+    );
   }
   return problems;
 }
@@ -13228,10 +14774,10 @@ interface ContentionPair {
  * succeeds (its contention drive, else its drive past 5 s): "separate" where the
  * virtualtransaction of every waiting request the holder blocked differs from that of the same
  * call's protected writes, "shared" where one is the same, so that wait stood inside the
- * protected transaction, and null where the evidence cannot say (problems). The cursor, the
- * no-wait site, has its own two (noWaitProblems): "no-wait" where no request waited on the held
- * row and its three invocations show the work deferred whole and done once, "waited" where a pass
- * asked for the held row and waited, as the base's does.
+ * protected transaction, and null where the evidence cannot say (problems). The no-wait sites, the
+ * cursor (noWaitProblems) and each turned try (Site.tries), have their own two: "no-wait" where
+ * no request waited on the held lock and the work was done after the release, "waited" where the
+ * pass asked for the held lock and waited, as the base's does.
  */
 interface ContentionVerdict {
   verdict: "separate" | "shared" | "no-wait" | "waited" | null;
@@ -13421,8 +14967,10 @@ export function contentionVerdict(
   // A turned try (Site.tries) never waits at the head: no request of its writer may wait while the
   // holder holds, it reached the hold by its own refusal, and its work is done after the release.
   // A request the samples saw ungranted whose own transaction the statement log shows refused
-  // (55P03) within MEANING_TRY_ANSWER_MS is the try's 1 ms lock_timeout backstop at work, a
-  // refusal, not a wait (boundedRefusals). At the base the same writer waits, its moved wait.
+  // (55P03) within MEANING_TRY_ANSWER_MS of a proven start is the try's 1 ms lock_timeout backstop
+  // at work, a refusal, not a wait (boundedRefusals); one refused that soon after its first logged
+  // message only may have waited, and leaves the site unproven. At the base the same writer waits,
+  // its moved wait.
   const turned = SITES.find((site) => site.id === record.id);
   if (turned?.tries !== undefined && record.arm !== "base") {
     const released = record.marks.find((mark) => mark.what === "released");
@@ -13436,6 +14984,11 @@ export function contentionVerdict(
             refusal.vxid === request.vxid
         )
     );
+    const unprovedRefusals = bounded.filter((refusal) => !refusal.proven);
+    if (asked.length === 0 && unprovedRefusals.length > 0)
+      problems.push(
+        `${unprovedRefusals.length} requests the samples saw ungranted were refused within ${MEANING_TRY_ANSWER_MS} ms of their transactions' first logged messages, but nothing proves those transactions' starts, so they may have waited`
+      );
     if (asked.length === 0 && record.reached?.how !== "refused try" && bounded.length === 0)
       problems.push(
         "no refusal of its own owner reached the hold, so no try of it is known to have run"
@@ -13453,8 +15006,33 @@ export function contentionVerdict(
       problems,
     };
   }
+  // At the base the same no-wait drive must show the pass's backend with an ungranted request of
+  // the site's own statement while the lock is held (Verification v34). The transaction's length is
+  // judged as for every moved wait: seen past 5 s and confirmed by R3, or cut at the role's 5 s.
+  // The work after the release is the proof's, whichever pass does it, so the drive asks for no
+  // captured write of the call that waited: a 25P04 rolls that call back.
+  if (turned?.tries !== undefined) {
+    const released = record.marks.find((mark) => mark.what === "released");
+    if (triedRequests(turned, requests, released).length === 0)
+      problems.push(
+        "no read of pg_locks saw a request of the site's own statement that the holder blocked while it held"
+      );
+    return {
+      verdict: problems.length > 0 || record.completion?.ok !== true ? null : "waited",
+      pairs: [],
+      samples: evidence.samples,
+      max_gap_ms: evidence.max_gap_ms,
+      problems,
+    };
+  }
   if (requests.length === 0)
     problems.push("no read of pg_locks saw a lock request the holder blocked");
+  // A moved wait that logs where its try found the lock held (Site.held): at the head its own
+  // site's and owner's line after the hold ties the wait outside to it.
+  if (turned?.held !== undefined && record.arm !== "base" && (record.held_line ?? null) === null)
+    problems.push(
+      `its server logged no line of site ${turned.held.site} for its own owner after the hold, so no wait outside is tied to the site`
+    );
   // A read-only site (readTable): its protected operation is a read, so the waiting invocation's
   // protected SELECT takes the protected write's place (Verification v11). Its read transaction is
   // the waiting one, already holding the table's lock before the wait, or one seen granted the
@@ -13467,9 +15045,12 @@ export function contentionVerdict(
     const witness = record.read_witness ?? null;
     const ended = witness?.activity?.at(-1);
     const releasedUs = record.marks.find((mark) => mark.what === "released")?.t_us ?? Infinity;
-    // A resumed process and a boot answer before their work: the proof's completion ends them.
+    // A resumed process, a boot and a loop's pass answer before their work (a pass site's request
+    // is no part of it): the proof's completion ends them.
     const endUs =
-      record.request.method === "RESUME" || record.request.method === "BOOT"
+      record.request.method === "RESUME" ||
+      record.request.method === "BOOT" ||
+      SITES.find((site) => site.id === record.id)?.reach === "pass"
         ? (record.completion?.t_us ?? Number.NEGATIVE_INFINITY)
         : (record.answer?.end_us ?? Number.NEGATIVE_INFINITY);
     const followed =
@@ -13653,11 +15234,7 @@ export function contentionVerdict(
       );
     }
   }
-  if (requests.length > 0 && pairs.length === 0) {
-    problems.push(
-      "no captured write of a waiting backend holds the lock it waited for, so no protected write of the same call is known"
-    );
-  }
+  if (requests.length > 0 && pairs.length === 0) problems.push(NO_PROTECTED_WRITE);
   if (pairs.some((pair) => pair.request_vxid === "" || pair.write_vxid === "")) {
     problems.push("a waiting request or its write has no virtualtransaction");
   }
@@ -14278,6 +15855,11 @@ interface Phase {
   stats: SQL;
   /** The administrative login, on the run's copy, for explicitly recorded staged preconditions. */
   stage: SQL;
+  /**
+   * A second holder on the administrative login, for a drive whose lock is taken in two stages
+   * (Site.overtake): it holds the first stage while the phase's holder holds the site's own lock.
+   */
+  second: SQL;
   /** The contention sampler's own session, which reads pg_locks while a site's lock is held. */
   contention: ContentionWorker;
   sessions: RecipeSession[];
@@ -14298,6 +15880,12 @@ interface Phase {
   /** The intake server, once a claim site booted it (intakeServer). */
   intake: IntakeServer | null;
   intakeStarts: number;
+  /**
+   * How the intake's loopback GitHub answers the CI reads of each commit a site names
+   * (IntakeCommitAnswer), set before the intake boots, since a reconcile intake's first pass runs
+   * as it starts.
+   */
+  commitAnswers: Map<string, IntakeCommitAnswer>;
   /**
    * Each quiet-owner site's issue, made and settled before the phase loop (prepareQuietOwners),
    * which the site's first drive's "issue" step takes in place of making one under the load.
@@ -14455,6 +16043,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
     "--phase-limit-s",
     "--diagnostic",
     "--witness-sites",
+    "--server-repo",
+    "--server-commit",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -14469,6 +16059,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const listenerIdentity = optional(flags, "--listener-token-file");
   const arm = optional(flags, "--arm") ?? "head";
   if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
+  const waiver = await sourceEvidenceWaiver(flags, arm, url, bearer);
+  setEvidenceWaiver(waiver);
   // The whole phase's bound, checked before each site and raced against the site in flight: a
   // site a node's storage or a held lock keeps past it ends the phase with a named failure, and
   // every site already driven keeps its record. The default is four hours; a bound hit is a
@@ -14514,7 +16106,10 @@ async function runLockWaits(flags: Flags): Promise<number> {
     throw new InputError(
       "the resource-constrained lock-wait schedule lacks whole-site timings or exceeds its bound with margin"
     );
-  const booted = plan.sites.filter(({ id }) => {
+  // What the drive needs comes from the sites it drives: a witness subset (the meaning-only
+  // drive's window-write and task-progress) needs no listener or NATS server for sites it skips.
+  const driven = plan.sites.filter(({ id }) => selected.includes(id));
+  const booted = driven.filter(({ id }) => {
     const reach = SITES.find((site) => site.id === id)?.reach;
     return reach === "boot" || reach === "census";
   });
@@ -14523,7 +16118,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan holds sites a second boot reaches (${booted.map(({ id }) => id).join(", ")}), which need --boot-script`
     );
   }
-  const aux = plan.sites.filter(({ id }) => {
+  const aux = driven.filter(({ id }) => {
     const on = SITES.find((site) => site.id === id)?.on;
     return on === "aux" || on === "spec";
   });
@@ -14532,7 +16127,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan holds sites the auxiliary server reaches (${aux.map(({ id }) => id).join(", ")}), which need --boot-script and --listener-url`
     );
   }
-  const claims = plan.sites.filter(({ lock }) => lock === "claim");
+  const claims = driven.filter(({ lock }) => lock === "claim");
   if (claims.length > 0 && (bootScript === undefined || natsUrl === undefined)) {
     throw new InputError(
       `the inputs' plan holds claim sites the intake server reaches (${claims.map(({ id }) => id).join(", ")}), which need --boot-script and --nats-url`
@@ -14545,6 +16140,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const watch = connect(database);
   const stats = connect(statistics);
   const stage = connect({ ...statistics, dbname: database.dbname });
+  const second = connect({ ...statistics, dbname: database.dbname });
   // The contention sampler writes the capture's watched backends (CAPTURE_WATCHED), a table the
   // administrative login made (installWriteCapture), so it runs on that login, on the run's copy.
   const contention = new ContentionWorker({ ...statistics, dbname: database.dbname });
@@ -14554,6 +16150,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       await nameSession(holder, "holder", HOLDER_APPLICATION),
       await nameSession(watch, "watch", WATCH_APPLICATION),
       await nameSession(stage, "stage", "short-transactions-staging"),
+      await nameSession(second, "stage", SECOND_HOLDER_APPLICATION),
       { ...(await contention.session()), role: "contention" as const },
     ];
     const named: { name: string }[] = await watch`select current_database() as name`;
@@ -14565,6 +16162,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       capture: installed,
       schedule,
     });
+    file.evidence_waiver = waiver;
     const phase: Phase = {
       url,
       bearer,
@@ -14575,6 +16173,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       watch,
       stats,
       stage,
+      second,
       contention,
       sessions,
       database: file.database,
@@ -14594,6 +16193,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       auxStarts: 0,
       intake: null,
       intakeStarts: 0,
+      commitAnswers: new Map(),
     };
     // Every trigger the install made must still stand, so each site's writes are captured.
     const standing: { statement: number; row: number }[] = await stage`
@@ -14617,6 +16217,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         holder: connect(database),
         watch: connect(database),
         stage: connect({ ...statistics, dbname: database.dbname }),
+        second: connect({ ...statistics, dbname: database.dbname }),
         contention: new ContentionWorker({ ...statistics, dbname: database.dbname }),
       };
       extraLanes.push(next);
@@ -14624,6 +16225,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         await nameSession(next.holder, "holder", HOLDER_APPLICATION),
         await nameSession(next.watch, "watch", WATCH_APPLICATION),
         await nameSession(next.stage, "stage", "short-transactions-staging"),
+        await nameSession(next.second, "stage", SECOND_HOLDER_APPLICATION),
         { ...(await next.contention.session()), role: "contention" as const },
       ].map((session) => ({ ...session, lane }));
       for (const key of ["aux", "auxStarts", "intake", "intakeStarts"] as const) {
@@ -14913,7 +16515,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         writeLockWaits(out, file);
         const problems = waitProblems(record, plan);
         console.log(
-          `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
+          `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}${problems.length === 0 && record.completion?.ok !== true ? `; at the base its work did not complete, which its control does not ask: ${record.completion?.detail ?? "nothing was read"}` : ""}`
         );
       }
       // The analysis leaves these backends' transactions out of the server's, so they must still be
@@ -15028,6 +16630,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         lane.holder.close(),
         lane.watch.close(),
         lane.stage.close(),
+        lane.second.close(),
         lane.contention.close(),
       ]);
     gate?.stop();
@@ -15037,6 +16640,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       watch.close(),
       stats.close(),
       stage.close(),
+      second.close(),
       contention.close(),
     ]);
   }
@@ -15219,6 +16823,36 @@ export async function prepareQuietOwners(
       })
   );
   return prepared;
+}
+
+/**
+ * restageUntilStopped runs stage every ms, one run at a time, until its stop is called
+ * (Site.restageMs); the stop answers how many runs it made. A run that fails ends the loop, and
+ * every stop throws its error.
+ */
+export function restageUntilStopped(
+  stage: () => Promise<void>,
+  ms: number
+): { stop: () => Promise<number> } {
+  let stopped = false;
+  let times = 0;
+  const loop = (async () => {
+    for (;;) {
+      await Bun.sleep(ms);
+      if (stopped) return;
+      await stage();
+      times++;
+    }
+  })();
+  // Until a stop reads it, a failed run must not become an unhandled rejection.
+  void loop.catch(() => {});
+  return {
+    stop: async () => {
+      stopped = true;
+      await loop;
+      return times;
+    },
+  };
 }
 
 /**
@@ -15995,6 +17629,236 @@ export async function setupSite(
         detail:
           "the document now holds one real compacted row; the parked sweep still holds its previously listed candidate",
       });
+    } else if (name === "intake-pull-request-row") {
+      // The open head row of the pull request intake-pull-request stages, so the drive's holder has
+      // a row to hold before the envelope's write of the merge; it is stamped as the CI reconcile
+      // stamps a head it gave up and judged by a rule no version is past, so neither reconcile
+      // writes it in the drive's place.
+      const sha = c.o.intakeHeadSha ?? "";
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${INTAKE_REPO}, ${Number(c.o.intakeNumber)}, ${sha}, ${`open-${c.o.intakeNumber}`}, 'main', 'open',
+          ${c.o.key ?? ""}, ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${c.o.intakeNumber}`},
+          clock_timestamp() - interval '1 minute', clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${c.o.intakeNumber}'s open head row at ${sha}, before the envelope of its merge`,
+      });
+    } else if (name === "intake-delivery-row") {
+      // The complete delivery row of the pull request intake-pull-request stages, under no issue,
+      // as a completion stores it before any head row credits one: the envelope's head write then
+      // credits the issue its title names and copies it to this row last (followHeadIssue), the
+      // write the drive's holder holds.
+      await phase.stage`
+        insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, merge_commit_sha,
+          additions, deletions, issue_key, partial)
+        values (${INTAKE_REPO}, ${Number(c.o.intakeNumber)}, ${`${c.o.key}: a lock wait`},
+          ${`https://github.com/${INTAKE_REPO}/pull/${c.o.intakeNumber}`}, ${INTAKE_AUTHOR},
+          now() - interval '1 hour', now() - interval '1 minute', ${c.o.intakeMergeSha ?? ""}, 1, 0, null, false)`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${c.o.intakeNumber}'s complete delivery row under no issue, before the envelope of its merge`,
+      });
+    } else if (name === "intake-head-applied") {
+      // The head effect of the envelope's delivery, committed as a head write commits it: the
+      // delivery comes as a redelivery after its head write committed and its completion did not,
+      // so its head write writes nothing (claimEffect) and its completion alone meets the hold.
+      // Main's head write claims its effect before its lock too, so the base sees the same.
+      await phase.stage`
+        insert into applied_deliveries (delivery_id, effect) values (${c.o.delivery ?? ""}, 'pull_request_head')`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: delivery ${c.o.delivery}'s pull_request_head effect applied, as after a head write whose completion did not run`,
+      });
+    } else if (name === "github-stored-walk") {
+      // A merged pull request stored with every attribution input read, its title naming the
+      // setup's issue, whose merged head row credits none: the walk of the stored pull requests
+      // moves the head row to the issue (AttributePullRequests). The head row is checked and judged
+      // by a rule no version is past, so the stale-head refresh reads nothing of it. The walk runs
+      // only in a pass that reads delivery settings, so they name the loopback repository, as the
+      // deployed event's setup names it, until the drive ends.
+      githubWaitServer(c, name, record, resources);
+      const repo = c.o.githubRepo ?? "";
+      const { sha } = stagedHead();
+      const number = Number(c.o.githubNumber) + 3;
+      const url = `https://github.com/${repo}/pull/${number}`;
+      // Attribution holds an issue to a pull request only where the issue's repository is its.
+      await send(name, "PATCH", `/api/v1/issues/${c.o.key}`, "agent", withActor(c, { repo }));
+      const previous: { settings: unknown }[] = await phase.stage`
+        select row_to_json(s) as settings from delivery_settings s`;
+      const saved = previous[0]?.settings;
+      resources.cleanups.push(() => restoreDeliverySettings(phase.stage, saved));
+      await phase.stage`
+        insert into delivery_settings(singleton,deploy_repo,deploy_workflow_path,production_job_names,pr_checks_workflow_path,population_authors,excluded_repos,updated_by)
+        values(true,${repo},'.github/workflows/deploy.yml',array['production'],'.github/workflows/checks.yml','{}','{}','{"kind":"system","id":"short-transactions"}'::jsonb)
+        on conflict(singleton) do update set deploy_repo=excluded.deploy_repo, deploy_workflow_path=excluded.deploy_workflow_path,
+          production_job_names=excluded.production_job_names,pr_checks_workflow_path=excluded.pr_checks_workflow_path,
+          population_authors=excluded.population_authors,excluded_repos=excluded.excluded_repos`;
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${repo}, ${number}, ${sha}, ${`walk-${number}`}, 'main', 'merged', null, ${`${c.o.key}: a lock wait`},
+          ${url}, clock_timestamp() - interval '1 minute', clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      await phase.stage`
+        insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, merge_commit_sha,
+          additions, deletions, issue_key, partial, attribution_title_keys, attribution_cited_issues,
+          attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
+          attribution_commit_trailer_keys, attribution_head_repo)
+        values (${repo}, ${number}, ${`${c.o.key}: a lock wait`}, ${url}, 'short-transactions',
+          now() - interval '1 hour', now() - interval '1 minute', ${sha}, 1, 0, null, false,
+          ${`{${c.o.key}}`}::text[], '{}', '{}', '{}', '{}', '{}', ${repo})`;
+      c.o.walkNumber = String(number);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${repo}#${number} merged, its delivery row's inputs read and naming ${c.o.key}, its head row crediting no issue; ${c.o.key} moved to ${repo}`,
+      });
+    } else if (name === "intake-closed-push") {
+      // An open head of INTAKE_REPO, checked, whose branch a push deletes (after GitHub's zero
+      // commit), so the intake's push handler marks it unread (LeaveClosedHeadsUnread); the push's
+      // envelope twice, under two deliveries, its second the next event after the release. The
+      // row is stamped as the CI reconcile stamps a head it gave up, so no CI pass writes it.
+      await intakeServer(phase);
+      const { number, sha } = stagedHead();
+      const branch = `closed-${number}`;
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${INTAKE_REPO}, ${number}, ${sha}, ${branch}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${number}`}, clock_timestamp(),
+          clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      c.o.intakeNumber = String(number);
+      c.o.intakeHeadSha = sha;
+      c.o.closedBranch = branch;
+      c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.push.branch.${branch}`;
+      const push = {
+        kind: "push",
+        repo: INTAKE_REPO,
+        ref: `refs/heads/${branch}`,
+        after: "0".repeat(40),
+        head_subject: "",
+      };
+      c.o.publishBody = intakeEnvelope(
+        `short-transactions-${crypto.randomUUID()}`,
+        c.o.publishSubject,
+        push
+      );
+      c.o.publishBodyAgain = intakeEnvelope(
+        `short-transactions-${crypto.randomUUID()}`,
+        c.o.publishSubject,
+        push
+      );
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number}'s open head on ${branch}, checked; the push deleting ${branch} published under ${c.o.publishSubject}, twice`,
+      });
+    } else if (name === "github-refused-head" || name === "github-refused-window-head") {
+      // An open head of a pull request the loopback GitHub does not answer (a 404, the pull
+      // request gone), never checked, so the delivery reconcile's stale-head refresh takes it up
+      // first and, its read refused, stamps it checked (MarkPullRequestHeadChecked). It is stamped
+      // as the CI reconcile stamps a head it gave up, so no CI pass writes it in the drive's place.
+      // Under a merge window for its repository the stamp also owes the window a read of an open
+      // head no issue is attributed to (stampRefusedWindowHead), so that head is staged with none.
+      const window = name === "github-refused-window-head";
+      if (window && phase.natsUrl === undefined)
+        throw new Error("the merge window's boot needs --nats-url");
+      githubWaitServer(c, name, record, resources);
+      const repo = c.o.githubRepo ?? "";
+      const { sha } = stagedHead();
+      const number = Number(c.o.githubNumber) + 1;
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${repo}, ${number}, ${sha}, ${`refused-${number}`}, 'main', 'open', ${window ? null : (c.o.key ?? "")},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp(),
+          null, ${sha}, ${sha}, 0)`;
+      c.o.refusedNumber = String(number);
+      if (window) c.o.windowNats = phase.natsUrl ?? "";
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${repo}#${number}'s open head at ${sha}, never checked, ${window ? "attributed to no issue, " : ""}a pull request the loopback GitHub answers 404`,
+      });
+    } else if (name === "github-overtaken-head") {
+      // An open head of a pull request no issue names in its title, body, branch or commits, never
+      // checked, so the delivery reconcile's stale-head refresh reads it from the loopback GitHub at
+      // the boot and writes it naming none; the drive links an issue of the repository to it while
+      // that write waits (Site.overtake), so the write's recheck finds the link. The boot runs the
+      // merge window for the repository (githubWaitBoot "window-head"), which needs NATS.
+      if (phase.natsUrl === undefined) throw new Error("the merge window's boot needs --nats-url");
+      githubWaitServer(c, name, record, resources);
+      const repo = c.o.githubRepo ?? "";
+      const { sha } = stagedHead();
+      const number = Number(c.o.githubNumber) + 2;
+      // Attribution holds an issue to a pull request only where the issue's repository is its.
+      await send(name, "PATCH", `/api/v1/issues/${c.o.key}`, "agent", withActor(c, { repo }));
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${repo}, ${number}, ${sha}, 'lock-wait', 'main', 'open', null, 'A lock wait',
+          ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp() - interval '1 minute',
+          null, ${sha}, ${sha}, 0)`;
+      c.o.overtakenNumber = String(number);
+      c.o.overtakenSha = sha;
+      c.o.overtakenRepo = repo;
+      c.o.windowNats = phase.natsUrl;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${repo}#${number}'s open head at ${sha}, never checked, named by no issue, a pull request the loopback GitHub answers open with no commits; ${c.o.key} moved to ${repo}`,
+      });
+    } else if (name === "overtaken-second-spelling") {
+      // The overtaken pull request's row under a second spelling of its repository's name. The
+      // refresh's write lands on the spelling that sorts first (storedHeadSpelling), so that row is
+      // the one left unchecked for the refresh to take up, and the other is checked and judged by
+      // a rule no version is past, so no pass reads it: only the mark unread tries it.
+      const repo = c.o.githubRepo ?? "";
+      const number = Number(c.o.overtakenNumber);
+      const sha = c.o.overtakenSha ?? "";
+      const spelling = caseSpelling(repo, 1);
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
+          checked_at, ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${spelling}, ${number}, ${sha}, 'lock-wait', 'main', 'open', null, 'A lock wait',
+          ${`https://github.com/${repo}/pull/${number}`}, clock_timestamp() - interval '1 minute',
+          clock_timestamp(), ${sha}, ${sha}, 2147483647)`;
+      const first: { repo: string }[] = await phase.stage`
+        select repo from pull_request_heads where lower(repo) = lower(${repo}) and number = ${number}
+        order by repo limit 1`;
+      const refreshed = first[0]?.repo ?? repo;
+      const held = refreshed === repo ? spelling : repo;
+      await phase.stage`
+        update pull_request_heads set checked_at = null, attribution_rule = 0
+        where repo = ${refreshed} and number = ${number}`;
+      await phase.stage`
+        update pull_request_heads set checked_at = clock_timestamp(), attribution_rule = 2147483647
+        where repo = ${held} and number = ${number}`;
+      c.o.overtakenRepo = refreshed;
+      c.o.overtakenOther = held;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the pull request's row under ${held}, checked, beside the unchecked row under ${refreshed}, the spelling that sorts first, which the refresh writes`,
+      });
+    } else if (name === "overtaken-owed-read") {
+      // The merge window's owed read of the overtaken pull request, due an hour out, so neither
+      // the window nor the refresh's write takes its row before the mark's try of it.
+      const owed: { generation: string }[] = await phase.stage`
+        insert into pull_request_link_reads (repo, number, generation, due_at)
+        values (lower(${c.o.githubRepo ?? ""}), ${Number(c.o.overtakenNumber)},
+          nextval('pull_request_link_read_generations'), clock_timestamp() + interval '1 hour')
+        returning generation::text`;
+      c.o.linkGeneration = owed[0]?.generation ?? "";
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the merge window's read of ${c.o.githubRepo}#${c.o.overtakenNumber} owed at generation ${c.o.linkGeneration}, due an hour out`,
+      });
     } else if (name === "github-deployed" || name === "github-close") {
       githubWaitServer(c, name, record, resources);
       const repo = c.o.githubRepo ?? "";
@@ -16213,8 +18077,8 @@ export async function setupSite(
       );
       c.o[name === "lens" ? "lens" : "premortem"] = id(stringMember(written, "address"), name);
     } else if (name === "empty-document") {
-      // A document made by its title alone: one version and nothing in it, the one document the
-      // base's delete removes (api.artifactIsUntouched).
+      // A document made by its title alone: one version and nothing in it, the one document a
+      // removal removes (api.artifactIsUntouched).
       const uploaded = await send(
         name,
         "POST",
@@ -16223,10 +18087,17 @@ export async function setupSite(
         withActor(c, { name: "lock-wait-empty.md", content: "" })
       );
       c.o.document = id(stringMember(member(uploaded, "artifact"), "id"), name);
-    } else if (name === "deleted-document") {
-      // The document the setup before made, deleted through the API, so its restore has a mark to
-      // clear.
-      await send(name, "DELETE", `/api/v1/artifacts/${c.o.document}`, "person");
+    } else if (name === "removal-owed-scope") {
+      // The document's owed scope row of the reference grammar's queue, which its removal deletes
+      // among what the document leaves (refs.ForgetDocument), staged as the reference index owes it.
+      await phase.stage`
+        insert into refs_grammar_owed (kind, id) values ('scope', ${c.o.document ?? ""}::uuid)
+        on conflict do nothing`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the owed scope row of document ${c.o.document ?? ""} in refs_grammar_owed`,
+      });
     } else if (name === "document") {
       const uploaded = await send(
         name,
@@ -16486,6 +18357,7 @@ export async function setupSite(
         const removed: unknown[] = await phase.stage`
           delete from issue_task_progress_rules where issue_key = ${c.o.key ?? ""} returning issue_key`;
         if (removed.length === 0) throw new Error("the issue had no task-progress stamp to remove");
+        c.o.stampRemoved = "true";
         record.setup.push({
           name,
           status: 200,
@@ -17621,6 +19493,23 @@ export async function setupSite(
         status: 200,
         detail: `staged: the merge window's owed read of ${INTAKE_REPO}#${number}, which no head row answers, as an issue's PATCH of its link writes it on a server with DISPATCH_MERGE_WINDOW_REPOS (delivery.Attributor.QueueLinkedReads), because the server the phase drives runs no merge window and a server that does makes its complete pass at its boot, before any write of its own; waited ${waitedMs} ms for a reconcile period no process has served, because only a complete pass parks (readLinkedHeads) and a boot runs one only in such a period`,
       });
+    } else if (name === "window-owed-read") {
+      // A pull request of INTAKE_REPO with no head row whose read the merge window owes and has
+      // parked, as a complete pass leaves it, which an issue's link to it owes again in the
+      // issue write's transaction on an intake with the window (QueueLinkedReads).
+      await intakeServer(phase, true);
+      const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      const owed: { generation: string }[] = await phase.stage`
+        insert into pull_request_link_reads (repo, number, generation, due_at)
+        values (lower(${INTAKE_REPO}), ${number}, nextval('pull_request_link_read_generations'), 'infinity')
+        returning generation::text`;
+      c.o.linkRead = String(number);
+      c.o.linkGeneration = owed[0]?.generation ?? "";
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the merge window's parked read of ${INTAKE_REPO}#${number} at generation ${c.o.linkGeneration}, which no head row answers, as a complete pass parks it; an intake with DISPATCH_MERGE_WINDOW_REPOS=${INTAKE_REPO} serves the issue's PATCH`,
+      });
     } else if (
       name === "window-facts-row" ||
       name === "window-checks-row" ||
@@ -17937,7 +19826,7 @@ export async function setupSite(
         status: 200,
         detail: `staged: ${c.otherProject}'s controller short-transactions-controller, as its daemon publishes one, because only the daemon's broker credential may and a clear of no controller writes nothing`,
       });
-    } else if (name === "intake-pull-request") {
+    } else if (name === "intake-pull-request" || name === "intake-pull-request-two-spellings") {
       // A merged pull request of INTAKE_REPO whose title names the setup's issue, which the
       // loopback GitHub answers for, and the envelope Envoy's relay publishes for its `closed`
       // webhook under a delivery id of the drive's own. The issue's repository is made
@@ -17969,6 +19858,7 @@ export async function setupSite(
       c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
       c.o.intakeNumber = String(pull.number);
       c.o.intakeMergeSha = pull.mergeSha;
+      c.o.intakeHeadSha = pull.headSha;
       c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.pr.${pull.number}`;
       c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, {
         kind: "pr",
@@ -17991,6 +19881,221 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged: the loopback GitHub answers merged ${INTAKE_REPO}#${pull.number} (author ${INTAKE_AUTHOR}, label non-task), whose title names ${c.o.key}, because the drive must not read a real repository; its webhook's envelope is published under delivery ${c.o.delivery}`,
+      });
+      if (name === "intake-pull-request-two-spellings") {
+        // The same pull request stored under two spellings of its repository, the first with an
+        // older head, as a rename or a case change of the repository leaves it: the envelope's
+        // head write, under the second spelling, lands on the first and drops the other
+        // (delivery.rekeyAndDropHead, inside the head write).
+        for (const [repo, ago] of [
+          [INTAKE_REPO_FIRST_SPELLING, 7200],
+          [INTAKE_REPO, 3600],
+        ] as const) {
+          await phase.stage`
+            insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at, checked_at)
+            values (${repo}, ${pull.number}, ${sha()}, ${pull.headRef}, 'main', 'open', ${pull.title},
+              ${`https://github.com/${repo}/pull/${pull.number}`},
+              clock_timestamp() - make_interval(secs => ${ago}), clock_timestamp() - make_interval(secs => ${ago}))`;
+        }
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `staged: #${pull.number}'s head rows under ${INTAKE_REPO_FIRST_SPELLING} (older) and ${INTAKE_REPO}, so the envelope's head write drops the second`,
+        });
+      }
+    } else if (name === "check-states-owed") {
+      // A due mark of the check states of the issue and of each issue linking its head, in one
+      // transaction, as a write a state is computed from makes it (check_states_owe), whose
+      // notification wakes every process's settler.
+      const keys = checkStatesKeys(c);
+      await phase.stage`select check_states_owe(k) from unnest(${keys}::text[]) as k`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: a due check-states mark of ${keys.join(", ")} (check_states_owe), in one commit`,
+      });
+    } else if (name === "ci-verification") {
+      await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, { name: "verification.md", content: CI_CHECK_VERIFICATION })
+      );
+    } else if (name === "ci-linked-issues") {
+      // CI_LINKED_ISSUES more issues, each with the CI-check Verification and a link to the head's
+      // pull request, so the settle of each computes the head's expiry too (linkedPullRequestTerms).
+      // A link's URL is unique across issues, so each spells the scheme and host in a case of
+      // its own; the read matches those without case (pullRequestURLPattern).
+      const keys: string[] = [];
+      for (let index = 0; index < CI_LINKED_ISSUES; index++) {
+        const created = await send(
+          name,
+          "POST",
+          "/api/v1/issues",
+          "agent",
+          withActor(c, {
+            project: c.project,
+            title: `Lock wait ${site.id} (linked ${index + 1})`,
+            spec: lockWaitMarkdown(site.id),
+            force: true,
+          })
+        );
+        const key = id(stringMember(created, "key"), name);
+        await send(
+          name,
+          "POST",
+          `/api/v1/issues/${key}/artifacts`,
+          "agent",
+          withActor(c, { name: "verification.md", content: CI_CHECK_VERIFICATION })
+        );
+        keys.push(key);
+      }
+      const urls = keys.map(
+        (_, index) =>
+          `${index % 2 === 0 ? "https" : "HTTPS"}://${caseSpelling("github.com", index >> 1)}/${INTAKE_REPO}/pull/${c.o.intakeNumber ?? ""}`
+      );
+      await phase.stage`
+        insert into issue_external_links (issue_key, url, kind)
+        select k, u, 'github_pull_request' from unnest(${keys}::text[], ${urls}::text[]) as l(k, u)`;
+      c.o.linkedKeys = keys.join(",");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${keys.join(", ")}, each with the CI-check Verification and a link to ${INTAKE_REPO}#${c.o.intakeNumber}`,
+      });
+    } else if (name === "intake-head-record-put") {
+      // The put of the head's CI record (intake-head-record), then a quiet start: the record
+      // watch's expiry written and no due mark of the site's issues left (checkStatesKeys), so no
+      // settle of the setup's own marks is in flight; then the expiry cleared, which marks
+      // nothing (only a move of the head's identity or state does, check_states_owe_head_update),
+      // so only a later write stores it again.
+      if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the CI record");
+      const put = await natsPublish(phase.natsUrl, c.o.publishSubject ?? "", [
+        c.o.publishBody ?? "",
+      ]);
+      if (put.status !== 200) throw new Error(`the CI record was not put: ${put.error ?? ""}`);
+      const quietBy = performance.now() + 60_000;
+      for (;;) {
+        const quiet: { ok: boolean }[] = await phase.stage`
+          select exists (select 1 from pull_request_heads where repo = ${INTAKE_REPO}
+                           and number = ${Number(c.o.intakeNumber)} and ci_record_expires_at is not null)
+             and not exists (select 1 from check_states_owed
+                             where issue_key = any(${checkStatesKeys(c)}::text[]) and due_at <= now()) as ok`;
+        if (quiet[0]?.ok === true) break;
+        if (performance.now() >= quietBy)
+          throw new Error(
+            "the record watch wrote no expiry, or the issues' marks stayed due, for 60 s"
+          );
+        await Bun.sleep(250);
+      }
+      await phase.stage`
+        update pull_request_heads set ci_record_expires_at = null
+        where repo = ${INTAKE_REPO} and number = ${Number(c.o.intakeNumber)}`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the CI record put under ${c.o.publishSubject}, the watch's expiry written and cleared, and no due mark of ${checkStatesKeys(c).join(", ")}`,
+      });
+    } else if (name === "reconcile-head") {
+      // The head the site's CI reconcile writer meets first (RECONCILE_HEADS), staged with no
+      // intake and no auxiliary server with NATS running, so neither a reconcile pass nor a CI
+      // record watch writes the row before the hold: the intake that runs the pass boots under
+      // it (reconcile-intake). The loopback's answer of its CI reads is set before that boot,
+      // since the pass's first run comes as the intake starts.
+      const spec = RECONCILE_HEADS[site.id];
+      if (spec === undefined) throw new Error(`no reconcile head is staged for ${site.id}`);
+      await stopIntake(phase);
+      if (phase.aux?.nats === true) {
+        await phase.aux.booted.stop();
+        phase.aux = null;
+      }
+      const { number, sha } = stagedHead();
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at, checked_at,
+          ci_read_sha, ci_record_expires_at, attribution_rule)
+        values (${INTAKE_REPO}, ${number}, ${sha}, ${`reconcile-${number}`}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${number}`},
+          clock_timestamp() + ${spec.takenUp ? "-1 hour" : "1 day"}::interval, clock_timestamp(),
+          ${spec.stamped ? sha : null},
+          case ${spec.expiry ?? ""}::text when 'passed' then clock_timestamp() - interval '1 minute'
+            when 'ahead' then clock_timestamp() + interval '1 day' end,
+          2147483647)`;
+      if (spec.github !== null) phase.commitAnswers.set(sha, spec.github);
+      if (spec.record !== null) {
+        if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the CI record");
+        const put = ciRecordPut(number, sha, spec.record);
+        const sent = await natsPublish(phase.natsUrl, put.subject, [put.body]);
+        if (sent.status !== 200) throw new Error(`the CI record was not put: ${sent.error ?? ""}`);
+      }
+      c.o.intakeNumber = String(number);
+      c.o.intakeHeadSha = sha;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number}'s open head at ${sha} (${JSON.stringify(spec)})`,
+      });
+    } else if (name === "reconcile-intake") {
+      // The intake whose CI reconcile runs at its start, booted under the hold so its first pass
+      // meets the held row; it stops with the drive, so its passes reach no later site's rows.
+      await intakeServer(phase, false, true);
+      resources.cleanups.push(() => stopIntake(phase));
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `booted: an intake whose CI reconcile runs at its start and every ${INTAKE_RECONCILE_EVERY_S} s`,
+      });
+    } else if (name === "intake-head-record") {
+      // An open head of a pull request of INTAKE_REPO attributed to the setup's issue, and the put
+      // of its CI record into the CI bucket (ciRecordPut), as the listener writes it, which the
+      // intake's CI record watch applies (recordWatch.apply).
+      await intakeServer(phase);
+      const { number, sha } = stagedHead();
+      // Neither reconcile of the intake takes the row up, so no write of theirs stands in the
+      // drive's place: it is stamped as the CI reconcile stamps a head it gave up (ci_read_sha and
+      // ci_gave_up_sha at its head, giveUp), which neither of its reads of the heads nor its check
+      // of due heads takes up again, and judged by a rule no version is past (attribution_rule at
+      // int4's maximum, which the delivery reconcile's stale-head refresh skips,
+      // ListStalePullRequestHeads).
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at, checked_at,
+          ci_read_sha, ci_gave_up_sha, attribution_rule)
+        values (${INTAKE_REPO}, ${number}, ${sha}, ${`record-${number}`}, 'main', 'open', ${c.o.key ?? ""},
+          ${`${c.o.key} recipe`}, ${`https://github.com/${INTAKE_REPO}/pull/${number}`}, clock_timestamp(), clock_timestamp(),
+          ${sha}, ${sha}, 2147483647)`;
+      c.o.intakeNumber = String(number);
+      c.o.intakeHeadSha = sha;
+      const put = ciRecordPut(number, sha);
+      c.o.publishSubject = put.subject;
+      c.o.publishBody = put.body;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number}'s open head at ${sha}, attributed to ${c.o.key}, and its CI record's put under ${c.o.publishSubject}`,
+      });
+    } else if (name === "github-authority-repository") {
+      // The snippet generation of INTAKE_REPO, with the numeric id GitHub gives the repository,
+      // and the envelope the listener publishes for the repository's `renamed` event under a
+      // delivery id of the drive's own: its application ends that generation (store.
+      // EndGitHubAuthority), by the id and by the repository's name in lower case.
+      await intakeServer(phase);
+      const id = 100000000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      await phase.stage`
+        insert into github_repository_generations (repository, repository_id, generation)
+        values (${INTAKE_REPO}, ${id}, 0)
+        on conflict (repository) do update set repository_id = excluded.repository_id, generation = 0`;
+      c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
+      c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.repository`;
+      c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, {
+        kind: "repository",
+        action: "renamed",
+        repo: INTAKE_REPO,
+        repository_id: String(id),
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}'s snippet generation 0 (repository id ${id}); its repository event's envelope is published under delivery ${c.o.delivery}`,
       });
     } else if (name === "intake-shipped") {
       // A recorded production deploy that shipped the pull request's merge commit, so the
@@ -18070,6 +20175,78 @@ export async function setupSite(
       );
     }
   }
+}
+
+/** A no-wait site's further pass (furtherPass): its window, the state read at each end, and why
+ *  it fails, where it does. */
+export interface FurtherPassRecord {
+  from_us: number;
+  to_us: number;
+  before: string | null;
+  after: string | null;
+  /** The committed writes of the held row in the window, for a row lock; null for another lock. */
+  row_writes: number | null;
+  problems: string[];
+}
+
+/**
+ * furtherPass runs a no-wait site's further pass (Site.further, v33) once a later pass committed
+ * the work the held one left: it reads the work's recorded state, lets the writer run passMs with
+ * no new input, and reads it again. The pass fails where no state was recorded, where the state
+ * changed, and, for a row lock (rowLock, the row capture's table and key), where the held row
+ * has any committed write in the window. It reads on the administrative login, as the row
+ * capture is read.
+ */
+export async function furtherPass(
+  stage: SQL,
+  further: NonNullable<Site["further"]>,
+  c: SiteContext,
+  rowLock: { table: string; key: string } | null
+): Promise<FurtherPassRecord> {
+  const read = async (): Promise<string | null> => {
+    const query = further.state(c);
+    const rows: { state: string | null }[] = await stage.unsafe(query.sql, query.params);
+    return rows[0]?.state ?? null;
+  };
+  const from_us = nowMicros();
+  const before = await read();
+  await Bun.sleep(further.passMs);
+  const after = await read();
+  let row_writes: number | null = null;
+  if (rowLock !== null) {
+    const rows: { n: number }[] = await stage`
+      select count(*)::int as n from public.short_transactions_rows r
+      where r.at >= to_timestamp(${from_us / 1_000_000}) and r.relation = ${rowLock.table}
+        and not exists (select 1 from jsonb_each_text(${rowLock.key}::text::jsonb) expected
+                        where r.row->>expected.key is distinct from expected.value)`;
+    row_writes = rows[0]?.n ?? 0;
+  }
+  return {
+    from_us,
+    to_us: nowMicros(),
+    before,
+    after,
+    row_writes,
+    problems: furtherProblems(before, after, row_writes),
+  };
+}
+
+/** Why a further pass fails (furtherPass): no recorded state, a changed one, or a row written. */
+export function furtherProblems(
+  before: string | null,
+  after: string | null,
+  rowWrites: number | null
+): string[] {
+  const problems: string[] = [];
+  if (before === null)
+    problems.push("the further pass found no recorded state of the work the later pass committed");
+  else if (after !== before)
+    problems.push(
+      `the further pass, with no new input, changed the work's recorded state (${before} then ${after ?? "none"})`
+    );
+  if (rowWrites !== null && rowWrites > 0)
+    problems.push(`the further pass wrote the held row again: ${rowWrites} committed writes`);
+  return problems;
 }
 
 /** proofHolds reads a site's proof once: its statement's `ok`, or what the answer said. */
@@ -18359,7 +20536,7 @@ export function bootServer(
       // on its evidence lines.
       const log = `${process.env.ST_BOOT_WORK ?? ""}/logs/${name}.log`;
       const evidence = transactionEvidence([{ name: log, text: readIfPresent(log) ?? "" }]);
-      if (other === undefined && !evidence.accepted)
+      if (other === undefined && !evidence.accepted && EVIDENCE_WAIVER === null)
         return failed(
           `the second boot listened without taking DISPATCH_TRANSACTION_EVIDENCE_AFTER=${EVIDENCE_AFTER_MS}ms (${log} logs threshold ${evidence.boots[0]?.threshold_ms ?? "none"})`
         );
@@ -19573,9 +21750,10 @@ interface BoundedShutdown {
 }
 
 /**
- * A line of PostgreSQL's log under the recipe's log_line_prefix ('%m [%p] %u@%d %a xid=%x '), or
- * under a read witness's (WITNESS_LOG_PREFIX), which adds the statement's virtual transaction and
- * the backend's session, and, under the search-exclusion case's (SEARCH_CASE_LOG), the query id.
+ * A line of PostgreSQL's log under the recipe's log_line_prefix (postgres-start's, which is
+ * WITNESS_LOG_PREFIX: the line's virtual transaction and the backend's session follow its xid), or
+ * under an older run's ('%m [%p] %u@%d %a xid=%x '), and, under the search-exclusion case's
+ * (SEARCH_CASE_LOG), the query id.
  */
 interface StatementLogEntry {
   at_ms: number;
@@ -19905,7 +22083,8 @@ async function openStatementLog(
 }
 
 /**
- * The log_line_prefix a read witness's statement log is written under: postgres-start's, then the
+ * The log_line_prefix of every line PostgreSQL logs in a run (postgres-start's timer log block) and
+ * of a read witness's statement log: the time, backend, user, database and application, then the
  * statement's virtual transaction (%v) and the backend's session (%c, its start in hexadecimal
  * seconds and its pid in hexadecimal), which bind a line to one transaction of one backend.
  */
@@ -19983,10 +22162,14 @@ export function statementLogWitness(
   return { prefixed_lines: entries.length, witness: null };
 }
 
-/** A read witness's statement log: what PostgreSQL's log gained since it opened, and its close. */
+/**
+ * A read witness's statement log: what PostgreSQL's log gained since it opened, its close, and when
+ * it opened.
+ */
 interface WitnessLog {
   read: () => Promise<string>;
   close: () => Promise<void>;
+  opened_us: number;
 }
 
 /** The settings a statement log runs under: every statement, under WITNESS_LOG_PREFIX. */
@@ -20060,7 +22243,7 @@ async function openWitnessLog(
       select pg_read_file(${first.current}) as text`;
     return `${first.text}${next[0]?.text ?? ""}`;
   };
-  return { read, close };
+  return { read, close, opened_us: nowMicros() };
 }
 
 /**
@@ -20444,6 +22627,46 @@ export async function dropCommentWatermark(stage: SQL, issue: string): Promise<n
       );
     return rows.length;
   });
+}
+
+/**
+ * overtakeRefresh is Site.overtake's second stage, with the second holder holding the refreshed
+ * head's row: it waits, within limitS, for a backend of application to wait on the second holder,
+ * then commits the issue's link to the pull request on the staging session. It answers why it
+ * could not, or null; the second holder lets go either way, so the refresh's write goes on.
+ */
+async function overtakeRefresh(
+  phase: Phase,
+  application: string,
+  overtake: { issue: string; url: string },
+  limitS: number,
+  mark: (what: string) => Mark
+): Promise<string | null> {
+  try {
+    const own: { pid: number }[] = await phase.second`select pg_backend_pid() as pid`;
+    const pid = own[0]?.pid ?? 0;
+    const by = performance.now() + limitS * 1000;
+    for (;;) {
+      const waiting: { pid: number }[] = await phase.watch`
+        select a.pid from pg_stat_activity a
+        where a.datname = current_database() and a.application_name = ${application}
+          and ${pid}::int = any(pg_blocking_pids(a.pid))
+        limit 1`;
+      if (waiting.length > 0) break;
+      if (performance.now() >= by)
+        return `no backend of ${application} waited for the refreshed head's row the second holder held within ${limitS} s, so no link overtook a refresh`;
+      await Bun.sleep(phase.plan.poll_ms);
+    }
+    mark("refresh waits for the second holder");
+    await phase.stage`
+      insert into issue_external_links (issue_key, url, kind)
+      values (${overtake.issue}, ${overtake.url}, 'github_pull_request')`;
+    mark("overtaking link committed");
+    return null;
+  } finally {
+    await phase.second.unsafe("rollback");
+    mark("second holder released");
+  }
 }
 
 /**
@@ -21045,9 +23268,21 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // No other lane than the parked probe's may stand at the hold to reach the site in its place.
     if (record.parked !== undefined && record.parked !== null)
       record.parked.others_at_hold = await parkedOthers(watch, c);
+    let restage: { stop: () => Promise<number> } | null = null;
     if (site.afterHold !== undefined) {
       await setupSite(phase, { ...site, setup: site.afterHold }, c, record, resources);
       mark("staged under hold");
+      if (site.restageMs !== undefined) {
+        const again = { ...site, setup: site.afterHold };
+        restage = restageUntilStopped(
+          () => setupSite(phase, again, c, { ...record, setup: [] }, resources),
+          site.restageMs
+        );
+        // A drive that ends before its proof is read stops the restage here.
+        resources.cleanups.push(async () => {
+          await restage?.stop();
+        });
+      }
     }
     await gate?.open();
     const callsAtHold = site.lock === "cursor" ? await cursorCalls() : null;
@@ -21061,7 +23296,32 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         row_writes: [],
       };
     }
+    const overtake = site.overtake?.(c);
+    if (overtake !== undefined) {
+      resources.cleanups.push(async () => {
+        await phase.second.unsafe("rollback").catch(() => undefined);
+      });
+      await phase.second.unsafe("begin");
+      let rows: unknown[] = [];
+      for (const statement of rowHoldStatements("head-row", overtake.row))
+        rows = await phase.second.unsafe(statement.sql, statement.args);
+      if (rows.length !== 1)
+        throw new Error(
+          `the second holder holds ${rows.length} head rows of ${overtake.row.join("#")}`
+        );
+      mark("second holder held");
+    }
     if (site.send !== "first" && site.gate === undefined) send();
+    if (overtake !== undefined) {
+      const failure = await overtakeRefresh(
+        phase,
+        site.waitingApplication ?? "",
+        overtake,
+        reachLimitS(plan, site.id, site.lock),
+        mark
+      );
+      if (failure !== null) record.failures.push(failure);
+    }
     if (site.afterHold?.includes("restore-gate")) {
       // The staged state is owed now, so the third-phase lock passes to the command's backend
       // before any server tick can take it (restore-gate, passRestoreGate).
@@ -21231,6 +23491,13 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     c.o.releasedUs = String(released.t_us);
     record.held_ms = released.mono_ms - held.mono_ms;
     if (!freed) record.failures.push("the holder's session no longer held the lock it released");
+    if (site.afterRelease !== undefined) {
+      if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the next put");
+      const again = site.afterRelease(c);
+      const put = await natsPublish(phase.natsUrl, again.subject, [again.body]);
+      if (put.status !== 200) throw new Error(`the next put was not published: ${put.error ?? ""}`);
+      mark("published again");
+    }
     await followingRead;
     if (tryLog !== null) {
       tryLogText = await tryLog.read();
@@ -21300,7 +23567,29 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     } else if (record.completion === null) {
       await prove(released);
     }
+    if (restage !== null) {
+      const stopping = restage;
+      restage = null;
+      const times = await stopping.stop();
+      for (const name of site.afterHold ?? [])
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `staged again ${times} times, every ${site.restageMs} ms, from the hold until the proof was read (Site.restageMs)`,
+        });
+    }
     if (record.completion?.ok === true) mark("completed");
+    // A moved wait that logs where its try found the lock held: at the head, its own site's and
+    // owner's line after the hold ties its wait outside to the site (Site.held).
+    const heldLine = site.held;
+    if (heldLine !== undefined && phase.arm === "head") {
+      const owner = heldLine.owner(c);
+      record.held_line =
+        refusals().find(
+          (refusal) =>
+            refusal.at_us >= held.t_us && refusal.site === heldLine.site && refusal.owner === owner
+        ) ?? null;
+    }
     if (record.claim) {
       // Every committed write of the claim's row from the hold on: the holder's rolled back.
       record.claim.rows = await phase.stage`
@@ -21325,6 +23614,19 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                           where r.row->>expected.key is distinct from expected.value)
         order by r.at
         limit 100`;
+    }
+    // A no-wait site at the head: one further pass with no new input writes nothing again.
+    if (site.further !== undefined && phase.arm === "head" && record.completion?.ok === true) {
+      record.further = await furtherPass(
+        phase.stage,
+        site.further,
+        c,
+        record.row_lock === undefined || record.row_lock === null
+          ? null
+          : { table: record.row_lock.table, key: record.row_lock.key }
+      );
+      record.failures.push(...record.further.problems);
+      mark("further pass");
     }
     if (site.delivery !== undefined) {
       const delivery = site.delivery(c);
@@ -21714,6 +24016,10 @@ interface CacheState {
         idx_blks_hit: number;
       }[]
     | null;
+  /** pg_prewarm's automatic prewarm as the server stood at the read. */
+  prewarm?: PrewarmReading | null;
+  /** The Dispatch role's oid, as pg_stat_statements names a statement's role. */
+  dispatch_role_oid?: string | null;
 }
 
 /** The boundaries of the window every run reads the cache's state at (st_cache_state). */
@@ -21895,8 +24201,13 @@ export function catalogTies(queryIds: string[], index: CatalogIndex): string[] {
   });
 }
 
+/**
+ * How a transaction is tied to a search by meaning, which the result names: c-cold-index judges
+ * it as every other transaction (Verification v34), and the drive's measured window lists it for
+ * the census unless its path is an R1 group's or a moved wait's.
+ */
 interface MeaningAttribution {
-  excluded: boolean;
+  tied: boolean;
   tie: "R3 stack" | "catalog query_id" | "R3 opening path" | "evidence opening path" | null;
   reason: string;
   caller: string | null;
@@ -21906,19 +24217,6 @@ interface MeaningAttribution {
   meaning_statement_proved: boolean;
   transaction_bound_ms: number | null;
   transaction_bound_source: string | null;
-  statement_least_duration_ms: number | null;
-  outside_statement_upper_bound_ms: number | null;
-  outside_statement_limit_ms: number;
-  statement_runs: {
-    query_id: string;
-    query_start_us: number;
-    last_active_us: number;
-    least_duration_ms: number;
-    /** Accepted node-pause time inside the run's span, which its bound check allows beside it. */
-    accepted_pause_ms: number;
-    callers: string[];
-    text_sha256s: string[];
-  }[];
 }
 
 /**
@@ -21969,8 +24267,14 @@ interface MeaningCatalogGeneration {
 interface Run {
   server_commit: string;
   server_binary_sha256?: string;
+  /** How the run's copy came to hold pg_prewarm, which the head's cache replay calls (st_drive). */
+  pg_prewarm_extension?: string;
   /** DISPATCH_TRANSACTION_EVIDENCE_AFTER on every boot, and whether each boot took it. */
   transaction_evidence?: TransactionEvidence;
+  /** The evidence setting's waiver for a baseline or control whose source lacks it (st_evidence_boot). */
+  evidence_waiver?: EvidenceWaiver;
+  /** R3's waiver for a cold case's control whose server source has no R3 observer (st_drive). */
+  r3_waiver?: R3Waiver;
   database_identity?: DatabaseIdentity;
   meaning_catalog?: string;
   meaning_catalog_generation?: MeaningCatalogGeneration;
@@ -21985,7 +24289,10 @@ interface Run {
     not_sources: { command: string[]; reason: "no R3 observer" };
   };
   boot1_start_us: number;
-  /** The measured boot's start: the sampled window's start, and the cold phase's. */
+  /**
+   * The measured boot's start: the sampled window's start, and the cold phase's; a cold control's
+   * first boot under the role's limit starts here, and its cold phase at control_boot.cold_from_us.
+   */
   window_start_us: number;
   /** The cold phase's load, from the measured boot. */
   cold_load_start_us?: number;
@@ -22072,17 +24379,44 @@ interface ColdCaseRecord {
   restart_admission?: string;
   /** When the barrier let every client in: a failover's snapshot's, or a restart's admission's. */
   client_release_us?: number;
-  setup_load_start_us?: number;
-  setup_load_end_us?: number;
-  validation_load_start_us?: number;
-  validation_load_end_us?: number;
+  /**
+   * When the drive made the measured load's --until file, the inputs' load span after the client
+   * release: the load runs from before the stop through the start to this moment.
+   */
+  load_until_us?: number;
+  /** The measured server's process before the stop and at the window's end: no restart between. */
+  server_pid_at_stop?: number;
+  server_pid_at_end?: number;
+  /** A failover's await-read.json: the read in flight its stop waited for (runAwaitRead). */
+  await_read?: string;
+  /** acknowledged-writes.json: every acknowledged write, read back after the case. */
+  acknowledged_writes?: string;
+  /** A control's boot under the role's limit (short-transactions.sh st_control_boot). */
+  control_boot?: ControlBoot;
+}
+
+/**
+ * ControlBoot is what a cold control's first boot of the window records in run.json: it ran under
+ * the role's 5 s limit (the window "boot", from the window's start to its exit), and where the limit
+ * cut it before it listened (cut), the role's defaults were reset, the measured boot ran with none
+ * and listened, the defaults were made again and the role's backends replaced (role-timer.json's
+ * resets, made and replacements), and the cold window starts after that (cold_from_us). A boot
+ * that listened was stopped, and the measured boot ran under the same defaults from cold_from_us.
+ */
+interface ControlBoot {
+  log: string;
+  cut: boolean;
+  started_us: number;
+  exited_us: number;
+  measured_boot_us?: number;
+  listened_us?: number;
+  cold_from_us: number;
 }
 
 /** LoadSummary is the part of load/<phase>/summary.json the analysis reads. */
 interface LoadSummary {
   load_start_us: number;
   load_end_us: number;
-  setup_only?: boolean;
   kinds: Record<
     string,
     { sent: number; ok: number; transport_errors: number; statuses: Record<string, number> }
@@ -23792,12 +26126,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
     ...caseFiles
       .filter(({ record }) => record === null)
       .map(({ name }) => `the run holds no ${name}`),
-    ...[...SMALL_CASE_IDS, ...MEANING_CASE_IDS]
-      .filter((id) => !cases.some((one) => one.id === id))
-      .map((id) => `small case ${id} did not run`),
-    ...cases
-      .filter((one) => one.verdict !== "pass")
-      .map((one) => `small case ${one.id}: ${one.verdict}`),
+    ...caseReasons([...SMALL_CASE_IDS, ...MEANING_CASE_IDS], cases),
     ...(lockWaits === null || scheduled.size === 0
       ? ["the lock-wait phase scheduled no site (lock-waits.json)"]
       : []),
@@ -23856,6 +26185,66 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
   };
   writeFileSync(required(flags, "--out"), canonical(summary));
   return reasons.length === 0 ? 0 : 1;
+}
+
+/**
+ * caseReasons is why a summary's cases do not all pass: each of ids that no case ran, and each case
+ * whose verdict is not a pass.
+ */
+export function caseReasons(ids: readonly string[], cases: SmallCase[]): string[] {
+  return [
+    ...ids
+      .filter((id) => !cases.some((one) => one.id === id))
+      .map((id) => `small case ${id} did not run`),
+    ...cases
+      .filter((one) => one.verdict !== "pass")
+      .map((one) => `small case ${one.id}: ${one.verdict}`),
+  ];
+}
+
+/**
+ * MeaningSummary is a meaning-only drive's summary of its meaning cases (meaningSummary), which
+ * counts for no check.
+ */
+export interface MeaningSummary {
+  counts_for: "no check";
+  verdict: "pass" | "fail";
+  reasons: string[];
+  cases: SmallCase[];
+}
+
+/**
+ * meaningSummary judges a meaning-only drive's record, meaning-cases.json (null where the run holds
+ * none): it passes only where every meaning case (MEANING_CASE_IDS) ran and passed. The drive is
+ * the smoke stage of the meaning cases and their writer drives, with no window, so nothing else is
+ * judged.
+ */
+export function meaningSummary(record: unknown): MeaningSummary {
+  const cases = (member(record, "cases") as SmallCase[] | undefined) ?? [];
+  const reasons = [
+    ...(record === null ? ["the run holds no meaning-cases.json"] : []),
+    ...caseReasons(MEANING_CASE_IDS, cases),
+  ];
+  return {
+    counts_for: "no check",
+    verdict: reasons.length === 0 ? "pass" : "fail",
+    reasons,
+    cases,
+  };
+}
+
+/**
+ * runMeaningSummary writes a meaning-only drive's summary of its run's meaning-cases.json
+ * (meaningSummary) to --out. It exits 0 on a pass, 1 on a fail.
+ */
+async function runMeaningSummary(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--run", "--out"]);
+  const dir = required(flags, "--run");
+  const summary = meaningSummary(
+    parseJSON(readIfPresent(`${dir}/meaning-cases.json`) ?? "null") ?? null
+  );
+  writeFileSync(required(flags, "--out"), canonical({ run: dir, ...summary }));
+  return summary.verdict === "pass" ? 0 : 1;
 }
 
 // --- small cases -----------------------------------------------------------------------------------
@@ -25063,12 +27452,24 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
 
 /**
  * ServerTransaction is one transaction of a server's session as PostgreSQL's own statement log
- * shows it (WITNESS_LOG_PREFIX: %m, %p, %c, %v and %x, every statement with its duration, and
- * auto_explain's plans): its backend, session and virtual transaction; its first statement's
- * start; its end, the database's own: an explicit transaction's COMMIT or ROLLBACK completion, an
- * implicit one's error, or its last statement's completion once a later line of its backend
- * carries another transaction; its outcome; its statements, each with its bind parameters and
- * its start and end; its errors; and the plan of each statement, nested ones included.
+ * shows it (WITNESS_LOG_PREFIX: %m, %p, %c, %v and %x, every statement with its duration, every
+ * parse and bind with its own (log_min_duration_statement 0), and auto_explain's plans): its
+ * backend, session and virtual transaction; its xid; its start; its two ends; its outcome; its
+ * statements, each with its bind parameters and its start and end; its errors; the plan of each
+ * statement, nested ones included, with the function its CONTEXT names innermost and whether no top
+ * plan's nodes hold its pages (own_pages); and each utility statement with the relations it names
+ * and their pages (sizeUtility).
+ *
+ * Its logged start is the earliest of its messages' starts: a parse's or a bind's completion line
+ * less the duration it logs, an execute's or a simple query's own line; start_logged is whether its
+ * first message has a line. Neither proves that no earlier message ran: a meaning case's start is
+ * the activity sampler's (sampledStarts), start_by naming how, and absent, the start unproven.
+ *
+ * Its upper end, ended_ms, is the next line its backend logged, another transaction's or its
+ * disconnection; null where the log holds none. Its lower end, last_ms, is the latest of its own
+ * lines and its commit timestamp (withCommitTimes): PostgreSQL stamps a commit before the WAL flush
+ * and the lock release, so the stamp proves the transaction ran that long and no shorter, and never
+ * that it ended there.
  */
 export interface ServerTransaction {
   key: string;
@@ -25078,13 +27479,25 @@ export interface ServerTransaction {
   xid: string | null;
   app: string;
   started_ms: number;
+  start_logged: boolean;
+  /** The start the activity sampler proves (sampledStarts), and how; absent where none does. */
+  proven_start_ms?: number;
+  start_by?: "sampled" | "interval";
   ended_ms: number | null;
+  last_ms: number;
   outcome: "committed" | "rolled back" | "unknown";
   statements: { text: string; params: string | null; at_ms: number; ended_ms: number | null }[];
   errors: { at_ms: number; text: string }[];
+  /**
+   * Each statement's plan, nested ones included. own_pages marks a nested plan that no top plan's
+   * nodes hold: a DO block's (whose DO statement has no plan) or an AFTER trigger's
+   * (markAfterTriggers).
+   */
   plans: {
     query: string;
     nested: boolean;
+    context_function: string | null;
+    own_pages: boolean;
     modified_rows: number | null;
     inserted_rows: number | null;
     returned_rows: number | null;
@@ -25092,6 +27505,7 @@ export interface ServerTransaction {
     blocks_read: number;
     read_ms: number;
   }[];
+  utility: { text: string; relations: string[]; pages: number | null }[];
 }
 
 /** The error a try's refusal ends its statement with (SQLSTATE 55P03), as PostgreSQL logs it. */
@@ -25099,6 +27513,33 @@ export const REFUSAL_ERROR =
   /^(?:canceling statement due to lock timeout|could not obtain lock\b|lock not available|.*\ba key a writer holds\b)/i;
 
 const BEGIN_STATEMENT = /^\s*(?:begin|start\s+transaction)\b/i;
+
+/**
+ * The statements with no plan that read no relation's pages: a transaction's control, a setting,
+ * a lock taken, or a DO block, whose pages are its statements' own plans. Every other statement
+ * with no plan is a utility statement (sizeUtility).
+ */
+const NO_PAGE_STATEMENT =
+  /^\s*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|set|reset|show|lock|do)\b/i;
+
+/** A utility statement's relations: each name after TABLE (IF EXISTS, ONLY), PARTITION (OF) or LIKE. */
+const UTILITY_RELATION =
+  /\b(?:table(?:\s+if\s+(?:not\s+)?exists)?(?:\s+only)?|partition(?:\s+of)?|like)\s+(?!(?:by|for)\b)((?:"?[A-Za-z_][\w$]*"?\.)?"?[A-Za-z_][\w$]*"?)/gi;
+
+/**
+ * The function a CONTEXT line names innermost, PL/pgSQL or SQL, without its schema: a named one
+ * with its arguments, a DO block's (DO_BLOCK_FUNCTION) without.
+ */
+const CONTEXT_FUNCTION = /PL\/pgSQL function (?:\w+\.)?(\w+)(?:\(| line )|SQL function "(\w+)"/;
+
+/** The function PL/pgSQL names a DO block's code in a CONTEXT line. */
+const DO_BLOCK_FUNCTION = "inline_code_block";
+
+/**
+ * A parse's, a bind's or an unlogged execute's completion line under log_min_duration_statement 0,
+ * with its duration: the line comes at the message's end, so its start is the line less that.
+ */
+const MESSAGE_DURATION = /^duration: ([\d.]+) ms (?:parse|bind|execute(?: fetch from)?) [^:]*: /;
 
 /** serverTransactions reads every transaction of a statement log as the database ran it. */
 export function serverTransactions(log: string): ServerTransaction[] {
@@ -25108,6 +27549,8 @@ export function serverTransactions(log: string): ServerTransaction[] {
     const key = loggedKey(entry);
     if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), index]);
   });
+  const nextOf = (index: number, pid: number) =>
+    entries.slice(index + 1).find((other) => other.pid === pid);
   return [...byKey.entries()].map(([key, indices]) => {
     const own = indices.map((index) => entries[index] as StatementLogEntry);
     const first = own[0] as StatementLogEntry;
@@ -25116,7 +27559,7 @@ export function serverTransactions(log: string): ServerTransaction[] {
       const entry = entries[index] as StatementLogEntry;
       const text = loggedStatement(entry);
       if (text === null) continue;
-      const next = entries.slice(index + 1).find((other) => other.pid === entry.pid);
+      const next = nextOf(index, entry.pid);
       statements.push({
         text,
         params: next?.level === "DETAIL" ? (next.raw ?? next.text) : null,
@@ -25125,14 +27568,21 @@ export function serverTransactions(log: string): ServerTransaction[] {
       });
     }
     const tops = statements.map((statement) => statement.text.replace(/\s+/g, " ").trim());
-    const plans = own.flatMap((entry) => {
+    const plans = indices.flatMap((index) => {
+      const entry = entries[index] as StatementLogEntry;
       const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
       if (plan === null) return [];
       const query = plan.query;
+      const context = nextOf(index, entry.pid);
+      const named = context?.level === "CONTEXT" ? CONTEXT_FUNCTION.exec(context.text) : null;
+      const nested = !tops.some((top) => top !== "" && query.startsWith(top.slice(0, 200)));
+      const contextFunction = named === null ? null : (named[1] ?? named[2] ?? null);
       return [
         {
           query: query.slice(0, 500),
-          nested: !tops.some((top) => top !== "" && query.startsWith(top.slice(0, 200))),
+          nested,
+          context_function: contextFunction,
+          own_pages: nested && contextFunction === DO_BLOCK_FUNCTION,
           modified_rows: plan.modified_rows,
           inserted_rows: plan.inserted_rows,
           returned_rows: plan.returned_rows,
@@ -25142,34 +27592,47 @@ export function serverTransactions(log: string): ServerTransaction[] {
         },
       ];
     });
+    const utility = tops.flatMap((top) =>
+      NO_PAGE_STATEMENT.test(top) ||
+      plans.some((plan) => !plan.nested && plan.query.startsWith(top.slice(0, 200)))
+        ? []
+        : [
+            {
+              text: top.slice(0, 300),
+              relations: [...top.matchAll(UTILITY_RELATION)].map((match) => match[1] ?? ""),
+              pages: null,
+            },
+          ]
+    );
     const errors = own
       .filter((entry) => entry.level === "ERROR")
       .map((entry) => ({ at_ms: entry.at_ms, text: entry.text }));
-    const startedMs = statements[0]?.at_ms ?? first.at_ms;
-    let endedMs: number | null = null;
+    const lastIndex = indices[indices.length - 1] ?? 0;
+    const after = entries
+      .slice(lastIndex + 1)
+      .find((other) => other.pid === first.pid && loggedKey(other) !== key);
     let outcome: ServerTransaction["outcome"] = "unknown";
-    if (BEGIN_STATEMENT.test(statements[0]?.text ?? "")) {
+    if (errors.length > 0) outcome = "rolled back";
+    else if (BEGIN_STATEMENT.test(statements[0]?.text ?? "")) {
       const end = [...statements].reverse().find((one) => END_STATEMENT.test(one.text));
-      if (end?.ended_ms !== null && end?.ended_ms !== undefined) {
-        endedMs = end.ended_ms;
-        outcome =
-          /^\s*(?:commit|end)\b/i.test(end.text) && errors.length === 0
-            ? "committed"
-            : "rolled back";
-      }
-    } else if (errors.length > 0) {
-      endedMs = (errors[0] as { at_ms: number }).at_ms;
-      outcome = "rolled back";
-    } else {
-      const lastIndex = indices[indices.length - 1] ?? 0;
-      const later = entries
-        .slice(lastIndex + 1)
-        .some((other) => other.pid === first.pid && loggedKey(other) !== key);
-      if (later && statements.length > 0 && statements.every((one) => one.ended_ms !== null)) {
-        endedMs = Math.max(...statements.map((one) => one.ended_ms as number));
-        outcome = "committed";
-      }
-    }
+      if (end !== undefined)
+        outcome = /^\s*(?:commit|end)\b/i.test(end.text) ? "committed" : "rolled back";
+    } else if (after !== undefined && statements.every((one) => one.ended_ms !== null))
+      outcome = "committed";
+    const starts = own.flatMap((entry) => {
+      if (entry.level !== "LOG") return [];
+      const message = MESSAGE_DURATION.exec(entry.text);
+      if (message !== null) return [{ at_ms: entry.at_ms - Number(message[1]), logged: true }];
+      if (loggedStatement(entry) === null) return [];
+      return [{ at_ms: entry.at_ms, logged: entry.text.startsWith("statement: ") }];
+    });
+    const earliest = starts.reduce<(typeof starts)[number] | undefined>(
+      (soonest, one) => (soonest === undefined || one.at_ms < soonest.at_ms ? one : soonest),
+      undefined
+    );
+    const unbegun =
+      !BEGIN_STATEMENT.test(statements[0]?.text ?? "") &&
+      statements.some((one) => END_STATEMENT.test(one.text));
     return {
       key,
       pid: first.pid,
@@ -25177,30 +27640,111 @@ export function serverTransactions(log: string): ServerTransaction[] {
       vxid: first.vxid ?? "",
       xid: own.find((entry) => entry.xid !== undefined)?.xid ?? null,
       app: first.app,
-      started_ms: startedMs,
-      ended_ms: endedMs,
+      started_ms: earliest?.at_ms ?? first.at_ms,
+      start_logged: earliest?.logged === true && !unbegun,
+      ended_ms: after?.at_ms ?? null,
+      last_ms: Math.max(...own.map((entry) => entry.ended_ms ?? entry.at_ms)),
       outcome,
       statements,
       errors,
       plans,
+      utility,
     };
   });
 }
 
-/** BoundedRefusal is a sampled ungranted request whose own transaction ended refused in time. */
+/**
+ * withCommitTimes raises each committed transaction's lower end (last_ms) to its commit timestamp
+ * where that is later (times, by xid, pg_xact_commit_timestamp read after the case), and marks it
+ * committed; its upper end stays the next line its backend logged, since the stamp comes before the
+ * WAL flush and the lock release.
+ */
+export function withCommitTimes(
+  transactions: ServerTransaction[],
+  times: Map<string, number>
+): ServerTransaction[] {
+  return transactions.map((tx) => {
+    const at = tx.xid === null || tx.outcome === "rolled back" ? undefined : times.get(tx.xid);
+    return at === undefined
+      ? tx
+      : { ...tx, last_ms: Math.max(tx.last_ms, at), outcome: "committed" };
+  });
+}
+
+/**
+ * markAfterTriggers marks each nested plan whose CONTEXT names an AFTER trigger's function
+ * (triggers, read from pg_trigger at run time) as its own pages: that work runs in
+ * ExecutorFinish, outside the plan nodes of the statement that fired it. Any other nested plan, a
+ * function's called inside a plan node or a BEFORE trigger's, is already in that node's count.
+ */
+export function markAfterTriggers(
+  transactions: ServerTransaction[],
+  triggers: Set<string>
+): ServerTransaction[] {
+  return transactions.map((tx) => ({
+    ...tx,
+    plans: tx.plans.map((plan) => ({
+      ...plan,
+      own_pages:
+        plan.own_pages ||
+        (plan.nested && plan.context_function !== null && triggers.has(plan.context_function)),
+    })),
+  }));
+}
+
+/**
+ * sizeUtility charges each utility statement one full scan of every relation it names and of
+ * their indexes (pages, by name, read after the case: (pg_relation_size of each) / block size); an
+ * ATTACH PARTITION also scans its parent's default partition (defaults, by parent), which
+ * PostgreSQL validates against the new bound. A statement that names no relation, or one the
+ * read could not size, keeps null: its transaction's estimate is incomplete.
+ */
+export function sizeUtility(
+  transactions: ServerTransaction[],
+  pages: Map<string, number>,
+  defaults: Map<string, string>
+): ServerTransaction[] {
+  return transactions.map((tx) => ({
+    ...tx,
+    utility: tx.utility.map((statement) => {
+      const named = [...statement.relations];
+      const parent = statement.relations[0];
+      if (/\battach\s+partition\b/i.test(statement.text) && parent !== undefined) {
+        const fallback = defaults.get(parent);
+        if (fallback !== undefined) named.push(fallback);
+      }
+      const sized = named.map((name) => pages.get(name));
+      return {
+        ...statement,
+        relations: named,
+        pages:
+          named.length === 0 || sized.some((one) => one === undefined)
+            ? null
+            : sized.reduce<number>((sum, one) => sum + (one ?? 0), 0),
+      };
+    }),
+  }));
+}
+
+/**
+ * BoundedRefusal is a sampled ungranted request whose own transaction ended refused, by its
+ * length to that refusal (RefusedAfter: proven only where the activity sampler proves its start).
+ */
 export interface BoundedRefusal {
   pid: number;
   backend_start_us: number | null;
   vxid: string;
   length_ms: number;
+  proven: boolean;
   error: string;
 }
 
 /**
  * boundedRefusals is each request of requests whose own transaction (its pid, its backend's start
- * and its virtual transaction) the statement log shows ended in a refusal (REFUSAL_ERROR) within
- * MEANING_TRY_ANSWER_MS of its first statement's start: a 1 ms lock_timeout backstop a sample
- * caught before it fired, which refused, as a try does.
+ * and its virtual transaction) the statement log shows refused (REFUSAL_ERROR) within
+ * MEANING_TRY_ANSWER_MS of its start (refusedAfterMs): a 1 ms lock_timeout backstop a sample caught
+ * before it fired, which refused, as a try does, where its start is proven; where it is not, the
+ * refusal came that soon after its first logged message only, which proves nothing.
  */
 export function boundedRefusals(
   log: string,
@@ -25212,10 +27756,9 @@ export function boundedRefusals(
     const key = `${request.pid}@${Math.floor(request.backend_start_us / 1_000_000)}#${request.vxid}`;
     const tx = transactions.find((one) => one.key === key);
     const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
-    if (tx === undefined || refusal === undefined) return [];
-    const lengthMs = refusal.at_ms - tx.started_ms;
-    return lengthMs <= MEANING_TRY_ANSWER_MS
-      ? [{ ...request, length_ms: lengthMs, error: refusal.text }]
+    const after = refusedAfterMs(tx);
+    return refusal !== undefined && after !== null && after.ms <= MEANING_TRY_ANSWER_MS
+      ? [{ ...request, length_ms: after.ms, proven: after.proven, error: refusal.text }]
       : [];
   });
 }
@@ -26589,9 +29132,9 @@ async function runWindowRow(flags: Flags): Promise<number> {
 
 /**
  * The partition attach's key (store.meaningVectorsPartitionAttachLockKey, tried with
- * pg_try_advisory_xact_lock): B4 and B3 hold it at session level from B4's staging to B3's cold
- * reset, so the server's attach pass, which attaches nothing while it is held, moves none of the
- * rows the cases staged until B3 gives it back and measures the server's own attach.
+ * pg_try_advisory_xact_lock): B3 holds it at session level from its staging to its cold reset, so
+ * the server's attach pass, which attaches nothing while it is held, moves none of the rows the
+ * case staged until B3 gives it back and measures the server's own attach.
  */
 const MEANING_ATTACH_KEY = BigInt("0x4d56454350415254").toString();
 
@@ -26624,9 +29167,9 @@ export const PARTITION_ATTACH_STATEMENT =
 
 /**
  * The owner repair's INFO line for each batch it commits (store.meaningVectorOwnerRepairProgress):
- * one transaction under a 2.5 s transaction_timeout and statement_timeout and a 1 ms lock_timeout,
- * of DISPATCH_MEANING_REPAIR_BATCH copies (1 by default), with its owner (kind/owner), phase,
- * batch, after, through, changed and duration.
+ * one transaction under a 4.5 s transaction_timeout (set to 0 first), a 3.5 s statement_timeout and
+ * a 1 ms lock_timeout, of DISPATCH_MEANING_REPAIR_BATCH copies (1 by default), with its owner
+ * (kind/owner), phase, batch, after, through, changed and duration.
  */
 export const REPAIR_BATCH_LINE = {
   message: "dispatch: meaning vector owner repair batch committed",
@@ -26635,9 +29178,12 @@ export const REPAIR_BATCH_LINE = {
   changed: "changed",
 };
 
-/** The bounds: a fill batch, a repair transaction and the one-row commit, 2.5 s cold; an attach 5 s, and 2.5 s inside a failover window. */
-const MEANING_COLD_BOUND_MS = 2_500;
-const MEANING_ATTACH_BOUND_MS = 5_000;
+/**
+ * The bound every meaning case judges the server's transactions by: the 5 s rule, under which the
+ * server's own bounds sit (a repair batch's 4.5 s transaction_timeout and 3.5 s statement_timeout,
+ * an attach's 4.5 s, the embedding queue's writes' 3.5 s and 4.5 s).
+ */
+const MEANING_BOUND_MS = 5_000;
 
 /** B1's successful batches of each kind: 20, so each kind's p90 is its 19th of 20, not its max. */
 export const MEANING_BATCHES_PER_KIND = 20;
@@ -26684,20 +29230,119 @@ export const MEANING_TRY_ANSWER_MS = 1_000;
  * or its refusal line) before it lets go: past the server's minute-long retry of a refused pass.
  */
 const MEANING_REACH_S = 120;
+
 /**
- * Each converted writer's stated bound to write a refused owner after its refusal: a refused
- * commit's row waits out its claim (embedqueue's claimWindow, 2 minutes) before a scan takes it
- * again, and the fill, the repair and the attach each try again within a minute; then the retry's
- * own work. B4 and the fill's try drives hold the write after the release to it too.
+ * WriterBound is one converted writer's liveness bound: the longest its scheduling interval waits,
+ * jitter included, before its next pass reaches an owner it refused, and one pass, from the
+ * server's code (internal/dispatch, source); assumption names a pass the code does not bound and
+ * no run has timed, which the bound then rests on: a pass longer than it makes the writer's period
+ * late, and the liveness case fails.
  */
-export const MEANING_SUCCESS_BOUND_S = 180;
-const MEANING_WRITE_AFTER_S = MEANING_SUCCESS_BOUND_S;
-/** A request writer's admission probe try's bound (store.SessionLockTry). */
-export const MEANING_PROBE_TRY_MS = 2_000;
-/** The liveness case's span (B5), the cold repair's (B6) and the attach's after its key's release (B3). */
-const MEANING_LIVENESS_SPAN_S = 240;
+export interface WriterBound {
+  interval_s: number;
+  pass_s: number;
+  bound_s: number;
+  source: string;
+  assumption?: string;
+}
+
+/** writerBound is a WriterBound of interval and pass, its bound their sum. */
+function writerBound(
+  intervalS: number,
+  passS: number,
+  source: string,
+  assumption?: string
+): WriterBound {
+  return {
+    interval_s: intervalS,
+    pass_s: passS,
+    bound_s: intervalS + passS,
+    source,
+    ...(assumption === undefined ? {} : { assumption }),
+  };
+}
+
+/**
+ * The queue's writers that leave a refused row or owed issue under its claim: it waits out
+ * claimWindow, then the scan's pace, and the next scan embeds it within callBound and callSlack.
+ */
+const QUEUE_CLAIMED_BOUND = writerBound(
+  125,
+  75,
+  "a refused row or owed issue keeps its claim, claimWindow, 2 min (embedqueue/queue.go:67, 1024), then the scan's pace, retryInterval, 5 s (queue.go:55, 284); one scan's embed call and its write, callBound 60 s and callSlack 15 s (embedqueue/claim.go:26, 33)"
+);
+
+/** Each converted writer's liveness bound (WriterBound), which B5 and the drives judge it by. */
+export const WRITER_BOUNDS: Record<TrySite, WriterBound> = {
+  fill: writerBound(
+    66,
+    3.5,
+    "a pass a writer's key yielded is tried again after duty.Jittered(time.Minute), at most 66 s (api/leased_fill.go:121, api/meaning_vectors_fill.go:105, duty/ticker.go:42-43); one batch, MeaningVectorsFillStatementBound (store/meaning_vectors_fill.go:30)"
+  ),
+  repair: writerBound(
+    60,
+    10,
+    "the maintenance sweep ticks every MaintenanceSweepInterval, a minute, unjittered (api/maintenance.go:20, 69; duty/ticker.go:162); one repair, its 10 s bound (store/meaning_vectors_owner_repair.go:51)"
+  ),
+  attach: writerBound(
+    60,
+    5,
+    "the partition pass runs again a minute after the last (api/meaning_vectors_indexes.go:16-18); one attach, the case's attach bound"
+  ),
+  commit: QUEUE_CLAIMED_BOUND,
+  claim: writerBound(
+    5,
+    5,
+    "a refused row stays due and the scan comes again within retryInterval, 5 s (embedqueue/queue.go:55, 284); one claim statement, statementDeadline (embedqueue/claim.go:52)"
+  ),
+  coverage: writerBound(
+    660,
+    120,
+    "the coverage loop waits duty.Jittered(identityRecheckInterval), at most 11 min (embedqueue/coverage.go:38, 1026; duty/ticker.go:42-43); one recheck pass, whose statements the code bounds (statementBound, embedqueue/claim.go:47) and its walk of the kinds' windows it does not",
+    "one recheck pass takes at most 120 s: no pass on the fixture has been timed before the diagnostic"
+  ),
+  owed: QUEUE_CLAIMED_BOUND,
+  "owed-retry": QUEUE_CLAIMED_BOUND,
+  "window-write": writerBound(
+    30,
+    5,
+    "the block-index tick runs every BlockIndexReconcileInterval, 30 s, once no batch is full (docs/block_index.go:43, 193); one window transaction, windowClientDeadline (docs/block_index.go:821)"
+  ),
+  "project-key-fill": writerBound(
+    1,
+    5,
+    "a stalled batch pauses embeddingProjectKeyStalledPause, 1 s, and reads the refused row again (store/embedding_project_key_fill.go:271-279, 301); one batch of 200 rows, about a second (store/embedding_project_key_fill.go:48)"
+  ),
+  retry: QUEUE_CLAIMED_BOUND,
+  renew: writerBound(
+    60,
+    5,
+    "a claim is renewed every renewClaimInterval, a minute, through a wait (embedqueue/claim.go:199, 425-433); one renewal, statementDeadline (embedqueue/claim.go:52)"
+  ),
+  "task-progress": writerBound(
+    60,
+    4,
+    "the reconciliation runs a round every taskProgressMaintenance, a minute (docs/task_progress.go:123); one publish, taskProgressTransactionTimeout (docs/task_progress.go:529)"
+  ),
+};
+
+/** The longest liveness bound of any writer (WRITER_BOUNDS): coverage's. */
+export const LONGEST_WRITER_BOUND_S = Math.max(
+  ...Object.values(WRITER_BOUNDS).map((one) => one.bound_s)
+);
+
+/**
+ * The liveness case's span (B5), long enough for the longest writer's bound, so every writer's next
+ * pass can come within it; the cold repair's (B6); and the attach's after its key's release (B3).
+ */
+const MEANING_LIVENESS_SPAN_S = LONGEST_WRITER_BOUND_S;
 const MEANING_REPAIR_SPAN_S = 600;
 const MEANING_ATTACH_SPAN_S = 180;
+/**
+ * How long B2 and the fill's try drives follow their writer's work after the release: the queue's
+ * commit's bound, past the fill's (WRITER_BOUNDS).
+ */
+const MEANING_WRITE_AFTER_S = WRITER_BOUNDS.commit.bound_s;
 /**
  * How long apart a case reads its statement log again, three times at most, while a transaction it
  * needs has no end the log proves: an implicit one's is proven once its backend logs a later one.
@@ -26711,8 +29356,8 @@ export const MEANING_CASE_IDS = [
   "meaning-fill-row-try",
   "meaning-fill-insert-try",
   "meaning-commit-graphs",
-  "meaning-attach-wait",
   "meaning-attach-move",
+  "meaning-attach-liveness",
   "meaning-repair-cold",
   "meaning-liveness",
 ];
@@ -26720,10 +29365,12 @@ export const MEANING_CASE_IDS = [
 /**
  * MeaningFigures is one server transaction of a case as the database ran it (txFigures): its
  * backend, session and virtual transaction, its statement, the rows its writes processed, the
- * blocks its statements read and their time, the pages they read or hit, shared or local
- * (auto_explain's plans of its own statements, which hold their nested ones'; null where the log
- * holds no plan of its own), and its length from its first statement's start to its end, null
- * where the log proves no end; error is how it ended where it did not commit.
+ * blocks its statements read and their time, the pages its plans read or hit, shared or local, and
+ * each utility statement whose pages could not be sized (unsized). Its length is measured from its
+ * start (ServerTransaction.started_ms, as the activity sampler proves it, start_by, null where
+ * nothing proves it) to each of its two ends: length_ms to the upper (the next line its backend
+ * logged), null where the log holds none, and ran_ms to the lower (its own last line or its commit
+ * timestamp, the later). error is how it ended where it did not commit.
  */
 export interface MeaningFigures {
   statement: string;
@@ -26735,19 +29382,30 @@ export interface MeaningFigures {
   read_ms: number;
   ms_per_block_read: number | null;
   blocks_touched: number | null;
+  unsized: string[];
   started_ms: number;
+  start_by: "sampled" | "interval" | null;
   length_ms: number | null;
+  ran_ms: number;
   error?: string;
 }
 
-/** txFigures is a server transaction's figures (MeaningFigures), named by what it is. */
+/**
+ * txFigures is a server transaction's figures (MeaningFigures), named by what it is. Its pages are
+ * its own plans' top nodes (each holds its nested statements'), its nested plans no top node holds
+ * (own_pages: a DO block's and an AFTER trigger's), and one full scan of each relation its utility
+ * statements name (sizeUtility); null where it has neither a plan nor a utility statement.
+ */
 export function txFigures(tx: ServerTransaction, statement: string): MeaningFigures {
-  const own = tx.plans.filter((plan) => !plan.nested);
+  const own = tx.plans.filter((plan) => !plan.nested || plan.own_pages);
   const blocks = own.reduce((sum, plan) => sum + plan.blocks_read, 0);
   const readMs = own.reduce((sum, plan) => sum + plan.read_ms, 0);
   const modified = tx.plans.flatMap((plan) =>
     plan.modified_rows === null ? [] : [plan.modified_rows]
   );
+  // Where nothing proves the start, the first logged message stands in: the start was no later,
+  // so the lengths are lower bounds that can fail a bound and never pass one (start_by null).
+  const start = startOf(tx) ?? tx.started_ms;
   return {
     statement,
     key: tx.key,
@@ -26758,9 +29416,15 @@ export function txFigures(tx: ServerTransaction, statement: string): MeaningFigu
     read_ms: Math.round(readMs * 1000) / 1000,
     ms_per_block_read: msPerBlock(blocks, readMs),
     blocks_touched:
-      own.length === 0 ? null : own.reduce((sum, plan) => sum + plan.blocks_touched, 0),
-    started_ms: tx.started_ms,
-    length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
+      own.length === 0 && tx.utility.length === 0
+        ? null
+        : own.reduce((sum, plan) => sum + plan.blocks_touched, 0) +
+          tx.utility.reduce((sum, one) => sum + (one.pages ?? 0), 0),
+    unsized: tx.utility.flatMap((one) => (one.pages === null ? [one.text] : [])),
+    started_ms: start,
+    start_by: tx.start_by ?? null,
+    length_ms: tx.ended_ms === null ? null : tx.ended_ms - start,
+    ran_ms: tx.last_ms - start,
     ...(tx.outcome === "committed"
       ? {}
       : { error: tx.errors[0]?.text ?? `its outcome is ${tx.outcome}` }),
@@ -26773,9 +29437,11 @@ function msPerBlock(blocks: number, readMs: number): number | null {
 }
 
 /**
- * estimateMs is a transaction's upper estimate: every page its own statements read or hit, shared
- * or local, charged as one cold read at the storage floor (floorMs, --min-ms-per-block), so a page
- * the cache held cannot hide a cold cost; null where the log holds no buffer count of it.
+ * estimateMs is a transaction's upper estimate: every page its own statements' plans read or hit,
+ * shared or local, charged as one cold read at the storage floor (floorMs, --min-ms-per-block), so a
+ * page the cache held cannot hide a cold cost; null where the log holds no buffer count of it. It
+ * holds no planning: auto_explain reports no planning buffers, so planning's reads are carried by
+ * the elapsed length alone, measured from the transaction's first message.
  */
 export function estimateMs(
   figures: Pick<MeaningFigures, "blocks_touched">,
@@ -26788,8 +29454,12 @@ export function estimateMs(
 
 /**
  * boundJudgement judges finished transactions (noun names them) against a bound twice: each one's
- * elapsed length from the statement log, and its upper estimate (estimateMs). One at or past the
- * bound by either fails; one with no end the log proves, or with no buffer count, is unproven.
+ * length from the statement log, and its upper estimate (estimateMs). One at or past the bound by
+ * its estimate or by its lower end (ran_ms: its own last line or its commit timestamp) fails. One
+ * passes only where its upper end (length_ms, the next line its backend logged) came within the
+ * bound from a start its first message's line proves: one whose upper end came later, one with no
+ * end at all, one whose start the log does not prove, one with no buffer count and one with a
+ * utility statement the recipe could not size are unproven.
  */
 function boundJudgement(
   figures: MeaningFigures[],
@@ -26806,24 +29476,37 @@ function boundJudgement(
   const failures: string[] = [];
   const unproven: string[] = [];
   const unended = figures.filter((one) => one.length_ms === null).length;
+  const unstarted = figures.filter((one) => one.start_by === null).length;
   const uncounted = figures.filter((one) => one.blocks_touched === null).length;
-  if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log proves`);
+  const unsized = figures.filter((one) => one.unsized.length > 0);
+  if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log bounds`);
+  if (unstarted > 0)
+    unproven.push(
+      `${unstarted} ${noun} have no start the activity sampler proves (its reads did not bracket each at most ${ACTIVITY_INTERVAL_MS} ms apart: meaning-cases.json activity_sampler.cases lists each with why)`
+    );
   if (uncounted > 0)
     unproven.push(
       `${uncounted} ${noun} have no buffer counts in the statement log, so no upper estimate`
     );
+  if (unsized.length > 0)
+    unproven.push(
+      `${unsized.length} ${noun} have a utility statement whose relations the recipe could not size (${unsized[0]?.unsized[0]?.slice(0, 120)}), so their estimate is incomplete`
+    );
   let longest: MeaningFigures | null = null;
   let costliest: MeaningFigures | null = null;
   for (const one of figures) {
-    if (one.length_ms !== null && (longest === null || one.length_ms > (longest.length_ms ?? 0)))
-      longest = one;
+    if (one.length_ms !== null && one.length_ms >= boundMs && one.ran_ms < boundMs)
+      unproven.push(
+        `${one.key}'s upper end, the next line its backend logged, came ${Math.round(one.length_ms)} ms after its start, not under ${boundMs} ms`
+      );
+    if (longest === null || one.ran_ms > longest.ran_ms) longest = one;
     if (
       one.blocks_touched !== null &&
       (costliest === null || one.blocks_touched > (costliest.blocks_touched ?? 0))
     )
       costliest = one;
   }
-  const longestMs = longest?.length_ms ?? null;
+  const longestMs = longest === null ? null : longest.ran_ms;
   if (longest !== null && longestMs !== null && longestMs >= boundMs)
     failures.push(
       `${longest.key} took ${Math.round(longestMs)} ms, not under ${boundMs} ms${report}`
@@ -26860,17 +29543,17 @@ export interface FillKind {
   sources: number;
   advances: number;
   ended: boolean;
-  cold: { applied: boolean; detail: string };
+  cold: { applied: boolean; qualified: boolean; detail: string };
 }
 
 /**
- * fillBatchCase is B1, the server's fill batches cold (bound 2.5 s). Every kind with sources needs
+ * fillBatchCase is B1, the server's fill batches cold (the 5 s rule). Every kind with sources needs
  * successful batches (committed, copies inserted): MEANING_BATCHES_PER_KIND of them, or every batch
  * of a kind the fill ended with fewer; a batch that failed for any reason but a refusal fails the
  * case (one its 3.5 s statement bound ended among them); a batch larger than the size the case
  * sized its uncopied span for (fill) leaves it unproven. Each successful batch is judged by its
- * elapsed length and its upper estimate (boundJudgement): it passes where both stay under 2.5 s
- * for every one. Each kind's and each size's p50, p90 and max of both are given.
+ * elapsed length and its upper estimate (boundJudgement): it passes where both stay under 5 s
+ * (MEANING_BOUND_MS) for every one. Each kind's and each size's p50, p90 and max of both are given.
  */
 export function fillBatchCase(
   batches: FillBatch[],
@@ -26905,7 +29588,7 @@ export function fillBatchCase(
     unproven.push(
       `${larger.length} batches ran past the ${fill.size} rows (${fill.source}) the case sized its uncopied span for`
     );
-  const judged = boundJudgement(successful, MEANING_COLD_BOUND_MS, floorMs, "successful batches");
+  const judged = boundJudgement(successful, MEANING_BOUND_MS, floorMs, "successful batches");
   failures.push(...judged.failures);
   unproven.push(...judged.unproven);
   if (successful.length === 0) unproven.push("no batch of the server's fill inserted copies");
@@ -26956,30 +29639,80 @@ export interface ServerSighting {
 /**
  * TryDrive is one of the fill's try drives on the server's own fill: a holder past 5 s on the lock
  * the fill's batch tries; every sighting of the server's batch while it held, each waiting one
- * graded by its own transaction in the statement log (bounded: refused within
- * MEANING_TRY_ANSWER_MS, the 1 ms lock_timeout backstop at work); the first batch that began in
- * the hold, as the database ran it; and the first batch after the release that wrote rows.
+ * graded by its own transaction in the statement log (bounded: true where it was refused within
+ * MEANING_TRY_ANSWER_MS of a start the activity sampler proves, the 1 ms lock_timeout backstop at
+ * work; null where only its first logged message came that soon before the refusal; false
+ * otherwise); the first batch that began in the hold, as the database ran it, with its refusal's
+ * time (refusedAfterMs, from its first logged message where start_by is null, a lower bound); the
+ * first batch after the release that wrote rows; the fill's refusal lines from the hold on
+ * (refusals), which the liveness record follows to their owners' debts; and when the held row's
+ * own copy was read written after the release (copied_us, SOURCE_COPIED), the drive's proof of its
+ * writer's work, with when the fill's cursor was read past it (passed_us), which supports it and
+ * proves nothing.
  */
 export interface TryDrive {
   holder: string;
   held_ms: number;
-  waits: { pid: number; vxid: string; bounded: boolean }[];
+  waits: { pid: number; vxid: string; bounded: boolean | null }[];
   during: {
     key: string;
     length_ms: number | null;
+    refused_after_ms: number | null;
+    start_by: "sampled" | "interval" | null;
     outcome: "refused" | "written" | "error";
     detail: string;
   } | null;
   after: { key: string; length_ms: number | null; written: number | null } | null;
+  refusals: TryRefusal[];
+  copied_us: number | null;
+  passed_us: number | null;
+  /** When the drive ended, after its last read of the held row's copy. */
+  observed_us: number;
+  /** When the holder let go. */
+  released_us: number;
+}
+
+/**
+ * RefusedAfter is how long after its start a transaction's first refusal (REFUSAL_ERROR) was
+ * raised (ms), and whether the activity sampler proves that start (proven). Where it does not, ms
+ * runs from the transaction's first logged message, a lower bound: it can show a refusal late,
+ * never in time.
+ */
+export interface RefusedAfter {
+  ms: number;
+  proven: boolean;
+}
+
+/**
+ * refusedAfterMs is when a transaction's first refusal was raised after its start (RefusedAfter),
+ * or null with none: the error ends its lock wait as it is raised, so its line proves when the
+ * wait ended, whatever its transaction's end.
+ */
+export function refusedAfterMs(tx: ServerTransaction | undefined): RefusedAfter | null {
+  const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+  if (tx === undefined || refusal === undefined) return null;
+  const start = startOf(tx);
+  return { ms: refusal.at_ms - (start ?? tx.started_ms), proven: start !== null };
+}
+
+/**
+ * startOf is a transaction's start as the activity sampler proves it (proven_start_ms), null where
+ * nothing proves it: its first logged message then bounds a length from below only, never above.
+ */
+export function startOf(tx: ServerTransaction): number | null {
+  return tx.proven_start_ms ?? null;
 }
 
 /**
  * tryDriveCase is a fill try drive's verdict: it passes where the server's batch in the hold was
- * refused within MEANING_TRY_ANSWER_MS of its start, no sighting of it waited but a bounded
- * refusal's, and a later batch wrote rows after the release; it fails where a sighting waited
- * unbounded, the refusal came later or the batch failed otherwise, or no batch wrote after the
- * release within MEANING_WRITE_AFTER_S; it is unproven where the hold was not past 5 s, the
- * server ran no batch in it, or its batch wrote without meeting the held lock.
+ * refused within MEANING_TRY_ANSWER_MS of a start the activity sampler proves, no sighting of it
+ * waited but a bounded refusal's, and the held row's own copy was written after the release with
+ * its vector, model and owner; it fails where a sighting waited unbounded, the refusal came later
+ * (by its first logged message, where nothing proves its start) or the batch failed otherwise, or
+ * that copy was not written within MEANING_WRITE_AFTER_S of the release, whatever other rows a
+ * later batch wrote and wherever the cursor went; it is unproven where the hold was not past 5 s,
+ * the server ran no batch in it, its batch wrote without meeting the held lock, or the start of a
+ * transaction whose refusal looked in time is not proven.
  */
 export function tryDriveCase(
   id: string,
@@ -26991,10 +29724,15 @@ export function tryDriveCase(
   const unproven: string[] = [];
   if (drive.held_ms <= LONG_US / 1000)
     unproven.push(`the holder held ${Math.round(drive.held_ms)} ms, not past 5 s`);
-  const waited = drive.waits.filter((wait) => !wait.bounded);
+  const waited = drive.waits.filter((wait) => wait.bounded === false);
   if (waited.length > 0)
     failures.push(
       `the server's batch waited on the held lock (${waited.map((wait) => `pid ${wait.pid} ${wait.vxid}`).join(", ")}) while the holder held it, where the head refuses at once`
+    );
+  const unsure = drive.waits.filter((wait) => wait.bounded === null);
+  if (unsure.length > 0)
+    unproven.push(
+      `${unsure.length} sightings waited on the held lock with a refusal within ${MEANING_TRY_ANSWER_MS} ms of its transaction's first logged message, whose start the activity sampler does not prove (${unsure.map((wait) => `pid ${wait.pid} ${wait.vxid}`).join(", ")})`
     );
   const during = drive.during;
   if (during === null) unproven.push("the server's fill ran no batch while the holder held");
@@ -27006,13 +29744,17 @@ export function tryDriveCase(
     failures.push(
       `the server's batch in the hold failed otherwise than by a refusal: ${during.detail}`
     );
-  else if (during.length_ms === null || during.length_ms > MEANING_TRY_ANSWER_MS)
+  else if (during.refused_after_ms === null || during.refused_after_ms > MEANING_TRY_ANSWER_MS)
     failures.push(
-      `the server's batch answered its refusal ${during.length_ms === null ? "at no time the log proves" : `after ${Math.round(during.length_ms)} ms`}, not within ${MEANING_TRY_ANSWER_MS} ms`
+      `the server's batch answered its refusal ${during.refused_after_ms === null ? "at no time the log proves" : `after ${Math.round(during.refused_after_ms)} ms`}, not within ${MEANING_TRY_ANSWER_MS} ms`
     );
-  if (drive.after === null || (drive.after.written ?? 0) === 0)
+  else if (during.start_by === null)
+    unproven.push(
+      `the server's batch answered its refusal ${Math.round(during.refused_after_ms)} ms after its first logged message, but the activity sampler does not prove its start, so that bounds nothing`
+    );
+  if (drive.copied_us === null)
     failures.push(
-      `no batch of the server's fill wrote rows within ${MEANING_WRITE_AFTER_S} s of the release`
+      `the held row's copy was not written with its vector, model and owner within ${MEANING_WRITE_AFTER_S} s of the release${drive.passed_us === null ? "" : ", though the fill's cursor passed it"}`
     );
   return {
     id,
@@ -27024,162 +29766,17 @@ export function tryDriveCase(
   };
 }
 
-/** WaitSampling is the 100 ms reads of one backend while a holder held a lock it may wait on. */
-export interface WaitSampling {
-  every_ms: number;
-  samples: { at_us: number; in_transaction: boolean; waiting_on: string }[];
-}
-
 /**
- * relationWaitMs is how long the samples saw the backend wait on relation inside a transaction of
- * its own: from the first such read to the last, plus one read's interval; 0 where none saw it.
- */
-export function relationWaitMs(sampling: WaitSampling, relation: string): number {
-  const waiting = sampling.samples.filter(
-    (sample) => sample.in_transaction && sample.waiting_on === `relation ${relation}`
-  );
-  const first = waiting[0];
-  const last = waiting[waiting.length - 1];
-  return first === undefined || last === undefined
-    ? 0
-    : (last.at_us - first.at_us) / 1000 + sampling.every_ms;
-}
-
-/** The row-try bound a request writer's probe try sends first (store.RowTryBound). */
-const ROW_TRY_BOUND =
-  /^\s*select\s+set_config\('lock_timeout',\s*\$1,\s*true\),\s*set_config\('statement_timeout',\s*\$1,\s*true\)/i;
-
-/** The log's clock and the probe's own statement timer may each run a few ms past its bound. */
-const PROBE_SLACK_MS = 50;
-
-/**
- * A server backend's wait on the held default partition, its own transaction told from the
- * statement log by its pid, session and virtual transaction: "probe", an admission probe try
- * (only the row-try bound and MEANING_DEFAULT_PROBE, outside any transaction block) that ended
- * within MEANING_PROBE_TRY_MS; "bounded refusal", one refused (REFUSAL_ERROR) within
- * MEANING_TRY_ANSWER_MS of its start, a 1 ms lock_timeout backstop at work; "protected", any other
- * transaction, which waited inside itself; "unknown", one the log does not hold.
- */
-export type DefaultWaitGrade = "probe" | "bounded refusal" | "protected" | "unknown";
-
-/** defaultWaitGrade tells a waiting backend's own transaction (DefaultWaitGrade). */
-export function defaultWaitGrade(tx: ServerTransaction | undefined): DefaultWaitGrade {
-  if (tx === undefined) return "unknown";
-  const refusal = tx.errors.find((error) => REFUSAL_ERROR.test(error.text));
-  if (refusal !== undefined && refusal.at_ms - tx.started_ms <= MEANING_TRY_ANSWER_MS)
-    return "bounded refusal";
-  const probeOnly =
-    tx.statements.length > 0 &&
-    tx.statements.some((statement) => MEANING_DEFAULT_PROBE.test(statement.text)) &&
-    tx.statements.every(
-      (statement) =>
-        ROW_TRY_BOUND.test(statement.text) || MEANING_DEFAULT_PROBE.test(statement.text)
-    );
-  if (
-    probeOnly &&
-    tx.ended_ms !== null &&
-    tx.ended_ms - tx.started_ms <= MEANING_PROBE_TRY_MS + PROBE_SLACK_MS
-  )
-    return "probe";
-  return "protected";
-}
-
-/**
- * AttachDrive is B4's drive of the server's own writers while a holder holds the default partition
- * ACCESS EXCLUSIVE: the hold's span; each server backend the 100 ms reads saw waiting on the
- * partition, graded by its own transaction (defaultWaitGrade); every probe try of the hold in the
- * statement log with its length; each refusal line naming the drive's issue or project; the
- * issue's PATCH answer; and when the issue's re-embedded copy was first read written.
- */
-export interface AttachDrive {
-  held_us: { from: number; to: number };
-  reached_us: number | null;
-  waits: {
-    pid: number;
-    vxid: string;
-    seen_ms: number;
-    grade: DefaultWaitGrade;
-    length_ms: number | null;
-    statements: string[];
-  }[];
-  probes: { key: string; length_ms: number | null }[];
-  refusals: TryRefusal[];
-  patch: { status: number; end_us: number };
-  landed_us: number | null;
-}
-
-/**
- * attachWaitCase is B4 at the head (MainWaitsFix2): while a holder holds ACCESS EXCLUSIVE on the
- * default partition past 5 s, as an attach holds it, no server writer may wait on it inside its
- * transaction. A wait is told by the waiting transaction itself: an admission probe try that ended
- * within its 2 s bound waits outside the writer's transaction, and a 1 ms backstop refused in time
- * refused; every probe try of the hold must end within its bound. The writer's work must be done:
- * the issue's re-embedded copy written after the release, within MEANING_WRITE_AFTER_S, whether or
- * not a refusal line came first. The control is main's embedding commit run by the case under the
- * same hold, which waits there: a control that does not wait proves nothing.
- */
-export function attachWaitCase(
-  drive: AttachDrive,
-  control: WaitSampling,
-  invocation: SmallCase["invocation"]
-): SmallCase {
-  const controlMs = relationWaitMs(control, "meaning_vectors_default");
-  const heldMs = (drive.held_us.to - drive.held_us.from) / 1000;
-  const failures: string[] = [];
-  const unproven: string[] = [];
-  const protectedWaits = drive.waits.filter((wait) => wait.grade === "protected");
-  if (protectedWaits.length > 0)
-    failures.push(
-      `${protectedWaits.length} server transactions waited on meaning_vectors_default inside themselves while the holder held it (${protectedWaits.map((wait) => `pid ${wait.pid} ${wait.vxid}: ${(wait.statements[0] ?? "").slice(0, 80)}`).join("; ")}), where the head's writers refuse or wait outside`
-    );
-  const longProbes = drive.probes.filter(
-    (probe) => probe.length_ms === null || probe.length_ms > MEANING_PROBE_TRY_MS + PROBE_SLACK_MS
-  );
-  if (longProbes.length > 0)
-    failures.push(
-      `${longProbes.length} probe tries ran past SessionLockTry's ${MEANING_PROBE_TRY_MS} ms or to no end the log proves (${longProbes.map((probe) => `${probe.key} ${probe.length_ms ?? "?"} ms`).join(", ")})`
-    );
-  const unknown = drive.waits.filter((wait) => wait.grade === "unknown");
-  if (unknown.length > 0)
-    unproven.push(
-      `${unknown.length} waiting server backends have no transaction in the statement log, so their waits cannot be told`
-    );
-  if (controlMs === 0)
-    unproven.push(
-      "the control showed no wait on the held default partition, so the drive cannot tell a wait"
-    );
-  if (heldMs <= LONG_US / 1000)
-    unproven.push(`the holder held ${Math.round(heldMs)} ms, not past 5 s`);
-  if (drive.landed_us !== null && drive.landed_us < drive.held_us.to)
-    unproven.push(
-      "the issue's copy was written while the holder held the partition, so its writer never reached it"
-    );
-  else if (drive.landed_us === null) {
-    if (drive.patch.status < 200 || drive.patch.status >= 300)
-      unproven.push(`the issue's PATCH answered ${drive.patch.status}, so no write of it was owed`);
-    else
-      failures.push(
-        `the issue's copy was not written within ${MEANING_WRITE_AFTER_S} s of the release${drive.refusals.length > 0 ? `, though its writer was refused ${drive.refusals.length} times` : ""}`
-      );
-  }
-  return {
-    id: "meaning-attach-wait",
-    fixture_state:
-      "the diagnostic's own copy after the window, a project's partition detached with its rows in the default partition, under the post-window load",
-    invocation,
-    witness: { drive, control, control_wait_ms: controlMs, held_ms: heldMs },
-    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
-    reasons: [...failures, ...unproven],
-  };
-}
-
-/**
- * meaningBoundedCase is a case of one or more server transactions under a bound, each as the
- * database ran it (txFigures). Each that committed is judged by its elapsed length and its upper
- * estimate (boundJudgement). It fails where either is at or past the bound for one, or where one's
- * own statement or transaction timeout ended it; it is unproven where none committed, one did not
- * commit otherwise, or one has no end or no buffer count in the log. report adds to the reasons of
- * a failure.
+ * meaningBoundedCase is a case of every attempt of one or more server operations under a bound,
+ * each as the database ran it (txFigures). Each that committed is judged by its length and its
+ * upper estimate (boundJudgement). A refusal (REFUSAL_ERROR) ended in an error, so its end is only
+ * bounded by the next line its backend logged: it is exempt only where that bound came within the
+ * bound from a start its first message's line proves, and fails where its own lines prove it ran
+ * past it. It fails where a committed one is at or past the bound by its estimate or its lower
+ * end, or where one's own statement or transaction timeout ended it; it is unproven where none
+ * committed, a refusal is neither exempt nor proven long, one did not commit otherwise, or one's
+ * start, upper end, buffer count or utility pages are not known within the bound. report adds to
+ * the reasons of a failure.
  */
 export function meaningBoundedCase(
   id: string,
@@ -27195,16 +29792,36 @@ export function meaningBoundedCase(
   const timedOut = figures.filter(
     (one) => one.error !== undefined && TIMEOUT_ERROR.test(one.error)
   );
+  const refused = figures.filter((one) => one.error !== undefined && REFUSAL_ERROR.test(one.error));
+  const exempt = refused.filter(
+    (one) => one.start_by !== null && one.length_ms !== null && one.length_ms < boundMs
+  );
+  const longRefusals = refused.filter((one) => one.ran_ms >= boundMs);
   const judged = boundJudgement(ran, boundMs, floorMs, "transactions", report);
   const failures = [
     ...timedOut.map(
       (one) => `a transaction (${one.key}) ended at its own timeout: ${one.error}${report}`
     ),
+    ...longRefusals.map(
+      (one) =>
+        `a refusal (${one.key}) ran ${Math.round(one.ran_ms)} ms by its own lines, not under ${boundMs} ms${report}`
+    ),
     ...judged.failures,
   ];
   const unproven = [
+    ...refused.flatMap((one) =>
+      exempt.includes(one) || longRefusals.includes(one)
+        ? []
+        : [
+            one.length_ms === null
+              ? `a refusal (${one.key}) has no end the log bounds`
+              : one.start_by === null
+                ? `a refusal (${one.key}) has no start the activity sampler proves`
+                : `a refusal (${one.key}) is bounded only by the next line its backend logged ${Math.round(one.length_ms)} ms after its start, not under ${boundMs} ms`,
+          ]
+    ),
     ...figures.flatMap((one) =>
-      one.error === undefined || timedOut.includes(one)
+      one.error === undefined || timedOut.includes(one) || refused.includes(one)
         ? []
         : [`a transaction (${one.key}) did not commit: ${one.error}`]
     ),
@@ -27218,6 +29835,7 @@ export function meaningBoundedCase(
     witness: {
       ...witness,
       transactions: figures.map((one) => ({ ...one, estimate_ms: estimateMs(one, floorMs) })),
+      exempt_refusals: exempt.map((one) => one.key),
       longest_ms: judged.longest_ms,
       largest_estimate_ms: judged.largest_estimate_ms,
       bound_ms: boundMs,
@@ -27228,62 +29846,226 @@ export function meaningBoundedCase(
   };
 }
 
-/** LivenessOwner is one refused site and owner of B5: its refusals, its first, and its success. */
+/** A refused owner's history: each refusal line's time and each transition to written after one. */
+export type LivenessHistory = { at_us: number; what: "refused" | "written" }[];
+
+/**
+ * LivenessOwner is one owner a converted writer's try refused (site, owner), as the liveness record
+ * followed it: in B5's span, or in a staged drive (source names it: a lock-wait phase site of
+ * lock-waits.json, or a meaning case). Its history holds each refusal and each transition to its
+ * own debt written after one (debtWrittenRead, or the drive's own proof of its work); tokens holds
+ * each owed period's debt as its first refusal left it (debtTokenRead, or the drive's proof), in
+ * order, each with when it was captured (DebtToken); completed_us is when its embedding was first
+ * read come all the way through after its latest write (completionProbe, or the drive's proof),
+ * else null; and observed_us is when its follower last read its debt. released_us is when a staged
+ * drive let go of its hold: the hold kept the writer out until then, so its recovery is timed from
+ * it, the refusal staying the witness that the writer was reached; a refusal B5 met has none and is
+ * timed from the refusal. read_errors are its follower's failed reads (ReadError), each of the owed
+ * period it read for.
+ */
 export interface LivenessOwner {
   site: string;
   owner: string;
-  refusals: number;
-  first_us: number;
-  success_us: number | null;
+  source: string;
+  history: LivenessHistory;
+  tokens: DebtToken[];
+  completed_us: number | null;
+  observed_us: number;
+  released_us?: number;
+  read_errors?: ReadError[];
 }
 
 /**
- * livenessCase is B5: under the load, each turned try's refusals and every refused owner's time
- * from its first refusal to its work written (max and p90 by site). Each exercised owner must be
- * written within MEANING_SUCCESS_BOUND_S of its first refusal: one written later, or one never
- * written whose bound had passed when the case stopped watching (observedUs), fails; one whose
- * bound had not yet passed is listed as not yet due. A project whose partition never attached
- * fails it too.
+ * DebtToken is one owed period's debt as a read captured it: what it found (token, null where it
+ * found no debt) and when (at_us), the end of the read that captured it, or for a staged drive's
+ * own proof the end of the drive's observation of it.
+ */
+export interface DebtToken {
+  at_us: number;
+  token: string | null;
+}
+
+/**
+ * tokenAsOf is the debt an owner's owed period had captured by asOfUs, an endpoint's observation:
+ * its token where a read captured one at or before then, null where that read found no debt, and
+ * undefined where none had. A capture after it, a no-debt one included, does not change what it saw.
+ */
+export function tokenAsOf(
+  one: { tokens: DebtToken[] },
+  period: number,
+  asOfUs: number
+): string | null | undefined {
+  const captured = one.tokens[period];
+  return captured === undefined || captured.at_us > asOfUs ? undefined : captured.token;
+}
+
+/**
+ * ReadError is one failed read of an owner's debt or completion: the owed period it read for (its
+ * index in owedPeriods), when it failed and why, and when a later read of that period succeeded
+ * (cleared_us), null while none has.
+ */
+export interface ReadError {
+  period: number;
+  at_us: number;
+  error: string;
+  cleared_us: number | null;
+}
+
+/**
+ * standingReadError is the failed read of an owner's owed period that stood at asOfUs, an
+ * endpoint's observation: one that failed at or before it and that no read of the period cleared
+ * by then. A read failed after it, or a clearing after it, does not change what it saw.
+ */
+export function standingReadError(
+  one: { read_errors?: ReadError[] },
+  period: number,
+  asOfUs: number
+): ReadError | undefined {
+  return (one.read_errors ?? []).findLast(
+    (error) =>
+      error.period === period &&
+      error.at_us <= asOfUs &&
+      (error.cleared_us === null || error.cleared_us > asOfUs)
+  );
+}
+
+/** readFailed records a failed read of an owner's owed period, now. */
+function readFailed(one: { read_errors?: ReadError[] }, period: number, error: unknown): void {
+  one.read_errors ??= [];
+  one.read_errors.push({ period, at_us: nowMicros(), error: messageOf(error), cleared_us: null });
+}
+
+/** readSucceeded clears each standing failed read of an owner's owed period, now. */
+function readSucceeded(one: { read_errors?: ReadError[] }, period: number): void {
+  const at = nowMicros();
+  for (const error of one.read_errors ?? [])
+    if (error.period === period && error.cleared_us === null) error.cleared_us = at;
+}
+
+/**
+ * owedPeriods are an owner's owed periods, in order: each from a refusal while none was open to
+ * the write that ended it, or to none while it stayed open; a later refusal opens a new one and
+ * leaves an earlier write standing.
+ */
+export function owedPeriods(
+  history: LivenessHistory
+): { first_us: number; refusals: number; written_us: number | null }[] {
+  const periods: { first_us: number; refusals: number; written_us: number | null }[] = [];
+  let open: (typeof periods)[number] | null = null;
+  for (const event of [...history].sort((a, b) => a.at_us - b.at_us)) {
+    if (event.what === "refused") {
+      if (open === null) {
+        open = { first_us: event.at_us, refusals: 0, written_us: null };
+        periods.push(open);
+      }
+      open.refusals++;
+    } else if (open !== null) {
+      open.written_us = event.at_us;
+      open = null;
+    }
+  }
+  return periods;
+}
+
+/**
+ * livenessCase is the liveness record of every converted writer (MAIN_WAITS_TRY_SITES), from the
+ * staged drives and B5 together. Each owed period of an owner whose debt was captured (its token)
+ * must end in its own transition written within its writer's bound (WRITER_BOUNDS) of its first
+ * refusal, or of its drive's release where a staged hold kept the writer out past the refusal: one
+ * written later, or one still open whose bound had passed when its follower last read it
+ * (observed_us), fails, as does a project whose partition never attached; one whose bound had
+ * not passed is listed as not yet due. A period whose debt no read captured is listed and judged
+ * neither way, as is one not written whose latest read failed (standingReadError): a failed read
+ * belongs to the period it read for, so it leaves a period written before it standing. Each
+ * writer must have at least one period refused and then written in time: a writer with none, its
+ * refusals all ownerless (ownerless, by site, whose debt no read can follow) or none at all,
+ * leaves the case unproven with why its drive staged none (unstaged); a writer whose drive may
+ * have left a throttle arm standing (standing, armLeftStanding) leaves it unproven whatever its
+ * periods show. Apart from those transitions, the end-to-end check: an owner of an embedding
+ * writer whose latest period was written must have had its embedding come all the way through by
+ * its last read (completed_us), or the case is unproven.
  */
 export function livenessCase(
   owners: LivenessOwner[],
+  ownerless: Record<string, number>,
   unattached: string[],
-  observedUs: number,
-  invocation: SmallCase["invocation"]
+  invocation: SmallCase["invocation"],
+  unstaged: Record<string, string> = {},
+  standing: Record<string, string> = {}
 ): SmallCase {
-  const boundUs = MEANING_SUCCESS_BOUND_S * 1_000_000;
-  const late = owners.filter((one) =>
-    one.success_us === null
-      ? one.first_us + boundUs <= observedUs
-      : one.success_us - one.first_us > boundUs
+  const periods = owners.flatMap((one) =>
+    owedPeriods(one.history).map((period, index) => {
+      const failed =
+        period.written_us === null ? standingReadError(one, index, one.observed_us) : undefined;
+      return {
+        one,
+        period,
+        failed,
+        token: failed === undefined ? tokenAsOf(one, index, one.observed_us) : undefined,
+        boundUs:
+          (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) * 1_000_000,
+        fromUs: Math.max(period.first_us, one.released_us ?? period.first_us),
+      };
+    })
   );
-  const notDue = owners.filter(
-    (one) => one.success_us === null && one.first_us + boundUs > observedUs
+  const captured = periods.filter(
+    (one): one is (typeof periods)[number] & { token: string } => typeof one.token === "string"
   );
+  const uncaptured = periods.filter(({ token }) => token === null);
+  const unread = periods.filter(({ token }) => token === undefined);
+  const late = captured.filter(({ one, period, boundUs, fromUs }) =>
+    period.written_us === null
+      ? fromUs + boundUs <= one.observed_us
+      : period.written_us - fromUs > boundUs
+  );
+  const notDue = captured.filter(
+    ({ one, period, boundUs, fromUs }) =>
+      period.written_us === null && fromUs + boundUs > one.observed_us
+  );
+  const events = captured.filter(
+    ({ period, boundUs, fromUs }) =>
+      period.written_us !== null && period.written_us - fromUs <= boundUs
+  );
+  const incomplete = owners.filter(
+    (one) =>
+      EMBEDDING_SITES.includes(one.site) &&
+      owedPeriods(one.history).at(-1)?.written_us != null &&
+      one.completed_us === null
+  );
+  const named = (one: LivenessOwner) => `${one.site} ${one.owner}`;
+  const from = (one: LivenessOwner, fromUs: number) =>
+    `${one.released_us === undefined ? "its refusal" : "its drive's release"} at ${isoOf(fromUs)}`;
   const sites = Object.fromEntries(
-    [...new Set(owners.map((one) => one.site))].sort().map((site) => {
-      const of = owners.filter((one) => one.site === site);
-      const times = of.flatMap((one) =>
-        one.success_us === null ? [] : [(one.success_us - one.first_us) / 1000]
+    MAIN_WAITS_TRY_SITES.map((site) => {
+      const of = periods.filter(({ one }) => one.site === site);
+      const timed = quantiles(
+        of.flatMap(({ period, fromUs }) =>
+          period.written_us === null ? [] : [(period.written_us - fromUs) / 1000]
+        )
       );
-      const timed = quantiles(times);
       return [
         site,
         {
-          refusals: of.reduce((sum, one) => sum + one.refusals, 0),
-          owners: of.length,
+          bound: WRITER_BOUNDS[site],
+          refusals: of.reduce((sum, { period }) => sum + period.refusals, 0),
+          ownerless_refusals: ownerless[site] ?? 0,
+          owners: new Set(of.map(({ one }) => one.owner)).size,
+          written_in_time: events.filter(({ one }) => one.site === site).length,
+          sources: [...new Set(of.map(({ one }) => one.source))].sort(),
           to_success_ms: { max: timed.max, p90: timed.p90 },
-          late: late.filter((one) => one.site === site).map((one) => one.owner),
-          not_yet_due: notDue.filter((one) => one.site === site).map((one) => one.owner),
+          late: late.filter(({ one }) => one.site === site).map(({ one }) => one.owner),
+          not_yet_due: notDue.filter(({ one }) => one.site === site).map(({ one }) => one.owner),
+          uncaptured: uncaptured.filter(({ one }) => one.site === site).map(({ one }) => one.owner),
+          incomplete: incomplete.filter((one) => one.site === site).map((one) => one.owner),
         },
       ];
     })
   );
-  const reasons = [
-    ...late.map((one) =>
-      one.success_us === null
-        ? `${one.site} ${one.owner || "(no owner)"} was first refused at ${isoOf(one.first_us)} and not written within ${MEANING_SUCCESS_BOUND_S} s`
-        : `${one.site} ${one.owner || "(no owner)"} was written ${Math.round((one.success_us - one.first_us) / 1_000_000)} s after its first refusal, past ${MEANING_SUCCESS_BOUND_S} s`
+  const failures = [
+    ...late.map(({ one, period, boundUs, fromUs }) =>
+      period.written_us === null
+        ? `${named(one)} (${one.source}) was refused at ${isoOf(period.first_us)} and its debt not written within its writer's ${boundUs / 1_000_000} s of ${from(one, fromUs)}`
+        : `${named(one)} (${one.source}) was written ${Math.round((period.written_us - fromUs) / 1_000_000)} s after ${from(one, fromUs)}, past its writer's ${boundUs / 1_000_000} s`
     ),
     ...(unattached.length === 0
       ? []
@@ -27291,15 +30073,1219 @@ export function livenessCase(
           `${unattached.length} projects' partitions never attached within the span: ${unattached.join(", ")}`,
         ]),
   ];
+  const unproven = [
+    ...MAIN_WAITS_TRY_SITES.filter((site) => !events.some(({ one }) => one.site === site)).map(
+      (site) => {
+        const refusals = periods.filter(({ one }) => one.site === site).length;
+        const without = ownerless[site] ?? 0;
+        const why = unstaged[site] === undefined ? "" : `: ${unstaged[site]}`;
+        return `the ${site} writer was never seen refused and then its debt written (${refusals} owed periods of named owners, ${without} refusals naming no owner)${why}`;
+      }
+    ),
+    ...uncaptured.map(
+      ({ one, period }) =>
+        `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, owed nothing a read captured, so its write is not judged`
+    ),
+    ...unread.map(({ one, period, failed }) =>
+      failed === undefined
+        ? `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, had no read of its debt succeed, so its write is not judged`
+        : `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, had its latest read fail at ${isoOf(failed.at_us)} (${failed.error}), so its write is not judged`
+    ),
+    ...incomplete.map((one) => {
+      const failed = standingReadError(one, owedPeriods(one.history).length - 1, one.observed_us);
+      return `${named(one)} (${one.source}) was written but its embedding was not read come all the way through (completionProbe)${failed === undefined ? "" : `: its latest read failed at ${isoOf(failed.at_us)} (${failed.error})`}`;
+    }),
+    ...Object.entries(standing).map(([site, why]) => `the ${site} writer is unproven: ${why}`),
+  ];
   return {
     id: "meaning-liveness",
     fixture_state:
-      "the diagnostic's own copy after the window, every converted writer run by the server, under the post-window load",
+      "the diagnostic's own copy after the window, every converted writer run by the server, under the post-window load, with the lock-wait phase's staged drives",
     invocation,
-    witness: { sites, owners, unattached, observed_until: isoOf(observedUs) },
-    verdict: reasons.length === 0 ? "pass" : "fail",
-    reasons,
+    witness: { sites, owners, ownerless, unattached },
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
   };
+}
+
+/**
+ * StagedProof is a staged drive's own proof of its work for one writer (site) and owner: what it
+ * captured of that writer's debt (token), when it found that writer's transition written, and when
+ * it found the work come all the way through, null where it did not; and when the drive let go of
+ * its hold (released_us).
+ */
+export interface StagedProof {
+  site: string;
+  owner: string;
+  token: string | null;
+  written_us: number | null;
+  completed_us: number | null;
+  released_us: number;
+}
+
+/**
+ * stagedOwners are the liveness owners of one staged meaning case (source): each (site, owner) its
+ * refusals name, with those refusals, and the drive's release (released_us). The drive's proof
+ * (B1's held row's copy written by the fill, B3's partition attached, a writer drive's
+ * transition) is the debt of its own writer and owner alone: a
+ * refusal of another writer, even of the same owner, was captured by nothing. observedUs is when
+ * the drive last read its proof. A refusal naming no owner, and a NOWAIT writer's write again, is
+ * no owner's.
+ */
+export function stagedOwners(
+  source: string,
+  refusals: TryRefusal[],
+  proof: StagedProof | null,
+  observedUs: number
+): LivenessOwner[] {
+  const byOwner = new Map<string, TryRefusal[]>();
+  for (const one of refusals) {
+    if (one.owner === "" || NOWAIT_REWRITE_WRITERS.includes(one.site)) continue;
+    const key = `${one.site}\u0000${one.owner}`;
+    byOwner.set(key, [...(byOwner.get(key) ?? []), one]);
+  }
+  return [...byOwner.values()].map((of) => {
+    const site = of[0]?.site ?? "";
+    const owner = of[0]?.owner ?? "";
+    const own = proof !== null && proof.site === site && proof.owner === owner ? proof : null;
+    return {
+      site,
+      owner,
+      source,
+      history: [
+        ...of.map((one) => ({ at_us: one.at_us, what: "refused" as const })),
+        ...(own?.written_us == null ? [] : [{ at_us: own.written_us, what: "written" as const }]),
+      ],
+      tokens: [{ at_us: observedUs, token: own?.token ?? null }],
+      completed_us: own?.completed_us ?? null,
+      observed_us: observedUs,
+      ...(proof === null ? {} : { released_us: proof.released_us }),
+    };
+  });
+}
+
+/** ownerlessRefusals counts by site the refusals that name no owner, NOWAIT writers' aside. */
+export function ownerlessRefusals(refusals: TryRefusal[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const one of refusals)
+    if (one.owner === "" && !NOWAIT_REWRITE_WRITERS.includes(one.site))
+      counts[one.site] = (counts[one.site] ?? 0) + 1;
+  return counts;
+}
+
+/**
+ * lockWaitOwners are the liveness owners of the lock-wait phase's staged drives (lock-waits.json):
+ * each head record of a turned try (Site.tries) that its own owner's refusal reached, refused at
+ * that line and written, and come through, at its completion where its proof (the site's proof of
+ * its work, its debt's token) held; its recovery timed from its release mark.
+ */
+export function lockWaitOwners(
+  records: (Pick<WaitRecord, "id" | "arm" | "reached" | "completion"> &
+    Partial<Pick<WaitRecord, "marks">>)[]
+): LivenessOwner[] {
+  return records.flatMap((record) => {
+    const refusal = record.reached?.how === "refused try" ? record.reached.refusal : undefined;
+    const tried = SITES.find((site) => site.id === record.id)?.tries !== undefined;
+    if (
+      record.arm !== "head" ||
+      !tried ||
+      refusal === undefined ||
+      refusal.owner === "" ||
+      !(MAIN_WAITS_TRY_SITES as readonly string[]).includes(refusal.site)
+    )
+      return [];
+    const done = record.completion?.ok === true ? record.completion.t_us : null;
+    const released = record.marks?.find((mark) => mark.what === "released")?.t_us;
+    return [
+      {
+        site: refusal.site,
+        owner: refusal.owner,
+        source: `lock-waits ${record.id}`,
+        history: [
+          { at_us: refusal.at_us, what: "refused" as const },
+          ...(done === null ? [] : [{ at_us: done, what: "written" as const }]),
+        ],
+        tokens: [
+          {
+            at_us: record.completion?.t_us ?? refusal.at_us,
+            token: JSON.stringify({ proof: record.id }),
+          },
+        ],
+        completed_us: done,
+        observed_us: record.completion?.t_us ?? refusal.at_us,
+        ...(released === undefined ? {} : { released_us: released }),
+      },
+    ];
+  });
+}
+
+/**
+ * readToken is a refused owner's debt token (debtTokenRead), null where a read found it owes none;
+ * row restricts it to one row of the owner, the one a staged single-row drive held.
+ */
+async function readToken(
+  sql: SQL,
+  site: string,
+  owner: string,
+  row?: string
+): Promise<string | null> {
+  const read = debtTokenRead(site, owner, row);
+  if (read === null) return null;
+  const rows: { token: string | null }[] = await sql.unsafe(read.sql, read.params);
+  return rows[0]?.token ?? null;
+}
+
+/** readWritten is whether a refused owner's site wrote its own transition of token (debtWrittenRead). */
+async function readWritten(sql: SQL, site: string, owner: string, token: string): Promise<boolean> {
+  const read = debtWrittenRead(site, owner, token);
+  if (read === null) return false;
+  const rows: { ok: boolean }[] = await sql.unsafe(read.sql, read.params);
+  return rows[0]?.ok === true;
+}
+
+/** readCompleted is whether a refused owner's embedding came all the way through (completionProbe). */
+async function readCompleted(
+  sql: SQL,
+  site: string,
+  owner: string,
+  sinceUs: number
+): Promise<boolean> {
+  const read = completionProbe(site, owner, sinceUs);
+  if (read === null) return true;
+  const rows: { ok: boolean }[] = await sql.unsafe(read.sql, read.params);
+  return rows[0]?.ok === true;
+}
+
+/** A refused owner as its follower reads its debt (B5, the refusal sampler). */
+type FollowedDebt = Pick<LivenessOwner, "site" | "owner" | "history" | "tokens" | "read_errors">;
+
+/**
+ * followDebt reads one refused owner's debt once: where its latest owed period has no token yet it
+ * captures one (readToken), as that period's first refusal left it; where that open period has a
+ * token it reads the site's own transition of it (readWritten) and records the write. A failed read
+ * is recorded against that period, when it failed (readFailed), and the next follow reads again;
+ * one that succeeds clears the period's failed reads (readSucceeded).
+ */
+async function followDebt(sql: SQL, one: FollowedDebt): Promise<void> {
+  const periods = owedPeriods(one.history);
+  if (periods.at(-1)?.written_us !== null) return;
+  const period = periods.length - 1;
+  try {
+    if (one.tokens.length < periods.length) {
+      const token = await readToken(sql, one.site, one.owner);
+      one.tokens.push({ at_us: nowMicros(), token });
+    }
+    const token = one.tokens[period]?.token ?? null;
+    if (token !== null && (await readWritten(sql, one.site, one.owner, token)))
+      one.history.push({ at_us: nowMicros(), what: "written" });
+    readSucceeded(one, period);
+  } catch (error) {
+    readFailed(one, period, error);
+  }
+}
+
+/**
+ * followCompletion reads once whether a followed owner whose latest period was written has had its
+ * embedding come all the way through since that period's first refusal (readCompleted); a failed
+ * read is recorded against that period, as followDebt records its own.
+ */
+async function followCompletion(sql: SQL, one: LivenessOwner): Promise<void> {
+  const periods = owedPeriods(one.history);
+  const last = periods.at(-1);
+  if (one.completed_us !== null || last === undefined || last.written_us === null) return;
+  try {
+    if (await readCompleted(sql, one.site, one.owner, last.first_us))
+      one.completed_us = nowMicros();
+    readSucceeded(one, periods.length - 1);
+  } catch (error) {
+    readFailed(one, periods.length - 1, error);
+  }
+}
+
+/** pollUntil runs check every everyMs until it answers true, true, or byUs passes, false. */
+async function pollUntil(
+  check: () => Promise<boolean>,
+  byUs: number,
+  everyMs: number
+): Promise<boolean> {
+  for (;;) {
+    if (await check()) return true;
+    if (nowMicros() >= byUs) return false;
+    await Bun.sleep(everyMs);
+  }
+}
+
+/** The statement that wakes the queue's scan loop, as a write's enqueue does (embedqueue.WakeChannel). */
+const QUEUE_WAKE = "select pg_notify('dispatch_embeddings', '')";
+
+/**
+ * The identity a coverage drive gives one row's vector, as a vector another model made: no
+ * embedder's identity, so the coverage pass owes its removal (embedqueue/coverage.go:395-421).
+ */
+export const FOREIGN_IDENTITY = "short-transactions-foreign";
+
+/**
+ * WriterDriveSpec is a staged drive of one converted writer that a holder can refuse: the site its
+ * refusal line names, the owner the line names, the stage (a statement and its arguments) that
+ * makes that owner's debt due, what the holder takes (the owner's key, MEANING_HOLDS
+ * ["meaning-owner"]), whether the stage runs before the hold (a stage whose own write the hold would
+ * make wait), and how long the holder waits for its writer to reach it (reach_s).
+ */
+export interface WriterDriveSpec {
+  id: string;
+  site: TrySite;
+  owner: string;
+  stage: string;
+  args: string[];
+  hold: { take: string; args: string[] };
+  stage_first: boolean;
+  reach_s: number;
+  /** The one row the drive stages, whose debt alone its token captures; none for an issue's. */
+  row?: string;
+}
+
+/** ownerOf is the owner a refusal names for the row kind/id (embedqueue meaningOwner). */
+function ownerOf(row: { kind: string; id: string }): string {
+  return `${row.kind}/${row.id.split("#")[0]}`;
+}
+
+/** A row of embeddings FOR SHARE, as an owner repair of a build before 20261215120225 holds it. */
+const ROW_SHARE_HOLD = "select 1 from public.embeddings where kind = $1 and id = $2 for share";
+
+/**
+ * A row made pending again at a new content_hash, due now: the queue claims it and embeds its text
+ * (embedqueue/queue.go:1099-1151), and a commit is matched by that hash.
+ */
+const PENDING_STAGE = `update public.embeddings
+  set content_hash = md5(clock_timestamp()::text || random()::text), pending_since = now(), next_attempt_at = now()
+  where kind = $1 and id = $2`;
+
+/**
+ * claimDriveSpec drives the claim (embedqueue/queue.go:1137-1141, logged at 1214-1215): it tries
+ * the owner's key only for a due row of a meaning kind whose text is nothing to embed and which
+ * holds a vector, whose vector its settle clears; so the stage blanks the row's text under a new
+ * hash, once the holder holds the key.
+ */
+export function claimDriveSpec(row: { kind: string; id: string }): WriterDriveSpec {
+  const owner = ownerOf(row);
+  return {
+    id: "meaning-claim-try",
+    site: "claim",
+    owner,
+    stage: `update public.embeddings
+            set text_snapshot = ' ', content_hash = md5(clock_timestamp()::text), next_attempt_at = now()
+            where kind = $1 and id = $2`,
+    args: [row.kind, row.id],
+    hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
+    stage_first: false,
+    reach_s: MEANING_REACH_S,
+    row: row.id,
+  };
+}
+
+/**
+ * The owed issue a version insert leaves (20261209213003_embeddings_issue_owed's upsert), due at
+ * once, its embeddings row settled at a hash no text of the issue has: the queue's owed claim
+ * deletes an owed row whose text the issue's row already holds (embedqueue/queue.go:1017-1021), so
+ * only a row holding another hash is claimed, embedded and written.
+ */
+export const OWED_STAGE = `with settled as (
+    update public.embeddings set content_hash = s.hash, embedded_hash = s.hash
+    from (select md5(clock_timestamp()::text || random()::text) as hash) s
+    where kind = 'issue' and id = $1 returning 1)
+  insert into public.embeddings_issue_owed (issue_key, owed_at, next_attempt_at)
+  select $1, now(), now() from (select count(*) from settled) n
+  on conflict (issue_key) do update
+    set owed_at = greatest(excluded.owed_at, embeddings_issue_owed.owed_at + interval '1 microsecond'),
+        next_attempt_at = excluded.next_attempt_at`;
+
+/**
+ * owedDriveSpec drives the owed write (embedqueue/queue.go:1517-1534, logged at 1645): it writes an
+ * owed issue's embedded text only under the issue's owner key, so the stage owes the issue a text
+ * its row does not hold (OWED_STAGE), once the holder holds the key.
+ */
+export function owedDriveSpec(issue: string): WriterDriveSpec {
+  const owner = `issue/${issue}`;
+  return {
+    id: "meaning-owed-try",
+    site: "owed",
+    owner,
+    stage: OWED_STAGE,
+    args: [issue],
+    hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
+    stage_first: false,
+    reach_s: MEANING_REACH_S,
+  };
+}
+
+/**
+ * coverageDriveSpec drives the coverage pass's clear of a foreign vector (embedqueue/coverage.go:
+ * 395-442, logged at 714): the stage gives one row's vector FOREIGN_IDENTITY before the hold, whose
+ * key the stage's own vector trigger takes, and the holder holds the owner's key across one natural
+ * recheck, which comes within coverage's bound.
+ */
+export function coverageDriveSpec(row: { kind: string; id: string }): WriterDriveSpec {
+  const owner = ownerOf(row);
+  return {
+    id: "meaning-coverage-try",
+    site: "coverage",
+    owner,
+    stage: "update public.embeddings set model = $3 where kind = $1 and id = $2",
+    args: [row.kind, row.id, FOREIGN_IDENTITY],
+    hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
+    stage_first: true,
+    reach_s: WRITER_BOUNDS.coverage.bound_s,
+    row: row.id,
+  };
+}
+
+/**
+ * WriterDrive is one staged writer drive's record: its hold, its writer's refusals, the debt it
+ * captured at the first refusal (token), its writer's transition and the work's end-to-end
+ * completion after the release, and why the drive staged nothing where it did not (unstaged).
+ * attempts counts the stagings it made; throttle_arms are the stub arms a retry's drive set for its
+ * target's own text, each with its consumption or cancellation (ThrottleArm);
+ * the project-key fill's drive adds when its fill's cursor was read past its row
+ * (cursor_passed_us), which supports its write and proves nothing.
+ */
+export interface WriterDrive {
+  id: string;
+  site: string;
+  owner: string;
+  held_us: { from: number; to: number };
+  reached_us: number | null;
+  refusals: TryRefusal[];
+  token: string | null;
+  written_us: number | null;
+  completed_us: number | null;
+  observed_us: number;
+  attempts: number;
+  throttle_arms: ThrottleArm[];
+  unstaged: string | null;
+  cursor_passed_us?: number | null;
+}
+
+/**
+ * writerDriveReason is why a writer drive could not stage its writer, or null where its hold met
+ * the writer's refusal of its owner and captured that owner's debt: a drive whose writer never
+ * refused, or whose debt no read captured, proves nothing of it.
+ */
+export function writerDriveReason(drive: WriterDrive): string | null {
+  if (drive.unstaged !== null) return `the ${drive.id} drive staged nothing: ${drive.unstaged}`;
+  if (drive.refusals.length === 0)
+    return `the ${drive.id} drive held ${drive.owner} ${Math.round((drive.held_us.to - drive.held_us.from) / 1_000_000)} s and no ${drive.site} refusal of it came`;
+  return drive.token === null
+    ? `the ${drive.id} drive's ${drive.site} refusal of ${drive.owner} left no debt a read captured`
+    : null;
+}
+
+/** writerDriveProof is a writer drive's own proof for stagedOwners: no token where it staged nothing. */
+export function writerDriveProof(drive: WriterDrive): StagedProof {
+  return {
+    site: drive.site,
+    owner: drive.owner,
+    token: drive.unstaged === null ? drive.token : null,
+    written_us: drive.written_us,
+    completed_us: drive.completed_us,
+    released_us: drive.held_us.to,
+  };
+}
+
+/** DriveSessions are a writer drive's sessions: the stage's, the holder's and the reader's. */
+interface DriveSessions {
+  stage: SQL;
+  holder: SQL;
+  watch: SQL;
+}
+
+/**
+ * afterRelease follows a drive's owner from its release (releasedUs): its writer's own transition
+ * of token (readWritten), every 500 ms until the writer's bound past the release, then the work's
+ * end-to-end completion (readCompleted, owed since firstUs, the first refusal) for the queue's
+ * commit's bound past that write.
+ */
+async function afterRelease(
+  watch: SQL,
+  site: TrySite,
+  owner: string,
+  token: string,
+  firstUs: number,
+  releasedUs: number
+): Promise<{ written_us: number | null; completed_us: number | null }> {
+  const written = await pollUntil(
+    () => readWritten(watch, site, owner, token),
+    releasedUs + WRITER_BOUNDS[site].bound_s * 1_000_000,
+    500
+  );
+  if (!written) return { written_us: null, completed_us: null };
+  const writtenUs = nowMicros();
+  const completed = await pollUntil(
+    () => readCompleted(watch, site, owner, firstUs),
+    writtenUs + WRITER_BOUNDS.commit.bound_s * 1_000_000,
+    1000
+  );
+  return { written_us: writtenUs, completed_us: completed ? nowMicros() : null };
+}
+
+/**
+ * writerTryDrive is a staged drive of a converted writer (spec), in tryDriveOrder's order: the
+ * holder takes its lock and the stage makes the owner's debt due (the stage first where its own
+ * write would meet the hold), and the server's own pass meets the hold; at the first refusal naming
+ * the owner the drive captures the owner's debt (readToken) while the hold still keeps it, holds
+ * past 5 s after that refusal (reach_s where none comes), lets go, and follows the owner
+ * (afterRelease).
+ */
+async function writerTryDrive(
+  sessions: DriveSessions,
+  serverLogs: string,
+  spec: WriterDriveSpec
+): Promise<WriterDrive> {
+  const { stage, holder, watch } = sessions;
+  const refusalsOf = logRefusals(serverLogs);
+  let held = false;
+  try {
+    if (spec.stage_first) await stage.unsafe(spec.stage, spec.args);
+    await holder.unsafe("begin");
+    held = true;
+    await holder.unsafe(spec.hold.take, spec.hold.args);
+    const heldFromUs = nowMicros();
+    if (!spec.stage_first) await stage.unsafe(spec.stage, spec.args);
+    await stage.unsafe(QUEUE_WAKE);
+    const refusals: TryRefusal[] = [];
+    let reachedUs: number | null = null;
+    let token: string | null = null;
+    for (;;) {
+      refusals.push(
+        ...refusalsOf().filter(
+          (one) => one.site === spec.site && one.owner === spec.owner && one.at_us >= heldFromUs
+        )
+      );
+      const first = refusals[0];
+      if (reachedUs === null && first !== undefined) {
+        reachedUs = first.at_us;
+        token = await readToken(watch, spec.site, spec.owner, spec.row);
+      }
+      const until =
+        reachedUs === null
+          ? heldFromUs + spec.reach_s * 1_000_000
+          : reachedUs + MEANING_HOLD_MS * 1000;
+      if (nowMicros() >= until) break;
+      await Bun.sleep(100);
+    }
+    await holder.unsafe("rollback");
+    held = false;
+    const heldToUs = nowMicros();
+    const latest = refusals.at(-1);
+    const after =
+      latest === undefined || reachedUs === null || token === null
+        ? { written_us: null, completed_us: null }
+        : await afterRelease(watch, spec.site, spec.owner, token, reachedUs, heldToUs);
+    return {
+      id: spec.id,
+      site: spec.site,
+      owner: spec.owner,
+      held_us: { from: heldFromUs, to: heldToUs },
+      reached_us: reachedUs,
+      refusals,
+      token,
+      ...after,
+      observed_us: nowMicros(),
+      attempts: 1,
+      throttle_arms: [],
+      unstaged: null,
+    };
+  } finally {
+    if (held) await holder.unsafe("rollback").catch(() => undefined);
+  }
+}
+
+/**
+ * budgetRate is the queue's background token budget's refill, in estimated tokens a second:
+ * BackgroundTokensPerMinute, two thirds of DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
+ * (embed/azure.go:135), over a minute (reserveTokens, embedqueue/claim.go:395-411).
+ */
+export function budgetRate(tokensPerMinute: number): number {
+  return Math.max(Math.floor((tokensPerMinute * 2) / 3), 1) / 60;
+}
+
+/**
+ * The statement that puts the queue's one background token budget ($1 tokens) in debt as of now,
+ * answering now in microseconds: a reservation made before the debt is refilled waits it out
+ * (reserveTokens, embedqueue/claim.go:395-411), renewing its claim through the wait (waitOutDebt,
+ * claim.go:425-433).
+ */
+export const BUDGET_DEBT = `update public.embeddings_rate_limit
+  set tokens_available = -$1::float8, last_refill_at = now()
+  returning (extract(epoch from now()) * 1e6)::float8 as at_us`;
+
+/**
+ * The reads of when the queue claimed a budget drive's target, in microseconds: a scan's claim
+ * pushes a pending row's next_attempt_at, and the owed claim an owed issue's, claimWindow, 2
+ * minutes, past the claim (embedqueue/queue.go:1148, 1024), which nothing else pushes it that far.
+ */
+export const ROW_CLAIMED = `select (extract(epoch from e.next_attempt_at - interval '2 minutes') * 1e6)::float8 as at_us
+  from public.embeddings e
+  where e.kind = $1 and e.id = $2 and e.embedded_hash is distinct from e.content_hash
+    and e.next_attempt_at > now() + interval '1 minute'`;
+export const OWED_CLAIMED = `select (extract(epoch from o.next_attempt_at - interval '2 minutes') * 1e6)::float8 as at_us
+  from public.embeddings_issue_owed o
+  where o.issue_key = $1 and o.next_attempt_at > now() + interval '1 minute'`;
+
+/** How long a budget drive puts the token budget in debt: the claimed batch's wait for its call. */
+const BUDGET_WAIT_S = 45;
+/** How long the renewal drive's batch waits: past two renewals, renewClaimInterval apart. */
+const RENEW_WAIT_S = 150;
+/** How many stagings a budget drive makes at most before it names its writer unstaged. */
+const BUDGET_ATTEMPTS = 3;
+
+/**
+ * StubControl is how a throttled drive reaches the stub embedder's throttle control
+ * (loadtest/stubembed.go -throttle-control, its /throttle route): its URL, its api-key, its
+ * certificate and its log, whose lines name each arm's consumption, expiry and cancellation by the
+ * arm's id.
+ */
+export interface StubControl {
+  url: string;
+  key: string;
+  ca: string;
+  log: string;
+}
+
+/** The read of the SHA-256 in hex of the text the queue embeds for a pending row $1/$2. */
+export const ROW_TEXT_DIGEST = `select encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex') as digest
+  from public.embeddings e where e.kind = $1 and e.id = $2`;
+
+/** The read of the SHA-256 in hex of the text the queue builds for owed issue $1 (claimOwed). */
+export const OWED_TEXT_DIGEST = `select encode(sha256(convert_to(
+    issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex') as digest
+  from issues i where i.key = $1`;
+
+/**
+ * ThrottleArm is one arm a throttled drive set for its target's own text (digest): the id the stub
+ * answered for it, when it armed, when the drive found the stub's log line of that arm consumed by
+ * a batch, null where it did not, and the outcome of its cancellation, null where it sent none.
+ */
+export interface ThrottleArm {
+  id: string;
+  digest: string;
+  armed_us: number;
+  consumed_us: number | null;
+  cancel: ThrottleCancel | null;
+}
+
+/**
+ * ThrottleCancel is the outcome of a DELETE of an arm: cancelled, or the state the arm had already
+ * reached (consumed, expired), each as the stub answered it; failed where the request failed or
+ * the stub answered anything else, the arm then possibly still standing until it expires.
+ */
+export interface ThrottleCancel {
+  state: "cancelled" | "consumed" | "expired" | "failed";
+  detail: string;
+}
+
+/**
+ * throttleControl sends one request to the stub's throttle control: POST with a digest arms the
+ * 429 for the next batch carrying that text, once, for 120 s, and answers the arm's id; DELETE with
+ * an arm's id cancels it, or answers the state it had reached. It answers the status and the body.
+ */
+async function throttleControl(
+  control: StubControl,
+  method: "POST" | "DELETE",
+  body: { sha256: string } | { arm: string }
+): Promise<{ status: number; answer: unknown }> {
+  const response = await fetch(`${control.url}/throttle`, {
+    method,
+    headers: { "api-key": control.key, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    tls: { ca: control.ca },
+  });
+  return { status: response.status, answer: parseJSON(await response.text()) };
+}
+
+/**
+ * throttleCancel reads the stub's answer to a DELETE of an arm, or the error that kept it from
+ * answering: 200 naming the arm cancelled is a cancellation; 409 naming the arm's state is that
+ * state (consumed, expired, or cancelled already), none of which leaves the arm standing;
+ * anything else failed.
+ */
+export function throttleCancel(
+  id: string,
+  answered: { status: number; answer: unknown } | Error
+): ThrottleCancel {
+  if (answered instanceof Error) return { state: "failed", detail: answered.message };
+  const state = member(answered.answer, "state");
+  const named = member(answered.answer, "arm") === id;
+  if (named && answered.status === 200 && state === "cancelled")
+    return { state: "cancelled", detail: "the stub cancelled the arm" };
+  if (
+    named &&
+    answered.status === 409 &&
+    (state === "consumed" || state === "expired" || state === "cancelled")
+  )
+    return { state, detail: `the arm was already ${state}` };
+  return {
+    state: "failed",
+    detail: `the stub answered ${answered.status} ${JSON.stringify(answered.answer)}`,
+  };
+}
+
+/**
+ * throttleConsumed is whether the stub's log since offset holds the line of arm id's consumption:
+ * a line of its own id, so an earlier arm of the same text consumed proves nothing of it (the
+ * digest after the id ends the id, so arm-1 is never arm-10).
+ */
+export function throttleConsumed(log: string, offset: number, id: string, digest: string): boolean {
+  return log.slice(offset).includes(`throttle: consumed ${id} ${digest}`);
+}
+
+/**
+ * armLeftStanding is why a drive's writer is unproven for its arms, null where none: an arm the
+ * drive never saw consumed whose cancellation failed, or was never answered, may still stand, and
+ * refuse a later call of the same text, until it expires.
+ */
+export function armLeftStanding(drive: WriterDrive): string | null {
+  const standing = drive.throttle_arms.filter(
+    (one) => one.consumed_us === null && (one.cancel === null || one.cancel.state === "failed")
+  );
+  return standing.length === 0
+    ? null
+    : `the ${drive.id} drive could not cancel its throttle arms (${standing.map((one) => `${one.id}: ${one.cancel?.detail ?? "no cancellation was answered"}`).join("; ")}), so an arm may have stood past the drive`;
+}
+
+/**
+ * The unique, stable text a throttled drive writes for its target in one attempt: no other row or
+ * issue carries it, so the stub's arm for its digest meets the target's own call alone.
+ */
+export function throttleText(id: string, owner: string, attempt: number, nonce: number): string {
+  return `short-transactions throttle target ${id} ${owner} attempt ${attempt} ${nonce}`;
+}
+
+/**
+ * BudgetDriveSpec is a staged drive of a writer that runs only while its batch is claimed and
+ * waiting: the renewal (renew), and the retries the stub's armed throttle reaches (retry,
+ * owed-retry). Its target is a pending row or an owed issue: the stage makes it due (a throttled
+ * one's stage also writes the target's unique text, throttleText, its last argument), claimed
+ * reads its claim (ROW_CLAIMED, OWED_CLAIMED) and digest the SHA-256 of the text its call carries
+ * (ROW_TEXT_DIGEST, OWED_TEXT_DIGEST; null for the renewal, which is not throttled), each with
+ * target_args, and the holder takes its lock once the claim is read (the row FOR SHARE) or before
+ * the stage (the owner's key); wait_s is how long the claimed batch waits on the token budget.
+ */
+export interface BudgetDriveSpec {
+  id: string;
+  site: "renew" | "retry" | "owed-retry";
+  owner: string;
+  stage: string;
+  claimed: string;
+  digest: string | null;
+  target_args: string[];
+  hold: { take: string; args: string[] };
+  hold_after_claim: boolean;
+  wait_s: number;
+  /** The one row the drive stages, whose debt alone its token captures; none for an owed issue. */
+  row?: string;
+}
+
+/**
+ * A row made pending at its own unique text ($3), due now: its content_hash is that text's, as
+ * embeddings_enqueue hashes it, and the queue's call carries that text alone of all rows.
+ */
+export const THROTTLE_ROW_STAGE = `update public.embeddings
+  set text_snapshot = $3, content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex'),
+      pending_since = now(), next_attempt_at = now()
+  where kind = $1 and id = $2`;
+
+/**
+ * OWED_STAGE for issue $1 with its title made unique ($2) in the same statement, so the owed claim
+ * builds a text no other issue's call carries. The holder holds the issue's owner key meanwhile,
+ * so the title's own enqueue trigger records the issue owed rather than making its row pending.
+ */
+export const OWED_THROTTLE_STAGE = `with titled as (
+    update public.issues set title = $2 where key = $1 returning 1),
+  settled as (
+    update public.embeddings set content_hash = s.hash, embedded_hash = s.hash
+    from (select md5(clock_timestamp()::text || random()::text) as hash) s
+    where kind = 'issue' and id = $1 returning 1)
+  insert into public.embeddings_issue_owed (issue_key, owed_at, next_attempt_at)
+  select $1, now(), now() from (select count(*) from settled, titled) n
+  on conflict (issue_key) do update
+    set owed_at = greatest(excluded.owed_at, embeddings_issue_owed.owed_at + interval '1 microsecond'),
+        next_attempt_at = excluded.next_attempt_at`;
+
+/**
+ * renewDriveSpec drives the renewal (embedqueue/claim.go:265-303, logged at 303): a batch waits
+ * RENEW_WAIT_S out on the token budget and renews its claim every renewClaimInterval through the
+ * wait (claim.go:191-199, 425-433); the holder holds the claimed row FOR SHARE, which the
+ * renewal's FOR UPDATE SKIP LOCKED leaves (heldRows, embedqueue/queue.go:1800-1807), through one
+ * renewal, and lets go while the batch still waits, before the next.
+ */
+export function renewDriveSpec(row: { kind: string; id: string }): BudgetDriveSpec {
+  return {
+    id: "meaning-renew-try",
+    site: "renew",
+    owner: ownerOf(row),
+    stage: PENDING_STAGE,
+    claimed: ROW_CLAIMED,
+    digest: null,
+    target_args: [row.kind, row.id],
+    hold: { take: ROW_SHARE_HOLD, args: [row.kind, row.id] },
+    hold_after_claim: true,
+    wait_s: RENEW_WAIT_S,
+    row: row.id,
+  };
+}
+
+/**
+ * retryDriveSpec drives the retry of a pending row (embedqueue/queue.go:1754-1798, logged at
+ * 1787): the row is made pending at its own unique text (THROTTLE_ROW_STAGE), the claimed batch's
+ * call meets the stub's throttle armed for that text (handleGroupFailure, queue.go:629-631), and the
+ * retry's FOR UPDATE SKIP LOCKED leaves the row the holder holds FOR SHARE.
+ */
+export function retryDriveSpec(row: { kind: string; id: string }): BudgetDriveSpec {
+  return {
+    id: "meaning-retry-try",
+    site: "retry",
+    owner: ownerOf(row),
+    stage: THROTTLE_ROW_STAGE,
+    claimed: ROW_CLAIMED,
+    digest: ROW_TEXT_DIGEST,
+    target_args: [row.kind, row.id],
+    hold: { take: ROW_SHARE_HOLD, args: [row.kind, row.id] },
+    hold_after_claim: true,
+    wait_s: BUDGET_WAIT_S,
+    row: row.id,
+  };
+}
+
+/**
+ * owedRetryDriveSpec drives the retry of an owed issue (embedqueue/queue.go:1820-1847, logged at
+ * 1832): the issue, its title made unique, owed a text its row does not hold (OWED_THROTTLE_STAGE)
+ * is claimed, its call meets the stub's throttle armed for that text, and the retry's write tries
+ * the owner's key the holder holds (owedWrite, queue.go:1529-1534).
+ */
+export function owedRetryDriveSpec(issue: string): BudgetDriveSpec {
+  const owner = `issue/${issue}`;
+  return {
+    id: "meaning-owed-retry-try",
+    site: "owed-retry",
+    owner,
+    stage: OWED_THROTTLE_STAGE,
+    claimed: OWED_CLAIMED,
+    digest: OWED_TEXT_DIGEST,
+    target_args: [issue],
+    hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
+    hold_after_claim: false,
+    wait_s: BUDGET_WAIT_S,
+  };
+}
+
+/**
+ * claimedSince is when spec's target was claimed (spec.claimed) at or after fromUs, else null: a
+ * claim from before it is an earlier one's, still standing.
+ */
+async function claimedSince(
+  watch: SQL,
+  spec: BudgetDriveSpec,
+  fromUs: number
+): Promise<number | null> {
+  const rows: { at_us: number }[] = await watch.unsafe(spec.claimed, spec.target_args);
+  const at = rows[0]?.at_us;
+  return at === undefined || at < fromUs - 1_000_000 ? null : at;
+}
+
+/**
+ * stageBudgetClaim puts the token budget wait_s in debt (BUDGET_DEBT, budgetRate) for a target
+ * already staged due, wakes the queue and waits 30 s at most for the scan's claim of the target; it
+ * answers the claim and when the claimed batch's call comes (the debt's end), or why the staging
+ * missed: no claim, or a claim after the debt was refilled, whose batch did not wait.
+ */
+async function stageBudgetClaim(
+  sessions: DriveSessions,
+  spec: BudgetDriveSpec,
+  waitS: number,
+  tokensPerMinute: number
+): Promise<{ claimed_us: number; call_us: number } | string> {
+  const debt: { at_us: number }[] = await sessions.stage.unsafe(BUDGET_DEBT, [
+    String(waitS * budgetRate(tokensPerMinute)),
+  ]);
+  const debtUs = debt[0]?.at_us;
+  if (debtUs === undefined) return "the copy has no embeddings_rate_limit row";
+  await sessions.stage.unsafe(QUEUE_WAKE);
+  let claimedUs: number | null = null;
+  await pollUntil(
+    async () => {
+      claimedUs = await claimedSince(sessions.watch, spec, debtUs);
+      return claimedUs !== null;
+    },
+    nowMicros() + 30_000_000,
+    100
+  );
+  if (claimedUs === null) return `the queue did not claim ${spec.owner} within 30 s`;
+  const callUs = debtUs + waitS * 1_000_000;
+  if (claimedUs > callUs - 15_000_000)
+    return `the queue claimed ${spec.owner} once the token budget's debt was refilled, so its batch did not wait`;
+  return { claimed_us: claimedUs, call_us: callUs };
+}
+
+/**
+ * budgetDrive is a staged drive of a writer that runs while its claimed batch waits (spec): it
+ * stages the target due, a retry's at its own unique text (throttleText), and for a retry arms the
+ * stub's throttle for that text's digest (throttle_arms) before the claim, so the claimed batch's
+ * own call, once the token budget's debt (stageBudgetClaim) is refilled, meets it and nothing else
+ * can; the holder takes its lock. At the writer's refusal naming the owner the drive captures its
+ * debt (readToken, the held row alone), holds past 5 s and lets go; a retry's refusal counts only
+ * where the stub logged that very arm consumed, by the id the stub answered for it. The writer's
+ * transition then needs its next run: the renewal's next one in the same wait; a retry's next
+ * call, once the claim the refusal left lapses and a scan claims the target again, for which the
+ * drive arms the same text again, under a new id. Every arm a staging did not see consumed is
+ * cancelled (a DELETE on the control naming its id), whose answer is recorded (throttleCancel),
+ * and every arm expires in 120 s, so none reaches a later case. A staging that missed is made
+ * again, BUDGET_ATTEMPTS times at most; a writer whose transition the drive could not stage is
+ * unstaged with why, and so never judged late.
+ */
+async function budgetDrive(
+  sessions: DriveSessions,
+  serverLogs: string,
+  spec: BudgetDriveSpec,
+  tokensPerMinute: number,
+  control: StubControl | null
+): Promise<WriterDrive> {
+  const { holder, watch } = sessions;
+  const refusalsOf = logRefusals(serverLogs);
+  const startedUs = nowMicros();
+  const arms: ThrottleArm[] = [];
+  const record = (change: Partial<WriterDrive>): WriterDrive => ({
+    id: spec.id,
+    site: spec.site,
+    owner: spec.owner,
+    held_us: { from: startedUs, to: startedUs },
+    reached_us: null,
+    refusals: [],
+    token: null,
+    written_us: null,
+    completed_us: null,
+    observed_us: nowMicros(),
+    attempts: 0,
+    throttle_arms: arms,
+    unstaged: null,
+    ...change,
+  });
+  const digestRead = spec.digest;
+  if (digestRead !== null && control === null)
+    return record({
+      unstaged:
+        "the stub embedder's throttle control was not given (--stub-url), so no call of the drive's target can be refused",
+    });
+  const offset = control === null ? 0 : readFileSync(control.log, "utf8").length;
+  const consumed = (one: ThrottleArm) => {
+    if (
+      one.consumed_us === null &&
+      control !== null &&
+      throttleConsumed(readFileSync(control.log, "utf8"), offset, one.id, one.digest)
+    )
+      one.consumed_us = nowMicros();
+    return one.consumed_us !== null;
+  };
+  const cancel = async (one: ThrottleArm) => {
+    if (control === null || one.cancel !== null || consumed(one)) return;
+    one.cancel = throttleCancel(
+      one.id,
+      await throttleControl(control, "DELETE", { arm: one.id }).catch((error: unknown) =>
+        error instanceof Error ? error : new Error(String(error))
+      )
+    );
+  };
+  // Arms the stub for the target's text as it stands: answers the arm, or why it could not.
+  const arm = async (): Promise<ThrottleArm | string> => {
+    if (digestRead === null || control === null) return "the drive throttles nothing";
+    const rows: { digest: string }[] = await watch.unsafe(digestRead, spec.target_args);
+    const digest = rows[0]?.digest;
+    if (digest === undefined) return `the target ${spec.owner} has no text to throttle`;
+    const { status, answer } = await throttleControl(control, "POST", { sha256: digest });
+    const id = member(answer, "arm");
+    if (status !== 202 || typeof id !== "string" || id === "")
+      return `the stub's throttle control answered ${status} ${JSON.stringify(answer)} and no arm, so no call of the target was refused`;
+    const one: ThrottleArm = { id, digest, armed_us: nowMicros(), consumed_us: null, cancel: null };
+    arms.push(one);
+    return one;
+  };
+  const misses: string[] = [];
+  try {
+    for (let attempt = 1; attempt <= BUDGET_ATTEMPTS; attempt++) {
+      let held = false;
+      let armed: ThrottleArm | null = null;
+      try {
+        if (!spec.hold_after_claim) {
+          await holder.unsafe("begin");
+          held = true;
+          await holder.unsafe(spec.hold.take, spec.hold.args);
+        }
+        const heldFromUs = nowMicros();
+        await sessions.stage.unsafe(
+          spec.stage,
+          digestRead === null
+            ? spec.target_args
+            : [...spec.target_args, throttleText(spec.id, spec.owner, attempt, heldFromUs)]
+        );
+        if (digestRead !== null) {
+          const set = await arm();
+          if (typeof set === "string") {
+            misses.push(set);
+            continue;
+          }
+          armed = set;
+        }
+        const staged = await stageBudgetClaim(sessions, spec, spec.wait_s, tokensPerMinute);
+        if (typeof staged === "string") {
+          misses.push(staged);
+          if (armed !== null) await cancel(armed);
+          continue;
+        }
+        if (spec.hold_after_claim) {
+          await holder.unsafe("begin");
+          held = true;
+          await holder.unsafe(spec.hold.take, spec.hold.args);
+        }
+        const refusals: TryRefusal[] = [];
+        let token: string | null = null;
+        let holdTo =
+          armed !== null
+            ? staged.call_us + 15_000_000
+            : staged.claimed_us + (WRITER_BOUNDS.renew.bound_s + 10) * 1_000_000;
+        for (;;) {
+          refusals.push(
+            ...refusalsOf().filter(
+              (one) => one.site === spec.site && one.owner === spec.owner && one.at_us >= heldFromUs
+            )
+          );
+          const first = refusals[0];
+          if (token === null && first !== undefined) {
+            token = await readToken(watch, spec.site, spec.owner, spec.row);
+            holdTo = first.at_us + MEANING_HOLD_MS * 1000;
+          }
+          if (nowMicros() >= holdTo) break;
+          await Bun.sleep(100);
+        }
+        await holder.unsafe("rollback");
+        held = false;
+        const heldToUs = nowMicros();
+        const first = refusals[0];
+        if (first === undefined || token === null) {
+          misses.push(
+            first === undefined
+              ? `no ${spec.site} refusal of ${spec.owner} came while the holder held`
+              : `the ${spec.site} refusal of ${spec.owner} left no debt a read captured`
+          );
+          if (armed !== null) await cancel(armed);
+          continue;
+        }
+        if (armed !== null && !consumed(armed)) {
+          misses.push(
+            `the stub logged no consumption of its arm for ${spec.owner}'s text, so the ${spec.site} refusal is not its call's`
+          );
+          await cancel(armed);
+          continue;
+        }
+        const reached = {
+          held_us: { from: heldFromUs, to: heldToUs },
+          reached_us: first.at_us,
+          refusals,
+          token,
+          attempts: attempt,
+        };
+        if (armed === null)
+          return record({
+            ...reached,
+            ...(await afterRelease(watch, spec.site, spec.owner, token, first.at_us, heldToUs)),
+          });
+        // A retry writes again only at its next call, which comes once the claim the refusal left
+        // lapses and a scan claims the target again: the same text is armed for that call too.
+        const next = await arm();
+        if (typeof next === "string")
+          return record({
+            ...reached,
+            unstaged: `its writer's next call could not be throttled: ${next}`,
+          });
+        const after = await afterRelease(
+          watch,
+          spec.site,
+          spec.owner,
+          token,
+          first.at_us,
+          heldToUs
+        );
+        consumed(next);
+        return record({ ...reached, ...after });
+      } finally {
+        if (held) await holder.unsafe("rollback").catch(() => undefined);
+      }
+    }
+    return record({ attempts: BUDGET_ATTEMPTS, unstaged: misses.join("; ") });
+  } finally {
+    for (const one of arms) await cancel(one).catch(() => undefined);
+  }
+}
+
+/**
+ * The project-key fill drive's target: the last row in (kind, id) order of a meaning kind whose
+ * vector stands and whose project_key is the project its owner resolves to, so the fill's pass from
+ * just before it walks the fewest rows after it; with the row before it, where the fill's cursor
+ * goes, the empty pair where none is.
+ */
+export const KEY_FILL_TARGET = `select e.kind, e.id, b.kind as before_kind, b.id as before_id
+  from public.embeddings e
+  left join lateral (select p.kind, p.id from public.embeddings p
+                     where (p.kind, p.id) < (e.kind, e.id) order by p.kind desc, p.id desc limit 1) b on true
+  where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+    and e.embedding is not null and e.project_key is not null
+    and e.project_key = public.embeddings_owner_project_key(e.kind, e.id)
+  order by e.kind desc, e.id desc limit 1`;
+
+/**
+ * The project-key fill drive's stage, in one statement: the target ($1, $2) unlabelled, as a row
+ * stored before 20261109120000 is, and the fill's cursor put just before it ($3, $4) and not done,
+ * so the boot's pass (store/embedding_project_key_fill.go:244-295) reads it in its first batch.
+ */
+export const KEY_FILL_STAGE = `with unlabelled as (
+    update public.embeddings set project_key = null where kind = $1 and id = $2 returning 1)
+  update public.embeddings_project_key_backfill set kind = $3, id = $4, done = false
+  where exists (select 1 from unlabelled)`;
+
+/**
+ * The read whether the project-key fill's cursor has passed row $1/$2 (supporting evidence only:
+ * a cursor past a row it did not label proves nothing of it).
+ */
+const KEY_FILL_PASSED = `select done or (kind, id) >= ($1::text, $2::text) as passed
+  from public.embeddings_project_key_backfill`;
+
+/**
+ * runKeyFillDrive stages the project-key fill's refusal at the head's first boot, before it boots:
+ * it unlabels one live, resolvable row and puts the fill's cursor before it (KEY_FILL_STAGE), then
+ * holds the row's owner key, which the fill's batch tries (store/embedding_project_key_fill.go:
+ * 175-181) and, refused, reads again after its 1 s pause (271-279, logged at 352), and writes
+ * --ready. Once --logs-file names the booted server's log directory it follows that log for the
+ * fill's refusal naming the owner, captures the owner's debt then (readToken), holds past 5 s, lets
+ * go, and follows the owner (afterRelease): the row labelled with the project it resolved to, then
+ * its embedding all the way through, and when the cursor was read past it. It writes its WriterDrive
+ * to --out, with why it staged nothing where it did not, and exits 0 either way, so the boot it
+ * stages is never stopped by it.
+ */
+async function runKeyFillDrive(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--logs-file", "--ready", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const logsFile = required(flags, "--logs-file");
+  const ready = required(flags, "--ready");
+  const out = required(flags, "--out");
+  const [stage, holder, watch] = [1, 2, 3].map(() => connect(conninfo)) as [SQL, SQL, SQL];
+  const startedUs = nowMicros();
+  let drive: WriterDrive = {
+    id: "meaning-project-key-fill-try",
+    site: "project-key-fill",
+    owner: "",
+    held_us: { from: startedUs, to: startedUs },
+    reached_us: null,
+    refusals: [],
+    token: null,
+    written_us: null,
+    completed_us: null,
+    observed_us: startedUs,
+    attempts: 1,
+    throttle_arms: [],
+    unstaged: null,
+    cursor_passed_us: null,
+  };
+  let held = false;
+  try {
+    for (const sql of [stage, holder, watch])
+      await sql.unsafe(`set statement_timeout = '${MEANING_STATEMENT_LIMIT_S}s'`);
+    const targets: {
+      kind: string;
+      id: string;
+      before_kind: string | null;
+      before_id: string | null;
+    }[] = await stage.unsafe(KEY_FILL_TARGET);
+    const target = targets[0];
+    if (target === undefined) throw new Error("the copy holds no labelled row of a meaning kind");
+    const owner = ownerOf(target);
+    drive = { ...drive, owner };
+    const staged = await stage.unsafe(KEY_FILL_STAGE, [
+      target.kind,
+      target.id,
+      target.before_kind ?? "",
+      target.before_id ?? "",
+    ]);
+    if (staged.count !== 1) throw new Error("the copy has no embeddings_project_key_backfill row");
+    await holder.unsafe("begin");
+    held = true;
+    await holder.unsafe(MEANING_HOLDS["meaning-owner"], [owner]);
+    const heldFromUs = nowMicros();
+    writeFileSync(ready, `${heldFromUs}\n`);
+    let logs = "";
+    await pollUntil(
+      async () => {
+        logs = existsSync(logsFile) ? readFileSync(logsFile, "utf8").trim() : "";
+        return logs !== "";
+      },
+      heldFromUs + MEANING_COLD_LIMIT_S * 1_000_000,
+      200
+    );
+    if (logs === "") throw new Error("--logs-file never named the booted server's log directory");
+    const refusalsOf = logRefusals(logs);
+    const refusals: TryRefusal[] = [];
+    let token: string | null = null;
+    let holdTo = nowMicros() + MEANING_REACH_S * 1_000_000;
+    for (;;) {
+      refusals.push(
+        ...refusalsOf().filter(
+          (one) => one.site === "project-key-fill" && one.owner === owner && one.at_us >= heldFromUs
+        )
+      );
+      const first = refusals[0];
+      if (token === null && first !== undefined) {
+        token = await readToken(watch, "project-key-fill", owner, target.id);
+        holdTo = first.at_us + MEANING_HOLD_MS * 1000;
+      }
+      if (nowMicros() >= holdTo) break;
+      await Bun.sleep(100);
+    }
+    await holder.unsafe("rollback");
+    held = false;
+    const heldToUs = nowMicros();
+    const first = refusals[0];
+    const latest = refusals.at(-1);
+    const after =
+      first === undefined || latest === undefined || token === null
+        ? { written_us: null, completed_us: null }
+        : await afterRelease(watch, "project-key-fill", owner, token, first.at_us, heldToUs);
+    let passedUs: number | null = null;
+    await pollUntil(
+      async () => {
+        const rows: { passed: boolean }[] = await watch.unsafe(KEY_FILL_PASSED, [
+          target.kind,
+          target.id,
+        ]);
+        if (rows[0]?.passed === true) passedUs = nowMicros();
+        return passedUs !== null;
+      },
+      nowMicros() + WRITER_BOUNDS["project-key-fill"].bound_s * 1_000_000,
+      500
+    );
+    drive = {
+      ...drive,
+      held_us: { from: heldFromUs, to: heldToUs },
+      reached_us: first?.at_us ?? null,
+      refusals,
+      token,
+      ...after,
+      cursor_passed_us: passedUs,
+    };
+  } catch (error) {
+    drive = { ...drive, unstaged: messageOf(error) };
+  } finally {
+    if (held) await holder.unsafe("rollback").catch(() => undefined);
+    await Promise.all([stage.close(), holder.close(), watch.close()]);
+  }
+  writeFileSync(out, canonical({ ...drive, observed_us: nowMicros() }));
+  return 0;
 }
 
 /** ColdTools is how the cases reach the page-cache hint of PostgreSQL's own container. */
@@ -27310,11 +31296,132 @@ interface ColdTools {
   work: string;
 }
 
-/** ColdReset is one cold reset: whether it applied, why not where it did not, and its record. */
-interface ColdReset {
+/**
+ * ColdReset is one cold reset: whether its hint applied to every file, whether it qualified
+ * (coldQualification: each planning catalog, its indexes, its TOAST and the TOAST's index kept no
+ * page, each other target at most COLD_KEPT_FRACTION of its pages), why not where it did not, and
+ * its record. A qualification of the reset, within its limits (COLD_RESET_LIMITS); no proof that
+ * planning ran cold.
+ */
+export interface ColdReset {
   applied: boolean;
+  qualified: boolean;
   detail: string;
   record: unknown;
+}
+
+/**
+ * The system catalogs a measured statement's planning reads through the catalog caches: each is a
+ * target of every cold reset, with its indexes, its TOAST relation and that relation's index, and
+ * must keep no page for the reset to qualify. A backend's own catalog caches stay warm, as in a
+ * running server: only their pages are reset.
+ */
+export const PLANNING_CATALOGS = [
+  "pg_catalog.pg_class",
+  "pg_catalog.pg_attribute",
+  "pg_catalog.pg_index",
+  "pg_catalog.pg_statistic",
+  "pg_catalog.pg_statistic_ext",
+  "pg_catalog.pg_statistic_ext_data",
+  "pg_catalog.pg_type",
+  "pg_catalog.pg_operator",
+  "pg_catalog.pg_proc",
+  "pg_catalog.pg_namespace",
+  "pg_catalog.pg_am",
+  "pg_catalog.pg_amop",
+  "pg_catalog.pg_amproc",
+  "pg_catalog.pg_opclass",
+  "pg_catalog.pg_opfamily",
+  "pg_catalog.pg_collation",
+  "pg_catalog.pg_cast",
+  "pg_catalog.pg_inherits",
+  "pg_catalog.pg_partitioned_table",
+  "pg_catalog.pg_constraint",
+  "pg_catalog.pg_attrdef",
+  "pg_catalog.pg_trigger",
+  "pg_catalog.pg_rewrite",
+  "pg_catalog.pg_policy",
+];
+
+/**
+ * The most of a target's pages, other than a planning catalog's, a qualifying cold reset leaves
+ * resident, page cache or buffers; a planning catalog's target may keep none.
+ */
+export const COLD_KEPT_FRACTION = 0.01;
+
+/**
+ * What a qualifying cold reset shows and what it does not: the record and the README name it a
+ * qualification of the reset, never proof that planning ran cold.
+ */
+export const COLD_RESET_LIMITS =
+  "a qualification of the reset, read right after it: each planning catalog, its indexes, its TOAST and the TOAST's index kept no page in shared buffers or the page cache, and each other target at most 1% of its pages; not proof that planning ran cold, since each backend's own catalog caches stay warm, as in a running server, and a page read back after the reading is not seen";
+
+/**
+ * ColdTarget is one target relation of a cold reset as read right after it; catalog marks a
+ * planning catalog, one of its indexes, its TOAST relation or that relation's index.
+ */
+export interface ColdTarget {
+  relation: string;
+  filenode: string;
+  pages: number;
+  catalog: boolean;
+  buffers_left: number;
+  page_cache: PageCacheTally | null;
+}
+
+/**
+ * coldQualification is why a cold reset does not qualify, empty where it does: its hint did not
+ * apply to every file, or right after it a planning catalog's target kept any page, or another
+ * target more than COLD_KEPT_FRACTION of its pages, in shared buffers or in the page cache, or a
+ * target's page-cache residency could not be read.
+ */
+export function coldQualification(applied: boolean, targets: ColdTarget[]): string[] {
+  return [
+    ...(applied ? [] : ["the page-cache hint did not apply to every file"]),
+    ...targets.flatMap((one) => {
+      const kept = (count: number, pages: number) =>
+        one.catalog ? count > 0 : count > pages * COLD_KEPT_FRACTION;
+      const allowed = one.catalog ? "a planning catalog's target may keep none" : "";
+      const tally = one.page_cache;
+      return [
+        ...(kept(one.buffers_left, one.pages)
+          ? [
+              `${one.relation} kept ${one.buffers_left} of its ${one.pages} pages in shared buffers${allowed === "" ? "" : ` (${allowed})`}`,
+            ]
+          : []),
+        ...(tally === null
+          ? one.pages === 0
+            ? []
+            : [`${one.relation}'s page-cache residency was not read`]
+          : tally.unmeasured_files > 0
+            ? [
+                `${one.relation}'s page-cache residency was not read for ${tally.unmeasured_files} files`,
+              ]
+            : kept(tally.resident_after, tally.pages)
+              ? [
+                  `${one.relation} kept ${tally.resident_after} of its ${tally.pages} pages in the page cache${allowed === "" ? "" : ` (${allowed})`}`,
+                ]
+              : []),
+      ];
+    }),
+  ];
+}
+
+/**
+ * requireCold is a case judged after cold resets: one whose resets did not all qualify cannot pass
+ * (its plans' and reads' cold cost is not shown), so a pass is unproven with why.
+ */
+export function requireCold(judged: SmallCase, resets: ColdReset[]): SmallCase {
+  const unqualified = resets.filter((one) => !one.qualified);
+  if (unqualified.length === 0) return judged;
+  return {
+    ...judged,
+    verdict: judged.verdict === "fail" ? "fail" : "unproven",
+    reasons: [
+      ...judged.reasons,
+      ...unqualified.map((one) => `its cold reset did not qualify: ${one.detail}`),
+    ],
+  };
 }
 
 /**
@@ -27348,15 +31455,65 @@ export function pageCacheArgv(
 }
 
 /**
+ * The read of how many shared buffers of database $1 each target filenode ($2) holds: from
+ * pg_buffercache alone, so once this session has planned it the read reads no catalog page.
+ */
+const BUFFERS_LEFT = `select b.relfilenode::text as filenode, count(*)::float8 as buffers
+  from pg_buffercache b
+  where b.reldatabase = $1::oid and b.relfilenode::text = any($2::text[])
+  group by 1`;
+
+/**
+ * The read of a cold reset's targets: each relation $1 names, a partitioned one as its leaves,
+ * with every index of each; each planning catalog $2 names, with every index of it, its TOAST
+ * relation and that relation's index, each marked catalog; and each relation $3 names as it is.
+ * Each with its filenode and its main fork's pages.
+ */
+export const COLD_TARGETS = `with targets as (
+    select t.rel::oid as rel, true as indexes, false as catalog from unnest($1::regclass[]) as t(rel)
+    union all
+    select t.rel::oid, true, true from unnest($2::regclass[]) as t(rel)
+    union all
+    select t.rel::oid, false, false from unnest($3::regclass[]) as t(rel)
+  ),
+  leaves as (
+    select coalesce(p.relid, t.rel) as relid, t.indexes, t.catalog
+    from targets t left join lateral pg_partition_tree(t.rel::regclass) p on true
+    where p.relid is null or p.isleaf
+  ),
+  toasted as (
+    select relid, indexes, catalog from leaves
+    union all
+    select c.reltoastrelid, true, true from leaves l join pg_class c on c.oid = l.relid
+    where l.catalog and c.reltoastrelid <> 0
+  ),
+  named as (
+    select relid, catalog from toasted
+    union
+    select i.indexrelid, t.catalog from pg_index i join toasted t on t.indexes and i.indrelid = t.relid
+  )
+  select c.oid::regclass::text as relation, pg_relation_filenode(c.oid)::text as filenode,
+         (pg_relation_size(c.oid) / current_setting('block_size')::int)::float8 as pages,
+         bool_or(n.catalog) as catalog
+  from named n join pg_class c on c.oid = n.relid
+  where pg_relation_filenode(c.oid) is not null
+  group by 1, 2, 3
+  order by 1`;
+
+/**
  * makeCold makes the run's copy cold as the cold phase does, under the running server: every
  * shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first and skips a
  * pinned one), then the database's files written back and dropped from the page cache in
- * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). It records
- * what each target relation kept right after, its buffers in shared buffers and its pages in the
- * page cache: each relation withIndexes names, a partitioned one as its leaves, with every index
- * of each, and each relation alone names as it is. It applied where the hint applied to every
- * file. No verdict rests on it: each transaction's upper estimate charges every page it read or
- * hit as a cold read (estimateMs), so a page the load kept warm hides no cold cost.
+ * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). Its targets
+ * (COLD_TARGETS) are each relation withIndexes names, a partitioned one as its leaves, with every
+ * index of each, each relation alone names as it is, and the catalogs planning reads
+ * (PLANNING_CATALOGS) with their indexes, their TOAST relations and those relations' indexes.
+ * Right after the hint, before the case starts, it reads what each target kept, its buffers in
+ * shared buffers (BUFFERS_LEFT, run once before the reset so its own planning reads nothing after
+ * it) and its pages in the page cache (the hint's own mincore reading); the reset qualifies only
+ * where the hint applied to every file, each planning catalog's target kept no page and each other
+ * target at most COLD_KEPT_FRACTION of its pages (coldQualification), and a case whose reset did
+ * not qualify cannot pass (requireCold). A qualification of the reset, within COLD_RESET_LIMITS.
  */
 async function makeCold(
   sql: SQL,
@@ -27365,31 +31522,22 @@ async function makeCold(
   alone: string[]
 ): Promise<ColdReset> {
   try {
-    const relations: { relation: string; filenode: string; pages: number }[] = await sql`
-      with targets as (
-        select t.rel::oid as rel, true as indexes
-        from unnest(${pgTextArray(withIndexes)}::regclass[]) as t(rel)
-        union all
-        select t.rel::oid, false from unnest(${pgTextArray(alone)}::regclass[]) as t(rel)
-      ),
-      leaves as (
-        select coalesce(p.relid, t.rel) as relid, t.indexes
-        from targets t left join lateral pg_partition_tree(t.rel::regclass) p on true
-        where p.relid is null or p.isleaf
-      ),
-      named as (
-        select relid from leaves
-        union
-        select i.indexrelid from pg_index i join leaves l on l.indexes and i.indrelid = l.relid
-      )
-      select c.oid::regclass::text as relation, pg_relation_filenode(c.oid)::text as filenode,
-             (pg_relation_size(c.oid) / current_setting('block_size')::int)::float8 as pages
-      from named n join pg_class c on c.oid = n.relid
-      where pg_relation_filenode(c.oid) is not null
-      order by 1`;
-    const evicted: Record<string, number>[] = await sql`select * from pg_buffercache_evict_all()`;
+    const relations: { relation: string; filenode: string; pages: number; catalog: boolean }[] =
+      await sql.unsafe(COLD_TARGETS, [
+        pgTextArray(withIndexes),
+        pgTextArray(PLANNING_CATALOGS),
+        pgTextArray(alone),
+      ]);
     const oid: { oid: string }[] =
       await sql`select oid::text from pg_database where datname = current_database()`;
+    const databaseOid = oid[0]?.oid ?? "";
+    const buffersLeft = async () =>
+      (await sql.unsafe(BUFFERS_LEFT, [
+        databaseOid,
+        pgTextArray(relations.map((one) => one.filenode)),
+      ])) as { filenode: string; buffers: number }[];
+    await buffersLeft();
+    const evicted: Record<string, number>[] = await sql`select * from pg_buffercache_evict_all()`;
     const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const named = `${tools.work}/page-cache-relations-${tag}.json`;
     const out = `${tools.work}/page-cache-${tag}.json`;
@@ -27397,38 +31545,39 @@ async function makeCold(
       named,
       JSON.stringify(relations.map(({ relation, filenode }) => ({ relation, filenode })))
     );
-    const run = Bun.spawnSync(pageCacheArgv(tools, oid[0]?.oid ?? "", named, out), {
+    const run = Bun.spawnSync(pageCacheArgv(tools, databaseOid, named, out), {
       stdout: "pipe",
       stderr: "pipe",
       timeout: MEANING_COLD_LIMIT_S * 1000,
     });
+    const left = await buffersLeft();
     const record = parseJSON(readIfPresent(out) ?? "null");
-    const left: { relation: string; buffers: number }[] = await sql`
-      select c.relation, count(*)::float8 as buffers
-      from pg_buffercache b
-      join (select oid::regclass::text as relation, pg_relation_filenode(oid) as filenode
-            from pg_class
-            where oid::regclass::text = any(${pgTextArray(relations.map((one) => one.relation))}::text[])) c
-        on b.relfilenode = c.filenode
-      where b.reldatabase = (select oid from pg_database where datname = current_database())
-      group by 1`;
     const tallies = (member(record, "relations") ?? {}) as Record<string, PageCacheTally>;
-    const residency = relations.map((one) => ({
+    const residency: ColdTarget[] = relations.map((one) => ({
       ...one,
-      buffers_left: left.find((row) => row.relation === one.relation)?.buffers ?? 0,
+      buffers_left: left.find((row) => row.filenode === one.filenode)?.buffers ?? 0,
       page_cache: tallies[one.relation] ?? null,
     }));
     const applied = run.exitCode === 0 && member(record, "applied") === true;
+    const why = coldQualification(applied, residency);
     return {
       applied,
-      detail: applied
-        ? `every shared buffer evicted and the database's files dropped from the page cache; each of ${relations.length} target relations' residency after is recorded`
-        : `the page-cache hint did not apply: ${run.stderr.toString().trim().slice(-300) || "no record"}`,
-      record: { evicted: evicted[0] ?? null, page_cache: record, residency },
+      qualified: why.length === 0,
+      detail:
+        why.length === 0
+          ? `the reset qualified: every shared buffer evicted and the database's files dropped from the page cache; of ${relations.length} targets, the ${relations.filter((one) => one.catalog).length} of the planning catalogs (their indexes and TOAST among them) kept no page and each other at most ${COLD_KEPT_FRACTION * 100}% of its pages; ${COLD_RESET_LIMITS}`
+          : `${why.join("; ")}${applied ? "" : `: ${run.stderr.toString().trim().slice(-300) || "no record"}`}`,
+      record: {
+        evicted: evicted[0] ?? null,
+        page_cache: record,
+        residency,
+        qualification: COLD_RESET_LIMITS,
+      },
     };
   } catch (error) {
     return {
       applied: false,
+      qualified: false,
       detail: `the cache could not be made cold: ${messageOf(error)}`,
       record: null,
     };
@@ -27436,40 +31585,432 @@ async function makeCold(
 }
 
 /**
- * openCaseLog opens a case's statement log (openWitnessLog): SMALL_CASE_LOG's settings, with each
- * statement's plan, its rows, its blocks read and their time (auto_explain at 0 ms).
+ * The activity sampler's interval: the longest it may go between two reads of pg_stat_activity
+ * during a meaning case. A transaction open for longer before its first logged message would have
+ * been seen open, so one it did not see began no earlier than that message less the interval.
  */
-function openCaseLog(stage: SQL, cleanups: SiteResources["cleanups"]): Promise<WitnessLog> {
-  return openWitnessLog(stage, cleanups, {
+export const ACTIVITY_INTERVAL_MS = 100;
+
+/** How often the sampler reads: twice an interval, so a read that comes late keeps within it. */
+const ACTIVITY_CADENCE_MS = 50;
+
+/** How long a case log waits for its sampler's first answer before it opens the log. */
+const ACTIVITY_FIRST_READ_MS = 10_000;
+
+/**
+ * How long a case log waits, before it stops its sampler, for a successful read that began after
+ * its last transaction ended; none within it leaves that end uncovered, so the case unproven.
+ */
+const ACTIVITY_CLOSING_READ_MS = 5_000;
+
+/**
+ * ActivityRead is one read of the sampler: its interval on the server's clock, from the start of
+ * its first statement (statement_timestamp) to the end of its last (clock_timestamp), within which
+ * both its snapshots were taken.
+ */
+export interface ActivityRead {
+  from_us: number;
+  to_us: number;
+}
+
+/**
+ * ActivitySighting is one transaction the sampler found open: its backend (pid), that backend's
+ * session start (backend_start, which the log's %c holds in whole seconds), its virtual
+ * transaction (the log's %v) and its xact_start; with the first and the last read that found it.
+ */
+export interface ActivitySighting {
+  pid: number;
+  backend_start_us: number;
+  vxid: string;
+  xact_start_us: number;
+  first_seen: ActivityRead;
+  last_seen: ActivityRead;
+}
+
+/**
+ * ActivityRecord is what a case log's sampler saw, finalized at its stop: every transaction it
+ * found open (sightings), its first and last successful reads, each stretch longer than
+ * ACTIVITY_INTERVAL_MS between two successful reads or from the last one to the stop (gaps, from
+ * the earlier read's start to the later one's end), how many reads succeeded and failed, and when
+ * it started and stopped.
+ */
+export interface ActivityRecord {
+  started_us: number;
+  stopped_us: number;
+  first_read: ActivityRead | null;
+  last_read: ActivityRead | null;
+  reads: number;
+  failed_reads: number;
+  gaps: { from_us: number; to_us: number }[];
+  sightings: ActivitySighting[];
+}
+
+/**
+ * The sampler's first statement of a read: each backend's own virtual transaction lock (pg_locks
+ * virtualxid, granted ExclusiveLock), with the statement's start. It is read before the activity,
+ * so a backend whose transaction changed between the two pairs the newer xact_start with the
+ * older vxid, which no logged transaction of that vxid can take (sampledStarts).
+ */
+export const ACTIVITY_LOCKS = `select (extract(epoch from statement_timestamp()) * 1e6)::float8 as from_us,
+    coalesce(json_agg(json_build_array(pid, virtualxid)), '[]')::text as held
+  from pg_locks
+  where locktype = 'virtualxid' and granted and mode = 'ExclusiveLock' and pid is not null`;
+
+/**
+ * The sampler's second statement of a read: every open transaction's backend, its session start
+ * and its xact_start, with the time the statement ended.
+ */
+export const ACTIVITY_OPEN = `select (extract(epoch from clock_timestamp()) * 1e6)::float8 as to_us,
+    coalesce(json_agg(json_build_array(pid, (extract(epoch from backend_start) * 1e6)::float8,
+      (extract(epoch from xact_start) * 1e6)::float8)) filter (where xact_start is not null), '[]')::text as open
+  from pg_stat_activity`;
+
+/** ActivitySampler reads pg_stat_activity until it is stopped (startActivitySampler). */
+export interface ActivitySampler {
+  /** Waits until the sampler's first successful read, or byMs passes. */
+  firstRead: (byMs: number) => Promise<void>;
+  /**
+   * Waits until a successful read that began at or after fromUs (the server's clock), or byMs
+   * passes, and answers whether one came.
+   */
+  readAfter: (fromUs: number, byMs: number) => Promise<boolean>;
+  /** Stops it and answers its record, finalized; a later call answers the same record. */
+  stop: () => Promise<ActivityRecord>;
+}
+
+/**
+ * startActivitySampler reads pg_stat_activity through sql every ACTIVITY_CADENCE_MS until stopped:
+ * each read pairs every open transaction (ACTIVITY_OPEN) with its backend's virtual transaction
+ * (ACTIVITY_LOCKS), and a read either statement of which failed counts as no read. Its stop
+ * finalizes the record, the stretch since the last read counted.
+ */
+export function startActivitySampler(sql: SQL): ActivitySampler {
+  const startedUs = nowMicros();
+  const sightings = new Map<string, ActivitySighting>();
+  const gaps: ActivityRecord["gaps"] = [];
+  let first: ActivityRead | null = null;
+  let last: ActivityRead | null = null;
+  let reads = 0;
+  let failed = 0;
+  const answered = Promise.withResolvers<void>();
+  const gap = (from: ActivityRead, toUs: number) => {
+    if (toUs - from.from_us > ACTIVITY_INTERVAL_MS * 1000)
+      gaps.push({ from_us: from.from_us, to_us: toUs });
+  };
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      const due = performance.now() + ACTIVITY_CADENCE_MS;
+      try {
+        const locks: { from_us: number; held: string }[] = await sql.unsafe(ACTIVITY_LOCKS);
+        const open: { to_us: number; open: string }[] = await sql.unsafe(ACTIVITY_OPEN);
+        const [held, seen] = [locks[0], open[0]];
+        if (held === undefined || seen === undefined) throw new Error("a read answered no row");
+        const read = { from_us: held.from_us, to_us: seen.to_us };
+        const vxids = new Map(JSON.parse(held.held) as [number, string][]);
+        for (const [pid, backendStartUs, xactUs] of JSON.parse(seen.open) as [
+          number,
+          number,
+          number,
+        ][]) {
+          const vxid = vxids.get(pid) ?? "";
+          const key = `${pid}|${backendStartUs}|${vxid}|${xactUs}`;
+          const known = sightings.get(key);
+          if (known === undefined)
+            sightings.set(key, {
+              pid,
+              backend_start_us: backendStartUs,
+              vxid,
+              xact_start_us: xactUs,
+              first_seen: read,
+              last_seen: read,
+            });
+          else known.last_seen = read;
+        }
+        if (last !== null) gap(last, read.to_us);
+        first ??= read;
+        last = read;
+        reads++;
+        answered.resolve();
+      } catch {
+        failed++;
+      }
+      await Bun.sleep(Math.max(0, due - performance.now()));
+    }
+  })();
+  let stopped: Promise<ActivityRecord> | null = null;
+  return {
+    firstRead: async (byMs) => {
+      await Promise.race([answered.promise, Bun.sleep(byMs)]);
+    },
+    readAfter: async (fromUs, byMs) => {
+      const by = performance.now() + byMs;
+      while (running && (last === null || last.from_us < fromUs) && performance.now() < by)
+        await Bun.sleep(ACTIVITY_CADENCE_MS);
+      return last !== null && last.from_us >= fromUs;
+    },
+    stop: () => {
+      stopped ??= (async () => {
+        running = false;
+        await loop;
+        const stoppedUs = nowMicros();
+        if (last !== null) gap(last, stoppedUs);
+        return {
+          started_us: startedUs,
+          stopped_us: stoppedUs,
+          first_read: first,
+          last_read: last,
+          reads,
+          failed_reads: failed,
+          gaps,
+          sightings: [...sightings.values()],
+        };
+      })();
+      return stopped;
+    },
+  };
+}
+
+/**
+ * ActivityCoverage is how a case log's finalized sampler record covered its transactions, each over
+ * its own span, from the start it takes to its end (activityGap): how many it judged, and each it
+ * did not cover, by its key, with that span and why.
+ */
+export interface ActivityCoverage {
+  transactions: number;
+  uncovered: { key: string; begin_us: number; end_us: number; why: string }[];
+}
+
+/**
+ * activityGap is why a finalized sampler record does not cover beginUs to endUs, null where it
+ * does: a successful read must have ended at or before beginUs and one begun at or after endUs,
+ * with no gap between successful reads past ACTIVITY_INTERVAL_MS, the stretch from the last read
+ * to the stop included, overlapping them.
+ */
+export function activityGap(
+  activity: ActivityRecord,
+  beginUs: number,
+  endUs: number
+): string | null {
+  if (activity.first_read === null || activity.last_read === null)
+    return `the sampler had no successful read (${activity.failed_reads} failed)`;
+  if (activity.first_read.to_us > beginUs)
+    return `the sampler's first read ended at ${isoOf(activity.first_read.to_us)}, after the transaction began at ${isoOf(beginUs)}`;
+  if (activity.last_read.from_us < endUs)
+    return `the sampler's last read began at ${isoOf(activity.last_read.from_us)}, before the transaction ended at ${isoOf(endUs)}`;
+  const gap = activity.gaps.find((one) => one.to_us > beginUs && one.from_us < endUs);
+  return gap === undefined
+    ? null
+    : `the sampler had no read for ${Math.round((gap.to_us - gap.from_us) / 1000)} ms from ${isoOf(gap.from_us)} to ${isoOf(gap.to_us)}, past its ${ACTIVITY_INTERVAL_MS} ms interval`;
+}
+
+/**
+ * sampledStarts proves each transaction's start (proven_start_ms) from a case log's finalized
+ * sampler record, its logged start (started_ms) kept for selecting it. A transaction takes a
+ * sighting's xact_start (start_by "sampled") only where the sighting is of its own backend session
+ * (pid, and backend_start in the whole seconds of the log's %c), of its own virtual transaction
+ * (%v), and its xact_start is at or after the end of that session's previous transaction in the
+ * log and at or before its own first logged message; else its start is that message less
+ * ACTIVITY_INTERVAL_MS (start_by "interval"). A start stands only where the record covers its own
+ * transaction, from the start it takes to its end (activityGap); else that start is unproven (no
+ * start_by), since a gap may have hidden where it began. Another transaction's span, however it
+ * fares, changes nothing of it.
+ */
+export function sampledStarts(
+  transactions: ServerTransaction[],
+  activity: ActivityRecord
+): { transactions: ServerTransaction[]; coverage: ActivityCoverage } {
+  const started = transactions.map((tx): ServerTransaction & { proven_start_ms: number } => {
+    const before = transactions
+      .filter(
+        (other) =>
+          other.pid === tx.pid &&
+          other.session_start_s === tx.session_start_s &&
+          other.last_ms < tx.started_ms
+      )
+      .reduce((latest, other) => Math.max(latest, other.last_ms), -Infinity);
+    const seen = activity.sightings
+      .filter(
+        (one) =>
+          one.pid === tx.pid &&
+          Math.floor(one.backend_start_us / 1_000_000) === tx.session_start_s &&
+          one.vxid === tx.vxid &&
+          one.xact_start_us >= before * 1000 &&
+          one.xact_start_us <= (tx.started_ms + 1) * 1000
+      )
+      .map((one) => one.xact_start_us);
+    return seen.length > 0
+      ? { ...tx, proven_start_ms: Math.min(...seen) / 1000, start_by: "sampled" }
+      : { ...tx, proven_start_ms: tx.started_ms - ACTIVITY_INTERVAL_MS, start_by: "interval" };
+  });
+  const uncovered: ActivityCoverage["uncovered"] = [];
+  const judged = started.map((tx): ServerTransaction => {
+    const beginUs = tx.proven_start_ms * 1000;
+    const endUs = ((tx.ended_ms ?? tx.last_ms) + 1) * 1000;
+    const why = activityGap(activity, beginUs, endUs);
+    if (why === null) return tx;
+    uncovered.push({ key: tx.key, begin_us: beginUs, end_us: endUs, why });
+    const { start_by: _, proven_start_ms: __, ...unproven } = tx;
+    return unproven;
+  });
+  return { transactions: judged, coverage: { transactions: started.length, uncovered } };
+}
+
+/**
+ * CaseSampling is how case logs sample activity: the connection each case log's sampler reads
+ * through, and each case log's finalized sampler record with its coverage, as meaning-cases.json
+ * writes them.
+ */
+interface CaseSampling {
+  sql: SQL;
+  records: {
+    case: string;
+    activity: Omit<ActivityRecord, "sightings">;
+    sightings: number;
+    coverage: ActivityCoverage;
+  }[];
+}
+
+/** CaseLog is a case's statement log with the activity sampler that runs for as long as it. */
+interface CaseLog extends WitnessLog {
+  label: string;
+  sampler: ActivitySampler;
+  sampling: CaseSampling;
+}
+
+/**
+ * openCaseLog starts a case's activity sampler (startActivitySampler, through sampling's
+ * connection; stopped by readCaseLog, or by the case's cleanups), waits for its first answer, and
+ * then opens the case's statement log (openWitnessLog): SMALL_CASE_LOG's settings, with each
+ * statement's plan, its rows, its blocks read and their time (auto_explain at 0 ms), each parse and
+ * bind with its duration (log_min_duration_statement 0), whose start a transaction's start is read
+ * from (serverTransactions), and each new backend's disconnection, the last line that bounds its
+ * last transaction's end.
+ */
+async function openCaseLog(
+  stage: SQL,
+  cleanups: SiteResources["cleanups"],
+  sampling: CaseSampling,
+  label: string
+): Promise<CaseLog> {
+  const sampler = startActivitySampler(sampling.sql);
+  cleanups.push(async () => {
+    await sampler.stop();
+  });
+  await sampler.firstRead(ACTIVITY_FIRST_READ_MS);
+  const log = await openWitnessLog(stage, cleanups, {
     ...SMALL_CASE_LOG,
     "auto_explain.log_min_duration": "0",
+    log_min_duration_statement: "0",
+    log_disconnections: "on",
   });
+  return { ...log, label, sampler, sampling };
 }
 
 /**
  * readCaseLog reads a case's statement log as the server's own transactions (none of the recipe's
  * short-transactions sessions), again MEANING_LOG_SETTLE_MS apart, three times at most, while
- * settled does not hold of them, and closes the log.
+ * settled does not hold of them, and closes the log. It then stops the case's sampler, whose
+ * finalized record, with its coverage, it adds to the case sampling's records, and takes each
+ * transaction's start from it (sampledStarts): none is judged before the sampler stopped. Then,
+ * through sql, after the case: each committed transaction with an xid ends at its commit timestamp
+ * (withCommitTimes, which needs track_commit_timestamp on, as the diagnostic's PostgreSQL starts);
+ * each nested plan of an AFTER trigger's function is marked (markAfterTriggers, the functions from
+ * pg_trigger); and each utility statement is charged its relations' pages as they stand now
+ * (sizeUtility).
  */
 async function readCaseLog(
-  log: WitnessLog,
-  settled: (transactions: ServerTransaction[]) => boolean
+  log: CaseLog,
+  settled: (transactions: ServerTransaction[]) => boolean,
+  sql: SQL
 ): Promise<ServerTransaction[]> {
   const server = async () =>
     serverTransactions(await log.read()).filter((tx) => !tx.app.startsWith("short-transactions"));
+  let transactions: ServerTransaction[];
   try {
-    let transactions = await server();
+    transactions = await server();
     for (let reads = 0; reads < 3 && !settled(transactions); reads++) {
       await Bun.sleep(MEANING_LOG_SETTLE_MS);
       transactions = await server();
     }
-    return transactions;
   } finally {
     await log.close();
   }
+  const lastEndUs = Math.max(
+    0,
+    ...transactions.map((tx) => ((tx.ended_ms ?? tx.last_ms) + 1) * 1000)
+  );
+  await log.sampler.readAfter(lastEndUs, ACTIVITY_CLOSING_READ_MS);
+  const { sightings, ...activity } = await log.sampler.stop();
+  const sampled = sampledStarts(transactions, { ...activity, sightings });
+  log.sampling.records.push({
+    case: log.label,
+    activity,
+    sightings: sightings.length,
+    coverage: sampled.coverage,
+  });
+  transactions = sampled.transactions;
+  const xids = [...new Set(transactions.flatMap((tx) => (tx.xid === null ? [] : [tx.xid])))];
+  const times: { xid: string; at_ms: number | null }[] =
+    xids.length === 0
+      ? []
+      : await sql`
+          select x as xid,
+                 (extract(epoch from pg_xact_commit_timestamp(x::xid)) * 1000)::float8 as at_ms
+          from unnest(${pgTextArray(xids)}::text[]) as x`;
+  const triggers: { name: string }[] = await sql`
+    select distinct p.proname as name from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+    where not t.tgisinternal and (t.tgtype & 2) = 0 and (t.tgtype & 64) = 0`;
+  const names = [
+    ...new Set(transactions.flatMap((tx) => tx.utility.flatMap((one) => one.relations))),
+  ];
+  const sized: {
+    name: string;
+    pages: number | null;
+    fallback: string | null;
+    fallback_pages: number | null;
+  }[] =
+    names.length === 0
+      ? []
+      : await sql`
+          with named as (select t as name, to_regclass(t) as r from unnest(${pgTextArray(names)}::text[]) as t),
+          fallbacks as (
+            select n.name, n.r, nullif(d.partdefid, 0)::regclass as f
+            from named n left join pg_partitioned_table d on d.partrelid = n.r)
+          select name,
+                 case when r is null then null else
+                   (pg_relation_size(r) + coalesce((select sum(pg_relation_size(i.indexrelid))
+                    from pg_index i where i.indrelid = r), 0))::float8
+                   / current_setting('block_size')::float8 end as pages,
+                 f::text as fallback,
+                 case when f is null then null else
+                   (pg_relation_size(f) + coalesce((select sum(pg_relation_size(i.indexrelid))
+                    from pg_index i where i.indrelid = f), 0))::float8
+                   / current_setting('block_size')::float8 end as fallback_pages
+          from fallbacks`;
+  const pages = new Map<string, number>();
+  const defaults = new Map<string, string>();
+  for (const row of sized) {
+    if (row.pages !== null) pages.set(row.name, row.pages);
+    if (row.fallback !== null && row.fallback_pages !== null) {
+      defaults.set(row.name, row.fallback);
+      pages.set(row.fallback, row.fallback_pages);
+    }
+  }
+  return sizeUtility(
+    markAfterTriggers(
+      withCommitTimes(
+        transactions,
+        new Map(times.flatMap((row) => (row.at_ms === null ? [] : [[row.xid, row.at_ms]])))
+      ),
+      new Set(triggers.map((row) => row.name))
+    ),
+    pages,
+    defaults
+  );
 }
 
-/** allEnded is whether each of transactions has an end the statement log proves. */
+/** allEnded is whether each of transactions has an end the statement log bounds. */
 function allEnded(transactions: ServerTransaction[]): boolean {
   return transactions.every((tx) => tx.ended_ms !== null);
 }
@@ -27558,33 +32099,77 @@ async function fillCursorBefore(sql: SQL, kind: string, id: string, size: number
     where singleton`;
 }
 
+/** The server fill's duty lease (api RunMeaningVectorsFill's runLeasedFill), the try drives' gate. */
+const MEANING_FILL_LEASE = "meaning-vectors-fill";
+
+/**
+ * tryDriveOrder is the order a fill try drive arms its holder and resumes the server's fill: the
+ * holder first, so no server batch runs before the held lock stands. Where the holder holds the
+ * fill's own singleton row, which the resume must write, the fill's duty lease gates the server's
+ * pass instead: the case takes it, resumes the fill, arms the holder and gives the lease back.
+ */
+export function tryDriveOrder(holdsFillRow: boolean): ("gate" | "resume" | "arm" | "ungate")[] {
+  return holdsFillRow ? ["gate", "resume", "arm", "ungate"] : ["arm", "resume"];
+}
+
+/**
+ * The read whether source row $1/$2 has its copy in meaning_vectors as the fill writes it: its
+ * vector, its model, and its owner's project, id and author kind (meaning_vectors_owner).
+ */
+export const SOURCE_COPIED = `select exists (
+  select 1 from public.embeddings e
+  cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
+  join public.meaning_vectors v on v.kind = e.kind and v.id = e.id
+  where e.kind = $1 and e.id = $2 and e.embedding is not null and e.model is not null
+    and v.model = e.model and v.embedding = e.embedding::public.halfvec(1536)
+    and v.project_key is not distinct from o.project_key and v.owner_id is not distinct from o.owner_id
+    and v.author_kind is not distinct from o.author_kind) as ok`;
+
 /**
  * fillTryDrive is one of the fill's try drives on the server's own fill, its cursor before row:
- * the case resumes the fill and holder takes take with args in a transaction of its own; the case
- * reads the server's batch every 100 ms (sightServer) and the server's refusal lines, holds past
- * 5 s after the first of either (MEANING_REACH_S where neither comes), lets go, waits until the
- * server's fill moves its cursor past row, pauses the fill again, and reads the server's batches
- * of the hold and after it from the statement log.
+ * holder takes take with args in a transaction of its own and the case resumes the fill, in
+ * tryDriveOrder (gate holds the fill's lease where it must); the case reads the server's batch
+ * every 100 ms (sightServer) and the server's refusal lines, holds past 5 s after the first of
+ * either (MEANING_REACH_S where neither comes), lets go, waits until row's own copy is written
+ * with its vector, model and owner (SOURCE_COPIED), noting when the fill's cursor passed row, pauses
+ * the fill again, and reads the server's batches of the hold and after it from the statement log.
  */
 async function fillTryDrive(
-  sessions: { stage: SQL; holder: SQL; watch: SQL },
-  log: WitnessLog,
+  sessions: { stage: SQL; holder: SQL; watch: SQL; gate: SQL },
+  log: CaseLog,
   serverLogs: string,
   take: string,
   args: string[],
   row: { kind: string; id: string }
 ): Promise<TryDrive> {
-  const { stage, holder, watch } = sessions;
+  const { stage, holder, watch, gate } = sessions;
   const refusalsOf = logRefusals(serverLogs);
-  await stage`update public.meaning_vectors_fill set paused = false where singleton`;
   let held = false;
+  let gated = false;
   let sighting = true;
   const sightings: ServerSighting[] = [];
   const sighted = sightServer(watch, FILL_BATCH_STATEMENT, () => !sighting, sightings);
+  const steps = {
+    gate: async () => {
+      await gate`select pg_advisory_lock(${DUTY_LEASE_NAMESPACE}::int, hashtext(${MEANING_FILL_LEASE}))`;
+      gated = true;
+    },
+    resume: async () => {
+      await stage`update public.meaning_vectors_fill set paused = false where singleton`;
+    },
+    arm: async () => {
+      await holder.unsafe("begin");
+      held = true;
+      await holder.unsafe(take, args);
+    },
+    ungate: async () => {
+      await gate`select pg_advisory_unlock(${DUTY_LEASE_NAMESPACE}::int, hashtext(${MEANING_FILL_LEASE}))`;
+      gated = false;
+    },
+  };
   try {
-    await holder.unsafe("begin");
-    held = true;
-    await holder.unsafe(take, args);
+    for (const step of tryDriveOrder(take === MEANING_HOLDS["meaning-fill-row"]))
+      await steps[step]();
     const heldFromUs = nowMicros();
     const refusals: TryRefusal[] = [];
     let reachedUs: number | null = null;
@@ -27609,13 +32194,19 @@ async function fillTryDrive(
     await holder.unsafe("rollback");
     held = false;
     const heldToUs = nowMicros();
-    const passBy = performance.now() + MEANING_WRITE_AFTER_S * 1000;
-    while (performance.now() < passBy) {
-      const at: { passed: boolean }[] = await watch`
-        select done or kind > ${row.kind} or (kind = ${row.kind} and id >= ${row.id}) as passed
-        from public.meaning_vectors_fill where singleton`;
-      if (at[0]?.passed === true) break;
-      await Bun.sleep(500);
+    const copyBy = performance.now() + MEANING_WRITE_AFTER_S * 1000;
+    let passedUs: number | null = null;
+    let copiedUs: number | null = null;
+    while (copiedUs === null && performance.now() < copyBy) {
+      const copied: { ok: boolean }[] = await watch.unsafe(SOURCE_COPIED, [row.kind, row.id]);
+      if (copied[0]?.ok === true) copiedUs = nowMicros();
+      if (passedUs === null) {
+        const at: { passed: boolean }[] = await watch`
+          select done or kind > ${row.kind} or (kind = ${row.kind} and id >= ${row.id}) as passed
+          from public.meaning_vectors_fill where singleton`;
+        if (at[0]?.passed === true) passedUs = nowMicros();
+      }
+      if (copiedUs === null) await Bun.sleep(500);
     }
     sighting = false;
     await sighted;
@@ -27624,14 +32215,18 @@ async function fillTryDrive(
       transactions.filter(
         (tx) => tx.started_ms * 1000 >= heldFromUs && fillBatchOf(tx, row.kind) !== null
       );
-    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)));
+    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
+    // Batches are told apart by their logged start, the hold's own clock; their figures (lengths)
+    // run from the start the activity sampler proves.
+    const loggedStart = new Map(transactions.map((tx) => [tx.key, tx.started_ms]));
     const batches = ownBatches(transactions)
       .flatMap((tx) => fillBatchOf(tx, row.kind) ?? [])
-      .sort((a, b) => a.started_ms - b.started_ms);
-    const during = batches.find((batch) => batch.started_ms * 1000 <= heldToUs);
+      .sort((a, b) => (loggedStart.get(a.key) ?? 0) - (loggedStart.get(b.key) ?? 0));
+    const startedUs = (batch: FillBatch) => (loggedStart.get(batch.key) ?? 0) * 1000;
+    const during = batches.find((batch) => startedUs(batch) <= heldToUs);
     const after = batches.find(
       (batch) =>
-        batch.started_ms * 1000 > heldToUs && batch.error === undefined && (batch.written ?? 0) > 0
+        startedUs(batch) > heldToUs && batch.error === undefined && (batch.written ?? 0) > 0
     );
     const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
     const waiting = new Map(
@@ -27641,17 +32236,19 @@ async function fillTryDrive(
     );
     return {
       holder: `begin; ${take}`,
+      refusals,
+      copied_us: copiedUs,
+      passed_us: passedUs,
+      observed_us: nowMicros(),
       held_ms: (heldToUs - heldFromUs) / 1000,
+      released_us: heldToUs,
       waits: [...waiting.entries()].map(([key, one]) => {
-        const tx = byKey.get(key);
-        const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
+        const after = refusedAfterMs(byKey.get(key));
         return {
           pid: one.pid,
           vxid: one.vxid,
           bounded:
-            tx !== undefined &&
-            refusal !== undefined &&
-            refusal.at_ms - tx.started_ms <= MEANING_TRY_ANSWER_MS,
+            after === null || after.ms > MEANING_TRY_ANSWER_MS ? false : after.proven ? true : null,
         };
       }),
       during:
@@ -27660,6 +32257,8 @@ async function fillTryDrive(
           : {
               key: during.key,
               length_ms: during.length_ms,
+              refused_after_ms: refusedAfterMs(byKey.get(during.key))?.ms ?? null,
+              start_by: during.start_by,
               outcome: during.refused
                 ? "refused"
                 : during.error !== undefined
@@ -27676,31 +32275,9 @@ async function fillTryDrive(
     sighting = false;
     await sighted.catch(() => undefined);
     if (held) await holder.unsafe("rollback").catch(() => undefined);
+    if (gated) await steps.ungate().catch(() => undefined);
   }
 }
-
-/**
- * The control's writer of B4: an embedding commit of one row with no owner key try and no
- * lock_timeout, as main's commit ran before MainWaitsFix2, which waits on a held default partition.
- */
-const CONTROL_EMBEDDING_COMMIT = `
-	with v as (
-		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-	),
-	locked as (
-		select e.kind, e.id
-		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		for update of e skip locked
-	),
-	written as (
-		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from v join locked l on l.kind = v.kind and l.id = v.id
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		returning e.kind, e.id
-	)
-	select true, kind, id from written`;
 
 /** EmbeddedIssue is an embedded issue of a project: its key, and the content_hash it stands at. */
 interface EmbeddedIssue {
@@ -27720,56 +32297,9 @@ async function embeddedIssue(sql: SQL, project: string): Promise<EmbeddedIssue> 
   return row;
 }
 
-/**
- * controlCommit is B4's control: the case's own commit (CONTROL_EMBEDDING_COMMIT) of issue with
- * its vector nudged, in a transaction of stage's, so its new version makes an insert into
- * embeddings_cosine and, through its trigger, a new copy in the default partition.
- */
-async function controlCommit(stage: SQL, issue: EmbeddedIssue): Promise<void> {
-  const rows: { vector: string; model: string }[] = await stage`
-    select embedding::text as vector, model from public.embeddings where kind = 'issue' and id = ${issue.key}`;
-  const row = rows[0];
-  if (row === undefined) throw new Error(`issue ${issue.key} has no embedding row`);
-  const values = row.vector
-    .replace(/^\[|\]$/g, "")
-    .split(",")
-    .map(Number);
-  values[0] = (values[0] ?? 0) + 0.001;
-  await stage.unsafe("begin");
-  try {
-    await stage.unsafe(CONTROL_EMBEDDING_COMMIT, [
-      pgTextArray(["issue"]),
-      pgTextArray([issue.key]),
-      pgTextArray([issue.content_hash]),
-      pgTextArray([`[${values.join(",")}]`]),
-      row.model,
-    ]);
-    await stage.unsafe("commit");
-  } catch (error) {
-    await stage.unsafe("rollback").catch(() => undefined);
-    throw error;
-  }
-}
-
 /** pgTextArray is values as a PostgreSQL text[] literal, each element quoted. */
 export function pgTextArray(values: string[]): string {
   return `{${values.map((value) => `"${value.replace(/["\\]/g, (char) => `\\${char}`)}"`).join(",")}}`;
-}
-
-/** sampleWaits reads, every 100 ms until done, whether pid stands in a transaction and what it waits on. */
-async function sampleWaits(watch: SQL, pid: number, done: () => boolean): Promise<WaitSampling> {
-  const sampling: WaitSampling = { every_ms: 100, samples: [] };
-  while (!done()) {
-    const rows: { at_us: number; in_transaction: boolean; waiting_on: string }[] = await watch`
-      select (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us,
-             a.xact_start is not null as in_transaction,
-             coalesce((select l.locktype || coalesce(' ' || l.relation::regclass::text, '')
-                       from pg_locks l where l.pid = a.pid and not l.granted limit 1), '') as waiting_on
-      from pg_stat_activity a where a.pid = ${pid}::int`;
-    if (rows[0] !== undefined) sampling.samples.push(rows[0]);
-    await Bun.sleep(sampling.every_ms);
-  }
-  return sampling;
 }
 
 /**
@@ -27870,7 +32400,7 @@ function unprovenWith(one: SmallCase, problems: string[]): SmallCase {
  * judges is the database's own, read from a statement log (openCaseLog: every statement under
  * WITNESS_LOG_PREFIX with its duration and plan) by its backend, session and virtual
  * transaction: its start, its COMMIT or ROLLBACK, its rows and its blocks read. In order: the
- * fill's three try drives, B1, B2, B6, B4, B3 and B5; the fill stays paused between the cases that
+ * fill's three try drives, B1, B2, B6, B3 and B5; the fill stays paused between the cases that
  * resume it. A build without meaning_vectors records every case unproven. It writes
  * meaning-cases.json (--out).
  */
@@ -27888,6 +32418,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     "--work",
     "--backup-ref",
     "--out",
+    "--lock-waits",
+    "--tokens-per-minute",
+    "--stub-url",
+    "--key-fill-drive",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -27906,6 +32440,37 @@ async function runMeaningCases(flags: Flags): Promise<number> {
   };
   const backupRef = required(flags, "--backup-ref");
   const out = required(flags, "--out");
+  // The lock-wait phase's staged drives, where it wrote its record: the liveness record's start.
+  const lockWaits = optional(flags, "--lock-waits");
+  const stagedLiveness: LivenessOwner[] =
+    lockWaits !== undefined && existsSync(lockWaits)
+      ? lockWaitOwners(readJSON<LockWaitsFile>(lockWaits).waits ?? [])
+      : [];
+  const ownerless: Record<string, number> = {};
+  const stageOwners = (
+    source: string,
+    refusals: TryRefusal[],
+    proof: StagedProof | null,
+    observedUs: number
+  ) => {
+    stagedLiveness.push(...stagedOwners(source, refusals, proof, observedUs));
+    for (const [site, count] of Object.entries(ownerlessRefusals(refusals)))
+      ownerless[site] = (ownerless[site] ?? 0) + count;
+  };
+  // The budget drives' token budget and the throttled drives' stub control (BudgetDriveSpec,
+  // StubControl), and the project-key fill's drive at the head's first boot (key-fill-drive).
+  const tokensPerMinute = Number(optional(flags, "--tokens-per-minute") ?? "0");
+  const stubUrl = optional(flags, "--stub-url");
+  const control: StubControl | null =
+    stubUrl === undefined
+      ? null
+      : {
+          url: stubUrl.replace(/\/+$/, ""),
+          key: readFileSync(`${tools.work}/stub-key`, "utf8").trim(),
+          ca: readFileSync(`${tools.work}/stub-embed.pem`, "utf8"),
+          log: `${tools.work}/stub-embed.log`,
+        };
+  const keyFillDrive = optional(flags, "--key-fill-drive");
   const fill = meaningFillBatch(process.env.DISPATCH_MEANING_FILL_BATCH);
   const [stage, holder, watch, keyHolder] = [1, 2, 3, 4].map(() => connect(admin)) as [
     SQL,
@@ -27913,6 +32478,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     SQL,
     SQL,
   ];
+  // Each case log runs an activity sampler of its own through this connection (openCaseLog),
+  // from whose finalized record its transactions take their start (sampledStarts).
+  const sampling = connect(admin);
+  const caseSampling: CaseSampling = { sql: sampling, records: [] };
   const cleanups: SiteResources["cleanups"] = [];
   const cases: SmallCase[] = [];
   const spanStartUs = nowMicros();
@@ -27967,6 +32536,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       await nameSession(holder, "holder", "short-transactions-meaning-holder"),
       await nameSession(watch, "watch", "short-transactions-meaning-watch"),
       await nameSession(keyHolder, "stage", "short-transactions-meaning-keys"),
+      await nameSession(sampling, "watch", "short-transactions-meaning-sampler"),
     ];
     for (const sql of [stage, holder, watch, keyHolder])
       await sql.unsafe(`set statement_timeout = '${MEANING_STATEMENT_LIMIT_S}s'`);
@@ -28033,14 +32603,27 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       try {
         const row = await firstRow();
         const { take, args } = hold(row);
-        const log = await openCaseLog(stage, cleanups);
+        const log = await openCaseLog(stage, cleanups, caseSampling, id);
         const drive = await fillTryDrive(
-          { stage, holder, watch },
+          { stage, holder, watch, gate: keyHolder },
           log,
           serverLogs,
           take,
           args,
           row
+        );
+        stageOwners(
+          id,
+          drive.refusals,
+          {
+            site: "fill",
+            owner: ownerOf(row),
+            token: JSON.stringify({ copy_of: `${row.kind}/${row.id}` }),
+            written_us: drive.copied_us,
+            completed_us: drive.copied_us,
+            released_us: drive.released_us,
+          },
+          drive.observed_us
         );
         const judged = tryDriveCase(
           id,
@@ -28067,7 +32650,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     let b1Cut = false;
     const kinds: FillKind[] = [];
     const batches: FillBatch[] = [];
-    const b1Colds: unknown[] = [];
+    const b1Colds: ColdReset[] = [];
     const uncopied = MEANING_UNCOPIED_BATCHES * fill.size;
     const graphsAtB1 = await graphIndexes();
     try {
@@ -28092,8 +32675,8 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           ["public.meaning_vectors"],
           ["public.embeddings", "public.embeddings_pkey"]
         );
-        b1Colds.push(cold.record);
-        const log = await openCaseLog(stage, cleanups);
+        b1Colds.push(cold);
+        const log = await openCaseLog(stage, cleanups, caseSampling, `meaning-fill-batch ${kind}`);
         const resumedUs = nowMicros();
         await stage`
           update public.meaning_vectors_fill set kind = ${kind}, id = '', done = false, paused = false
@@ -28128,13 +32711,15 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           transactions.flatMap((tx) => {
             const batch = fillBatchOf(tx, kind);
             return batch !== null &&
-              batch.started_ms * 1000 >= resumedUs &&
-              batch.started_ms * 1000 <= pausedUs
+              tx.started_ms * 1000 >= resumedUs &&
+              tx.started_ms * 1000 <= pausedUs
               ? [{ tx, batch }]
               : [];
           });
-        const transactions = await readCaseLog(log, (all) =>
-          allEnded(own(all).map((one) => one.tx))
+        const transactions = await readCaseLog(
+          log,
+          (all) => allEnded(own(all).map((one) => one.tx)),
+          stage
         );
         noteBuilds("meaning-fill-batch", transactions);
         batches.push(...own(transactions).map((one) => one.batch));
@@ -28143,7 +32728,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           sources: sources[0]?.n ?? 0,
           advances,
           ended,
-          cold: { applied: cold.applied, detail: cold.detail },
+          cold: { applied: cold.applied, qualified: cold.qualified, detail: cold.detail },
         });
         if (b1Cut) break;
       }
@@ -28155,7 +32740,18 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         invocation(`the server's fill on ${kinds.length} kinds`, b1Started),
         b1Cut
       );
-      cases.push({ ...judged, witness: { ...(judged.witness as object), cold_resets: b1Colds } });
+      cases.push(
+        requireCold(
+          {
+            ...judged,
+            witness: {
+              ...(judged.witness as object),
+              cold_resets: b1Colds.map((one) => one.record),
+            },
+          },
+          b1Colds
+        )
+      );
     } catch (error) {
       await closeLogs();
       await pause();
@@ -28202,7 +32798,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       };
       const issue = await embeddedIssue(stage, project);
       const cold = await makeCold(stage, tools, [`public."${part}"`, "public.embeddings"], []);
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-commit-graphs");
       const patchedUs = nowMicros();
       const patch = await call(
         url,
@@ -28214,8 +32810,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       if (patch.status < 200 || patch.status >= 300)
         throw new Error(`the issue's PATCH answered ${patch.status}: ${patch.text.slice(0, 200)}`);
       const landedUs = await landedSince(watch, issue, MEANING_WRITE_AFTER_S);
-      const transactions = await readCaseLog(log, (all) =>
-        allEnded(commitsOf(all, issue.key, patchedUs))
+      const transactions = await readCaseLog(
+        log,
+        (all) => allEnded(commitsOf(all, issue.key, patchedUs)),
+        stage
       );
       noteBuilds("meaning-commit-graphs", transactions);
       const commits = commitsOf(transactions, issue.key, patchedUs);
@@ -28223,10 +32821,10 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const judged = meaningBoundedCase(
         "meaning-commit-graphs",
         `the diagnostic's own copy after the window; project ${project}'s partition ${part} holding its vectors and its graph, the cache cold, under the post-window load`,
-        wrote.map((tx) =>
+        commits.map((tx) =>
           txFigures(tx, "the server's embedding commit (embedqueue.commitStatement)")
         ),
-        MEANING_COLD_BOUND_MS,
+        MEANING_BOUND_MS,
         floorMs,
         invocation(`the server's embedding commit of issue ${issue.key}`, b2Started),
         {
@@ -28237,7 +32835,6 @@ async function runMeaningCases(flags: Flags): Promise<number> {
             key: tx.key,
             outcome: tx.outcome,
             wrote: commitWrote(tx),
-            length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
           })),
           graph,
           cold: cold.record,
@@ -28245,7 +32842,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         ": the architect must hear of it"
       );
       cases.push(
-        unprovenWith(judged, [
+        unprovenWith(requireCold(judged, [cold]), [
           ...(graph.valid
             ? []
             : [
@@ -28298,7 +32895,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         [`public."${ownerPart[0]?.part ?? ""}"`, "public.meaning_vectors_owner_repairs"],
         ["public.embeddings", "public.embeddings_pkey"]
       );
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-repair-cold");
       const queuedUs = nowMicros();
       await stage`insert into public.meaning_vectors_owner_repairs (kind, owner_id) values (${owner.kind}, ${owner.owner})`;
       const by = performance.now() + MEANING_REPAIR_SPAN_S * 1000;
@@ -28323,7 +32920,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
                 (statement.params ?? "").includes(`$2 = ${quoted(owner.owner)}`)
             )
         );
-      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)));
+      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
       noteBuilds("meaning-repair-cold", transactions);
       const repairs = ownBatches(transactions);
       const lines = (readIfPresent(serverLog) ?? "")
@@ -28343,16 +32940,13 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const judged = meaningBoundedCase(
         "meaning-repair-cold",
         `the diagnostic's own copy after the window; the repair of ${owner.kind}/${owner.owner}, the owner with the most windows (${owner.windows}), queued with the cache cold and run by the server's maintenance pass under the post-window load`,
-        // A batch refused at its 1 ms lock_timeout is left for the repair's next pass.
-        repairs
-          .filter((tx) => !tx.errors.some((error) => REFUSAL_ERROR.test(error.text)))
-          .map((tx) =>
-            txFigures(
-              tx,
-              "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)"
-            )
-          ),
-        MEANING_COLD_BOUND_MS,
+        repairs.map((tx) =>
+          txFigures(
+            tx,
+            "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)"
+          )
+        ),
+        MEANING_BOUND_MS,
         floorMs,
         invocation(`the server's repair of ${owner.kind}/${owner.owner}`, b6Started),
         {
@@ -28365,7 +32959,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         }
       );
       cases.push(
-        unprovenWith(judged, [
+        unprovenWith(requireCold(judged, [cold]), [
           ...(repairedUs === null
             ? [
                 `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
@@ -28390,12 +32984,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     }
 
-    // B4 and B3 share a staging: the attach key held, the project's partition detached and
-    // dropped and its rows put in the default partition, so it has none, as a new project's rows
-    // stand before the server's next attach pass.
-    const b4Started = nowMicros();
+    // B3's staging: the attach key held, the project's partition detached and dropped and its rows
+    // put in the default partition, so it has none and the attach has rows to move, as rows the
+    // release before this one, or a writer outside Dispatch, left there stand.
     let staged = 0;
     let detached = false;
+    let stagingError: unknown = null;
     try {
       await keyHolder`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
       await stage.unsafe("begin");
@@ -28408,147 +33002,9 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       await stage.unsafe(`drop table public."${part}"`);
       await stage.unsafe("commit");
       detached = true;
-      // B4's control: the case's own commit with no try, run under a holder past 5 s.
-      const stagePid: { pid: number }[] = await stage`select pg_backend_pid() as pid`;
-      await holder.unsafe("begin");
-      await holder.unsafe(MEANING_HOLDS["meaning-default"]);
-      const controlAt = performance.now();
-      let controlDone = false;
-      const controlSampling = sampleWaits(watch, stagePid[0]?.pid ?? 0, () => controlDone);
-      const controlling = controlCommit(stage, await embeddedIssue(stage, project));
-      controlling.catch(() => undefined);
-      while (performance.now() - controlAt < MEANING_HOLD_MS) await Bun.sleep(50);
-      await holder.unsafe("rollback");
-      await controlling.catch(() => undefined);
-      controlDone = true;
-      const control = await controlSampling;
-      // B4's drive: the server's own writers under the same hold. The issue's title PATCH owes
-      // its vector again, so the server's queue re-embeds it and its commit's trigger writes the
-      // issue's copy, which the project's missing partition routes to the default partition.
-      const issue = await embeddedIssue(stage, project);
-      const refusalsOf = logRefusals(serverLogs);
-      const log = await openCaseLog(stage, cleanups);
-      await holder.unsafe("begin");
-      await holder.unsafe(MEANING_HOLDS["meaning-default"]);
-      const heldFromUs = nowMicros();
-      const patching = call(
-        url,
-        "PATCH",
-        `/api/v1/issues/${encodeURIComponent(issue.key)}`,
-        bearer,
-        { title: `Short transactions attach drive ${heldFromUs}`, actor: actor(LOCK_WAIT_SESSION) }
-      ).then((answer) => ({ status: answer.status, end_us: nowMicros() }));
-      patching.catch(() => undefined);
-      const waits = new Map<
-        string,
-        { pid: number; vxid: string; first_us: number; last_us: number }
-      >();
-      const refusals: TryRefusal[] = [];
-      let reachedUs: number | null = null;
-      let landedUs: number | null = null;
-      for (let round = 0; ; round++) {
-        const rows: { pid: number; session_start_s: number; vxid: string; at_us: number }[] =
-          await watch`
-          select a.pid, floor(extract(epoch from a.backend_start))::float8 as session_start_s,
-                 coalesce((select v.virtualxid from pg_locks v where v.pid = a.pid
-                           and v.locktype = 'virtualxid' and v.mode = 'ExclusiveLock' limit 1), '') as vxid,
-                 (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us
-          from pg_stat_activity a join pg_locks l on l.pid = a.pid
-          where not l.granted and l.locktype = 'relation'
-            and l.relation = 'public.meaning_vectors_default'::regclass
-            and a.xact_start is not null and a.application_name not like 'short-transactions%'`;
-        for (const row of rows) {
-          const key = sightingKey(row);
-          const known = waits.get(key);
-          if (known === undefined)
-            waits.set(key, {
-              pid: row.pid,
-              vxid: row.vxid,
-              first_us: row.at_us,
-              last_us: row.at_us,
-            });
-          else known.last_us = row.at_us;
-        }
-        refusals.push(
-          ...refusalsOf().filter(
-            (one) =>
-              one.at_us >= heldFromUs &&
-              (one.owner === `issue/${issue.key}` ||
-                one.owner === issue.key ||
-                one.owner === project)
-          )
-        );
-        if (round % 10 === 0 && landedUs === null && (await landedNow(watch, issue)))
-          landedUs = nowMicros();
-        if (reachedUs === null && (waits.size > 0 || refusals.length > 0)) reachedUs = nowMicros();
-        const until =
-          reachedUs === null
-            ? heldFromUs + MEANING_REACH_S * 1_000_000
-            : reachedUs + MEANING_HOLD_MS * 1000;
-        if (nowMicros() >= until) break;
-        await Bun.sleep(100);
-      }
-      await holder.unsafe("rollback");
-      const heldToUs = nowMicros();
-      landedUs ??= await landedSince(watch, issue, MEANING_WRITE_AFTER_S);
-      const patch = await patching.catch(() => ({ status: 0, end_us: nowMicros() }));
-      const probesOf = (transactions: ServerTransaction[]) =>
-        transactions.filter(
-          (tx) =>
-            tx.started_ms * 1000 >= heldFromUs &&
-            tx.started_ms * 1000 <= heldToUs &&
-            tx.statements.some((statement) => MEANING_DEFAULT_PROBE.test(statement.text))
-        );
-      const transactions = await readCaseLog(log, (all) =>
-        allEnded([...probesOf(all), ...all.filter((tx) => waits.has(tx.key))])
-      );
-      noteBuilds("meaning-attach-wait", transactions);
-      const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
-      const drive: AttachDrive = {
-        held_us: { from: heldFromUs, to: heldToUs },
-        reached_us: reachedUs,
-        waits: [...waits.entries()].map(([key, wait]) => {
-          const tx = byKey.get(key);
-          return {
-            pid: wait.pid,
-            vxid: wait.vxid,
-            seen_ms: (wait.last_us - wait.first_us) / 1000 + 100,
-            grade: defaultWaitGrade(tx),
-            length_ms:
-              tx === undefined || tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
-            statements: (tx?.statements ?? []).map((statement) => statement.text.slice(0, 200)),
-          };
-        }),
-        probes: probesOf(transactions).map((tx) => ({
-          key: tx.key,
-          length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
-        })),
-        refusals,
-        patch,
-        landed_us: landedUs,
-      };
-      cases.push(
-        attachWaitCase(
-          drive,
-          control,
-          invocation(
-            `the server's writers of issue ${issue.key} and its project ${project}`,
-            b4Started
-          )
-        )
-      );
     } catch (error) {
       await stage.unsafe("rollback").catch(() => undefined);
-      await holder.unsafe("rollback").catch(() => undefined);
-      await closeLogs();
-      cases.push(
-        unrun(
-          "meaning-attach-wait",
-          `project ${project}'s partition detached`,
-          invocation("the drive", b4Started),
-          error
-        )
-      );
+      stagingError = error;
     }
 
     // B3: the server's own attach of the project's partition, its rows to move from the default
@@ -28558,7 +33014,9 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     try {
       if (!detached) {
         await keyHolder`select pg_advisory_unlock_all()`;
-        throw new Error("B4's staging did not detach the project's partition");
+        throw new Error(
+          `B3's staging did not detach the project's partition: ${messageOf(stagingError)}`
+        );
       }
       const cold = await makeCold(
         stage,
@@ -28567,7 +33025,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         []
       );
       const refusalsOf = logRefusals(serverLogs);
-      const log = await openCaseLog(stage, cleanups);
+      const log = await openCaseLog(stage, cleanups, caseSampling, "meaning-attach-move");
       const releasedUs = nowMicros();
       await keyHolder`select pg_advisory_unlock_all()`;
       const by = performance.now() + MEANING_ATTACH_SPAN_S * 1000;
@@ -28586,6 +33044,19 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         if (rows[0]?.ok === true) attachedUs = nowMicros();
         else await Bun.sleep(1000);
       }
+      stageOwners(
+        "meaning-attach-move",
+        refusals,
+        {
+          site: "attach",
+          owner: project,
+          token: JSON.stringify({ project }),
+          written_us: attachedUs,
+          completed_us: attachedUs,
+          released_us: releasedUs,
+        },
+        nowMicros()
+      );
       const attachesOf = (transactions: ServerTransaction[]) =>
         transactions.filter(
           (tx) =>
@@ -28594,19 +33065,17 @@ async function runMeaningCases(flags: Flags): Promise<number> {
               (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
             )
         );
-      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)));
+      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)), stage);
       noteBuilds("meaning-attach-move", transactions);
       const attaches = attachesOf(transactions);
-      const figures = attaches
-        .filter((tx) => tx.outcome === "committed")
-        .map((tx) =>
-          txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
-        );
+      const figures = attaches.map((tx) =>
+        txFigures(tx, "the server's partition attach (store.attachMeaningVectorPartitionInTx)")
+      );
       const judged = meaningBoundedCase(
         "meaning-attach-move",
         `the diagnostic's own copy after the window; project ${project} with no partition and its ${staged} rows in the default partition, the cache cold, under the post-window load`,
         figures,
-        MEANING_ATTACH_BOUND_MS,
+        MEANING_BOUND_MS,
         floorMs,
         invocation(`the server's attach of ${project}'s partition`, b3Started),
         {
@@ -28614,15 +33083,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           attached_us: attachedUs,
           refusals,
           attaches: attaches.map((tx) => ({ key: tx.key, outcome: tx.outcome })),
-          within_failover_window:
-            figures.length > 0 &&
-            figures.every((one) => one.length_ms !== null && one.length_ms < MEANING_COLD_BOUND_MS),
           cold: cold.record,
         }
       );
       cases.push(
         unprovenWith(
-          judged,
+          requireCold(judged, [cold]),
           attachedUs === null
             ? [
                 `the server's attach pass did not attach ${part} within ${MEANING_ATTACH_SPAN_S} s of the key's release (${refusals.length} refusals)`,
@@ -28642,63 +33108,197 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
     }
 
-    // B5: the liveness of every converted writer under the load: each owner refused within the
-    // span, watched until it is written or its bound has passed.
+    // The converted writers' staged drives, after every case's hold: each writer put into a refusal
+    // and back, each on an owner of its own. A writer whose drive staged nothing stays unproven
+    // with why (writerDriveReason).
+    const unstaged: Record<string, string> = {};
+    const standing: Record<string, string> = {};
+    const writerDrives: WriterDrive[] = [];
+    const used: string[] = [];
+    const settledRow = async (issue: boolean): Promise<{ kind: string; id: string }> => {
+      const rows: { kind: string; id: string }[] = await stage`
+        select e.kind, e.id from public.embeddings e
+        where e.kind = any(${pgTextArray(issue ? ["issue"] : MEANING_KINDS.filter((kind) => kind !== "issue"))}::text[])
+          and e.embedding is not null and e.model is not null and e.embedded_hash = e.content_hash
+          and not (e.kind || '/' || split_part(e.id, '#', 1)) = any(${pgTextArray(used)}::text[])
+        order by e.kind, e.id limit 1`;
+      const row = rows[0];
+      if (row === undefined)
+        throw new Error(
+          `the copy holds no ${issue ? "issue" : "source row"} with a settled vector left`
+        );
+      used.push(ownerOf(row));
+      return row;
+    };
+    const sessionsOf = { stage, holder, watch };
+    const writerRuns: [TrySite, () => Promise<WriterDrive>][] = [
+      [
+        "claim",
+        async () => writerTryDrive(sessionsOf, serverLogs, claimDriveSpec(await settledRow(false))),
+      ],
+      [
+        "owed",
+        async () =>
+          writerTryDrive(sessionsOf, serverLogs, owedDriveSpec((await settledRow(true)).id)),
+      ],
+      [
+        "renew",
+        async () =>
+          budgetDrive(
+            sessionsOf,
+            serverLogs,
+            renewDriveSpec(await settledRow(false)),
+            tokensPerMinute,
+            control
+          ),
+      ],
+      [
+        "retry",
+        async () =>
+          budgetDrive(
+            sessionsOf,
+            serverLogs,
+            retryDriveSpec(await settledRow(false)),
+            tokensPerMinute,
+            control
+          ),
+      ],
+      [
+        "owed-retry",
+        async () =>
+          budgetDrive(
+            sessionsOf,
+            serverLogs,
+            owedRetryDriveSpec((await settledRow(true)).id),
+            tokensPerMinute,
+            control
+          ),
+      ],
+      [
+        "coverage",
+        async () =>
+          writerTryDrive(sessionsOf, serverLogs, coverageDriveSpec(await settledRow(false))),
+      ],
+    ];
+    const keyFill: WriterDrive | null =
+      keyFillDrive !== undefined && existsSync(keyFillDrive)
+        ? readJSON<WriterDrive>(keyFillDrive)
+        : null;
+    if (keyFill === null)
+      unstaged["project-key-fill"] =
+        "its drive runs at the head's first boot (key-fill-drive), and this run holds no record of it";
+    for (const [site, run] of writerRuns) {
+      if (
+        (site === "renew" || site === "retry" || site === "owed-retry") &&
+        !(tokensPerMinute > 0)
+      ) {
+        unstaged[site] =
+          "its drive needs the token budget's rate (--tokens-per-minute), which was not given";
+        continue;
+      }
+      try {
+        writerDrives.push(await run());
+      } catch (error) {
+        unstaged[site] = `its drive did not run: ${messageOf(error)}`;
+      }
+    }
+    for (const drive of keyFill === null ? writerDrives : [...writerDrives, keyFill]) {
+      stageOwners(drive.id, drive.refusals, writerDriveProof(drive), drive.observed_us);
+      const reason = writerDriveReason(drive);
+      if (reason !== null) unstaged[drive.site] = reason;
+      const left = armLeftStanding(drive);
+      if (left !== null) standing[drive.site] = left;
+    }
+
+    // B7, meaning-attach-liveness, runs beside B5 and is judged on its own (attachLivenessDrive).
+    const attachLiveness = attachLivenessDrive(
+      stage,
+      admin,
+      url,
+      bearer,
+      serverLog,
+      cleanups,
+      caseSampling,
+      floorMs
+    );
+    // B5: the liveness of every converted writer, from the staged drives and B5's span together.
+    // Every hold is released before it. Each refusal logged in its span opens or extends its owner's
+    // owed period, whose debt is captured at its first refusal and followed to its writer's own
+    // transition (followDebt); intake closes at the span's end for every owner, known ones too, and
+    // that fixed set of periods is followed until each is written or past its writer's bound, and
+    // each written one until its embedding came through (followCompletion) or the queue's commit's
+    // bound passed.
     const b5Started = nowMicros();
     try {
       const refusalsOf = logRefusals(serverLogs);
-      const owners = new Map<string, { owner: LivenessOwner; cursor: string }>();
-      const until = performance.now() + MEANING_LIVENESS_SPAN_S * 1000;
-      const boundUs = MEANING_SUCCESS_BOUND_S * 1_000_000;
+      const followed = new Map<string, LivenessOwner>();
+      const spanEndUs = b5Started + MEANING_LIVENESS_SPAN_S * 1_000_000;
       for (;;) {
-        const inSpan = performance.now() < until;
-        for (const refusal of refusalsOf().filter((one) => one.at_us >= b5Started)) {
-          const key = `${refusal.site} ${refusal.owner}`;
-          const known = owners.get(key);
-          if (known !== undefined) {
-            known.owner.refusals++;
+        for (const refusal of refusalsOf()) {
+          if (!admittedToB5(refusal, b5Started, spanEndUs)) continue;
+          if (refusal.owner === "") {
+            ownerless[refusal.site] = (ownerless[refusal.site] ?? 0) + 1;
             continue;
           }
-          if (!inSpan || NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
-          const cursor: { cursor: string }[] = await watch`
-            select kind || ' ' || id || ' ' || done as cursor
-            from public.meaning_vectors_fill where singleton`;
-          owners.set(key, {
-            owner: {
+          const key = `${refusal.site}\u0000${refusal.owner}`;
+          const known = followed.get(key);
+          if (known === undefined) {
+            followed.set(key, {
               site: refusal.site,
               owner: refusal.owner,
-              refusals: 1,
-              first_us: refusal.at_us,
-              success_us: null,
-            },
-            cursor: cursor[0]?.cursor ?? "",
-          });
+              source: "B5",
+              history: [{ at_us: refusal.at_us, what: "refused" }],
+              tokens: [],
+              completed_us: null,
+              observed_us: refusal.at_us,
+            });
+            continue;
+          }
+          if (owedPeriods(known.history).at(-1)?.written_us != null) known.completed_us = null;
+          known.history.push({ at_us: refusal.at_us, what: "refused" });
         }
-        for (const { owner, cursor } of owners.values()) {
-          if (owner.success_us !== null) continue;
-          const probe = livenessProbe(owner.site, owner.owner, cursor);
-          const rows: { ok: boolean }[] = await watch.unsafe(probe.sql, probe.params);
-          if (rows[0]?.ok === true) owner.success_us = nowMicros();
+        for (const one of followed.values()) {
+          await followDebt(watch, one);
+          await followCompletion(watch, one);
         }
-        const open = [...owners.values()].some(
-          ({ owner }) => owner.success_us === null && owner.first_us + boundUs > nowMicros()
-        );
-        if (!inSpan && !open) break;
+        const now = nowMicros();
+        const following = [...followed.values()].some((one) => {
+          const periods = owedPeriods(one.history);
+          const last = periods.at(-1);
+          if (last === undefined) return false;
+          if (last.written_us === null)
+            return (
+              (one.tokens.length < periods.length || one.tokens.at(-1)?.token !== null) &&
+              last.first_us +
+                (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) *
+                  1_000_000 >
+                now
+            );
+          return (
+            one.completed_us === null &&
+            EMBEDDING_SITES.includes(one.site) &&
+            last.written_us + WRITER_BOUNDS.commit.bound_s * 1_000_000 > now
+          );
+        });
+        if (now >= spanEndUs && !following) break;
         await Bun.sleep(1000);
       }
       const observedUs = nowMicros();
+      for (const one of followed.values()) one.observed_us = observedUs;
       const unattached: { key: string }[] = await watch.unsafe(
         `select p.key from public.projects p where not ${MEANING_PARTITION_OF} order by p.key`
       );
       cases.push(
         livenessCase(
-          [...owners.values()].map((one) => one.owner),
+          [...stagedLiveness, ...followed.values()],
+          ownerless,
           unattached.map((row) => row.key),
-          observedUs,
           invocation(
-            `${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load, and each refused owner's bound past it`,
+            `the staged drives, ${MEANING_LIVENESS_SPAN_S} s of the server's passes under the load (the longest writer's bound), and each refused owner's own bound past it`,
             b5Started
-          )
+          ),
+          unstaged,
+          standing
         )
       );
     } catch (error) {
@@ -28711,22 +33311,33 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         )
       );
     }
+    cases.push(await attachLiveness);
     await pause();
+    // Every case log's sampler stops here at the latest, so the record holds only finalized ones.
+    await closeLogs();
     const graphsAtEnd = await graphIndexes();
     writeFileSync(
       out,
       canonical({
         cases,
         sessions,
+        writer_drives: keyFill === null ? writerDrives : [...writerDrives, keyFill],
+        writer_bounds: WRITER_BOUNDS,
         concurrent_index_builds: {
           logged: indexBuilds,
-          // B4 drops the partition with B2's graph, so a graph of that name at the end is the server's.
+          // B3's staging drops the partition with B2's graph, so a graph of that name at the end is
+          // the server's.
           new_graphs: graphsAtEnd.filter(
             (name) => !graphsAtB1.includes(name) && (detached || name !== `${part}_hnsw`)
           ),
           note: "each CREATE or DROP INDEX CONCURRENTLY of a meaning vector partition the server ran from B1 on, from each case's statement log, and each partition graph that stood at the end and not at B1's start, other than B2's own: listed apart, as A2 lists them, and counted in no case",
         },
         span: { started_us: spanStartUs, ended_us: nowMicros() },
+        activity_sampler: {
+          interval_ms: ACTIVITY_INTERVAL_MS,
+          cadence_ms: ACTIVITY_CADENCE_MS,
+          cases: caseSampling.records,
+        },
       })
     );
     for (const one of cases)
@@ -28738,22 +33349,1105 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     try {
       await closeLogs();
     } finally {
-      await Promise.all([stage.close(), holder.close(), watch.close(), keyHolder.close()]);
+      await Promise.all([
+        stage.close(),
+        holder.close(),
+        watch.close(),
+        keyHolder.close(),
+        sampling.close(),
+      ]);
     }
   }
 }
 
+// --- meaning-attach-liveness (B7): a new project's partition and vectors under its writes ----
+
 /**
- * livenessProbe is the read that tells a refused owner's work done (B5): an attached partition for
- * the attach, an issue's count no longer drifting for the task-progress publish, an emptied queue
- * for the repair, the fill's cursor moved since the refusal where the refusal names no owner (its
- * progress row or a lock timeout), and for every other site no row of the owner owed or uncopied.
+ * B7's bound from the release of the attach key: the partition pass's interval and one attach,
+ * then one owner repair pass, which copies the vectors written before the attach (WRITER_BOUNDS).
  */
-export function livenessProbe(
-  site: string,
-  owner: string,
-  cursor: string
-): { sql: string; params: string[] } {
+const MEANING_ATTACH_LIVENESS_SPAN_S = WRITER_BOUNDS.attach.bound_s + WRITER_BOUNDS.repair.bound_s;
+
+/** How long B7 holds the attach key at most for its writes to leave repair debt. */
+const MEANING_ATTACH_DEBT_S = 30;
+
+/**
+ * B7's writers, one issue of the project each: each holds its write's transaction open
+ * MEANING_ATTACH_HOLD_MS and starts the next at once, and the writers start
+ * MEANING_ATTACH_HOLD_MS / MEANING_ATTACH_WRITERS apart, so one starts its write before another's
+ * commits and a write is always open.
+ */
+const MEANING_ATTACH_WRITERS = 3;
+const MEANING_ATTACH_HOLD_MS = 30;
+
+/**
+ * B7's one write of issue $1's vector, as the queue's commit writes one: a vector of $2 in every
+ * place, the deployment's model ($3), settled at its own text; it answers the row it wrote, with
+ * its content hash and the digest of its vector and model as the write left them (attachDigest),
+ * so a write that found no row is told from one that wrote it. A write of a project with no
+ * partition queues an owner repair (meaning_vectors_sync, migration 20261216010614), and one after
+ * the attach copies its vector at once.
+ */
+export const ATTACH_EMBEDDING_WRITE = `update public.embeddings
+  set embedding = array_fill($2::real, array[1536])::public.vector(1536), model = $3,
+      embedded_hash = content_hash, embedded_at = now()
+  where kind = 'issue' and id = $1
+  returning id, content_hash, ${attachDigest("model", "embedding")} as digest`;
+
+/**
+ * Whether issue $1's own embedding has settled: its embeddings row holds a vector and a model at
+ * its own text (embedded_hash = content_hash, so no queue scan selects it, and a claim needs a row
+ * the scan selects) and is not dead, and the issue is not owed a text (embeddings_issue_owed). Only
+ * then can no queue call of it still be in flight to overwrite B7's staging write.
+ */
+export const ATTACH_CANARY_SETTLED = `select coalesce(
+    e.embedding is not null and e.model is not null
+      and e.embedded_hash is not distinct from e.content_hash and not e.dead, false)
+    and not exists (select 1 from public.embeddings_issue_owed o where o.issue_key = $1) as settled
+  from (select 1) as one
+  left join public.embeddings e on e.kind = 'issue' and e.id = $1`;
+
+/**
+ * The digest B7 compares a vector and its model by: sha256, in hex, of the model, a space and the
+ * vector as halfvec(1536), the type meaning_vectors holds it in.
+ */
+function attachDigest(model: string, vector: string): string {
+  return `encode(sha256(convert_to(${model} || ' ' || (${vector})::public.halfvec(1536)::text, 'UTF8')), 'hex')`;
+}
+
+/** Whether B7's project ($1) has its own partition attached, from the catalogs alone. */
+const ATTACH_ATTACHED = `exists (select 1 from pg_inherits h join pg_class c on c.oid = h.inhrelid
+      join pg_namespace n on n.oid = c.relnamespace
+      where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
+        and c.relname = public.meaning_vectors_partition_name($1)) as attached`;
+
+/**
+ * Each expected owner (o) of B7 as its repair queue and its embeddings row (e) hold it: how many owner
+ * repairs of it are queued, whether its row holds a vector, its content hash, and the digest of its
+ * vector and model (attachDigest).
+ */
+const ATTACH_OWNER_COLUMNS = `(select count(*) from public.meaning_vectors_owner_repairs r
+      where r.kind = 'issue' and r.owner_id = o.id)::int as repairs,
+    coalesce(e.embedding is not null and e.model is not null, false) as vector,
+    e.content_hash,
+    case when e.embedding is not null and e.model is not null
+      then ${attachDigest("e.model", "e.embedding")} end as digest`;
+
+/**
+ * The read of B7's project ($1) and its expected owners ($2, its issues and its canary) while the
+ * recipe holds the attach key: whether its partition is attached, each owner's queue and source
+ * (ATTACH_OWNER_COLUMNS), and how many copies of it meaning_vectors holds in any project. Its scan
+ * of meaning_vectors, the default partition included, refuses no attach, since none can run.
+ */
+export const ATTACH_STAGED_STATE = `select o.id, ${ATTACH_ATTACHED},
+    ${ATTACH_OWNER_COLUMNS},
+    (select count(*) from public.meaning_vectors v where v.kind = 'issue' and v.id = o.id)::int as copies,
+    null::text as copy_digest
+  from unnest($2::text[]) as o(id)
+  left join public.embeddings e on e.kind = 'issue' and e.id = o.id
+  order by o.id`;
+
+/**
+ * The read of B7's project ($1) and its expected owners ($2) after the release: whether its
+ * partition is attached, from the catalogs, and each owner's queue and source. It opens neither
+ * meaning_vectors nor its default partition, whose lock an attach takes NOWAIT, so it refuses none.
+ */
+export const ATTACH_AWAITED_STATE = `select o.id, ${ATTACH_ATTACHED},
+    ${ATTACH_OWNER_COLUMNS},
+    null::int as copies,
+    null::text as copy_digest
+  from unnest($2::text[]) as o(id)
+  left join public.embeddings e on e.kind = 'issue' and e.id = o.id
+  order by o.id`;
+
+/**
+ * attachCopyState is the read of B7's project ($1) and its expected owners ($2) once its partition
+ * is attached: as ATTACH_AWAITED_STATE, and how many copies of each owner the project's own
+ * partition holds, with the digest of one (attachDigest). One statement reads each owner's source
+ * and its copy, so both are as of one snapshot; it reads that partition alone, never meaning_vectors
+ * or its default partition.
+ */
+export function attachCopyState(partition: string): string {
+  const table = `public."${partition.replaceAll('"', '""')}"`;
+  return `select o.id, ${ATTACH_ATTACHED},
+    ${ATTACH_OWNER_COLUMNS},
+    (select count(*) from ${table} v where v.kind = 'issue' and v.id = o.id)::int as copies,
+    (select ${attachDigest("v.model", "v.embedding")} from ${table} v
+      where v.kind = 'issue' and v.id = o.id limit 1) as copy_digest
+  from unnest($2::text[]) as o(id)
+  left join public.embeddings e on e.kind = 'issue' and e.id = o.id
+  order by o.id`;
+}
+
+/**
+ * The first statement of the server's attach (store.attachMeaningVectorPartitionInTx), every
+ * attempt's, one that rolled back or did nothing included: its key try, with the project ($3).
+ */
+export const ATTACH_KEY_STATEMENT =
+  /pg_try_advisory_xact_lock\(\$1\),\s*exists\s*\(\s*select 1 from pg_inherits/i;
+
+/**
+ * The server's line of an owner repair's committed batch (store/meaning_vectors_owner_repair.go,
+ * meaningVectorOwnerRepairProgress, INFO), with its owner (`issue/<key>`,
+ * `comment_block/comment/<uuid>`, ...), project, phase (`delete`, then `insert`), batch, after,
+ * through, changed (the copies the batch deleted, or wrote) and duration. A project's vectors
+ * arrive in its `insert` lines with changed above 0 (repairArrivals). Its wait for the project's
+ * partition writes another line, which a new project's own writes never cause: their entries are
+ * queued with the project, and no pass takes one before the attach.
+ */
+export const OWNER_REPAIR_LINE = "dispatch: meaning vector owner repair batch committed";
+
+/**
+ * repairArrivals is each owner (`issue/<key>`, ...) of project whose vectors an owner repair wrote
+ * at or after fromUs, by the server's log: an OWNER_REPAIR_LINE of the project, phase `insert`,
+ * that changed one copy or more.
+ */
+export function repairArrivals(log: string, project: string, fromUs: number): string[] {
+  return log
+    .split("\n")
+    .flatMap((line) =>
+      slogField(line, "msg") === OWNER_REPAIR_LINE &&
+      slogField(line, "project") === project &&
+      slogField(line, "phase") === "insert" &&
+      Number(slogField(line, "changed") ?? "") > 0 &&
+      rfc3339Micros(slogField(line, "time") ?? "") >= fromUs
+        ? [slogField(line, "owner") ?? ""]
+        : []
+    );
+}
+
+/**
+ * The server's line of an attach PostgreSQL ended at one of its bounds and rolled back (store,
+ * meaningVectorsAttachPassedBoundLine, WARN).
+ */
+export const ATTACH_ROLLED_BACK_LINE =
+  "dispatch: a meaning vector partition attach passed its bound and rolled back";
+
+/** The server's line of an attach that committed (store, INFO). */
+export const ATTACH_ATTACHED_LINE = "dispatch: a meaning vector partition was attached";
+
+/** The server's line of an attach that failed otherwise (store, ERROR). */
+export const ATTACH_FAILED_LINE = "dispatch: meaning vector partition attach failed";
+
+/**
+ * AttachAttempt is one attach of a project's partition as the server's log writes it: rolled back
+ * at one of its bounds (the statement it was running, the timeout that ended it, that bound, the
+ * rows of the project the default partition held under the attach's lock, -1 where it stopped
+ * before counting them, and the error), refused at a NOWAIT lock (MAIN_WAITS_REFUSAL, site attach),
+ * failed otherwise, or attached (the rows it moved and how long it took). A pass that did nothing
+ * (the partition attached, or another attach holding the key) writes no line, and is no attempt.
+ */
+export interface AttachAttempt {
+  at_us: number;
+  outcome: "rolled back" | "refused" | "failed" | "attached";
+  statement: string | null;
+  timeout: string | null;
+  bound: string | null;
+  rows: number | null;
+  duration_ms: number | null;
+  error: string | null;
+}
+
+/**
+ * goDurationMs reads a Go duration as time.Duration's String writes it ("1.5s", "850µs",
+ * "1m2.5s"), in milliseconds; NaN where it is none.
+ */
+export function goDurationMs(text: string): number {
+  const units: Record<string, number> = {
+    h: 3_600_000,
+    m: 60_000,
+    s: 1000,
+    ms: 1,
+    us: 0.001,
+    µs: 0.001,
+    μs: 0.001,
+    ns: 0.000_001,
+  };
+  if (text === "0s") return 0;
+  let total = 0;
+  let rest = text;
+  if (rest === "") return Number.NaN;
+  while (rest !== "") {
+    const part = /^(\d+(?:\.\d+)?)(h|ms|m|s|us|µs|μs|ns)/.exec(rest);
+    if (part === null) return Number.NaN;
+    total += Number(part[1]) * (units[part[2] ?? ""] ?? Number.NaN);
+    rest = rest.slice(part[0].length);
+  }
+  return total;
+}
+
+/** attachAttempts reads every attach attempt of project's partition from a server's log, in order. */
+export function attachAttempts(log: string, project: string): AttachAttempt[] {
+  return log
+    .split("\n")
+    .flatMap((line): AttachAttempt[] => {
+      const msg = slogField(line, "msg");
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      if (Number.isNaN(at)) return [];
+      const number = (key: string) => {
+        const value = slogField(line, key);
+        return value === null || value === "" ? null : Number(value);
+      };
+      const attempt = {
+        at_us: at,
+        statement: null,
+        timeout: null,
+        bound: null,
+        rows: null,
+        duration_ms: null,
+        error: slogField(line, "error"),
+      };
+      if (msg === MAIN_WAITS_REFUSAL)
+        return slogField(line, "site") === "attach" && slogField(line, "owner") === project
+          ? [{ ...attempt, outcome: "refused" }]
+          : [];
+      if (slogField(line, "project") !== project) return [];
+      if (msg === ATTACH_ROLLED_BACK_LINE)
+        return [
+          {
+            ...attempt,
+            outcome: "rolled back",
+            statement: slogField(line, "statement"),
+            timeout: slogField(line, "timeout"),
+            bound: slogField(line, "bound"),
+            rows: number("rows"),
+          },
+        ];
+      if (msg === ATTACH_ATTACHED_LINE) {
+        const duration = goDurationMs(slogField(line, "duration") ?? "");
+        return [
+          {
+            ...attempt,
+            outcome: "attached",
+            rows: number("rows"),
+            duration_ms: Number.isNaN(duration) ? null : duration,
+          },
+        ];
+      }
+      return msg === ATTACH_FAILED_LINE ? [{ ...attempt, outcome: "failed" }] : [];
+    })
+    .sort((a, b) => a.at_us - b.at_us);
+}
+
+/** AttachEvidence is one attach transaction R3 proved open at least its evidence threshold. */
+export interface AttachEvidence {
+  at_us: number;
+  tx: string | null;
+  age_ms: number | null;
+  path: "attach" | "repair";
+}
+
+/**
+ * attachEvidence reads each R3 evidence line (EVIDENCE_MESSAGE) of a server's log within span
+ * whose opening stack (initiating_path) runs through the store's attach or its owner repair: a
+ * transaction of either that a read of PostgreSQL's view proved open EVIDENCE_AFTER_MS or more.
+ */
+export function attachEvidence(
+  log: string,
+  span: { started_us: number; ended_us: number }
+): AttachEvidence[] {
+  return log.split("\n").flatMap((line): AttachEvidence[] => {
+    if (slogField(line, "msg") !== EVIDENCE_MESSAGE) return [];
+    const at = rfc3339Micros(slogField(line, "time") ?? "");
+    if (Number.isNaN(at) || at < span.started_us || at > span.ended_us) return [];
+    const opened = slogField(line, "initiating_path") ?? "";
+    const path = opened.includes("attachMeaningVectorPartition")
+      ? "attach"
+      : opened.includes("RepairMeaningVectorOwners")
+        ? "repair"
+        : null;
+    if (path === null) return [];
+    const age = Number(slogField(line, "age_ms") ?? "");
+    return [{ at_us: at, tx: slogField(line, "tx"), age_ms: Number.isNaN(age) ? null : age, path }];
+  });
+}
+
+/**
+ * AttachWrites is what B7's writers did: how many, the writes that wrote their row and committed,
+ * those that failed, the first failure, how many writes wrote each expected owner's row (the canary
+ * once, before the release), and how long, between the release and the completing read, no write
+ * of theirs was open (uncovered_ms, from their inner intervals: each from its write's completion
+ * to just before its COMMIT was sent), null where no read followed the release.
+ */
+export interface AttachWrites {
+  writers: number;
+  count: number;
+  failed: number;
+  first_error: string | null;
+  written: Record<string, number>;
+  uncovered_ms: number | null;
+}
+
+/** uncoveredMs is how long, in milliseconds, within fromUs to toUs no span of spans was open. */
+export function uncoveredMs(spans: [number, number][], fromUs: number, toUs: number): number {
+  const sorted = spans
+    .map(([from, to]): [number, number] => [Math.max(from, fromUs), Math.min(to, toUs)])
+    .filter(([from, to]) => from < to)
+    .sort((a, b) => a[0] - b[0]);
+  let until = fromUs;
+  let uncovered = 0;
+  for (const [from, to] of sorted) {
+    if (from > until) uncovered += from - until;
+    until = Math.max(until, to);
+  }
+  return (uncovered + Math.max(0, toUs - until)) / 1000;
+}
+
+/**
+ * AttachOwnerState is one expected owner of B7 as one read of its project found it: how many owner
+ * repairs of it were queued, whether its embeddings row held a vector, that row's content hash and
+ * the digest of its vector and model (attachDigest); and its copies, in any project before the
+ * release (ATTACH_STAGED_STATE) and in the project's own partition once that was attached
+ * (attachCopyState), null while it was not, with the digest of one, null where none was read.
+ */
+export interface AttachOwnerState {
+  id: string;
+  vector: boolean;
+  repairs: number;
+  content_hash: string | null;
+  digest: string | null;
+  copies: number | null;
+  copy_digest: string | null;
+}
+
+/** AttachSample is one read of B7's project, when it was read. */
+export interface AttachSample {
+  at_us: number;
+  attached: boolean;
+  owners: AttachOwnerState[];
+}
+
+/** attachBacklog is how many owner repairs of a sample's owners were queued. */
+export function attachBacklog(sample: AttachSample): number {
+  return sample.owners.reduce((sum, one) => sum + one.repairs, 0);
+}
+
+/**
+ * AttachIdentity is B7's canary as the read that showed the debt found it: its embeddings row's
+ * content hash and the digest of its vector and model, which its copy must hold.
+ */
+export interface AttachIdentity {
+  content_hash: string | null;
+  digest: string | null;
+}
+
+/**
+ * attachDebt is whether a sample read before the release shows the repair debt B7 stages: the
+ * partition not attached, and every expected owner written, holding its vector, with an owner
+ * repair queued and no copy in meaning_vectors.
+ */
+export function attachDebt(
+  sample: AttachSample,
+  expected: string[],
+  written: Record<string, number>
+): boolean {
+  return (
+    !sample.attached &&
+    expected.every((id) => {
+      const one = sample.owners.find((owner) => owner.id === id);
+      return (
+        one !== undefined &&
+        (written[id] ?? 0) >= 1 &&
+        one.vector &&
+        one.repairs >= 1 &&
+        one.copies === 0
+      );
+    })
+  );
+}
+
+/**
+ * attachCopied is whether one owner of a sample has exactly one copy in the project's partition,
+ * of the vector and model whose digest is digest.
+ */
+function attachCopied(one: AttachOwnerState | undefined, digest: string | null): boolean {
+  return one?.vector === true && one.copies === 1 && digest !== null && one.copy_digest === digest;
+}
+
+/**
+ * attachComplete is whether a sample shows the project's partition attached and every expected
+ * owner copied exactly once in it (attachCopied): each issue as its row holds it, and the canary
+ * (canary.id) as it was staged (canary.digest).
+ */
+export function attachComplete(
+  sample: AttachSample,
+  expected: string[],
+  canary: { id: string; digest: string | null }
+): boolean {
+  return (
+    sample.attached &&
+    expected.every((id) => {
+      const one = sample.owners.find((owner) => owner.id === id);
+      return attachCopied(one, id === canary.id ? canary.digest : (one?.digest ?? null));
+    })
+  );
+}
+
+/**
+ * AttachLivenessRun is what B7 drove and read: its project, its writers' issues (owners) and its
+ * canary; when it took the attach key; when it read the canary's own embedding settled
+ * (ATTACH_CANARY_SETTLED; null where it did not within WRITER_BOUNDS.commit), the canary's
+ * identity as its staging write left it (staged), and the read under the key that showed the
+ * repair debt (null where none did within MEANING_ATTACH_DEBT_S); the release, bracketed by the
+ * moments before the unlock was sent and after it was answered (null before one); its span from
+ * the earlier of those, its reads after the release, the last of them under the writes, and its
+ * read after every write had finished (final); its writes; and the attach and owner repair
+ * transactions of the project from the case's statement log with the floor their estimates take.
+ */
+export interface AttachLivenessRun {
+  project: string;
+  owners: string[];
+  canary: string;
+  held_us: number;
+  settled_us: number | null;
+  debt: AttachSample | null;
+  staged: AttachIdentity | null;
+  release: { from_us: number; to_us: number } | null;
+  span: { started_us: number; ended_us: number };
+  samples: AttachSample[];
+  final: AttachSample | null;
+  writes: AttachWrites;
+  attaches: MeaningFigures[];
+  repairs: MeaningFigures[];
+  floor_ms: number;
+}
+
+/**
+ * attachLivenessCase is B7, meaning-attach-liveness. Staged behind the attach key: the canary's
+ * own embedding settles (run.settled_us; without it the case is unproven), its one staging write
+ * leaves the identity it must keep (run.staged), the writers write the unattached project, and a
+ * read shows the repair debt (attachDebt) before the key is released; without that debt the case
+ * is unproven. From the moment before the unlock was sent (run.span), under writes with a write
+ * always open, the project must get its partition and every expected owner copied exactly once in
+ * it (attachComplete, the canary as staged) within the attach interval and one repair pass. It
+ * fails where it did not; where its partition was attached and repairs were still queued at the
+ * last read with no arrival (repairArrivals) of one of its owners since the release; where no
+ * arrival of the canary since the release is logged; where its repair backlog grew
+ * after the attach; where the read after every write had finished (run.final) found an owner
+ * without exactly one copy of its final vector; where an attach or repair transaction of the
+ * project, one that rolled back included, took longer than the 5 s rule (MEANING_BOUND_MS) by its
+ * own bounds or estimate (boundJudgement), or an evidence line showed one open longer than that
+ * (attachEvidence). It is unproven
+ * where an owner's writes never wrote its row, where the canary was not written exactly once,
+ * where the canary's embeddings row changed after staging, where a write failed, where the writes
+ * left a stretch with none open between the release and the completing read, where no read
+ * followed the writes' end, where a transaction's start or end is not bounded, or where the log
+ * holds no attach that committed.
+ */
+export function attachLivenessCase(
+  run: AttachLivenessRun,
+  log: string,
+  invocation: SmallCase["invocation"]
+): SmallCase {
+  const { project, owners, canary, span, samples, writes, debt } = run;
+  const expected = [...owners, canary];
+  const state = `the diagnostic's own copy, beside B5: new project ${project} made through the server behind its held attach key, ${owners.length} of its issues' vectors written by ${writes.writers} writers with a write always open and its canary written once, then the key released for the server's partition pass and its owner repair`;
+  const unwritten = [
+    ...owners
+      .filter((id) => (writes.written[id] ?? 0) < 1)
+      .map((id) => `no write of ${id} wrote its row`),
+    ...((writes.written[canary] ?? 0) === 1
+      ? []
+      : [
+          `the canary ${canary} was written ${writes.written[canary] ?? 0} times, not once before the release`,
+        ]),
+  ];
+  const early = (reasons: string[]): SmallCase => ({
+    id: "meaning-attach-liveness",
+    fixture_state: state,
+    invocation,
+    witness: { ...run, attempts: attachAttempts(log, project) },
+    verdict: "unproven",
+    reasons,
+  });
+  if (run.settled_us === null)
+    return early([
+      `the canary ${canary}'s own embedding did not settle within ${WRITER_BOUNDS.commit.bound_s} s of its creation (its vector written at its own text, no queue call of it pending, no text owed), so a queue call of it could still overwrite its staging write`,
+    ]);
+  if (debt === null)
+    return early([
+      `the attach key was held ${MEANING_ATTACH_DEBT_S} s and no read showed ${project}'s repair debt (each expected owner written, its vector held, an owner repair queued, no copy in meaning_vectors, the partition unattached)`,
+      ...unwritten,
+    ]);
+  const last = samples.at(-1);
+  const attachedAt = samples.find((one) => one.attached);
+  const staged = run.staged ?? { content_hash: null, digest: null };
+  const changed = [debt, ...samples, ...(run.final === null ? [] : [run.final])].flatMap(
+    (sample) => {
+      const one = sample.owners.find((owner) => owner.id === canary);
+      return one !== undefined &&
+        (one.content_hash !== staged.content_hash || one.digest !== staged.digest)
+        ? [{ at_us: sample.at_us, one }]
+        : [];
+    }
+  )[0];
+  // A canary whose row changed after staging leaves the case unproven: its copy is then judged
+  // against its row as each read found it, so the change alone fails nothing.
+  const identityOf = (sample: AttachSample) => ({
+    id: canary,
+    digest:
+      changed === undefined
+        ? staged.digest
+        : (sample.owners.find((owner) => owner.id === canary)?.digest ?? null),
+  });
+  const done = samples.find(
+    (one) => one.at_us <= span.ended_us && attachComplete(one, expected, identityOf(one))
+  );
+  const arrivals = repairArrivals(log, project, span.started_us);
+  const canaryInserted = arrivals.includes(`issue/${canary}`);
+  const grew =
+    attachedAt === undefined
+      ? undefined
+      : samples.find(
+          (one) => one.at_us > attachedAt.at_us && attachBacklog(one) > attachBacklog(attachedAt)
+        );
+  const repaired = expected.some((id) => arrivals.includes(`issue/${id}`));
+  const evidence = attachEvidence(log, span);
+  const bounded = boundJudgement(
+    [...run.attaches, ...run.repairs],
+    MEANING_BOUND_MS,
+    run.floor_ms,
+    "attach and owner repair transactions"
+  );
+  const spanS = Math.round((span.ended_us - span.started_us) / 1_000_000);
+  const lacking = (sample: AttachSample) =>
+    expected
+      .flatMap((id) => {
+        const one = sample.owners.find((owner) => owner.id === id);
+        if (one === undefined) return [`${id} (not read)`];
+        if (!one.vector) return [`${id} (no vector)`];
+        if (one.copies === null) return [`${id} (no partition to copy into)`];
+        if (attachCopied(one, id === canary ? identityOf(sample).digest : one.digest)) return [];
+        return [
+          `${id} (${one.copies === 1 ? `1 copy, not of its ${id === canary && changed === undefined ? "staged " : ""}vector` : `${one.copies} copies`})`,
+        ];
+      })
+      .join(", ");
+  const failures = [
+    ...(done === undefined
+      ? [
+          last === undefined
+            ? `${project} was never read after the release`
+            : `${project} did not get its partition and every expected vector, each copied once, within the attach interval and one repair pass (${spanS} s) of the release: at ${isoOf(last.at_us)} its partition was ${last.attached ? "attached" : "not attached"}, lacking ${lacking(last) || "nothing"}`,
+        ]
+      : []),
+    ...(attachedAt !== undefined && last !== undefined && attachBacklog(last) > 0 && !repaired
+      ? [
+          `the owner repair of ${project}'s vectors never ran: its partition was attached at ${isoOf(attachedAt.at_us)}, ${attachBacklog(last)} repairs were still queued at ${isoOf(last.at_us)}, and no "${OWNER_REPAIR_LINE}" line since the release names the insertion of one of its owners`,
+        ]
+      : []),
+    ...(attachedAt !== undefined && changed === undefined && !canaryInserted
+      ? [
+          `no "${OWNER_REPAIR_LINE}" line of ${project} since the release names the canary's insertion (owner issue/${canary}, phase insert, changed 1 or more), so its copy is not the repair's`,
+        ]
+      : []),
+    ...(attachedAt !== undefined && grew !== undefined
+      ? [
+          `${project}'s owner repair backlog grew after its partition was attached at ${isoOf(attachedAt.at_us)}: from ${attachBacklog(attachedAt)} to ${attachBacklog(grew)} at ${isoOf(grew.at_us)}`,
+        ]
+      : []),
+    ...(run.final !== null && !attachComplete(run.final, expected, identityOf(run.final))
+      ? [
+          `after every write of ${project} had finished, its read at ${isoOf(run.final.at_us)} found its partition ${run.final.attached ? "attached" : "not attached"}, lacking ${lacking(run.final) || "nothing"}`,
+        ]
+      : []),
+    ...bounded.failures,
+    ...evidence
+      .filter((one) => one.age_ms !== null && one.age_ms > MEANING_BOUND_MS)
+      .map(
+        (one) =>
+          `an ${one.path === "attach" ? "attach" : "owner repair"} transaction (${one.tx ?? "no tx"}) was open ${one.age_ms} ms at ${isoOf(one.at_us)}, past ${MEANING_BOUND_MS / 1000} s (its evidence line)`
+      ),
+  ];
+  const unproven = [
+    ...unwritten,
+    ...(changed === undefined
+      ? []
+      : [
+          `the canary ${canary}'s embeddings row changed after staging: at ${isoOf(changed.at_us)} its content hash was ${changed.one.content_hash} (staged ${staged.content_hash}) and its vector's digest ${changed.one.digest} (staged ${staged.digest}), so its copy may not be the repair's`,
+        ]),
+    ...(writes.failed > 0
+      ? [`${writes.failed} of ${project}'s vector writes failed (first: ${writes.first_error})`]
+      : []),
+    ...(writes.uncovered_ms === null
+      ? [`no read of ${project} followed the release, so its writes' cover is not shown`]
+      : writes.uncovered_ms > 0
+        ? [
+            `${project}'s writes left ${writes.uncovered_ms} ms with no write open between the release and the completing read, so they were not continuous`,
+          ]
+        : []),
+    ...(run.final === null ? [`${project} was not read again after every write had finished`] : []),
+    ...bounded.unproven,
+    ...(run.attaches.some((one) => one.error === undefined)
+      ? []
+      : [`the statement log holds no attach of ${project}'s partition that committed`]),
+  ];
+  return {
+    id: "meaning-attach-liveness",
+    fixture_state: state,
+    invocation,
+    witness: {
+      ...run,
+      attached_us: attachedAt?.at_us ?? null,
+      done_us: done?.at_us ?? null,
+      repaired,
+      canary_inserted: canaryInserted,
+      canary_changed_us: changed?.at_us ?? null,
+      attempts: attachAttempts(log, project),
+      evidence,
+      longest_ms: bounded.longest_ms,
+      largest_estimate_ms: bounded.largest_estimate_ms,
+    },
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
+  };
+}
+
+/**
+ * attachLivenessDrive runs B7 beside B5. It takes the attach key the server's attach tries
+ * (MEANING_ATTACH_KEY), makes a project through the server (POST /api/v1/projects) with
+ * MEANING_ATTACH_WRITERS issues and a canary issue, and waits, up to WRITER_BOUNDS.commit, for the
+ * canary's own embedding to settle (ATTACH_CANARY_SETTLED); only then does it write the canary's
+ * vector once, keeping the identity that write answers, and start a writer of each issue's vector
+ * (ATTACH_EMBEDDING_WRITE), each write's transaction held MEANING_ATTACH_HOLD_MS. Once a read under
+ * the key (ATTACH_STAGED_STATE) shows the repair debt (attachDebt), within MEANING_ATTACH_DEBT_S,
+ * it opens the case's statement log and releases the key, bracketing the unlock by a moment before
+ * it is sent and one after it is answered: the span runs from the earlier, since the server may
+ * attach and repair before the answer arrives. Then it reads the project every second, from the
+ * catalogs, the queue and the embeddings (ATTACH_AWAITED_STATE) and, once its partition is
+ * attached, from that partition (attachCopyState), until it is complete (attachComplete) or
+ * MEANING_ATTACH_LIVENESS_SPAN_S passes. It stops the writers, reads the project once more after
+ * every write has finished, reads the project's attach and owner repair transactions from the log
+ * (readCaseLog) and judges the run (attachLivenessCase).
+ */
+async function attachLivenessDrive(
+  stage: SQL,
+  admin: Parameters<typeof connect>[0],
+  url: string,
+  bearer: Parameters<typeof call>[3],
+  serverLog: string,
+  cleanups: SiteResources["cleanups"],
+  sampling: CaseSampling,
+  floorMs: number
+): Promise<SmallCase> {
+  const startedUs = nowMicros();
+  const what = (detail: string): SmallCase["invocation"] => ({
+    what: `the attach key held while ${MEANING_ATTACH_WRITERS} writers wrote a new project's vectors and its canary was written once, then released for its partition and every vector within ${MEANING_ATTACH_LIVENESS_SPAN_S} s`,
+    started_us: startedUs,
+    ended_us: nowMicros(),
+    status: null,
+    detail,
+  });
+  const writers = Array.from({ length: MEANING_ATTACH_WRITERS }, () => connect(admin));
+  const reader = connect(admin);
+  const keyHolder = connect(admin);
+  let writing = false;
+  let held = false;
+  let loops: Promise<void>[] = [];
+  try {
+    await nameSession(keyHolder, "stage", "short-transactions-meaning-attach-key");
+    await nameSession(reader, "watch", "short-transactions-meaning-attach-reader");
+    for (const [index, writer] of writers.entries())
+      await nameSession(writer, "holder", `short-transactions-meaning-attach-writer-${index}`);
+    await keyHolder.unsafe(`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`);
+    held = true;
+    const heldUs = nowMicros();
+    const project = `ST${Date.now().toString(36).toUpperCase().slice(-8)}`;
+    const known: { login: string; model: string | null }[] = await reader`
+      select (select default_assignee from public.projects order by key limit 1) as login,
+             (select model from public.embeddings where model is not null limit 1) as model`;
+    const model = known[0]?.model ?? null;
+    const created = await call(url, "POST", "/api/v1/projects", bearer, {
+      key: project,
+      name: `Short transactions attach ${project}`,
+      default_assignee: known[0]?.login ?? "",
+      actor: actor(LOCK_WAIT_SESSION),
+    });
+    if (created.status !== 201)
+      throw new Error(
+        `the project's POST answered ${created.status}: ${created.text.slice(0, 200)}`
+      );
+    const issues: string[] = [];
+    for (let n = 0; n <= MEANING_ATTACH_WRITERS; n++) {
+      const issue = await call(url, "POST", "/api/v1/issues", bearer, {
+        project,
+        title: `Short transactions attach ${project} ${n === MEANING_ATTACH_WRITERS ? "canary" : n}`,
+        force: true,
+        actor: actor(LOCK_WAIT_SESSION),
+      });
+      const key = member(parseJSON(issue.text), "key");
+      if (issue.status !== 201 || typeof key !== "string")
+        throw new Error(`issue ${n}'s POST answered ${issue.status}: ${issue.text.slice(0, 200)}`);
+      issues.push(key);
+    }
+    const owners = issues.slice(0, MEANING_ATTACH_WRITERS);
+    const canary = issues[MEANING_ATTACH_WRITERS] ?? "";
+    const expected = [...owners, canary];
+    const writes: AttachWrites = {
+      writers: MEANING_ATTACH_WRITERS,
+      count: 0,
+      failed: 0,
+      first_error: null,
+      written: Object.fromEntries(expected.map((id) => [id, 0])),
+      uncovered_ms: null,
+    };
+    const run: AttachLivenessRun = {
+      project,
+      owners,
+      canary,
+      held_us: heldUs,
+      settled_us: null,
+      debt: null,
+      staged: null,
+      release: null,
+      span: { started_us: nowMicros(), ended_us: nowMicros() },
+      samples: [],
+      final: null,
+      writes,
+      attaches: [],
+      repairs: [],
+      floor_ms: floorMs,
+    };
+    const settleByUs = nowMicros() + WRITER_BOUNDS.commit.bound_s * 1_000_000;
+    while (run.settled_us === null && nowMicros() < settleByUs) {
+      const rows: { settled: boolean }[] = await reader.unsafe(ATTACH_CANARY_SETTLED, [canary]);
+      if (rows[0]?.settled === true) run.settled_us = nowMicros();
+      else await Bun.sleep(1000);
+    }
+    if (run.settled_us === null)
+      return attachLivenessCase(run, readFileSync(serverLog, "utf8"), what(""));
+    const canaryRows: Pick<AttachOwnerState, "content_hash" | "digest">[] = await reader.unsafe(
+      ATTACH_EMBEDDING_WRITE,
+      [canary, 0.5, model]
+    );
+    writes.written[canary] = canaryRows.length;
+    const stagedCanary = canaryRows[0];
+    run.staged =
+      canaryRows.length === 1 && stagedCanary !== undefined
+        ? { content_hash: stagedCanary.content_hash, digest: stagedCanary.digest }
+        : null;
+    const spans: [number, number][] = [];
+    writing = true;
+    loops = writers.map(async (writer, index) => {
+      await Bun.sleep((index * MEANING_ATTACH_HOLD_MS) / MEANING_ATTACH_WRITERS);
+      const owner = owners[index] ?? "";
+      for (let n = 0; writing; n++) {
+        try {
+          await writer.unsafe("begin");
+          const rows: unknown[] = await writer.unsafe(ATTACH_EMBEDDING_WRITE, [
+            owner,
+            ((n % 100) + 1) / 1000,
+            model,
+          ]);
+          const innerFromUs = nowMicros();
+          await writer.unsafe(`select pg_sleep(${MEANING_ATTACH_HOLD_MS / 1000})`);
+          const innerToUs = nowMicros();
+          await writer.unsafe("commit");
+          if (rows.length !== 1) throw new Error(`a write of ${owner} wrote ${rows.length} rows`);
+          spans.push([innerFromUs, innerToUs]);
+          writes.count++;
+          writes.written[owner] = (writes.written[owner] ?? 0) + 1;
+        } catch (error) {
+          await writer.unsafe("rollback").catch(() => undefined);
+          writes.failed++;
+          writes.first_error ??= messageOf(error);
+        }
+      }
+    });
+    const [partition] = (await reader`
+      select public.meaning_vectors_partition_name(${project}) as name`) as { name: string }[];
+    const copyState = attachCopyState(partition?.name ?? "");
+    const sampleOf = async (statement: string): Promise<AttachSample> => {
+      type Row = AttachOwnerState & { attached: boolean };
+      const params = [project, pgTextArray(expected)];
+      let rows: Row[] = await reader.unsafe(statement, params);
+      if (statement === ATTACH_AWAITED_STATE && rows[0]?.attached === true)
+        rows = await reader.unsafe(copyState, params);
+      return {
+        at_us: nowMicros(),
+        attached: rows[0]?.attached ?? false,
+        owners: rows.map(({ id, vector, repairs, content_hash, digest, copies, copy_digest }) => ({
+          id,
+          vector,
+          repairs,
+          content_hash,
+          digest,
+          copies,
+          copy_digest,
+        })),
+      };
+    };
+    let debt: AttachSample | null = null;
+    const debtByUs = nowMicros() + MEANING_ATTACH_DEBT_S * 1_000_000;
+    while (debt === null && nowMicros() < debtByUs) {
+      const sample = await sampleOf(ATTACH_STAGED_STATE);
+      if (attachDebt(sample, expected, writes.written)) debt = sample;
+      else await Bun.sleep(1000);
+    }
+    run.debt = debt;
+    if (debt === null) return attachLivenessCase(run, readFileSync(serverLog, "utf8"), what(""));
+    const log = await openCaseLog(stage, cleanups, sampling, "meaning-attach-liveness");
+    const releasingUs = nowMicros();
+    await keyHolder.unsafe(`select pg_advisory_unlock(${MEANING_ATTACH_KEY}::bigint)`);
+    held = false;
+    run.release = { from_us: releasingUs, to_us: nowMicros() };
+    run.span = {
+      started_us: releasingUs,
+      ended_us: releasingUs + MEANING_ATTACH_LIVENESS_SPAN_S * 1_000_000,
+    };
+    const identity = { id: canary, digest: run.staged?.digest ?? null };
+    for (;;) {
+      const sample = await sampleOf(ATTACH_AWAITED_STATE);
+      run.samples.push(sample);
+      if (attachComplete(sample, expected, identity) || sample.at_us >= run.span.ended_us) break;
+      await Bun.sleep(1000);
+    }
+    writing = false;
+    await Promise.all(loops);
+    run.final = await sampleOf(ATTACH_AWAITED_STATE);
+    const closing = run.samples.at(-1);
+    writes.uncovered_ms =
+      closing === undefined ? null : uncoveredMs(spans, releasingUs, closing.at_us);
+    const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
+    const repairStatement = new RegExp(REPAIR_STATEMENT, "i");
+    const isAttach = (tx: ServerTransaction) =>
+      tx.statements.some(
+        (statement) =>
+          ATTACH_KEY_STATEMENT.test(statement.text) &&
+          (statement.params ?? "").includes(`$3 = ${quoted(project)}`)
+      );
+    const isRepair = (tx: ServerTransaction) =>
+      tx.statements.some(
+        (statement) =>
+          repairStatement.test(statement.text) &&
+          (statement.params ?? "").includes("$1 = 'issue'") &&
+          expected.some((id) => (statement.params ?? "").includes(`$2 = ${quoted(id)}`))
+      );
+    const transactions = await readCaseLog(
+      log,
+      (all) => allEnded(all.filter((tx) => isAttach(tx) || isRepair(tx))),
+      stage
+    );
+    run.attaches = transactions
+      .filter(isAttach)
+      .map((tx) =>
+        txFigures(
+          tx,
+          "the server's attach of the project's partition (store.attachMeaningVectorPartitionInTx)"
+        )
+      );
+    run.repairs = transactions
+      .filter(isRepair)
+      .map((tx) =>
+        txFigures(tx, "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)")
+      );
+    return attachLivenessCase(run, readFileSync(serverLog, "utf8"), what(""));
+  } catch (error) {
+    return unrun(
+      "meaning-attach-liveness",
+      "a new project's vectors written while its partition attaches",
+      what(""),
+      error
+    );
+  } finally {
+    writing = false;
+    await Promise.all(loops);
+    if (held)
+      await keyHolder
+        .unsafe(`select pg_advisory_unlock(${MEANING_ATTACH_KEY}::bigint)`)
+        .catch(() => undefined);
+    await Promise.all([...writers, reader, keyHolder].map((one) => one.close()));
+  }
+}
+
+/**
+ * admittedToB5 is whether B5 takes refusal in: one logged within its span, startedUs to spanEndUs,
+ * of a turned try, whatever its owner, known or not; intake closes at the span's end for every
+ * owner, so B5 follows a fixed set of debts to their end. A NOWAIT writer's write again is no try.
+ */
+export function admittedToB5(refusal: TryRefusal, startedUs: number, spanEndUs: number): boolean {
+  return (
+    refusal.at_us >= startedUs &&
+    refusal.at_us < spanEndUs &&
+    !NOWAIT_REWRITE_WRITERS.includes(refusal.site)
+  );
+}
+
+/** DebtRead is one read of a refused owner's debt: its statement and its parameters. */
+export interface DebtRead {
+  sql: string;
+  params: string[];
+}
+
+/** A refused owner's rows of embeddings, the owner `<kind>/<id up to its #>` as $1 and $2. */
+const OWNER_ROWS = "public.embeddings e where e.kind = $1 and split_part(e.id, '#', 1) = $2";
+
+/** A row of embeddings that owes its text a vector (embeddings_pending's predicate). */
+const PENDING_ROW = "e.embedded_hash is distinct from e.content_hash and not e.dead";
+
+/** Each window kind's state table, keyed by its owner, which holds its windows_owed_at. */
+const WINDOW_STATE: Record<string, { table: string; key: string }> = {
+  document_block: { table: "public.document_block_versions", key: "artifact_id" },
+  comment_block: { table: "public.comment_block_state", key: "comment_id" },
+  message_block: { table: "public.message_block_state", key: "message_id" },
+  ask_part: { table: "public.ask_block_state", key: "ask_id" },
+};
+
+/** Each item window kind's item kind: its windows' owner is `<item kind>/<uuid>`. */
+const WINDOW_ITEM: Record<string, string> = {
+  comment_block: "comment",
+  message_block: "message",
+  ask_part: "ask",
+};
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * windowOwnerId is the uuid that keys a window owner's state row (WINDOW_STATE): a document's
+ * windows are owned by its artifact's uuid, an item's by `<item kind>/<uuid>`
+ * (refs.ItemKind.WindowOwnerKey). An owner of neither grammar throws, so its read fails rather than
+ * finding no debt.
+ */
+export function windowOwnerId(kind: string, key: string): string {
+  const item = WINDOW_ITEM[kind];
+  const id =
+    item === undefined ? key : key.startsWith(`${item}/`) ? key.slice(item.length + 1) : "";
+  if (!UUID_TEXT.test(id))
+    throw new Error(
+      `${kind}/${key} is not a window owner: its key must be ${item === undefined ? "a uuid" : `${item}/<uuid>`}`
+    );
+  return id;
+}
+
+/** ownerParts is a refusal's owner as its kind and its id up to the id's `#`. */
+function ownerParts(owner: string): [string, string] {
+  const slash = owner.indexOf("/");
+  return [owner.slice(0, slash), owner.slice(slash + 1)];
+}
+
+/**
+ * debtTokenRead is the read of a refused owner's debt as its refusal left it, the token its
+ * site's own transition is then judged against (debtWrittenRead), answered as json in `token`, null
+ * where the owner owes nothing of that site's kind; null for a refusal naming no owner, whose debt
+ * no read can tell from other progress:
+ * - commit and claim: the owner's pending rows (claim: those that hold a vector), each with its
+ *   content_hash and pending_since, its generation;
+ * - retry and renew: the owner's pending rows, each with its content_hash, attempt_count and
+ *   next_attempt_at;
+ * - owed and owed-retry: the issue's owed row's owed_at, its generation;
+ * - coverage: the owner's rows that hold a vector another identity made than the active one
+ *   (embedder_active), each with that model;
+ * - window-write: the owner's window state's windows_owed_at;
+ * - project-key-fill: the owner's rows with no project_key whose owner resolves to a project, each
+ *   with that project;
+ * - fill: the owner's settled rows with a vector and no copy of it, each with its embedded_hash;
+ * - repair: the ids of the owner's queued repairs;
+ * - attach: the project, while its partition is unattached;
+ * - task-progress: the issue's tasks_version, while its count drifts.
+ * Given row, a staged single-row drive's held row, a token of rows holds that row alone, so no
+ * other row's transition stands for it.
+ */
+export function debtTokenRead(site: string, owner: string, row?: string): DebtRead | null {
+  if (owner === "") return null;
+  if (site === "attach")
+    return {
+      sql: `select (case when exists (select 1 from public.projects p where p.key = $1 and not ${MEANING_PARTITION_OF})
+              then json_build_object('project', $1::text) end)::text as token`,
+      params: [owner],
+    };
+  if (site === "task-progress")
+    return {
+      sql: `select (select json_build_object('tasks_version', i.tasks_version) from issues i
+                    where i.key = $1 and ${TASK_PROGRESS_DRIFT})::text as token`,
+      params: [owner],
+    };
+  const [kind, key] = ownerParts(owner);
+  const rows = (fields: string, where: string) => ({
+    sql: `select (select json_agg(json_build_object(${fields}) order by e.id)
+                  from ${OWNER_ROWS} and ${where}${row === undefined ? "" : " and e.id = $3"})::text as token`,
+    params: row === undefined ? [kind, key] : [kind, key, row],
+  });
+  switch (site) {
+    case "commit":
+      return rows("'id', e.id, 'hash', e.content_hash, 'since', e.pending_since", PENDING_ROW);
+    case "claim":
+      return rows(
+        "'id', e.id, 'hash', e.content_hash, 'since', e.pending_since",
+        `${PENDING_ROW} and e.embedding is not null`
+      );
+    case "retry":
+    case "renew":
+      return rows(
+        "'id', e.id, 'hash', e.content_hash, 'attempts', e.attempt_count, 'next', e.next_attempt_at",
+        PENDING_ROW
+      );
+    case "coverage":
+      return rows(
+        "'id', e.id, 'model', e.model",
+        "e.embedding is not null and e.model is distinct from (select a.identity from public.embedder_active a)"
+      );
+    case "project-key-fill":
+      return rows(
+        "'id', e.id, 'project', public.embeddings_owner_project_key(e.kind, e.id)",
+        "e.project_key is null and public.embeddings_owner_project_key(e.kind, e.id) is not null"
+      );
+    case "fill":
+      return rows(
+        "'id', e.id, 'hash', e.embedded_hash",
+        `e.embedded_hash = e.content_hash and e.embedding is not null and e.model is not null
+         and not exists (select 1 from public.meaning_vectors v where v.kind = e.kind and v.id = e.id
+                           and v.model = e.model and v.embedding = e.embedding::public.halfvec(1536))`
+      );
+    case "owed":
+    case "owed-retry":
+      return {
+        sql: `select (select json_build_object('owed_at', o.owed_at) from public.embeddings_issue_owed o
+                      where $1 = 'issue' and o.issue_key = $2)::text as token`,
+        params: [kind, key],
+      };
+    case "repair":
+      return {
+        sql: `select (select json_agg(r.id order by r.id) from public.meaning_vectors_owner_repairs r
+                      where r.kind = $1 and r.owner_id = $2)::text as token`,
+        params: [kind, key],
+      };
+    case "window-write": {
+      const state = WINDOW_STATE[kind];
+      return state === undefined
+        ? null
+        : {
+            sql: `select (select json_build_object('owed_at', min(s.windows_owed_at)) from ${state.table} s
+                          where s.${state.key} = $1::uuid having min(s.windows_owed_at) is not null)::text as token`,
+            params: [windowOwnerId(kind, key)],
+          };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * debtWrittenRead is the read whether a refused owner's site wrote its own transition of the debt
+ * its token (debtTokenRead) captured, answered in `ok`:
+ * - commit: every captured row settled at its generation or a later one;
+ * - claim: every captured row settled with no vector at its content_hash, or settled at a later
+ *   generation;
+ * - retry: a captured row's attempt_count and next_attempt_at advanced at the same content_hash;
+ * - renew: a captured row's next_attempt_at advanced at the same content_hash while it still owes it;
+ * - owed: the captured owed generation gone, its unchanged text's clear included;
+ * - owed-retry: that generation gone, and the issue's row holding retry state for it (its
+ *   pending_since that owed_at or later, attempt_count above 0);
+ * - coverage: no captured row still holding the other identity's vector;
+ * - window-write: the window state's windows_owed_at cleared, or set again since;
+ * - project-key-fill: every captured row labelled with the project it resolved to;
+ * - fill: every captured row copied with its vector and model, or no longer at that hash;
+ * - repair: none of the captured repairs left;
+ * - attach: the partition attached; task-progress: the count no longer drifting.
+ * A universal read fails each row whose success predicate `is not true`, so a null field (a row
+ * still unlabelled, a null embedded_hash or generation) is no success.
+ */
+export function debtWrittenRead(site: string, owner: string, token: string): DebtRead | null {
+  if (owner === "") return null;
   if (site === "attach")
     return {
       sql: `select exists (select 1 from public.projects p where p.key = $1 and ${MEANING_PARTITION_OF}) as ok`,
@@ -28764,27 +34458,158 @@ export function livenessProbe(
       sql: `select exists (select 1 from issues i where i.key = $1 and not ${TASK_PROGRESS_DRIFT}) as ok`,
       params: [owner],
     };
-  if (owner === "")
+  const [kind, key] = ownerParts(owner);
+  const captured = (columns: string, where: string, quantifier: "every" | "some") => ({
+    sql:
+      quantifier === "every"
+        ? `select not exists (select 1 from jsonb_to_recordset($2::text::jsonb) as t(${columns})
+                              join public.embeddings e on e.kind = $1 and e.id = t.id
+                              where (${where}) is not true) as ok`
+        : `select exists (select 1 from jsonb_to_recordset($2::text::jsonb) as t(${columns})
+                          join public.embeddings e on e.kind = $1 and e.id = t.id
+                          where ${where}) as ok`,
+    params: [kind, token],
+  });
+  // The token is bound as text: a parameter typed jsonb the driver would send as a JSON string.
+  const owedGone = `not exists (select 1 from public.embeddings_issue_owed o
+                     where o.issue_key = $1
+                       and (o.owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true)`;
+  switch (site) {
+    case "commit":
+      return captured(
+        "id text, hash text, since timestamptz",
+        "e.embedded_hash = e.content_hash and e.pending_since >= t.since",
+        "every"
+      );
+    case "claim":
+      return captured(
+        "id text, hash text, since timestamptz",
+        `e.embedded_hash = e.content_hash
+         and (e.pending_since > t.since or (e.content_hash = t.hash and e.embedding is null))`,
+        "every"
+      );
+    case "retry":
+      return captured(
+        "id text, hash text, attempts int, next timestamptz",
+        "e.content_hash = t.hash and e.attempt_count > t.attempts and e.next_attempt_at > t.next",
+        "some"
+      );
+    case "renew":
+      return captured(
+        "id text, hash text, attempts int, next timestamptz",
+        `e.content_hash = t.hash and ${PENDING_ROW} and e.next_attempt_at > t.next`,
+        "some"
+      );
+    case "coverage":
+      return captured(
+        "id text, model text",
+        "e.embedding is null or e.model is distinct from t.model",
+        "every"
+      );
+    case "project-key-fill":
+      return captured("id text, project text", "e.project_key = t.project", "every");
+    case "fill":
+      return captured(
+        "id text, hash text",
+        `e.embedded_hash is distinct from t.hash
+         or exists (select 1 from public.meaning_vectors v where v.kind = e.kind and v.id = e.id
+                      and v.model = e.model and v.embedding = e.embedding::public.halfvec(1536))`,
+        "every"
+      );
+    case "owed":
+      return { sql: `select ${owedGone} as ok`, params: [key, token] };
+    case "owed-retry":
+      return {
+        sql: `select ${owedGone} and exists (select 1 from public.embeddings e
+                where e.kind = 'issue' and e.id = $1 and e.attempt_count > 0
+                  and e.pending_since >= ($2::text::jsonb ->> 'owed_at')::timestamptz) as ok`,
+        params: [key, token],
+      };
+    case "repair":
+      return {
+        sql: `select not exists (select 1 from public.meaning_vectors_owner_repairs r
+                where r.id in (select x::bigint from jsonb_array_elements_text($1::text::jsonb) as x)) as ok`,
+        params: [token],
+      };
+    case "window-write": {
+      const state = WINDOW_STATE[kind];
+      return state === undefined
+        ? null
+        : {
+            sql: `select not exists (select 1 from ${state.table} s where s.${state.key} = $1::uuid
+                    and (s.windows_owed_at is null
+                         or s.windows_owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true) as ok`,
+            params: [windowOwnerId(kind, key), token],
+          };
+    }
+    default:
+      return null;
+  }
+}
+
+/** The sites whose debt is a row of embeddings, whose eventual embedding completionProbe reads. */
+const EMBEDDING_SITES = [
+  "commit",
+  "claim",
+  "coverage",
+  "owed",
+  "owed-retry",
+  "window-write",
+  "project-key-fill",
+  "retry",
+  "renew",
+  "fill",
+];
+
+/**
+ * completionProbe is the end-to-end read apart from each site's own transition: whether a refused
+ * owner's embedding, owed at or before sinceUs, has since come all the way through, or null for a
+ * site whose debt is no row of embeddings (attach, repair, task-progress) or a refusal naming no
+ * owner:
+ * - owed and owed-retry: no owed row of the issue from at or before sinceUs, and the issue's
+ *   embedding settled (embedded_hash) and either written after it (embedded_at) or at the hash of its
+ *   text as it stands (OWED_TEXT_HASH), since an owed text that did not change leaves the embedding
+ *   the queue had already written;
+ * - every other site: no row of the owner owed since at or before sinceUs, every settled row with a
+ *   vector copied with that vector and model into meaning_vectors, no row unlabelled for the
+ *   project-key fill, and for an issue no owed row from at or before it.
+ * Each row's success predicate fails it where it `is not true`, a null field included.
+ */
+export function completionProbe(site: string, owner: string, sinceUs: number): DebtRead | null {
+  if (owner === "" || !EMBEDDING_SITES.includes(site)) return null;
+  const since = String(sinceUs);
+  const at = "to_timestamp($3::float8 / 1e6)";
+  const [kind, key] = ownerParts(owner);
+  const owed = `not exists (select 1 from public.embeddings_issue_owed o
+                  where $1 = 'issue' and o.issue_key = $2 and (o.owed_at > ${at}) is not true)`;
+  if (site === "owed" || site === "owed-retry")
     return {
-      sql: "select (kind || ' ' || id || ' ' || done) is distinct from $1 as ok from public.meaning_vectors_fill where singleton",
-      params: [cursor],
+      sql: `select ${owed} and exists (select 1 from public.embeddings e
+              where e.kind = $1 and e.id = $2 and e.embedded_hash = e.content_hash
+                and (e.embedded_at >= ${at} or e.content_hash = ${OWED_TEXT_HASH})) as ok`,
+      params: [kind, key, since],
     };
-  const slash = owner.indexOf("/");
-  const kind = owner.slice(0, slash);
-  const key = owner.slice(slash + 1);
-  if (site === "repair")
-    return {
-      sql: "select not exists (select 1 from public.meaning_vectors_owner_repairs where kind = $1 and owner_id = $2) as ok",
-      params: [kind, key],
-    };
+  const labelled = site === "project-key-fill" ? "and e.project_key is not null" : "";
   return {
-    sql: `select not exists (select 1 from public.embeddings e where e.kind = $1 and split_part(e.id, '#', 1) = $2
-            and (e.embedded_hash is distinct from e.content_hash
-                 or (e.embedding is not null and not exists (select 1 from public.meaning_vectors v
-                                                             where v.kind = e.kind and v.id = e.id)))) as ok`,
-    params: [kind, key],
+    sql: `select ${owed} and not exists (select 1 from ${OWNER_ROWS}
+              and (not (${PENDING_ROW} and coalesce(e.pending_since, e.created_at) <= ${at})
+                   and not (e.embedded_hash is not distinct from e.content_hash and e.embedding is not null
+                            and e.model is not null and e.project_key is not null
+                            and not exists (select 1 from public.meaning_vectors v
+                                            where v.kind = e.kind and v.id = e.id and v.model = e.model
+                                              and v.embedding = e.embedding::public.halfvec(1536)))
+                   ${labelled}) is not true) as ok`,
+    params: [kind, key, since],
   };
 }
+
+/**
+ * The hash of issue $2's embedding text as it stands, as the queue builds it for an owed issue
+ * (issue_embedding_text and issue_embedding_spec, sha256 in hex, as embeddings_enqueue hashes).
+ */
+export const OWED_TEXT_HASH = `(select encode(sha256(convert_to(
+    issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')
+  from issues i where i.key = $2)`;
 
 // --- refusal-backlog: the turned tries' refusals and the backlogs they leave, over the window ----
 
@@ -28802,80 +34627,145 @@ export const BACKLOG_FIGURES = [
 ] as const;
 export type BacklogFigure = (typeof BACKLOG_FIGURES)[number];
 
+/** A timestamp column's microseconds since the epoch as text, exact: a debt generation's stamp. */
+function generationOf(column: string): string {
+  return `((extract(epoch from ${column}) * 1000000)::bigint)::text`;
+}
+
 /**
- * Each backlog's read: its count and, where its rows carry when they began to wait, the oldest
- * one's age in seconds. It runs only where its table stands, else both are null: the base has no
- * meaning_vectors, no owed-issue table and no task-progress stamps. Pending embeddings are
- * embeddings_pending's predicate, their age pending_since's (0118).
+ * Each backlog's reads, each run only where its table stands, else null: the base has no
+ * meaning_vectors, no owed-issue table and no task-progress stamps. sql reads its count and, where
+ * its rows carry when they began to wait, the oldest one's age in seconds. cohort reads the
+ * identities of every owed row, oldest first, $1 at most; still reads which of the identities of
+ * one group ($1) and keys ($2, each a cohort identity's middle part) are still owed at the same
+ * identity, by `= any($2)`. An identity is `group<TAB>key<TAB>generation`, its generation the debt's
+ * own: a pending embedding's pending_since (0118, set again by every new text), an owed issue's
+ * owed_at, a task count's tasks_version; a repair is its own id, and a project has none. A row that
+ * drained and came back owes a new generation, which is fresh debt and not the original's.
  */
-const BACKLOG_READS: Record<BacklogFigure, { table: string; sql: string }> = {
+export const BACKLOG_READS: Record<
+  BacklogFigure,
+  { table: string; sql: string; cohort: string; still: string }
+> = {
   pending_embeddings: {
     table: "public.embeddings",
     sql: `select count(*)::float8 as n,
             extract(epoch from clock_timestamp() - min(coalesce(pending_since, created_at)))::float8 as age_s
           from public.embeddings where embedded_hash is distinct from content_hash and not dead`,
+    cohort: `select e.kind || E'\\t' || e.id || E'\\t' || ${generationOf("coalesce(e.pending_since, e.created_at)")} as id
+             from public.embeddings e
+             where e.embedded_hash is distinct from e.content_hash and not e.dead
+             order by coalesce(e.pending_since, e.created_at), e.kind, e.id limit $1`,
+    still: `select e.kind || E'\\t' || e.id || E'\\t' || ${generationOf("coalesce(e.pending_since, e.created_at)")} as id
+            from public.embeddings e
+            where e.kind = $1 and e.id = any($2::text[])
+              and e.embedded_hash is distinct from e.content_hash and not e.dead`,
   },
   owed_issues: {
     table: "public.embeddings_issue_owed",
     sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(owed_at))::float8 as age_s
           from public.embeddings_issue_owed`,
+    cohort: `select E'\\t' || o.issue_key || E'\\t' || ${generationOf("o.owed_at")} as id
+             from public.embeddings_issue_owed o order by o.owed_at, o.issue_key limit $1`,
+    still: `select E'\\t' || o.issue_key || E'\\t' || ${generationOf("o.owed_at")} as id
+            from public.embeddings_issue_owed o where $1 = '' and o.issue_key = any($2::text[])`,
   },
   owner_repairs: {
     table: "public.meaning_vectors_owner_repairs",
     sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(queued_at))::float8 as age_s
           from public.meaning_vectors_owner_repairs`,
+    cohort: `select E'\\t' || r.id::text || E'\\t' as id
+             from public.meaning_vectors_owner_repairs r order by r.queued_at, r.id limit $1`,
+    still: `select E'\\t' || r.id::text || E'\\t' as id from public.meaning_vectors_owner_repairs r
+            where $1 = '' and r.id = any($2::text[]::bigint[])`,
   },
   unattached_projects: {
     table: "public.meaning_vectors",
     sql: `select count(*)::float8 as n, extract(epoch from clock_timestamp() - min(p.created_at))::float8 as age_s
           from public.projects p where not ${MEANING_PARTITION_OF}`,
+    cohort: `select E'\\t' || p.key || E'\\t' as id from public.projects p where not ${MEANING_PARTITION_OF}
+             order by p.created_at, p.key limit $1`,
+    still: `select E'\\t' || p.key || E'\\t' as id from public.projects p
+            where $1 = '' and p.key = any($2::text[]) and not ${MEANING_PARTITION_OF}`,
   },
   task_progress_drift: {
     table: "public.issue_task_progress_rules",
     sql: `select count(*)::float8 as n, null::float8 as age_s from issues i where ${TASK_PROGRESS_DRIFT}`,
+    cohort: `select E'\\t' || i.key || E'\\t' || coalesce(i.tasks_version::text, '') as id
+             from issues i where ${TASK_PROGRESS_DRIFT} order by i.key limit $1`,
+    still: `select E'\\t' || i.key || E'\\t' || coalesce(i.tasks_version::text, '') as id from issues i
+            where $1 = '' and i.key = any($2::text[]) and ${TASK_PROGRESS_DRIFT}`,
   },
 };
 
 /** How often the refusal sampler reads the backlogs and probes the refused owners. */
 const BACKLOG_EVERY_S = 60;
+
+/** The name the refusal backlog sampler gives its session at every read (runRefusalBacklog). */
+const BACKLOG_APPLICATION = "short-transactions-backlog";
+
 /** The refusals of one row or owner past which, never written in the window, it is stuck. */
 export const STUCK_REFUSALS = 3;
+/** The most rows of one backlog's first cohort the sampler follows; a larger one is unproven. */
+export const BACKLOG_COHORT_LIMIT = 100_000;
+/** How many keys one read of a cohort's rows still owed binds. */
+export const BACKLOG_COHORT_CHUNK = 5_000;
 
 /**
  * BacklogSample is one read of every backlog: each count, each oldest age where the rows carry
- * one, and each figure whose read failed.
+ * one, each figure whose read failed, and the interval its reads of the cohorts ran in
+ * (cohorts_read), which observe each cohort's rows at that same sample.
  */
 export interface BacklogSample {
   at_us: number;
   figures: Record<BacklogFigure, number | null>;
   ages_s: Record<BacklogFigure, number | null>;
   errors: Partial<Record<BacklogFigure, string>>;
+  cohorts_read: { from_us: number; to_us: number } | null;
 }
 
 /**
- * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: each refusal
- * line's time, and when a probe first found its work written after its latest refusal
- * (livenessProbe, read at every sample from that refusal on), or null while it stayed owed.
+ * BacklogCohort is one backlog's rows owed at the sampler's first read: how many, the identities of
+ * every one (BACKLOG_READS' identity, its debt generation in it), and for each the index of the
+ * first later sample whose reads found that generation no longer owed, else null; truncated where
+ * the first read found more than BACKLOG_COHORT_LIMIT, of which it keeps none; error is the latest
+ * read of them that failed.
+ */
+export interface BacklogCohort {
+  owed: number;
+  ids: string[];
+  left_sample: (number | null)[];
+  truncated: boolean;
+  error?: string;
+}
+
+/**
+ * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: its history,
+ * each refusal line's time and each transition to its own debt written after one, each owed
+ * period's debt as its first refusal left it, with when it was captured (followDebt, read at every
+ * sample while its latest period is open; none for a refusal naming no owner), and each failed
+ * read, against the period it read for and when (ReadError).
  */
 export interface RefusedOwner {
   site: string;
   owner: string;
-  refused_us: number[];
-  written_us: number | null;
-  probe_error?: string;
+  history: LivenessHistory;
+  tokens: DebtToken[];
+  read_errors?: ReadError[];
 }
 
 /**
  * RefusalBacklogRecord is refusal-backlog.json: the backlogs read at the sampler's start, every
- * every_s and at its stop; every refusal line the serving processes logged meanwhile; and each
- * refused row or owner with its refusals and its transition to written.
+ * every_s and at its stop; each backlog's first cohort followed by identity; every refusal line
+ * the serving processes logged meanwhile; and each refused row or owner with its history.
  */
 export interface RefusalBacklogRecord {
-  schema: "short-transactions/refusal-backlog/v2";
+  schema: "short-transactions/refusal-backlog/v6";
   every_s: number;
   started_us: number;
   ended_us: number;
   samples: BacklogSample[];
+  cohorts: Record<BacklogFigure, BacklogCohort | null>;
   refusals: TryRefusal[];
   owners: RefusedOwner[];
 }
@@ -28903,25 +34793,101 @@ async function readBacklog(sql: SQL): Promise<BacklogSample> {
       errors[figure] = messageOf(error);
     }
   }
-  return { at_us: nowMicros(), figures, ages_s: ages, errors };
+  return { at_us: nowMicros(), figures, ages_s: ages, errors, cohorts_read: null };
 }
 
-/** fillCursor is the fill's progress as one text (kind, id, done), or "" where it has none. */
-async function fillCursor(sql: SQL): Promise<string> {
-  const rows: { cursor: string }[] = await sql`
-    select coalesce((select kind || ' ' || id || ' ' || done from public.meaning_vectors_fill
-                     where singleton), '') as cursor`.catch(() => [{ cursor: "" }]);
-  return rows[0]?.cursor ?? "";
+/** unreadBacklog is a sample whose every backlog read failed with error, none of them run. */
+function unreadBacklog(error: string): BacklogSample {
+  const none = Object.fromEntries(BACKLOG_FIGURES.map((figure) => [figure, null])) as Record<
+    BacklogFigure,
+    number | null
+  >;
+  return {
+    at_us: nowMicros(),
+    figures: none,
+    ages_s: { ...none },
+    errors: Object.fromEntries(BACKLOG_FIGURES.map((figure) => [figure, error])),
+    cohorts_read: null,
+  };
+}
+
+/**
+ * cohortChunks groups a cohort's open identities by their group (BACKLOG_READS) and splits each
+ * group's keys into BACKLOG_COHORT_CHUNK at a time, the arguments of one still read each.
+ */
+export function cohortChunks(ids: string[]): [string, string[]][] {
+  const byGroup = new Map<string, string[]>();
+  for (const id of ids) {
+    const [group = "", key = ""] = id.split("\t");
+    byGroup.set(group, [...(byGroup.get(group) ?? []), key]);
+  }
+  return [...byGroup.entries()].flatMap(([group, keys]) =>
+    Array.from(
+      { length: Math.ceil(keys.length / BACKLOG_COHORT_CHUNK) },
+      (_, index): [string, string[]] => [
+        group,
+        keys.slice(index * BACKLOG_COHORT_CHUNK, (index + 1) * BACKLOG_COHORT_CHUNK),
+      ]
+    )
+  );
+}
+
+/**
+ * followCohorts reads each backlog's cohort as part of sample, the index-th: at the first, the
+ * identities of every row each backlog the sample read owes (BACKLOG_COHORT_LIMIT at most, else
+ * the cohort is truncated); at each later one, which of those not yet left still owe the same
+ * generation, read in chunks (cohortChunks), each other one leaving at this sample. The sample
+ * keeps the interval its cohort reads ran in.
+ */
+async function followCohorts(
+  sql: SQL,
+  sample: BacklogSample,
+  index: number,
+  cohorts: Record<BacklogFigure, BacklogCohort | null>
+): Promise<void> {
+  const fromUs = nowMicros();
+  for (const figure of BACKLOG_FIGURES) {
+    const read = BACKLOG_READS[figure];
+    const owed = sample.figures[figure];
+    try {
+      if (index === 0) {
+        if (owed === null) continue;
+        const rows: { id: string }[] = await sql.unsafe(read.cohort, [BACKLOG_COHORT_LIMIT + 1]);
+        const truncated = rows.length > BACKLOG_COHORT_LIMIT;
+        const ids = truncated ? [] : rows.map((row) => row.id);
+        cohorts[figure] = { owed, ids, left_sample: ids.map(() => null), truncated };
+        continue;
+      }
+      const cohort = cohorts[figure];
+      if (cohort === null) continue;
+      const open = cohort.ids.filter((_, at) => cohort.left_sample[at] === null);
+      const still = new Set<string>();
+      for (const [group, keys] of cohortChunks(open)) {
+        const rows: { id: string }[] = await sql.unsafe(read.still, [group, pgTextArray(keys)]);
+        for (const row of rows) still.add(row.id);
+      }
+      cohort.left_sample = cohort.left_sample.map((left, at) =>
+        left === null && !still.has(cohort.ids[at] ?? "") ? index : left
+      );
+      delete cohort.error;
+    } catch (error) {
+      const cohort = cohorts[figure];
+      if (cohort !== null) cohort.error = messageOf(error);
+    }
+  }
+  sample.cohorts_read = { from_us: fromUs, to_us: nowMicros() };
 }
 
 /**
  * runRefusalBacklog samples the turned tries' backlogs through a measured window, for a counted
  * run and a diagnostic alike: at its start (--ready once read), every --every-s and at SIGTERM,
- * which the drive sends with its other samplers' at the window's close. At each read it takes the
- * refusal lines the serving processes' logs under --logs gained (logRefusals) and probes every
- * refused row or owner still owed since its latest refusal (livenessProbe; the fill's cursor taken
- * at a refusal that names no owner), so each one's transition to written is timed inside the
- * window. It writes refusal-backlog.json (--out); the analysis judges it (refusalBacklogSection).
+ * which the drive sends with its other samplers' at the window's close. Each sample reads the
+ * counts and then, as part of the same sample, the cohorts (followCohorts): its first identifies
+ * each backlog's owed rows by generation, and each later one which of them still owe it. At each
+ * read it takes the refusal lines the serving processes' logs under --logs gained (logRefusals),
+ * keeps them in each refused row or owner's history, and follows each one's debt (followDebt), so
+ * each transition is timed inside the window and a later refusal leaves an earlier one standing.
+ * It writes refusal-backlog.json (--out); the analysis judges it (refusalBacklogSection).
  */
 async function runRefusalBacklog(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--database-env", "--logs", "--every-s", "--ready", "--out"]);
@@ -28941,44 +34907,43 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
   });
   const startedUs = nowMicros();
   const samples: BacklogSample[] = [];
+  const cohorts = Object.fromEntries(BACKLOG_FIGURES.map((figure) => [figure, null])) as Record<
+    BacklogFigure,
+    BacklogCohort | null
+  >;
   const refusals: TryRefusal[] = [];
-  const owners = new Map<string, RefusedOwner & { cursor: string }>();
+  const owners = new Map<string, RefusedOwner>();
   try {
-    await sql`select set_config('application_name', 'short-transactions-backlog', false)`;
-    await sql.unsafe("set statement_timeout = '10s'");
     const read = async () => {
+      // A cold case's stop ends the session, and the connection made again keeps neither setting:
+      // unnamed, its reads would stand among the server's transactions. While the database is
+      // stopped or still recovering the naming fails: the sample then reads nothing else and
+      // holds that failure for every backlog, and the next read connects again.
+      try {
+        await sql`select set_config('application_name', 'short-transactions-backlog', false),
+          set_config('statement_timeout', '10s', false)`;
+      } catch (error) {
+        samples.push(unreadBacklog(messageOf(error)));
+        return;
+      }
       for (const refusal of refusalsOf()) {
         refusals.push(refusal);
         if (NOWAIT_REWRITE_WRITERS.includes(refusal.site)) continue;
         const key = `${refusal.site}\u0000${refusal.owner}`;
-        const cursor = refusal.owner === "" ? await fillCursor(sql) : "";
         const known = owners.get(key);
         if (known === undefined)
           owners.set(key, {
             site: refusal.site,
             owner: refusal.owner,
-            refused_us: [refusal.at_us],
-            written_us: null,
-            cursor,
+            history: [{ at_us: refusal.at_us, what: "refused" }],
+            tokens: [],
           });
-        else {
-          known.refused_us.push(refusal.at_us);
-          known.written_us = null;
-          known.cursor = cursor;
-        }
+        else known.history.push({ at_us: refusal.at_us, what: "refused" });
       }
-      for (const owner of owners.values()) {
-        if (owner.written_us !== null) continue;
-        const probe = livenessProbe(owner.site, owner.owner, owner.cursor);
-        try {
-          const rows: { ok: boolean }[] = await sql.unsafe(probe.sql, probe.params);
-          if (rows[0]?.ok === true) owner.written_us = nowMicros();
-          delete owner.probe_error;
-        } catch (error) {
-          owner.probe_error = messageOf(error);
-        }
-      }
-      samples.push(await readBacklog(sql));
+      for (const owner of owners.values()) await followDebt(sql, owner);
+      const sample = await readBacklog(sql);
+      await followCohorts(sql, sample, samples.length, cohorts);
+      samples.push(sample);
     };
     await read();
     if (ready !== undefined) writeFileSync(ready, `${nowMicros()}\n`);
@@ -28992,13 +34957,14 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
     }
     await read();
     const record: RefusalBacklogRecord = {
-      schema: "short-transactions/refusal-backlog/v2",
+      schema: "short-transactions/refusal-backlog/v6",
       every_s: everyS,
       started_us: startedUs,
       ended_us: nowMicros(),
       samples,
+      cohorts,
       refusals,
-      owners: [...owners.values()].map(({ cursor: _cursor, ...owner }) => owner),
+      owners: [...owners.values()],
     };
     writeFileSync(out, canonical(record));
     return 0;
@@ -29010,18 +34976,22 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
 /** RefusalBacklogSection is the analysis's and the summary's section on the turned tries' backlogs. */
 export interface RefusalBacklogSection {
   every_s: number | null;
-  /** Each turned try's refusals and each NOWAIT writer's rewrites by site, null where unlogged. */
-  refusals_by_site: Record<string, number | null>;
-  rewrites_pending: string | null;
+  /** Each turned try's refusals and each NOWAIT writer's writes again, by site. */
+  refusals_by_site: Record<string, number>;
   backlog: Record<
     BacklogFigure,
     {
       start: number | null;
       end: number | null;
       grew: boolean;
-      start_age_s: number | null;
-      end_age_s: number | null;
-      oldest_drained: boolean | null;
+      /** The cohort owed at the start: how many, how many followed, and those owed at the end. */
+      cohort: {
+        owed: number;
+        followed: number;
+        truncated: boolean;
+        stuck: number;
+        stuck_ids: string[];
+      } | null;
       samples: (number | null)[];
       ages_s: (number | null)[];
     }
@@ -29032,54 +35002,64 @@ export interface RefusalBacklogSection {
     refused_at: string[];
     written_at: string | null;
     age_s: number;
+    /**
+     * What its follower found of the debt of its owed periods refused in the window: owed (a read
+     * captured it), none (each such period's read succeeded and found nothing), unread (no read of
+     * such a period succeeded, or one not written by the window's end had its latest read fail),
+     * or ownerless.
+     */
+    debt: "owed" | "none" | "unread" | "ownerless";
   }[];
   stuck: { site: string; owner: string; refused_at: string[]; written_at: string | null }[];
   failures: string[];
+  /** What the record leaves unproven: a cohort too large to follow whole. */
+  unproven: string[];
 }
 
 /**
  * refusalBacklogSection judges refusal-backlog.json over the window fromUs to toUs. Each turned
  * try's refusal lines in it count by site. Each backlog is followed from the sampler's first
- * read, at or before the window's start, to its last, at or after its end: its counts, and its
- * oldest row's age, so a cohort the window never drained shows, whatever the count did. Each row
- * or owner refused in the window is listed with its refusals, its transition to written and how
- * long it stayed owed. Its failures, which the head counts, are a missing record, a backlog not
- * read at both ends, one that grew from start to end, one whose oldest row at the start still
- * waited at the end, and a row or owner refused STUCK_REFUSALS times or more in the window whose
- * work no probe found written after its latest refusal before the window's end, or whose probe
- * failed.
+ * sample, at or before the window's start, to its first sample at or after its end, the endpoint:
+ * its counts, and its cohort, the rows it owed at the first sample, each by its identity and debt
+ * generation, judged by what the endpoint's own cohort reads observed (left_sample), a row whose
+ * generation the endpoint first found gone having drained. Each row or owner refused in the window
+ * is listed with its refusals in it, what its follower found of the debt of the owed periods those
+ * refusals opened or extended (its in-window periods; a period opened after the window, and a read
+ * of it, are not judged), and the first write of its own debt after its latest one in the window,
+ * a later refusal leaving that write standing. Its failures, which the head counts, are a missing
+ * record, a backlog not read at both ends, one that grew from start to end, a cohort not
+ * identified or still owing the same generation of any row at the endpoint, a named owner whose
+ * in-window debt could not be read (no read of an in-window period succeeded, or the latest read
+ * of one not written failed: standingReadError), however few its refusals and whatever it had
+ * captured, and a row or owner refused STUCK_REFUSALS times or more in the window, its debt
+ * captured, whose debt no read found written after its latest refusal there by the window's end.
+ * A cohort larger than BACKLOG_COHORT_LIMIT is unproven. A refusal naming no owner, or one whose
+ * owner's reads all succeeded and found no debt, has no debt a read can follow: it is listed and
+ * counted, never stuck.
  */
 export function refusalBacklogSection(
   record: RefusalBacklogRecord | null,
   fromUs: number,
   toUs: number
 ): RefusalBacklogSection {
-  const refusalsBySite: Record<string, number | null> = Object.fromEntries([
-    ...MAIN_WAITS_TRY_SITES.map((site) => [site, 0]),
-    ...NOWAIT_REWRITE_WRITERS.map((writer) => [writer, NOWAIT_REWRITE_LINE === null ? null : 0]),
-  ]);
-  const rewritesPending =
-    NOWAIT_REWRITE_LINE === null
-      ? `PENDING: the server logs no line for a NOWAIT writer's write again on 55P03 (${NOWAIT_REWRITE_WRITERS.join(", ")}), so their counts are null (NOWAIT_REWRITE_LINE)`
-      : null;
+  const refusalsBySite: Record<string, number> = Object.fromEntries(
+    [...MAIN_WAITS_TRY_SITES, ...NOWAIT_REWRITE_WRITERS].map((site) => [site, 0])
+  );
   const nothing: RefusalBacklogSection["backlog"][BacklogFigure] = {
     start: null,
     end: null,
     grew: false,
-    start_age_s: null,
-    end_age_s: null,
-    oldest_drained: null,
+    cohort: null,
     samples: [],
     ages_s: [],
   };
   const empty = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => [figure, nothing])
   ) as RefusalBacklogSection["backlog"];
-  if (record === null || record.schema !== "short-transactions/refusal-backlog/v2")
+  if (record === null || record.schema !== "short-transactions/refusal-backlog/v6")
     return {
       every_s: null,
       refusals_by_site: refusalsBySite,
-      rewrites_pending: rewritesPending,
       backlog: empty,
       refused: [],
       stuck: [],
@@ -29088,24 +35068,24 @@ export function refusalBacklogSection(
           ? "the run holds no refusal-backlog.json, so no turned try's backlog was read"
           : "refusal-backlog.json is not the sampler's record (schema)",
       ],
+      unproven: [],
     };
   const failures: string[] = [];
+  const unproven: string[] = [];
   for (const refusal of record.refusals)
     if (refusal.at_us >= fromUs && refusal.at_us <= toUs)
       refusalsBySite[refusal.site] = (refusalsBySite[refusal.site] ?? 0) + 1;
   const first = record.samples[0];
-  const last = record.samples[record.samples.length - 1];
-  if (first === undefined || last === undefined || first.at_us > fromUs || last.at_us < toUs)
+  const lastIndex = record.samples.findIndex((sample) => sample.at_us >= toUs);
+  const last = lastIndex < 0 ? undefined : record.samples[lastIndex];
+  if (first === undefined || last === undefined || first.at_us > fromUs)
     failures.push(
       "the backlogs were not read both at or before the window's start and at or after its end (refusal-backlog.json)"
     );
-  const spanS = first === undefined || last === undefined ? 0 : (last.at_us - first.at_us) / 1e6;
   const backlog = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => {
       const start = first?.figures[figure] ?? null;
       const end = last?.figures[figure] ?? null;
-      const startAge = first?.ages_s[figure] ?? null;
-      const endAge = last?.ages_s[figure] ?? null;
       for (const [where, sample] of [
         ["start", first],
         ["end", last],
@@ -29121,67 +35101,114 @@ export function refusalBacklogSection(
         failures.push(
           `the ${figure} backlog grew from ${start} at the window's start to ${end} at its end`
         );
-      // The oldest row waiting at the start, still waiting at the end, is the whole span between
-      // the two reads older (a second's slack for the two clocks): the window drained none of the
-      // cohort it began with.
-      const oldestDrained =
-        start === null || start === 0 || startAge === null
-          ? null
-          : endAge === null || endAge < startAge + spanS - 1;
-      if (oldestDrained === false)
+      const followed = record.cohorts[figure];
+      let cohort: RefusalBacklogSection["backlog"][BacklogFigure]["cohort"] = null;
+      if (start !== null && start > 0 && followed === null)
         failures.push(
-          `the oldest ${figure} row at the window's start (${Math.round(startAge ?? 0)} s owed) still waited at its end (${Math.round(endAge ?? 0)} s owed): the window drained none of its cohort`
+          `the ${figure} backlog's ${start} rows at the window's start were not identified, so whether the window drained them is not known`
         );
+      else if (followed?.truncated)
+        unproven.push(
+          `the ${figure} backlog's first cohort held more than ${BACKLOG_COHORT_LIMIT} rows, so whether the window drained it is not proven`
+        );
+      else if (followed !== null) {
+        const stuckIds = followed.ids.filter((_, index) => {
+          const left = followed.left_sample[index] ?? null;
+          return left === null || last === undefined || left > lastIndex;
+        });
+        cohort = {
+          owed: followed.owed,
+          followed: followed.ids.length,
+          truncated: false,
+          stuck: stuckIds.length,
+          stuck_ids: stuckIds.slice(0, 20),
+        };
+        if (stuckIds.length > 0)
+          failures.push(
+            `${stuckIds.length} of the ${followed.ids.length} ${figure} rows owed at the window's start still owed the same generation at its end (${stuckIds.slice(0, 5).join(", ")})${followed.error === undefined ? "" : `; the latest read of them failed: ${followed.error}`}`
+          );
+      }
+      if (followed?.truncated === true)
+        cohort = { owed: followed.owed, followed: 0, truncated: true, stuck: 0, stuck_ids: [] };
       return [
         figure,
         {
           start,
           end,
           grew,
-          start_age_s: startAge,
-          end_age_s: endAge,
-          oldest_drained: oldestDrained,
+          cohort,
           samples: record.samples.map((sample) => sample.figures[figure]),
           ages_s: record.samples.map((sample) => sample.ages_s[figure]),
         },
       ];
     })
   ) as RefusalBacklogSection["backlog"];
+  // The endpoint observation each capture, write and read error is judged as of: the endpoint
+  // sample's reads, which follow every owner before it reads the backlogs.
+  const endpointUs = last?.at_us ?? toUs;
   const refused: RefusalBacklogSection["refused"] = [];
   const stuck: RefusalBacklogSection["stuck"] = [];
   for (const owner of record.owners) {
-    const inWindow = owner.refused_us.filter((at) => at >= fromUs && at <= toUs);
+    const inWindow = owner.history
+      .filter((event) => event.what === "refused" && event.at_us >= fromUs && event.at_us <= toUs)
+      .map((event) => event.at_us);
     if (inWindow.length === 0) continue;
-    const lastRefusal = Math.max(...owner.refused_us);
+    const latest = Math.max(...inWindow);
     const written =
-      owner.written_us !== null && owner.written_us >= lastRefusal && owner.written_us <= toUs
-        ? owner.written_us
-        : null;
+      owner.history.find(
+        (event) => event.what === "written" && event.at_us >= latest && event.at_us <= toUs
+      )?.at_us ?? null;
     const refusedAt = inWindow.map((at) => isoOf(at));
+    const periods = owedPeriods(owner.history);
+    const judged = [
+      ...new Set(inWindow.map((at) => periods.findLastIndex((period) => period.first_us <= at))),
+    ];
+    const failed = judged.flatMap((index) => {
+      const periodWritten = periods[index]?.written_us ?? null;
+      const error =
+        periods[index] !== undefined && (periodWritten === null || periodWritten > endpointUs)
+          ? standingReadError(owner, index, endpointUs)
+          : undefined;
+      return error === undefined ? [] : [{ index, error }];
+    });
+    const uncaptured = judged.filter((index) => tokenAsOf(owner, index, endpointUs) === undefined);
+    const debt: RefusalBacklogSection["refused"][number]["debt"] =
+      owner.owner === ""
+        ? "ownerless"
+        : failed.length > 0 || uncaptured.length > 0
+          ? "unread"
+          : judged.some((index) => tokenAsOf(owner, index, endpointUs) !== null)
+            ? "owed"
+            : "none";
     refused.push({
       site: owner.site,
       owner: owner.owner,
       refused_at: refusedAt,
       written_at: written === null ? null : isoOf(written),
       age_s: ((written ?? toUs) - Math.min(...inWindow)) / 1e6,
+      debt,
     });
-    if (inWindow.length < STUCK_REFUSALS || written !== null) continue;
+    const named = `${owner.site} ${owner.owner}`;
+    if (debt === "unread") {
+      failures.push(
+        `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and its debt could not be read: ${failed.map(({ index, error }) => `the latest read of its period refused at ${isoOf(periods[index]?.first_us ?? 0)} failed at ${isoOf(error.at_us)}: ${error.error}`).join("; ") || "no read of an owed period succeeded"}`
+      );
+      continue;
+    }
+    if (debt !== "owed" || inWindow.length < STUCK_REFUSALS || written !== null) continue;
     stuck.push({ site: owner.site, owner: owner.owner, refused_at: refusedAt, written_at: null });
-    const named = `${owner.site} ${owner.owner === "" ? "(no owner)" : owner.owner}`;
     failures.push(
-      owner.probe_error !== undefined
-        ? `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and whether it was written could not be read: ${owner.probe_error}`
-        : `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found it written after its latest refusal before the window's end`
+      `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found its debt written after its latest refusal there before the window's end`
     );
   }
   return {
     every_s: record.every_s,
     refusals_by_site: refusalsBySite,
-    rewrites_pending: rewritesPending,
     backlog,
     refused,
     stuck,
     failures,
+    unproven,
   };
 }
 
@@ -30323,7 +36350,8 @@ function requestSpan(
  * auto_explain wrote of each statement of database past its 5 s threshold, for the backends
  * pids: the end the line's time names, its length, and the shared buffers of its top plan node,
  * hit and read, with the time its reads took. The log's line prefix is postgres-start's
- * (`%m [%p] %u@%d %a xid=%x `), and a plan's lines follow its header, each indented by a tab.
+ * (WITNESS_LOG_PREFIX, or an older run's `%m [%p] %u@%d %a xid=%x `), and a plan's lines follow its
+ * header, each indented by a tab.
  */
 async function readPlans(path: string, database: string, pids: Set<number>): Promise<PlanRead[]> {
   const plans: PlanRead[] = [];
@@ -30941,23 +36969,6 @@ function recoverySnapshotProblems(
     problems.push(
       "recovery, first counters, snapshot completion and client release are missing or out of order"
     );
-  if (
-    !(
-      typeof cold.validation_load_start_us === "number" &&
-      typeof cold.validation_load_end_us === "number" &&
-      typeof cold.setup_load_start_us === "number" &&
-      typeof cold.setup_load_end_us === "number" &&
-      cold.setup_load_start_us < cold.setup_load_end_us &&
-      cold.setup_load_end_us <= cold.stop_us &&
-      (snapshot.client_release_us ?? Number.POSITIVE_INFINITY) <= cold.validation_load_start_us &&
-      cold.validation_load_start_us === run.load_start_us &&
-      cold.validation_load_end_us === run.load_end_us &&
-      run.load_end_us - run.load_start_us >= (run.inputs.duration_s - 1) * 1_000_000
-    )
-  )
-    problems.push(
-      "the retained setup load and fresh full-length validation load have no ordered boundaries"
-    );
   if (!barrierRulesHold(snapshot.rules, snapshot.snapshot_role))
     problems.push("the recovery HBA did not exclude every login except the private snapshot role");
   if (
@@ -31007,6 +37018,601 @@ function recoverySnapshotProblems(
       "the recovery snapshot omits embeddings/index or document_search/GIN block evidence"
     );
   return problems;
+}
+
+/**
+ * The lines the server writes for its high-availability practice, as its code writes them
+ * (internal/dispatch/store/failover.go's FailoverRetryLine and FailoverEndLine with their outcomes,
+ * and cache_replay.go's lines), and the fields a retry and an end line carry. The code can still
+ * change them, so the analysis reads them through this table alone.
+ */
+export const HA_LINES = {
+  retry: {
+    message: "dispatch: running again database work a failover cut",
+    fields: ["path", "route", "work", "read", "code", "attempt", "wait_ms", "error"],
+  },
+  ended: {
+    message: "dispatch: database work a failover cut ended",
+    fields: [
+      "path",
+      "route",
+      "work",
+      "read",
+      "code",
+      "outcome",
+      "attempts",
+      "elapsed_ms",
+      "bound_ms",
+    ],
+    answered: "answered",
+    gave_up: "gave_up",
+  },
+  replay: {
+    began: "dispatch: cache replay began",
+    loaded: "dispatch: cache replay loaded a relation",
+    ended: "dispatch: cache replay ended",
+    gave_up: "dispatch: cache replay gave up a relation",
+    stopped: "dispatch: cache replay stopped; the next holder of its lease replays the start again",
+  },
+} as const;
+
+/** The route each read of the load is served under, as the server's lines name it (its pattern). */
+export const LOAD_READ_ROUTES: Record<string, string> = {
+  search: "/api/v1/search",
+  coverage: "/api/v1/search/coverage",
+  inbox: "/api/v1/inbox",
+  "upload-read": "/api/v1/artifacts/{id}/text",
+  resync: "/api/v1/artifacts/{id}/text",
+};
+
+/** How long after the old postmaster's exit a read's first failure still counts as the crash's. */
+const AT_CRASH_SLACK_US = 1_000_000;
+
+/** slogFields is every key=value field of one line of the server's text log. */
+function slogFields(line: string): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const [, key, value] of line.matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\S*)/g))
+    if (key !== undefined && value !== undefined)
+      fields[key] = value.startsWith('"') ? (JSON.parse(value) as string) : value;
+  return fields;
+}
+
+/** One request of a cold case's measured load, as load/measured/requests.ndjson.gz keeps it. */
+export interface LoadRequest {
+  kind: string;
+  index: number;
+  sent_us: number;
+  end_us: number;
+  status: number;
+  code?: string;
+  error?: string;
+}
+
+/**
+ * One piece of work the server ran again after a failover cut it, from its end line, with each
+ * retry line of it, and what keeps it from showing a read followed to its end: a retry line
+ * missing, an answer before the new postmaster's start (so on no new connection: every connection
+ * of the old one ended with it), or a give-up past its own bound.
+ */
+export interface Rerun {
+  route: string;
+  path: string;
+  work: string;
+  read: boolean;
+  code: string;
+  outcome: string;
+  attempts: number;
+  elapsed_ms: number;
+  bound_ms: number;
+  first_failure_us: number;
+  ended_us: number;
+  error: string | null;
+  retries: { at: string; attempt: number; code: string; wait_ms: number; error: string | null }[];
+  /** Its first failure fell between the outage's start and the old postmaster's exit, not a connect. */
+  at_crash: boolean;
+  problems: string[];
+}
+
+/**
+ * FollowedReads is how a cold case's crash cut the load's reads and how the server followed each:
+ * every piece of work its end line says it ran again from the outage's start to the window's end,
+ * each retry line no end line closes, the load's reads in flight at the outage's start, those of
+ * them that answered an error with no work of their route run again, how many reads the crash
+ * interrupted, and the problems that fail a head's failover.
+ */
+export interface FollowedReads {
+  reruns: Rerun[];
+  unended: string[];
+  in_flight_at_stop: number;
+  unfollowed: string[];
+  crash_interrupted: number;
+  problems: string[];
+}
+
+/** followReads reads FollowedReads from the server's logs (HA_LINES) and the load's requests. */
+export function followReads(input: {
+  logs: { name: string; text: string }[];
+  requests: LoadRequest[];
+  outageStartUs: number;
+  stoppedUs: number;
+  postmasterStartUs: number;
+  windowEndUs: number;
+}): FollowedReads {
+  const problems: string[] = [];
+  const lines = input.logs.flatMap(({ name, text }) =>
+    text.split("\n").flatMap((line) => {
+      const message = slogField(line, "msg");
+      if (message !== HA_LINES.retry.message && message !== HA_LINES.ended.message) return [];
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      if (!(at >= input.outageStartUs && at <= input.windowEndUs)) return [];
+      const fields = slogFields(line);
+      const kind = message === HA_LINES.retry.message ? HA_LINES.retry : HA_LINES.ended;
+      const lacking = kind.fields.filter((field) => fields[field] === undefined);
+      if (lacking.length > 0) {
+        problems.push(`${name}: the line at ${isoOf(at)} (${message}) lacks ${lacking.join(", ")}`);
+        return [];
+      }
+      // One piece of work's lines share its caller, route, kind of work and access.
+      const key = [fields.path, fields.route, fields.work, fields.read].join("\u0000");
+      return [{ message, at, fields, key, used: false }];
+    })
+  );
+  const retries = lines
+    .filter((line) => line.message === HA_LINES.retry.message)
+    .sort((a, b) => a.at - b.at);
+  // Concurrent reads of one caller, route, work and access log alike lines that name no read, so
+  // each attempt's retry line goes to an end line whose span holds it, by the most such pairs: the
+  // end line that ends first takes the earliest free line of its span for each of its attempts, so
+  // no read takes a line another needs while one of its own is free.
+  const reruns = lines
+    .filter((line) => line.message === HA_LINES.ended.message)
+    .sort((a, b) => a.at - b.at)
+    .map(({ at, fields, key }): Rerun => {
+      const attempts = Number(fields.attempts);
+      const elapsed = Number(fields.elapsed_ms);
+      const bound = Number(fields.bound_ms);
+      const firstUs = at - elapsed * 1000;
+      const paired: typeof retries = [];
+      for (let attempt = 2; attempt <= attempts; attempt++) {
+        const found = retries.find(
+          (retry) =>
+            !retry.used &&
+            retry.key === key &&
+            Number(retry.fields.attempt) === attempt &&
+            retry.at <= at &&
+            retry.at >= firstUs - 1000
+        );
+        if (found === undefined) continue;
+        found.used = true;
+        paired.push(found);
+      }
+      const outcome = fields.outcome ?? "";
+      const own: string[] = [];
+      if (paired.length !== attempts - 1)
+        own.push(
+          `its end line names ${attempts} attempts, and ${paired.length} retry lines of it precede it`
+        );
+      if (outcome === HA_LINES.ended.answered && at < input.postmasterStartUs)
+        own.push("it answered before the new postmaster's start, so on no new connection");
+      else if (outcome === HA_LINES.ended.gave_up && !(elapsed <= bound))
+        own.push(`it gave up after ${elapsed} ms, past its own bound of ${bound} ms`);
+      else if (outcome !== HA_LINES.ended.answered && outcome !== HA_LINES.ended.gave_up)
+        own.push(`its end line names the outcome ${JSON.stringify(outcome)}`);
+      const firstCode = paired[0]?.fields.code ?? fields.code ?? "";
+      return {
+        route: fields.route ?? "",
+        path: fields.path ?? "",
+        work: fields.work ?? "",
+        read: fields.read === "true",
+        code: fields.code ?? "",
+        outcome,
+        attempts,
+        elapsed_ms: elapsed,
+        bound_ms: bound,
+        first_failure_us: firstUs,
+        ended_us: at,
+        error: fields.error ?? null,
+        retries: paired.map((retry) => ({
+          at: isoOf(retry.at),
+          attempt: Number(retry.fields.attempt),
+          code: retry.fields.code ?? "",
+          wait_ms: Number(retry.fields.wait_ms),
+          error: retry.fields.error ?? null,
+        })),
+        at_crash:
+          firstUs >= input.outageStartUs - 1000 &&
+          firstUs <= input.stoppedUs + AT_CRASH_SLACK_US &&
+          firstCode !== "connect",
+        problems: own,
+      };
+    });
+  for (const rerun of reruns)
+    if (rerun.read)
+      problems.push(
+        ...rerun.problems.map(
+          (problem) =>
+            `a read on ${rerun.route || "no route"} (${rerun.path}) the failover cut at ${isoOf(rerun.first_failure_us)}: ${problem}`
+        )
+      );
+  const unended = retries.filter((retry) => !retry.used);
+  problems.push(
+    ...unended
+      .filter((retry) => retry.fields.read === "true")
+      .map(
+        (retry) =>
+          `a read on ${retry.fields.route || "no route"} (${retry.fields.path}) the server ran again at ${isoOf(retry.at)} has no end line by the window's end`
+      )
+  );
+  const inFlight = input.requests.filter(
+    (request) =>
+      LOAD_READ_ROUTES[request.kind] !== undefined &&
+      request.sent_us < input.outageStartUs &&
+      request.end_us > input.outageStartUs
+  );
+  const unfollowed = inFlight
+    .filter(
+      (request) =>
+        (request.status === 0 || request.status >= 500) &&
+        !reruns.some(
+          (rerun) =>
+            rerun.read &&
+            rerun.route === LOAD_READ_ROUTES[request.kind] &&
+            rerun.ended_us >= request.sent_us - 1000 &&
+            rerun.ended_us <= request.end_us + AT_CRASH_SLACK_US
+        )
+    )
+    .map(
+      (request) =>
+        `a ${request.kind} read in flight at the crash (sent ${isoOf(request.sent_us)}, answered ${request.status === 0 ? "nothing" : request.status}${request.code ? ` ${request.code}` : ""} at ${isoOf(request.end_us)}) has no work of ${LOAD_READ_ROUTES[request.kind]} the server ran again: a read the failover cut that the server did not retry`
+    );
+  problems.push(...unfollowed);
+  return {
+    reruns,
+    unended: unended.map(
+      (retry) =>
+        `${retry.fields.read === "true" ? "a read" : "work"} on ${retry.fields.route || "no route"} (${retry.fields.path}) run again at ${isoOf(retry.at)}, attempt ${retry.fields.attempt}`
+    ),
+    in_flight_at_stop: inFlight.length,
+    unfollowed,
+    crash_interrupted:
+      reruns.filter((rerun) => rerun.read && rerun.at_crash).length + unfollowed.length,
+    problems,
+  };
+}
+
+/** Each request kind's first successful answer among the requests sent at or after a start. */
+export interface FirstAnswer {
+  sent_after_start: number;
+  first_answer: string | null;
+  after_start_ms: number | null;
+  after_release_ms: number | null;
+}
+
+/**
+ * firstAnswers gives, for each kind of request the load sends (each kind with a rate, and each
+ * read it makes for one, which it sent after the start), the first successful answer of one sent
+ * at or after the new postmaster's start, from that start and from the client release.
+ */
+export function firstAnswers(
+  requests: LoadRequest[],
+  rates: Record<string, number>,
+  startUs: number,
+  releaseUs: number
+): Record<string, FirstAnswer> {
+  const after = requests.filter((request) => request.sent_us >= startUs);
+  const kinds = new Set([
+    ...Object.entries(rates)
+      .filter(([, rate]) => rate > 0)
+      .map(([kind]) => kind),
+    ...after.map((request) => request.kind),
+  ]);
+  return Object.fromEntries(
+    [...kinds].sort().map((kind) => {
+      const mine = after.filter((request) => request.kind === kind);
+      const first = mine
+        .filter((request) => request.status >= 200 && request.status < 300)
+        .sort((a, b) => a.end_us - b.end_us)[0];
+      return [
+        kind,
+        {
+          sent_after_start: mine.length,
+          first_answer: first === undefined ? null : isoOf(first.end_us),
+          after_start_ms: first === undefined ? null : (first.end_us - startUs) / 1000,
+          after_release_ms: first === undefined ? null : (first.end_us - releaseUs) / 1000,
+        },
+      ];
+    })
+  );
+}
+
+/**
+ * windowErrors lists each request of the load whose answer came from the outage's start to the
+ * window's end and was an error, or no answer at all, with its kind, and counts them by kind and
+ * by status and code.
+ */
+export function windowErrors(requests: LoadRequest[], fromUs: number, toUs: number) {
+  const errors = requests.filter(
+    (request) =>
+      request.end_us >= fromUs &&
+      request.sent_us <= toUs &&
+      !(request.status >= 200 && request.status < 400)
+  );
+  const byKind: Record<string, Record<string, number>> = {};
+  for (const request of errors) {
+    const answer =
+      request.status === 0
+        ? "no answer"
+        : `${request.status}${request.code ? ` ${request.code}` : ""}`;
+    const kind = byKind[request.kind] ?? {};
+    kind[answer] = (kind[answer] ?? 0) + 1;
+    byKind[request.kind] = kind;
+  }
+  return {
+    count: errors.length,
+    by_kind: byKind,
+    requests: errors.map((request) => ({
+      kind: request.kind,
+      index: request.index,
+      sent: isoOf(request.sent_us),
+      answered: isoOf(request.end_us),
+      status: request.status,
+      code: request.code ?? null,
+      error: request.error ?? null,
+    })),
+  };
+}
+
+/** readLoadRequests reads a load's records (requests.ndjson.gz) as LoadRequest, or null where none is. */
+async function readLoadRequests(path: string): Promise<LoadRequest[] | null> {
+  if (!existsSync(path)) return null;
+  const requests: LoadRequest[] = [];
+  for await (const line of gzipLines(path)) {
+    const request = parseJSON(line) as Partial<LoadRequest> | null;
+    if (request === null || typeof request.sent_us !== "number") continue;
+    requests.push({
+      kind: request.kind ?? "unknown",
+      index: request.index ?? -1,
+      sent_us: request.sent_us,
+      end_us: request.end_us ?? request.sent_us,
+      status: request.status ?? 0,
+      ...(request.code === undefined ? {} : { code: request.code }),
+      ...(request.error === undefined ? {} : { error: request.error }),
+    });
+  }
+  return requests;
+}
+
+/** The load's kinds whose routes are searches: the search and its coverage counts (/api/v1/search). */
+export const SEARCH_KINDS = ["search", "coverage"];
+
+/**
+ * How long after a start searches may go on answering 503 before their figures go to the
+ * architect (his bound for a cold search's 503 at its 4.5 s statement bound, about 2 minutes), and
+ * so the minutes after a start that a counted wave's share of them leaves out as no steady state.
+ */
+export const SEARCH_503_AFTER_START_S = 120;
+
+/** The share of a counted wave's searches answering 503 past which they are a "not working" finding. */
+export const SEARCH_503_SHARE = 0.01;
+
+/** One kind's 503 answers after a start (unavailableAfterStart). */
+export interface UnavailableAfterStart {
+  count: number;
+  codes: Record<string, number>;
+  first: string | null;
+  last: string | null;
+  first_after_start_ms: number | null;
+  last_after_start_ms: number | null;
+  span_ms: number | null;
+  flagged: boolean;
+}
+
+/**
+ * unavailableAfterStart gives, for each kind of request the load sent at or after a start, every
+ * search kind among them, its answers of 503: how many, by code, the first and the last answer, each
+ * one's time from the start, and the span between them. A search kind whose last 503 came more than
+ * SEARCH_503_AFTER_START_S after the start is flagged.
+ */
+export function unavailableAfterStart(
+  requests: LoadRequest[],
+  startUs: number
+): UnavailableAfterStartReport {
+  const unavailable = requests
+    .filter((request) => request.sent_us >= startUs && request.status === 503)
+    .sort((a, b) => a.end_us - b.end_us);
+  const kinds = [...new Set([...SEARCH_KINDS, ...unavailable.map((request) => request.kind)])];
+  const byKind: Record<string, UnavailableAfterStart> = {};
+  for (const kind of kinds.sort()) {
+    const mine = unavailable.filter((request) => request.kind === kind);
+    const first = mine[0];
+    const last = mine.at(-1);
+    const codes: Record<string, number> = {};
+    for (const request of mine)
+      codes[request.code ?? "no code"] = (codes[request.code ?? "no code"] ?? 0) + 1;
+    const lastAfterMs = last === undefined ? null : (last.end_us - startUs) / 1000;
+    byKind[kind] = {
+      count: mine.length,
+      codes,
+      first: first === undefined ? null : isoOf(first.end_us),
+      last: last === undefined ? null : isoOf(last.end_us),
+      first_after_start_ms: first === undefined ? null : (first.end_us - startUs) / 1000,
+      last_after_start_ms: lastAfterMs,
+      span_ms:
+        first === undefined || last === undefined ? null : (last.end_us - first.end_us) / 1000,
+      flagged:
+        SEARCH_KINDS.includes(kind) &&
+        lastAfterMs !== null &&
+        lastAfterMs > SEARCH_503_AFTER_START_S * 1000,
+    };
+  }
+  return { start: isoOf(startUs), flag_after_s: SEARCH_503_AFTER_START_S, by_kind: byKind };
+}
+
+/** The 503 answers after a start by kind (unavailableAfterStart), a cold case's search_unavailable. */
+export interface UnavailableAfterStartReport {
+  start: string;
+  flag_after_s: number;
+  by_kind: Record<string, UnavailableAfterStart>;
+}
+
+/** One search kind's share of 503 answers over a span (searchUnavailableShare). */
+export interface UnavailableShare {
+  sent: number;
+  unavailable: number;
+  share: number | null;
+  codes: Record<string, number>;
+  flagged: boolean;
+}
+
+/** The search kinds' shares of 503 answers over a drive's load span, its search_unavailable_share. */
+export interface UnavailableShareReport {
+  from: string;
+  to: string;
+  left_out_after_start_s: number;
+  starts: string[];
+  flag_share: number;
+  by_kind: Record<string, UnavailableShare>;
+}
+
+/**
+ * searchUnavailableShare gives, for each search kind, the share of its requests sent from fromUs to
+ * toUs that answered 503, leaving out those sent within SEARCH_503_AFTER_START_S after any of
+ * startsUs; a share above SEARCH_503_SHARE is flagged.
+ */
+export function searchUnavailableShare(
+  requests: LoadRequest[],
+  fromUs: number,
+  toUs: number,
+  startsUs: number[]
+): UnavailableShareReport {
+  const counted = requests.filter(
+    (request) =>
+      request.sent_us >= fromUs &&
+      request.sent_us < toUs &&
+      !startsUs.some(
+        (startUs) =>
+          request.sent_us >= startUs && request.sent_us < startUs + SEARCH_503_AFTER_START_S * 1e6
+      )
+  );
+  const byKind: Record<string, UnavailableShare> = {};
+  for (const kind of SEARCH_KINDS) {
+    const mine = counted.filter((request) => request.kind === kind);
+    const unavailable = mine.filter((request) => request.status === 503);
+    const codes: Record<string, number> = {};
+    for (const request of unavailable)
+      codes[request.code ?? "no code"] = (codes[request.code ?? "no code"] ?? 0) + 1;
+    const share = mine.length === 0 ? null : unavailable.length / mine.length;
+    byKind[kind] = {
+      sent: mine.length,
+      unavailable: unavailable.length,
+      share,
+      codes,
+      flagged: share !== null && share > SEARCH_503_SHARE,
+    };
+  }
+  return {
+    from: isoOf(fromUs),
+    to: isoOf(toUs),
+    left_out_after_start_s: SEARCH_503_AFTER_START_S,
+    starts: startsUs.map(isoOf),
+    flag_share: SEARCH_503_SHARE,
+    by_kind: byKind,
+  };
+}
+
+/** What one cache-state read records of pg_prewarm's automatic prewarm (st_cache_state). */
+export interface PrewarmReading {
+  shared_preload_libraries: string;
+  autoprewarm: string | null;
+  autoprewarm_workers: number;
+}
+
+/**
+ * practiceFacts is how a cold case warmed its caches, against production's practice: whether an
+ * autoprewarm ran at either read after the start (its library preloaded with its setting on, or a
+ * worker of it running), each pg_prewarm call in the run's database by a role other than
+ * Dispatch's (the recipe's own), and every line of the server's cache replay from the window's
+ * start (HA_LINES.replay), with how many replays began after the new start.
+ */
+export function practiceFacts(input: {
+  readings: { label: string; state: CacheState | undefined }[];
+  statements: StatementRow[] | null;
+  logs: { name: string; text: string }[];
+  windowStartUs: number;
+  postmasterStartUs: number;
+}) {
+  const problems: string[] = [];
+  const autoprewarm = input.readings.map(({ label, state }) => {
+    const reading = state?.prewarm ?? null;
+    if (reading === null)
+      problems.push(`cache-state-${label}.json records no reading of autoprewarm`);
+    const ran =
+      reading === null
+        ? null
+        : reading.autoprewarm_workers > 0 ||
+          (reading.shared_preload_libraries.split(",").some((one) => one.trim() === "pg_prewarm") &&
+            reading.autoprewarm !== "off");
+    if (ran === true)
+      problems.push(
+        `an autoprewarm ran at ${label} (${JSON.stringify(reading)}), which production cannot run`
+      );
+    return { label, reading, ran };
+  });
+  const dispatchRole = input.readings
+    .map(({ state }) => state?.dispatch_role_oid)
+    .find((oid) => typeof oid === "string");
+  if (dispatchRole === undefined)
+    problems.push(
+      "no cache-state read names the Dispatch role's oid, so a prewarm of the recipe's own cannot be told apart"
+    );
+  if (input.statements === null)
+    problems.push(
+      "statements.json is missing, so a prewarm of the recipe's own cannot be ruled out"
+    );
+  // The extension's own script defines pg_prewarm (CREATE FUNCTION pg_prewarm(...)), which
+  // pg_stat_statements keeps under the role that created the extension: a definition, no call.
+  const ownPrewarms = (input.statements ?? []).filter(
+    (row) =>
+      /\bpg_prewarm\s*\(/i.test(row.query) &&
+      !/^\s*(create|alter|drop|comment|grant|revoke)\b/i.test(row.query) &&
+      row.userid !== dispatchRole &&
+      row.calls > 0
+  );
+  for (const row of ownPrewarms)
+    problems.push(
+      `the run's database holds ${row.calls} pg_prewarm calls by role ${row.userid ?? "unknown"}, not Dispatch's: a prewarm of the recipe's own (${JSON.stringify(row.query.slice(0, 120))})`
+    );
+  const replayMessages: string[] = Object.values(HA_LINES.replay);
+  const replay = input.logs.flatMap(({ name, text }) =>
+    text.split("\n").flatMap((line) => {
+      const message = slogField(line, "msg");
+      const at = rfc3339Micros(slogField(line, "time") ?? "");
+      if (message === null || !replayMessages.includes(message) || !(at >= input.windowStartUs))
+        return [];
+      return [
+        {
+          log: name,
+          at_us: at,
+          level: slogField(line, "level"),
+          message,
+          fields: slogFields(line),
+        },
+      ];
+    })
+  );
+  return {
+    autoprewarm,
+    recipe_prewarms: ownPrewarms.map((row) => ({
+      userid: row.userid ?? null,
+      calls: row.calls,
+      query: row.query,
+    })),
+    cache_replay: replay,
+    replays_began_after_start: replay.filter(
+      (line) => line.message === HA_LINES.replay.began && line.at_us >= input.postmasterStartUs
+    ).length,
+    problems,
+  };
 }
 
 /**
@@ -31257,19 +37863,77 @@ export function transactionEvidence(logs: { name: string; text: string }[]): Tra
 }
 
 /**
+ * sourceEvidenceWaiver reads --server-repo and --server-commit, both or neither: the measured
+ * server's /healthz must report that commit, and evidenceWaiver judges its cmd/dispatch there
+ * through git. Without them the evidence check stands: null.
+ */
+async function sourceEvidenceWaiver(
+  flags: Flags,
+  arm: "base" | "head",
+  url: string,
+  bearer: Parameters<typeof call>[3]
+): Promise<EvidenceWaiver | null> {
+  const repo = optional(flags, "--server-repo");
+  const given = optional(flags, "--server-commit");
+  if ((repo === undefined) !== (given === undefined))
+    throw new InputError("--server-repo and --server-commit go together");
+  if (repo === undefined || given === undefined) return null;
+  const commit = hex(given, "--server-commit", 40);
+  const health = await call(url, "GET", "/healthz", bearer);
+  const served = stringMember(parseJSON(health.text), "commit") ?? "";
+  if (served !== commit)
+    throw new InputError(
+      `the measured server reports commit ${served === "" ? "none" : served}, not --server-commit ${commit}`
+    );
+  const waiver = evidenceWaiver(arm, commit, readGitSource(repo, commit, EVIDENCE_SETTING_PATHS));
+  console.log(
+    waiver === null
+      ? `evidence setting: checked on every boot of ${commit} (${arm} arm)`
+      : `evidence setting: waived: ${waiver.why}`
+  );
+  return waiver;
+}
+
+/**
  * runTransactionEvidence writes a run directory's TransactionEvidence, which run.json takes. With
  * --log it judges one boot alone, as the drive checks each boot once it listens: it exits 2 where
- * that boot did not take DISPATCH_TRANSACTION_EVIDENCE_AFTER at EVIDENCE_AFTER_MS.
+ * that boot did not take DISPATCH_TRANSACTION_EVIDENCE_AFTER at EVIDENCE_AFTER_MS, unless the
+ * server's own source waives the check (--arm base, --server-repo, --server-commit, --url and
+ * --token-env; sourceEvidenceWaiver), whose record goes to --waiver-out.
  */
 async function runTransactionEvidence(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--run", "--out", "--log"]);
+  refuseUnknown(flags, [
+    "--run",
+    "--out",
+    "--log",
+    "--arm",
+    "--server-repo",
+    "--server-commit",
+    "--url",
+    "--token-env",
+    "--waiver-out",
+  ]);
   const log = optional(flags, "--log");
   if (log !== undefined) {
     const boot = transactionEvidence([{ name: log, text: readIfPresent(log) ?? "" }]);
     console.log(
       `${log}: ${boot.accepted ? "took" : "did not take"} DISPATCH_TRANSACTION_EVIDENCE_AFTER=${EVIDENCE_AFTER_MS}ms (threshold ${boot.boots[0]?.threshold_ms ?? "not logged"})`
     );
-    return boot.accepted ? 0 : 2;
+    if (boot.accepted || optional(flags, "--server-repo") === undefined)
+      return boot.accepted ? 0 : 2;
+    const arm = required(flags, "--arm");
+    if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
+    const waiver = await sourceEvidenceWaiver(
+      flags,
+      arm,
+      required(flags, "--url").replace(/\/+$/, ""),
+      {
+        bearer: secretFrom(flags, "--token-env"),
+      }
+    );
+    if (waiver === null) return 2;
+    writeFileSync(required(flags, "--waiver-out"), canonical(waiver));
+    return 0;
   }
   const evidence = transactionEvidence(serverLogs(required(flags, "--run")));
   writeFileSync(required(flags, "--out"), canonical(evidence));
@@ -31314,6 +37978,1653 @@ function evidencePaths(dir: string): Map<string, string> {
   return new Map(serverLogs(dir).flatMap(({ text }) => [...evidencePathsOf(text)]));
 }
 
+// --- length by the database's own timer (Verification v30, c-short-transactions rules (1)-(6)) ---
+
+/**
+ * The defaults a run gives the role the Dispatch servers log in as, in the run's database (rule
+ * (1)), after the first boot's migrations and background index builds and before the measured
+ * boot; every window keeps them, the cold cases' windows after the new start among them (rule
+ * (6), Verification v34). trace_notify at log_min_messages debug1 has PostgreSQL log the start and
+ * the end of each transaction it runs on a listening backend for an incoming NOTIFY, which no span
+ * records (rule (5)); the base and the head both run with it.
+ */
+export const ROLE_TIMER = {
+  transaction_timeout_ms: 5_000,
+  idle_ms: 4_900,
+} as const;
+
+/** DISPATCH_TRANSACTION_SPANS_AFTER on every Dispatch process of a run, in milliseconds. */
+export const SPANS_AFTER_MS = 1_000;
+
+/** roleSettings is what pg_db_role_setting holds for the role once a run has set it. */
+export function roleSettings(transactionMs: number): string[] {
+  return [
+    `transaction_timeout=${transactionMs}ms`,
+    `idle_in_transaction_session_timeout=${ROLE_TIMER.idle_ms}ms`,
+    "trace_notify=on",
+    "log_min_messages=debug1",
+  ];
+}
+
+function quoteIdent(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+/** roleTimerStatements are the ALTER ROLE statements that make roleSettings(transactionMs). */
+export function roleTimerStatements(
+  role: string,
+  database: string,
+  transactionMs: number
+): string[] {
+  return roleSettings(transactionMs).map((setting) => {
+    const [name, value] = setting.split("=") as [string, string];
+    return `alter role ${quoteIdent(role)} in database ${quoteIdent(database)} set ${name} = '${value}'`;
+  });
+}
+
+/** A backend of the run's database as pg_stat_activity listed it at a window's start. */
+export interface CensusBackend {
+  pid: number;
+  backend_start_us: number;
+  user: string;
+  application: string;
+  backend_type: string;
+}
+
+/** One making of the role's defaults: when it committed, for which window, and what it left. */
+export interface RoleTimerMade {
+  window: string;
+  at_us: number;
+  transaction_timeout_ms: number;
+  settings: string[];
+}
+
+/** A read of the role's defaults at a window's start or end, with the census at its start. */
+export interface RoleTimerMark {
+  window: string;
+  at: "start" | "end";
+  at_us: number;
+  settings: string[];
+  census: CensusBackend[] | null;
+}
+
+/** A reset of the role's defaults: when it committed, and what the role held after it. */
+export interface RoleTimerReset {
+  window: string;
+  at_us: number;
+  settings: string[];
+}
+
+/**
+ * A replacement of the role's backends: when they were ended (pg_terminate_backend), each backend
+ * ended, and when PostgreSQL listed none of them any more.
+ */
+export interface RoleTimerReplacement {
+  window: string;
+  at_us: number;
+  ended: CensusBackend[];
+  gone_us: number;
+}
+
+/**
+ * RoleTimerRecord is role-timer.json: the role and database, each making of the defaults, each
+ * window mark, and each way Dispatch's own connection string sets either timeout at startup; a
+ * cold control whose boot the role's limit cut also records the reset and the replacement of the
+ * role's backends (short-transactions.sh st_control_boot).
+ */
+export interface RoleTimerRecord {
+  role: string;
+  database: string;
+  made: RoleTimerMade[];
+  marks: RoleTimerMark[];
+  resets?: RoleTimerReset[];
+  replacements?: RoleTimerReplacement[];
+  dsn_problems: string[];
+}
+
+/**
+ * dsnTimerProblems names each startup option of Dispatch's connection string, a URL or libpq's
+ * keyword form as the launcher builds it, that sets either timeout.
+ */
+export function dsnTimerProblems(conninfo: string): string[] {
+  let pairs: [string, string][];
+  if (/^postgres(?:ql)?:\/\//.test(conninfo)) {
+    try {
+      pairs = [...new URL(conninfo).searchParams];
+    } catch {
+      return ["Dispatch's connection string cannot be read, so its startup options are not known"];
+    }
+  } else {
+    pairs = [...conninfo.matchAll(/([a-z_]+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|([^\s']+))/g)].map(
+      (match) => [match[1] ?? "", match[2] ?? match[3] ?? ""]
+    );
+  }
+  const problems: string[] = [];
+  for (const [key, value] of pairs) {
+    if (["transaction_timeout", "idle_in_transaction_session_timeout"].includes(key))
+      problems.push(`Dispatch's connection string sets ${key} at startup`);
+    if (key === "options" && /transaction_timeout|idle_in_transaction_session_timeout/.test(value))
+      problems.push("Dispatch's connection string's options set a timeout at startup");
+  }
+  return problems;
+}
+
+async function roleSettingsOf(sql: SQL, role: string): Promise<string[]> {
+  const rows: { settings: string[] | null }[] = await sql`
+    select s.setconfig as settings from pg_db_role_setting s
+      join pg_roles r on r.oid = s.setrole join pg_database d on d.oid = s.setdatabase
+     where r.rolname = ${role} and d.datname = current_database()`;
+  return rows[0]?.settings ?? [];
+}
+
+async function serverClockUs(sql: SQL): Promise<number> {
+  const rows: { at_us: number }[] = await sql`
+    select (extract(epoch from clock_timestamp()) * 1000000)::float8 as at_us`;
+  const at = rows[0]?.at_us;
+  if (at === undefined) throw new Error("the server answered no clock");
+  return at;
+}
+
+/** roleTimerResets are the ALTER ROLE statements that reset every name roleSettings makes. */
+export function roleTimerResets(role: string, database: string): string[] {
+  return roleSettings(ROLE_TIMER.transaction_timeout_ms).map(
+    (setting) =>
+      `alter role ${quoteIdent(role)} in database ${quoteIdent(database)} reset ${setting.split("=")[0]}`
+  );
+}
+
+/** How long a replacement waits for PostgreSQL to list none of the backends it ended. */
+const REPLACEMENT_LIMIT_MS = 30_000;
+
+/**
+ * runRoleTimer makes the role's defaults (--action set: one transaction of roleTimerStatements,
+ * then the server's clock, read after its commit, as the time a later login takes them), resets
+ * them (--action reset: one transaction of roleTimerResets, then the clock), ends every backend
+ * of the role in the run's database and waits until PostgreSQL lists none of them (--action
+ * replace, so each later backend of the role logs in under the defaults as they stand), or marks
+ * a window's start or end (--action mark: the defaults as they stand and, at a start, the census
+ * of every backend of the run's database), appending each to --record.
+ */
+async function runRoleTimer(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--action",
+    "--database-env",
+    "--role",
+    "--record",
+    "--window",
+    "--at",
+    "--timeout-ms",
+    "--app-dsn-env",
+  ]);
+  const action = required(flags, "--action");
+  if (!["set", "reset", "replace", "mark"].includes(action))
+    throw new InputError("role-timer --action takes set, reset, replace or mark");
+  const role = required(flags, "--role");
+  const window = required(flags, "--window");
+  const recordPath = required(flags, "--record");
+  const sql = connect(parseConninfo(secretFrom(flags, "--database-env")));
+  try {
+    const named: { database: string }[] = await sql`select current_database() as database`;
+    const database = named[0]?.database ?? "";
+    const text = readIfPresent(recordPath);
+    const record: RoleTimerRecord =
+      text === undefined
+        ? {
+            role,
+            database,
+            made: [],
+            marks: [],
+            dsn_problems: flags.has("--app-dsn-env")
+              ? dsnTimerProblems(secretFrom(flags, "--app-dsn-env"))
+              : [],
+          }
+        : (JSON.parse(text) as RoleTimerRecord);
+    if (record.role !== role || record.database !== database)
+      throw new InputError(`${recordPath} is the record of ${record.role} in ${record.database}`);
+    if (action === "set") {
+      const timeoutMs = Number(required(flags, "--timeout-ms"));
+      if (!Number.isInteger(timeoutMs) || timeoutMs <= ROLE_TIMER.idle_ms / 2)
+        throw new InputError("--timeout-ms takes a whole number of milliseconds");
+      await sql.begin(async (tx) => {
+        for (const statement of roleTimerStatements(role, database, timeoutMs))
+          await tx.unsafe(statement);
+      });
+      record.made.push({
+        window,
+        at_us: await serverClockUs(sql),
+        transaction_timeout_ms: timeoutMs,
+        settings: await roleSettingsOf(sql, role),
+      });
+    } else if (action === "reset") {
+      await sql.begin(async (tx) => {
+        for (const statement of roleTimerResets(role, database)) await tx.unsafe(statement);
+      });
+      record.resets ??= [];
+      record.resets.push({
+        window,
+        at_us: await serverClockUs(sql),
+        settings: await roleSettingsOf(sql, role),
+      });
+    } else if (action === "replace") {
+      const atUs = await serverClockUs(sql);
+      // Listed first, then ended: a backend of another role is never signalled.
+      const ended: CensusBackend[] = [
+        ...(await sql`
+          with listed as materialized (
+            select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+              coalesce(usename, '') as user, coalesce(application_name, '') as application,
+              coalesce(backend_type, '') as backend_type
+            from pg_stat_activity
+            where datname = current_database() and usename = ${role} and pid <> pg_backend_pid()
+          )
+          select pid, backend_start_us, "user", application, backend_type
+          from listed where pg_terminate_backend(pid)
+          order by pid`),
+      ];
+      const by = performance.now() + REPLACEMENT_LIMIT_MS;
+      for (;;) {
+        const listed: { pid: number; backend_start_us: number }[] = await sql`
+          select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us
+          from pg_stat_activity where datname = current_database() and usename = ${role}`;
+        const left = ended.filter((one) =>
+          listed.some((now) => now.pid === one.pid && now.backend_start_us === one.backend_start_us)
+        );
+        if (left.length === 0) break;
+        if (performance.now() >= by)
+          throw new Error(
+            `${left.length} ended backends of ${role} were still listed ${REPLACEMENT_LIMIT_MS / 1000} s after their end: ${left.map((one) => one.pid).join(", ")}`
+          );
+        await Bun.sleep(100);
+      }
+      record.replacements ??= [];
+      record.replacements.push({ window, at_us: atUs, ended, gone_us: await serverClockUs(sql) });
+    } else {
+      const at = required(flags, "--at");
+      if (at !== "start" && at !== "end") throw new InputError("--at takes start or end");
+      const atUs = await serverClockUs(sql);
+      const census: CensusBackend[] | null =
+        at === "start"
+          ? await sql`
+              select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+                coalesce(usename, '') as user, coalesce(application_name, '') as application,
+                coalesce(backend_type, '') as backend_type
+              from pg_stat_activity
+              where datname = current_database() and pid <> pg_backend_pid()
+              order by pid`
+          : null;
+      record.marks.push({
+        window,
+        at,
+        at_us: atUs,
+        settings: await roleSettingsOf(sql, role),
+        census: census === null ? null : [...census],
+      });
+    }
+    writeFileSync(recordPath, canonical(record));
+    console.log(
+      `role-timer ${action} ${window}: ${await roleSettingsOf(sql, role).then((s) => s.join(", "))}`
+    );
+  } finally {
+    await sql.close();
+  }
+  return 0;
+}
+
+/**
+ * A line of PostgreSQL's log under the timer's log_line_prefix (postgres-start's,
+ * WITNESS_LOG_PREFIX): its time, backend, user, database, session and message. %c names the
+ * backend's start in whole seconds and its pid, which with the pid tells one backend from a later
+ * one that takes its pid.
+ */
+const TIMER_LOG_LINE =
+  /^(?<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(?<pid>\d+)\] (?<user>\S*)@(?<db>\S*) (?<app>.*?) ?xid=\d+ vxid=\S* session=(?<start>[0-9a-f]+)\.(?<spid>[0-9a-f]+) (?:qid=-?\d+ )?(?<level>[A-Z0-9]+):\s+(?<text>.*)$/;
+
+/** One backend of PostgreSQL's log: its login and, where it logged one, its disconnection. */
+export interface PgBackend {
+  pid: number;
+  session_start_s: number;
+  user: string;
+  database: string;
+  application: string;
+  authorized_ms: number | null;
+  /** Its disconnection line, written after its transaction's abort released its locks. */
+  ended_ms: number | null;
+}
+
+/** A 25P04 or 25P03 PostgreSQL logged: the FATAL line, and the statement it logged with it. */
+export interface PgCut {
+  pid: number;
+  session_start_s: number;
+  user: string;
+  at_ms: number;
+  code: "25P04" | "25P03";
+  statement: string | null;
+  line: string;
+}
+
+/** A transaction for an incoming NOTIFY, from trace_notify's start line to its done line. */
+export interface PgNotify {
+  pid: number;
+  session_start_s: number;
+  user: string;
+  started_ms: number;
+  done_ms: number | null;
+}
+
+export interface PgTimerLog {
+  backends: Map<string, PgBackend>;
+  cuts: PgCut[];
+  notifies: PgNotify[];
+  /** log_lock_waits' lines, kept as data. */
+  lock_waits: { at_ms: number; pid: number; user: string; line: string }[];
+}
+
+export function pgBackendKey(pid: number, sessionStartS: number): string {
+  return `${pid}.${sessionStartS}`;
+}
+
+const CUT_MESSAGES: Record<string, PgCut["code"]> = {
+  "terminating connection due to transaction timeout": "25P04",
+  "terminating connection due to idle-in-transaction timeout": "25P03",
+};
+
+/** timerLog reads PostgreSQL's log for each backend's life, its cuts, NOTIFY work and lock waits. */
+export function timerLog(log: string): PgTimerLog {
+  type Entry = {
+    at_ms: number;
+    pid: number;
+    session_start_s: number;
+    user: string;
+    database: string;
+    level: string;
+    text: string;
+    line: string;
+  };
+  const entries: Entry[] = [];
+  for (const line of log.split("\n")) {
+    const match = TIMER_LOG_LINE.exec(line);
+    const fields = match?.groups;
+    if (fields === undefined) {
+      const last = entries.at(-1);
+      if (last !== undefined && line.trim() !== "")
+        last.text = last.text === "" ? line.trim() : `${last.text} ${line.trim()}`;
+      continue;
+    }
+    if (Number.parseInt(fields.spid ?? "", 16) !== Number(fields.pid)) continue;
+    entries.push({
+      at_ms: Date.parse(`${(fields.at ?? "").replace(" ", "T")}Z`),
+      pid: Number(fields.pid),
+      session_start_s: Number.parseInt(fields.start ?? "", 16),
+      user: fields.user ?? "",
+      database: fields.db ?? "",
+      level: fields.level ?? "",
+      text: (fields.text ?? "").trim(),
+      line,
+    });
+  }
+  const backends = new Map<string, PgBackend>();
+  const backendOf = (entry: Entry): PgBackend => {
+    const key = pgBackendKey(entry.pid, entry.session_start_s);
+    let found = backends.get(key);
+    if (found === undefined) {
+      found = {
+        pid: entry.pid,
+        session_start_s: entry.session_start_s,
+        user: "",
+        database: "",
+        application: "",
+        authorized_ms: null,
+        ended_ms: null,
+      };
+      backends.set(key, found);
+    }
+    return found;
+  };
+  const cuts: PgCut[] = [];
+  const notifies: PgNotify[] = [];
+  const open = new Map<string, PgNotify>();
+  const lockWaits: PgTimerLog["lock_waits"] = [];
+  entries.forEach((entry, index) => {
+    const backend = backendOf(entry);
+    const authorized =
+      /^connection authorized: user=(\S+) database=(\S+)(?: application_name=(.*))?$/.exec(
+        entry.text
+      );
+    if (entry.level === "LOG" && authorized !== null) {
+      backend.user = authorized[1] ?? "";
+      backend.database = authorized[2] ?? "";
+      backend.application = authorized[3] ?? "";
+      backend.authorized_ms = entry.at_ms;
+      return;
+    }
+    if (entry.level === "LOG" && entry.text.startsWith("disconnection: ")) {
+      backend.ended_ms = entry.at_ms;
+      if (backend.user === "") backend.user = entry.user;
+      return;
+    }
+    const code = CUT_MESSAGES[entry.text];
+    if (entry.level === "FATAL" && code !== undefined) {
+      // PostgreSQL writes a cut's DETAIL, CONTEXT and HINT (a lock wait's "while updating tuple")
+      // between its FATAL and its STATEMENT, each under the same backend's prefix.
+      let after = index + 1;
+      while (
+        entries[after]?.pid === entry.pid &&
+        ["DETAIL", "CONTEXT", "HINT"].includes(entries[after]?.level ?? "")
+      )
+        after++;
+      const next = entries[after];
+      cuts.push({
+        pid: entry.pid,
+        session_start_s: entry.session_start_s,
+        user: entry.user,
+        at_ms: entry.at_ms,
+        code,
+        statement:
+          next !== undefined && next.level === "STATEMENT" && next.pid === entry.pid
+            ? next.text
+            : null,
+        line: entry.line,
+      });
+      return;
+    }
+    const key = pgBackendKey(entry.pid, entry.session_start_s);
+    if (entry.level === "DEBUG" && entry.text === "ProcessIncomingNotify") {
+      const notify: PgNotify = {
+        pid: entry.pid,
+        session_start_s: entry.session_start_s,
+        user: entry.user,
+        started_ms: entry.at_ms,
+        done_ms: null,
+      };
+      notifies.push(notify);
+      open.set(key, notify);
+      return;
+    }
+    if (entry.level === "DEBUG" && entry.text === "ProcessIncomingNotify: done") {
+      const notify = open.get(key);
+      if (notify !== undefined) notify.done_ms = entry.at_ms;
+      open.delete(key);
+      return;
+    }
+    if (entry.level === "LOG" && /^process \d+ (still waiting for|acquired) /.test(entry.text))
+      lockWaits.push({ at_ms: entry.at_ms, pid: entry.pid, user: entry.user, line: entry.line });
+  });
+  return { backends, cuts, notifies, lock_waits: lockWaits };
+}
+
+/** The message of a span's open record and of its end record (the span contract's records). */
+export const SPAN_OPEN_MESSAGE = "dispatch: transaction span open";
+export const SPAN_END_MESSAGE = "dispatch: transaction span ended";
+/** longtx.StoppedMessage, which names each span that wrote an open record and no end record. */
+const OBSERVER_STOPPED_MESSAGE = "dispatch: transaction observer stopped";
+
+/** How a span ended: a ReadyForQuery 'I' (commit, rollback, unknown), or no reply. */
+export type SpanEnd = "commit" | "rollback" | "unknown" | "closed" | "transport_error";
+
+/** One span of a Dispatch process's transaction watch, from its open and end records. */
+export interface SpanRecord {
+  log: string;
+  span: string;
+  process: string;
+  exempt: boolean;
+  pid: number;
+  /** Null on the connect-time read's own spans, whose backend its pid and login line tell. */
+  backend_start_us: number | null;
+  application: string;
+  start_us: number;
+  initiating: string;
+  end: { at_us: number; length_us: number; kind: SpanEnd; error: string | null } | null;
+}
+
+/** A process's stop record: when, and the spans it names open. */
+export interface SpanStop {
+  log: string;
+  process: string;
+  at_us: number;
+  open: string[];
+}
+
+/**
+ * spanRecords reads every span record and stop record of the given server logs. A record that
+ * lacks its span's identity, backend, start or (at its end) its length and kind is a problem.
+ */
+export function spanRecords(logs: { name: string; text: string }[]): {
+  spans: SpanRecord[];
+  stops: SpanStop[];
+  problems: string[];
+} {
+  const spans = new Map<string, SpanRecord>();
+  const stops: SpanStop[] = [];
+  const problems: string[] = [];
+  const ends = new Set<SpanEnd>(["commit", "rollback", "unknown", "closed", "transport_error"]);
+  for (const { name, text } of logs) {
+    for (const line of text.split("\n")) {
+      const msg = slogField(line, "msg");
+      if (msg === OBSERVER_STOPPED_MESSAGE) {
+        const ids = slogField(line, "open_span_ids") ?? "";
+        stops.push({
+          log: name,
+          process: slogField(line, "process") ?? "",
+          at_us: rfc3339Micros(slogField(line, "time") ?? ""),
+          open: ids === "" ? [] : ids.split("; "),
+        });
+        continue;
+      }
+      if (msg !== SPAN_OPEN_MESSAGE && msg !== SPAN_END_MESSAGE) continue;
+      const span = slogField(line, "span") ?? "";
+      const pid = Number(slogField(line, "pid"));
+      // The read of backend_start at connect is itself watched, and its own span records carry
+      // an empty backend_start: such a span's backend is told by its pid and its login line.
+      const backendText = slogField(line, "backend_start") ?? "";
+      const backendStart = backendText === "" ? null : rfc3339Micros(backendText);
+      const start = rfc3339Micros(slogField(line, "span_start") ?? "");
+      if (
+        span === "" ||
+        !Number.isInteger(pid) ||
+        (backendStart !== null && Number.isNaN(backendStart)) ||
+        Number.isNaN(start)
+      ) {
+        problems.push(
+          `${name}: a span record names no span, backend or start: ${line.slice(0, 300)}`
+        );
+        continue;
+      }
+      const record = spans.get(span) ?? {
+        log: name,
+        span,
+        process: slogField(line, "process") ?? "",
+        exempt: slogField(line, "exempt") === "true",
+        pid,
+        backend_start_us: backendStart,
+        application: slogField(line, "application") ?? "",
+        start_us: start,
+        initiating: slogField(line, "initiating_path") ?? "",
+        end: null,
+      };
+      spans.set(span, record);
+      if (msg === SPAN_END_MESSAGE) {
+        const kind = slogField(line, "end") as SpanEnd;
+        const length = Number(slogField(line, "length_us"));
+        const at = rfc3339Micros(slogField(line, "span_end") ?? "");
+        if (!ends.has(kind) || !Number.isFinite(length) || Number.isNaN(at)) {
+          problems.push(`${name}: span ${span}'s end record names no end, length or time`);
+          continue;
+        }
+        record.end = { at_us: at, length_us: length, kind, error: slogField(line, "error") };
+      }
+    }
+  }
+  return { spans: [...spans.values()], stops, problems };
+}
+
+/** spansBoots is each boot's spans_after_ms, from the startup line of its evidence threshold. */
+export function spansBoots(
+  logs: { name: string; text: string }[]
+): { log: string; spans_after_ms: number | null }[] {
+  return logs
+    .filter(({ text }) => text.includes('msg="dispatch: listening"'))
+    .map(({ name, text }) => {
+      const line = text.split("\n").find((entry) => entry.includes(EVIDENCE_THRESHOLD_MESSAGE));
+      const value = line === undefined ? null : slogField(line, "spans_after_ms");
+      const ms = value === null ? Number.NaN : Number(value);
+      return { log: name, spans_after_ms: Number.isFinite(ms) ? ms : null };
+    });
+}
+
+/**
+ * A site of Dispatch's code with a transaction timer of its own (rule (2)): the function its
+ * spans' opening path names, the file of its bounds statement, the lines it logs when a bound
+ * ends its transaction (each with the SQLSTATE as code), and the line of the committed work that
+ * shows its retry, with the attribute both lines share; null where the site logs none.
+ */
+export interface SiteTimer {
+  id: string;
+  frames: string[];
+  file: string;
+  refusals: string[];
+  retried: { message: string; key: string | null } | null;
+}
+
+/**
+ * TASK_PROGRESS_COMMITTED_LINE is the INFO line task progress writes when a batch commits (keys
+ * written, issues, retry, after, page): after a cut by its own timer, it shows the batch retried.
+ */
+export const TASK_PROGRESS_COMMITTED_LINE = "dispatch: issue task progress batch committed";
+
+export const SITE_TIMERS: SiteTimer[] = [
+  {
+    id: "attach",
+    frames: ["store.Store.attachMeaningVectorPartition"],
+    file: "packages/envoy/internal/dispatch/store/meaning_vectors_partitions.go",
+    refusals: ["dispatch: a meaning vector partition attach passed its bound and rolled back"],
+    retried: { message: "dispatch: a meaning vector partition was attached", key: "project" },
+  },
+  {
+    id: "repair",
+    frames: ["store.repairMeaningVectorOwnerBatch"],
+    file: "packages/envoy/internal/dispatch/store/meaning_vectors_owner_repair.go",
+    refusals: ["dispatch: a meaning vector owner repair batch passed its bound and rolled back"],
+    retried: { message: "dispatch: meaning vector owner repair batch committed", key: "owner" },
+  },
+  {
+    id: "task-progress",
+    frames: ["docs.Service.runTaskProgressTransaction"],
+    file: "packages/envoy/internal/dispatch/docs/task_progress.go",
+    refusals: [
+      "dispatch: reconcile issue task progress; the batch wrote nothing and is retried smaller",
+    ],
+    retried: { message: TASK_PROGRESS_COMMITTED_LINE, key: null },
+  },
+  {
+    id: "project-key-fill",
+    frames: ["store.Store.fillEmbeddingProjectKeysBatch"],
+    file: "packages/envoy/internal/dispatch/store/embedding_project_key_fill.go",
+    refusals: [
+      "dispatch: the embeddings project_key fill batch passed its bound; halving the batch",
+      "dispatch: the embeddings project_key fill batch of one row passed its bound; trying it again",
+    ],
+    retried: { message: "dispatch: the embeddings project_key fill is labelling", key: null },
+  },
+];
+
+/** One SET or set_config of either timeout in the tested commit's code. */
+export interface TimeoutSet {
+  file: string;
+  line: number;
+  setting: "transaction_timeout" | "idle_in_transaction_session_timeout";
+  zero: boolean;
+  offset: number;
+}
+
+/**
+ * TimerInventory is rules (2) and (5) read from the tested commit's code: every set of either
+ * timeout, each positive transaction_timeout with no 0 set just before it in the same statement,
+ * each 0 that no positive value follows (an excluded path or a test fixture), each startup
+ * parameter of either timeout, each connection that defaults to QueryExecModeExec (whose batches
+ * pgx writes past the watch), and for each SITE_TIMERS file whether its bounds statement sets
+ * transaction_timeout after 0 and sets its own idle_in_transaction_session_timeout.
+ */
+export interface TimerInventory {
+  commit: string;
+  sets: TimeoutSet[];
+  positive_without_zero: string[];
+  keeps_zero: string[];
+  startup_options: string[];
+  exec_batch_configs: string[];
+  sites: Record<string, { zero_first: boolean; idle: boolean }>;
+}
+
+/** How far apart, in characters, two sets of one statement stand at most. */
+const SAME_STATEMENT_CHARS = 400;
+
+/** The directories of Dispatch's code a run's inventory reads, test files left out. */
+export const TIMER_INVENTORY_PATHS = [
+  "packages/envoy/internal/dispatch",
+  "packages/envoy/internal/pgmigrate",
+  "packages/envoy/cmd/dispatch",
+];
+
+export function timerInventory(commit: string, files: Map<string, string>): TimerInventory {
+  const sets: TimeoutSet[] = [];
+  const startup: string[] = [];
+  const exec: string[] = [];
+  const lineOf = (text: string, offset: number) => text.slice(0, offset).split("\n").length;
+  for (const [file, raw] of [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    // A Go comment can name a setting in prose; it is blanked, keeping every offset and line.
+    const text = raw.replace(/(^|[ \t])\/\/[^\n]*/g, (comment) => " ".repeat(comment.length));
+    for (const match of text.matchAll(
+      /set\s+(?:local\s+|session\s+)?(transaction_timeout|idle_in_transaction_session_timeout)\s*(?:=|to)\s*([^;,"`\n)]*)|set_config\(\s*'(transaction_timeout|idle_in_transaction_session_timeout)'\s*,\s*([^,)]*)/gi
+    )) {
+      const setting = (match[1] ?? match[3] ?? "").toLowerCase() as TimeoutSet["setting"];
+      const value = (match[2] ?? match[4] ?? "").trim();
+      sets.push({
+        file,
+        line: lineOf(text, match.index ?? 0),
+        setting,
+        zero: /^'?0'?$/.test(value),
+        offset: match.index ?? 0,
+      });
+    }
+    for (const match of text.matchAll(
+      /RuntimeParams\[\s*"(transaction_timeout|idle_in_transaction_session_timeout)"\s*\]/g
+    ))
+      startup.push(`${file}:${lineOf(text, match.index ?? 0)} (${match[1]})`);
+    for (const match of text.matchAll(/DefaultQueryExecMode\s*=\s*pgx\.QueryExecModeExec\b/g))
+      exec.push(`${file}:${lineOf(text, match.index ?? 0)}`);
+  }
+  const transaction = sets.filter((set) => set.setting === "transaction_timeout");
+  const zeroBefore = (set: TimeoutSet) => {
+    const before = transaction
+      .filter((other) => other.file === set.file && other.offset < set.offset)
+      .at(-1);
+    return before?.zero === true && set.offset - before.offset <= SAME_STATEMENT_CHARS;
+  };
+  const positiveAfter = (set: TimeoutSet) =>
+    transaction.some(
+      (other) =>
+        other.file === set.file &&
+        !other.zero &&
+        other.offset > set.offset &&
+        other.offset - set.offset <= SAME_STATEMENT_CHARS
+    );
+  const sites: TimerInventory["sites"] = {};
+  for (const site of SITE_TIMERS) {
+    const positive = transaction.filter((set) => set.file === site.file && !set.zero);
+    sites[site.id] = {
+      zero_first: positive.length > 0 && positive.every(zeroBefore),
+      idle: positive.some((set) =>
+        sets.some(
+          (other) =>
+            other.file === set.file &&
+            other.setting === "idle_in_transaction_session_timeout" &&
+            Math.abs(other.offset - set.offset) <= SAME_STATEMENT_CHARS
+        )
+      ),
+    };
+  }
+  return {
+    commit,
+    sets,
+    positive_without_zero: transaction
+      .filter((set) => !set.zero && !zeroBefore(set))
+      .map((set) => `${set.file}:${set.line}`),
+    keeps_zero: transaction
+      .filter((set) => set.zero && !positiveAfter(set))
+      .map((set) => `${set.file}:${set.line}`),
+    startup_options: startup,
+    exec_batch_configs: exec,
+    sites,
+  };
+}
+
+/**
+ * readGitSource reads every Go file but tests under roots at commit of repo, through git alone (no
+ * checkout), keyed by path.
+ */
+export function readGitSource(repo: string, commit: string, roots: string[]): Map<string, string> {
+  const listed = Bun.spawnSync(
+    ["git", "-C", repo, "ls-tree", "-r", "--name-only", commit, "--", ...roots],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  if (listed.exitCode !== 0)
+    throw new Error(`git ls-tree ${commit} failed: ${listed.stderr.toString().trim()}`);
+  const paths = listed.stdout
+    .toString()
+    .split("\n")
+    .filter((path) => path.endsWith(".go") && !path.endsWith("_test.go"));
+  const batch = Bun.spawnSync(["git", "-C", repo, "cat-file", "--batch"], {
+    stdin: new TextEncoder().encode(paths.map((path) => `${commit}:${path}\n`).join("")),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (batch.exitCode !== 0)
+    throw new Error(`git cat-file failed: ${batch.stderr.toString().trim()}`);
+  const bytes = batch.stdout;
+  const files = new Map<string, string>();
+  let at = 0;
+  for (const path of paths) {
+    const newline = bytes.indexOf(10, at);
+    const header = new TextDecoder().decode(bytes.subarray(at, newline));
+    const size = Number(/^\S+ blob (\d+)$/.exec(header)?.[1]);
+    if (!Number.isInteger(size)) throw new Error(`git cat-file answered ${header} for ${path}`);
+    files.set(path, new TextDecoder().decode(bytes.subarray(newline + 1, newline + 1 + size)));
+    at = newline + 1 + size + 1;
+  }
+  return files;
+}
+
+/** Where the server reads DISPATCH_TRANSACTION_EVIDENCE_AFTER at its boot. */
+export const EVIDENCE_SETTING_PATHS = ["packages/envoy/cmd/dispatch"];
+
+/** Why a base arm's second boots are not held to the evidence setting, and at which commit. */
+export interface EvidenceWaiver {
+  commit: string;
+  why: string;
+}
+
+/**
+ * evidenceWaiver is the waiver of the evidence setting's check (bootServer) for a base arm whose
+ * server's own source, cmd/dispatch at its commit (sourceFiles, readGitSource), never reads
+ * DISPATCH_TRANSACTION_EVIDENCE_AFTER: such a server cannot log the setting, and its long
+ * transactions are shown instead by the 25P04s PostgreSQL logs under the role setting, each tied
+ * by its backend and logged statement. A head arm, or a base whose source has the setting, keeps
+ * the check: null.
+ */
+export function evidenceWaiver(
+  arm: "base" | "head",
+  commit: string,
+  sourceFiles: Map<string, string>
+): EvidenceWaiver | null {
+  const inSource = [...sourceFiles.values()].some((text) =>
+    text.includes("DISPATCH_TRANSACTION_EVIDENCE_AFTER")
+  );
+  return arm === "base" && sourceFiles.size > 0 && !inSource
+    ? {
+        commit,
+        why: `the base's source (${EVIDENCE_SETTING_PATHS.join(", ")} at ${commit}, ${sourceFiles.size} files) never reads DISPATCH_TRANSACTION_EVIDENCE_AFTER, so its boots cannot log the setting; its long transactions are judged by PostgreSQL's 25P04s, each tied by backend and logged statement`,
+      }
+    : null;
+}
+
+/**
+ * The evidence waiver of this process's lock-wait phase (runLockWaits, from --server-repo and
+ * --server-commit), which every second boot of the server under test reads; null keeps the check.
+ */
+let EVIDENCE_WAIVER: EvidenceWaiver | null = null;
+
+/** setEvidenceWaiver sets the waiver every later second boot of this process reads. */
+export function setEvidenceWaiver(waiver: EvidenceWaiver | null): void {
+  EVIDENCE_WAIVER = waiver;
+}
+
+/** Where the server's code starts R3's transaction observer. */
+export const R3_OBSERVER_PATHS = ["packages/envoy/internal/dispatch"];
+
+/** The line R3's observer logs at its start (longtx.StartedMessage), which only its code holds. */
+const R3_STARTED_MESSAGE = "dispatch: transaction observer started";
+
+/** Why a cold case's control is judged without R3, and at which commit. */
+export interface R3Waiver {
+  commit: string;
+  why: string;
+}
+
+/**
+ * r3Waiver waives R3's observation for a cold case's control whose server source
+ * (R3_OBSERVER_PATHS at commit, readGitSource) holds no R3 observer: R3 is part of the change under
+ * test, so a base before it writes no R3 log, and c-cold-index (Verification v34) lets the
+ * database's own timer prove lengths there. A head arm, or a base whose source starts the observer,
+ * keeps R3's rule: null.
+ */
+export function r3Waiver(
+  arm: "base" | "head",
+  commit: string,
+  sourceFiles: Map<string, string>
+): R3Waiver | null {
+  const inSource = [...sourceFiles.values()].some((text) => text.includes(R3_STARTED_MESSAGE));
+  return arm === "base" && sourceFiles.size > 0 && !inSource
+    ? {
+        commit,
+        why: `the control's source (${R3_OBSERVER_PATHS.join(", ")} at ${commit}, ${sourceFiles.size} files) holds no R3 observer, which this change adds, so its server writes no R3 log; R3's problems are listed apart, and the control is judged by the database's timer alone: an embedding commit cut at the role's 5 s transaction_timeout (25P04, rule (4))`,
+      }
+    : null;
+}
+
+/**
+ * runR3Waiver reads --server-repo at --server-commit and writes r3Waiver's record to --out where
+ * it waives R3; where R3's rule stands it writes nothing.
+ */
+async function runR3Waiver(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--arm", "--server-repo", "--server-commit", "--out"]);
+  const arm = required(flags, "--arm");
+  if (arm !== "base" && arm !== "head") throw new InputError("--arm must be base or head");
+  const commit = hex(required(flags, "--server-commit"), "--server-commit", 40);
+  const waiver = r3Waiver(
+    arm,
+    commit,
+    readGitSource(required(flags, "--server-repo"), commit, R3_OBSERVER_PATHS)
+  );
+  if (waiver !== null) writeFileSync(required(flags, "--out"), canonical(waiver));
+  console.log(
+    waiver === null ? `R3: required of ${commit} (${arm} arm)` : `R3: waived: ${waiver.why}`
+  );
+  return 0;
+}
+
+/**
+ * runTimerInventory reads every Go file but tests under TIMER_INVENTORY_PATHS at --commit of
+ * --repo (readGitSource), and writes its TimerInventory.
+ */
+async function runTimerInventory(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--repo", "--commit", "--out"]);
+  const commit = required(flags, "--commit");
+  const files = readGitSource(required(flags, "--repo"), commit, TIMER_INVENTORY_PATHS);
+  const inventory = timerInventory(commit, files);
+  writeFileSync(required(flags, "--out"), canonical(inventory));
+  console.log(
+    `timer inventory of ${commit}: ${inventory.sets.length} sets in ${files.size} files; ${inventory.positive_without_zero.length} positive without 0, ${inventory.startup_options.length} startup options, ${inventory.exec_batch_configs.length} QueryExecModeExec connections`
+  );
+  return 0;
+}
+
+/**
+ * A window the timer judges: its span, its limit, its check's set (c-short-transactions' R1 cause
+ * paths and moved lock waits, or c-cold-index's every transaction, the searches among them) and
+ * what a role setting other than the run's does to it: it fails the run, or, in a cold case's
+ * window after the new start, it makes the window no evidence (Verification v34, c-cold-index).
+ */
+export interface TimerWindow {
+  name: string;
+  from_us: number;
+  to_us: number;
+  limit_ms: number;
+  set: "r1-moved" | "every";
+  setting: "fails" | "no-evidence";
+}
+
+/** One transaction a window lists: its source, identity, path and the bound the run shows. */
+export interface TimerEntry {
+  what: "span" | "cut" | "notify" | "unwatched";
+  key: string;
+  pid: number | null;
+  path: string;
+  start_us: number | null;
+  bound_ms: number | null;
+  how: string;
+}
+
+/**
+ * The v30 tie of a cut to a site's own shorter timer: the site its span's path names, each
+ * condition the tie lacks (reasons), the site's refusal line that names the cut's code, the
+ * line of its later committed work, and the cut's whole-lifetime bound.
+ */
+export interface CutTie {
+  site: string | null;
+  tied: boolean;
+  reasons: string[];
+  refusal: string | null;
+  retried: string | null;
+}
+
+export interface CutReport {
+  line: string;
+  at_ms: number;
+  code: PgCut["code"];
+  pid: number;
+  session_start_s: number;
+  span: string | null;
+  path: string;
+  statement: string | null;
+  bound_ms: number | null;
+  tie: CutTie;
+  /** At the base: why a cut tied to a site with its own timer still shows 5 s (that timer could not start). */
+  own_timer?: string;
+}
+
+export interface TimerWindowVerdict {
+  window: string;
+  from_us: number;
+  to_us: number;
+  limit_ms: number;
+  set: TimerWindow["set"];
+  /** False where the window is no evidence for its set, with each reason in no_evidence. */
+  evidence: boolean;
+  no_evidence: string[];
+  failures: string[];
+  unproven: string[];
+  census: TimerEntry[];
+  apart: TimerEntry[];
+  cuts: CutReport[];
+  notifies: { count: number; unbounded: number; longest_ms: number | null };
+  lock_waits: string[];
+  spans: number;
+  /** At the base: each 25P04 that shows a transaction over 5 s (none at the head). */
+  base_evidence: CutReport[];
+  longest: TimerEntry | null;
+  /**
+   * The backends of the role that served the window, the census at its start and PostgreSQL's
+   * logins inside it, against the making in force: how many, and how many logged in after it.
+   */
+  serving: { setting: string | null; backends: number; logged_in_after_setting: number };
+}
+
+export interface TimerInput {
+  arm: "head" | "base";
+  windows: TimerWindow[];
+  serverLogs: { name: string; text: string }[];
+  pgLog: string;
+  role: RoleTimerRecord | null;
+  inventory: TimerInventory | null;
+}
+
+export interface TimerJudgement {
+  arm: "head" | "base";
+  role: string | null;
+  /** What fails the run whatever its windows hold: the setting, the roles, the code, the boots. */
+  problems: string[];
+  /** What the base's code shows that only the head's is judged by, listed apart. */
+  notes: string[];
+  windows: TimerWindowVerdict[];
+}
+
+/** Whether an application_name is one of the recipe's own sessions (connect, st_psql). */
+function recipeApplication(application: string): boolean {
+  return application.startsWith("short-transactions") || application === "psql";
+}
+
+/** Whether an application_name is one Dispatch's code names its connections by. */
+function dispatchApplication(application: string): boolean {
+  return (
+    /^(dispatch-|envoy-dispatch)/.test(application) || /^[\w.-]+:[\w.-]+:\d+$/.test(application)
+  );
+}
+
+/** The recipe session that must log in as the Dispatch role: prime's, whose statement keys its pg_stat_statements entry by that role. */
+const ROLE_RECIPE_SESSIONS = ["short-transactions-prime"];
+
+/** spanPath is the path a span's opening path names: a target's first, else a census path's. */
+function spanPath(initiating: string): number {
+  const functions = r3Functions(initiating);
+  const named = PATHS.flatMap((def, index) => (framesName(def, functions) ? [index] : []));
+  return named.find((index) => PATHS[index]?.role !== "census") ?? named[0] ?? OTHER_PATH;
+}
+
+function siteOf(initiating: string): SiteTimer | undefined {
+  const functions = r3Functions(initiating);
+  return SITE_TIMERS.find((site) =>
+    site.frames.some((frame) => functions.some((fn) => fn === frame))
+  );
+}
+
+/** timerJudgement judges each window by the spans, PostgreSQL's log and the role's record. */
+export function timerJudgement(input: TimerInput): TimerJudgement {
+  const problems: string[] = [];
+  const notes: string[] = [];
+  const role = input.role?.role ?? null;
+  const pg = timerLog(input.pgLog);
+  const { spans, stops, problems: spanProblems } = spanRecords(input.serverLogs);
+  if (input.role === null)
+    problems.push("role-timer.json is missing: the run shows no role setting");
+  problems.push(...(input.role?.dsn_problems ?? []));
+  if (input.inventory === null) {
+    problems.push(
+      "timer-inventory.json is missing: the run shows no inventory of the code's timers"
+    );
+  } else {
+    // Rule (2) judges the head's code; a base or control shows the base's code as it is.
+    for (const site of input.inventory.positive_without_zero)
+      if (input.arm === "head")
+        problems.push(`${site} sets a positive transaction_timeout without first setting 0`);
+      else
+        notes.push(
+          `${site} sets a positive transaction_timeout without first setting 0, so under the role's 5 s default its own timer cannot start: rule (2) judges the head's code, and the base's is listed apart as it is`
+        );
+    for (const option of input.inventory.startup_options)
+      problems.push(`${option}: a Dispatch startup option sets a timeout`);
+  }
+  if (input.arm === "head") {
+    problems.push(...spanProblems);
+    const boots = spansBoots(input.serverLogs);
+    if (boots.length === 0) problems.push("no boot of the run logged its span setting");
+    for (const boot of boots)
+      if (boot.spans_after_ms !== SPANS_AFTER_MS)
+        problems.push(
+          `${boot.log} booted with spans_after_ms ${boot.spans_after_ms ?? "unset"}, not ${SPANS_AFTER_MS}: its spans are not the run's`
+        );
+  }
+  // Every login of the run's database the census or the log saw: Dispatch's code as the role, the
+  // recipe's holders and samplers as another. Only a login once the role setting stands counts: the
+  // recipe's own reads of the database before it (the fixture's checks before the first boot) run
+  // under no timeout of the role's.
+  const settingUs = Math.min(...(input.role?.made ?? []).map((made) => made.at_us));
+  const logins = [
+    ...(input.role?.marks ?? []).flatMap((mark) =>
+      (mark.census ?? []).map((one) => ({ ...one, where: `the census at ${mark.window}'s start` }))
+    ),
+    ...[...pg.backends.values()]
+      .filter(
+        (one) =>
+          one.authorized_ms !== null &&
+          one.authorized_ms * 1000 >= settingUs &&
+          (role === null || one.database === input.role?.database)
+      )
+      .map((one) => ({
+        pid: one.pid,
+        user: one.user,
+        application: one.application,
+        where: "PostgreSQL's log",
+      })),
+  ];
+  const misused = new Set<string>();
+  for (const login of logins) {
+    if (role === null) break;
+    const issue =
+      login.user !== role && dispatchApplication(login.application)
+        ? `a drive of Dispatch's code (${login.application}, pid ${login.pid}) logged in as ${login.user}, not ${role}`
+        : login.user === role &&
+            recipeApplication(login.application) &&
+            !ROLE_RECIPE_SESSIONS.includes(login.application)
+          ? `the recipe's session ${login.application} (pid ${login.pid}) logged in as ${role}, the Dispatch role`
+          : null;
+    if (issue !== null && !misused.has(issue)) {
+      misused.add(issue);
+      problems.push(`${issue} (${login.where})`);
+    }
+  }
+  const windows = input.windows.map((window) => judgeTimerWindow(window, input, pg, spans, stops));
+  return { arm: input.arm, role, problems, notes, windows };
+}
+
+function judgeTimerWindow(
+  window: TimerWindow,
+  input: TimerInput,
+  pg: PgTimerLog,
+  spans: SpanRecord[],
+  stops: SpanStop[]
+): TimerWindowVerdict {
+  const role = input.role?.role ?? null;
+  const noEvidence: string[] = [];
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const census: TimerEntry[] = [];
+  const apart: TimerEntry[] = [];
+  const baseEvidence: CutReport[] = [];
+  const limitUs = window.limit_ms * 1000;
+  const over = (boundUs: number) => boundUs > limitUs;
+  const inWindow = (from: number, to: number | null) =>
+    from < window.to_us && (to === null || to > window.from_us);
+
+  // The role setting in force through the window: made before its start, reset by nothing before
+  // its end, read at its start and end, and every backend of the role that served it logged in
+  // after the making.
+  const made = (input.role?.made ?? [])
+    .filter((one) => one.at_us <= window.from_us || one.window === window.name)
+    .sort((a, b) => a.at_us - b.at_us)
+    .at(-1);
+  const expected = roleSettings(window.limit_ms);
+  const settingIssues: string[] = [];
+  const holds = (settings: string[]) => expected.every((one) => settings.includes(one));
+  if (made === undefined) {
+    settingIssues.push(`no making of the role's defaults precedes ${window.name}`);
+  } else if (made.transaction_timeout_ms !== window.limit_ms || !holds(made.settings)) {
+    settingIssues.push(
+      `${window.name} ran under the role's ${made.settings.join(", ") || "no defaults"}, not ${expected.join(", ")}`
+    );
+  }
+  const reset = (input.role?.resets ?? []).find(
+    (one) => made !== undefined && one.at_us > made.at_us && one.at_us < window.to_us
+  );
+  if (reset !== undefined && made !== undefined) {
+    settingIssues.push(
+      `the role's defaults were reset at ${isoOf(reset.at_us)}, after their making at ${isoOf(made.at_us)} and before ${window.name}'s end`
+    );
+  }
+  const marks = input.role?.marks.filter((mark) => mark.window === window.name) ?? [];
+  const start = marks.find((mark) => mark.at === "start");
+  const end = marks.find((mark) => mark.at === "end");
+  for (const [name, mark] of [
+    ["start", start],
+    ["end", end],
+  ] as const) {
+    if (mark === undefined)
+      settingIssues.push(`the role's defaults were not read at ${window.name}'s ${name}`);
+    else if (!holds(mark.settings))
+      settingIssues.push(
+        `at ${window.name}'s ${name} the role held ${mark.settings.join(", ") || "no defaults"}, not ${expected.join(", ")}`
+      );
+  }
+  for (const backend of start?.census ?? []) {
+    if (backend.user === role && made !== undefined && backend.backend_start_us <= made.at_us)
+      settingIssues.push(
+        `backend ${backend.pid} of ${role} (${backend.application}) serving at ${window.name}'s start logged in at ${isoOf(backend.backend_start_us)}, before the role setting at ${isoOf(made.at_us)}`
+      );
+  }
+  const loggedIn = [...pg.backends.values()].filter(
+    (backend) =>
+      backend.user === role &&
+      backend.database === input.role?.database &&
+      backend.authorized_ms !== null &&
+      backend.authorized_ms * 1000 >= window.from_us &&
+      backend.authorized_ms * 1000 < window.to_us
+  );
+  for (const backend of loggedIn) {
+    const at = (backend.authorized_ms ?? 0) * 1000;
+    if (made !== undefined && at <= made.at_us)
+      settingIssues.push(
+        `backend ${backend.pid} of ${role} (${backend.application}) logged in inside ${window.name} at ${isoOf(at)}, before the role setting at ${isoOf(made.at_us)}`
+      );
+  }
+  const serving = [
+    ...(start?.census ?? [])
+      .filter((backend) => backend.user === role)
+      .map((backend) => backend.backend_start_us),
+    ...loggedIn.map((backend) => (backend.authorized_ms ?? 0) * 1000),
+  ];
+  if (window.setting === "no-evidence") noEvidence.push(...settingIssues);
+  else failures.push(...settingIssues);
+
+  const inSet = (path: number) => window.set === "every" || PATHS[path]?.role !== "census";
+  const place = (entry: TimerEntry, set: boolean) => {
+    if (entry.bound_ms === null) {
+      if (set) unproven.push(`${entry.key} (${entry.path}): ${entry.how}`);
+      else census.push(entry);
+    } else if (over(entry.bound_ms * 1000)) {
+      if (set)
+        failures.push(
+          `${entry.key} (${entry.path}) was open ${entry.bound_ms} ms by ${entry.how}, past the window's ${window.limit_ms} ms`
+        );
+      else census.push(entry);
+    }
+  };
+  // A span's backend: by its pid and start where its records name the start, else by its pid and
+  // the latest login PostgreSQL logged for that pid at or before the span began.
+  const backendOfSpan = (span: SpanRecord): PgBackend | undefined => {
+    const named = span.backend_start_us;
+    if (named !== null)
+      return pg.backends.get(pgBackendKey(span.pid, Math.floor(named / 1_000_000)));
+    return [...pg.backends.values()]
+      .filter(
+        (one) =>
+          one.pid === span.pid &&
+          one.authorized_ms !== null &&
+          one.authorized_ms * 1000 <= span.start_us + 1000
+      )
+      .sort((a, b) => (b.authorized_ms ?? 0) - (a.authorized_ms ?? 0))[0];
+  };
+  // A backend's end as PostgreSQL logged it, after its locks were released; the log's
+  // milliseconds are truncated, so the end is taken a millisecond later.
+  const endOf = (span: SpanRecord): number | null => {
+    const ended = backendOfSpan(span)?.ended_ms ?? null;
+    return ended === null || (ended + 1) * 1000 < span.start_us ? null : (ended + 1) * 1000;
+  };
+  const stoppedOpen = new Set(stops.flatMap((stop) => stop.open));
+  let counted = 0;
+  let longest: TimerEntry | null = null;
+  for (const span of spans) {
+    if (!inWindow(span.start_us, span.end?.at_us ?? null)) continue;
+    counted++;
+    const path = spanPath(span.initiating);
+    let boundUs: number | null = null;
+    let how: string;
+    if (span.end === null) {
+      how = stoppedOpen.has(span.span)
+        ? "its process's stop record names it open"
+        : "no end record follows its open record";
+    } else if (["commit", "rollback", "unknown"].includes(span.end.kind)) {
+      boundUs = span.end.length_us;
+      how = `its span, ended by the server's reply (${span.end.kind})`;
+    } else {
+      const ended = endOf(span);
+      boundUs = ended === null ? null : ended - span.start_us;
+      how =
+        ended === null
+          ? `its span ended ${span.end.kind} and PostgreSQL's log shows no end of backend ${span.pid}`
+          : `its span's start to backend ${span.pid}'s disconnection in PostgreSQL's log (span ended ${span.end.kind})`;
+    }
+    const entry: TimerEntry = {
+      what: "span",
+      key: span.span,
+      pid: span.pid,
+      path: pathID(path),
+      start_us: span.start_us,
+      bound_ms: boundUs === null ? null : Math.ceil(boundUs / 1000),
+      how,
+    };
+    if (entry.bound_ms !== null && (longest === null || entry.bound_ms > (longest.bound_ms ?? 0)))
+      longest = entry;
+    if (span.exempt) {
+      apart.push({ ...entry, how: `exempt: ${how}` });
+      continue;
+    }
+    place(entry, inSet(path));
+  }
+
+  // Each transaction PostgreSQL ran for an incoming NOTIFY on a backend of the role: from its
+  // trace_notify start line to its done line, both on the server's clock.
+  let notifyCount = 0;
+  let unbounded = 0;
+  let notifyLongest: number | null = null;
+  for (const notify of pg.notifies) {
+    if (
+      notify.user !== role ||
+      !inWindow(notify.started_ms * 1000, notify.done_ms === null ? null : notify.done_ms * 1000)
+    )
+      continue;
+    notifyCount++;
+    const bound = notify.done_ms === null ? null : notify.done_ms + 1 - notify.started_ms;
+    if (bound === null) unbounded++;
+    else notifyLongest = Math.max(notifyLongest ?? 0, bound);
+    place(
+      {
+        what: "notify",
+        key: `notify ${pgBackendKey(notify.pid, notify.session_start_s)} at ${isoOf(notify.started_ms * 1000)}`,
+        pid: notify.pid,
+        path: "postgres-notify",
+        start_us: notify.started_ms * 1000,
+        bound_ms: bound,
+        how:
+          bound === null
+            ? "trace_notify logged its start and no done line"
+            : "trace_notify's start and done lines",
+      },
+      window.set === "every"
+    );
+  }
+  for (const config of input.inventory?.exec_batch_configs ?? [])
+    place(
+      {
+        what: "unwatched",
+        key: `QueryExecModeExec batches of ${config}`,
+        pid: null,
+        path: "unwatched-exec-batch",
+        start_us: null,
+        bound_ms: null,
+        how: "pgx writes them past the watch, and no record of the database ends them",
+      },
+      window.set === "every"
+    );
+
+  // Every cut on a backend of the role in the window (rule (4) and its no-evidence rule).
+  const cuts: CutReport[] = [];
+  const usedRefusals = new Set<string>();
+  for (const cut of pg.cuts) {
+    if (cut.user !== role || !inWindow(cut.at_ms * 1000, cut.at_ms * 1000 + 1)) continue;
+    const span = spans.find(
+      (one) =>
+        one.pid === cut.pid &&
+        backendOfSpan(one)?.session_start_s === cut.session_start_s &&
+        one.start_us <= (cut.at_ms + 1) * 1000 &&
+        (one.end === null || one.end.at_us >= cut.at_ms * 1000)
+    );
+    const path =
+      span === undefined
+        ? cut.statement === null
+          ? OTHER_PATH
+          : classify(cut.statement)
+        : spanPath(span.initiating);
+    const ended = span === undefined ? null : endOf(span);
+    const boundMs =
+      span === undefined || ended === null ? null : Math.ceil((ended - span.start_us) / 1000);
+    const tie = siteTie(cut, span, boundMs, window, input, usedRefusals);
+    cuts.push({
+      line: cut.line,
+      at_ms: cut.at_ms,
+      code: cut.code,
+      pid: cut.pid,
+      session_start_s: cut.session_start_s,
+      span: span?.span ?? null,
+      path: pathID(path),
+      statement: cut.statement,
+      bound_ms: boundMs,
+      tie,
+    });
+    if (tie.refusal !== null) usedRefusals.add(tie.refusal);
+    if (input.arm === "base") {
+      // At the base a 25P04 under the role's 5 s transaction_timeout, on a path whose site starts
+      // no shorter timer of its own, shows a transaction open that long; a span never does,
+      // bounding it only from above. A site that sets its own without 0 first cannot start it
+      // under the role's default, so the role's cut shows that transaction open 5 s all the same.
+      if (
+        cut.code === "25P04" &&
+        (tie.site === null || input.inventory?.sites[tie.site]?.zero_first !== true)
+      ) {
+        const report = cuts[cuts.length - 1] as CutReport;
+        const file = SITE_TIMERS.find((site) => site.id === tie.site)?.file;
+        if (
+          file !== undefined &&
+          input.inventory?.positive_without_zero.some((at) => at.startsWith(`${file}:`))
+        )
+          report.own_timer = `the site ${tie.site} sets its own transaction_timeout without first setting 0 (${file}), so its own timer could not start under the role's 5 s default`;
+        baseEvidence.push(report);
+      }
+      continue;
+    }
+    if (!tie.tied)
+      noEvidence.push(
+        `a ${cut.code} on backend ${cut.pid} of ${role} at ${isoOf(cut.at_ms * 1000)} (${span === undefined ? "no span" : `span ${span.span}`}, path ${pathID(path)}): ${cut.line}; the run must go again`
+      );
+    const set = span === undefined ? window.set === "every" : inSet(path);
+    if (!set) {
+      census.push({
+        what: "cut",
+        key: `${cut.code} on backend ${cut.pid}`,
+        pid: cut.pid,
+        path: pathID(path),
+        start_us: span?.start_us ?? null,
+        bound_ms: boundMs,
+        how: tie.tied ? `the ${tie.site} site's own timer` : "a cut no site's own timer explains",
+      });
+    } else if (!tie.tied) {
+      failures.push(
+        `${cut.code} on backend ${cut.pid} (path ${pathID(path)}) at ${isoOf(cut.at_ms * 1000)}: ${tie.reasons.join("; ")}`
+      );
+    } else if (tie.retried === null) {
+      unproven.push(
+        `${cut.code} on backend ${cut.pid} by the ${tie.site} site's own timer (path ${pathID(path)}): no line of the site's committed work follows its refusal, so its retry is not shown`
+      );
+    }
+  }
+  return {
+    window: window.name,
+    from_us: window.from_us,
+    to_us: window.to_us,
+    limit_ms: window.limit_ms,
+    set: window.set,
+    evidence: noEvidence.length === 0,
+    no_evidence: noEvidence,
+    failures,
+    unproven,
+    census,
+    apart,
+    cuts,
+    notifies: { count: notifyCount, unbounded, longest_ms: notifyLongest },
+    lock_waits: pg.lock_waits
+      .filter((wait) => wait.user === role && inWindow(wait.at_ms * 1000, wait.at_ms * 1000 + 1))
+      .map((wait) => wait.line),
+    spans: counted,
+    base_evidence: baseEvidence,
+    longest,
+    serving: {
+      setting: made === undefined ? null : isoOf(made.at_us),
+      backends: serving.length,
+      logged_in_after_setting:
+        made === undefined ? 0 : serving.filter((at) => at > made.at_us).length,
+    },
+  };
+}
+
+/**
+ * siteTie ties a cut to a site's own shorter timer by v30's rule: the cut's span names the site's
+ * path; a 25P04 follows the site's own transaction_timeout set after 0, and a 25P03 the site's
+ * own idle_in_transaction_session_timeout; the site's refusal line names the cut's code, in the
+ * span's own log at or after the cut; and the whole lifetime, from the span's start to the
+ * backend's disconnection, is under the window's limit. A tied cut keeps its window evidence;
+ * its retry is the site's next line of committed work after the refusal.
+ */
+function siteTie(
+  cut: PgCut,
+  span: SpanRecord | undefined,
+  boundMs: number | null,
+  window: TimerWindow,
+  input: TimerInput,
+  used: Set<string>
+): CutTie {
+  const site = span === undefined ? undefined : siteOf(span.initiating);
+  if (span === undefined || site === undefined)
+    return {
+      site: null,
+      tied: false,
+      reasons: [
+        span === undefined
+          ? "no span of its backend holds it"
+          : "its span's path names no site with a timer of its own",
+      ],
+      refusal: null,
+      retried: null,
+    };
+  const reasons: string[] = [];
+  const facts = input.inventory?.sites[site.id];
+  if (cut.code === "25P04" && facts?.zero_first !== true)
+    reasons.push(`the ${site.id} site does not set its own transaction_timeout after 0`);
+  if (cut.code === "25P03" && facts?.idle !== true)
+    reasons.push(
+      `the ${site.id} site sets no idle_in_transaction_session_timeout of its own, so a 25P03 there is the role's`
+    );
+  if (boundMs === null) reasons.push("PostgreSQL's log shows no end of its backend");
+  else if (boundMs > window.limit_ms)
+    reasons.push(`its whole lifetime is bounded at ${boundMs} ms, not under ${window.limit_ms} ms`);
+  const lines = (input.serverLogs.find((log) => log.name === span.log)?.text ?? "").split("\n");
+  const refusalIndex = lines.findIndex((line) => {
+    const msg = slogField(line, "msg");
+    const at = rfc3339Micros(slogField(line, "time") ?? "");
+    return (
+      msg !== null &&
+      !used.has(line) &&
+      site.refusals.includes(msg) &&
+      slogField(line, "code") === cut.code &&
+      at >= cut.at_ms * 1000 &&
+      at <= cut.at_ms * 1000 + SITE_REFUSAL_AFTER_US
+    );
+  });
+  const refusal = refusalIndex < 0 ? null : (lines[refusalIndex] ?? null);
+  if (refusal === null)
+    reasons.push(
+      `no ${site.id} refusal line naming code ${cut.code} follows the cut in ${span.log}`
+    );
+  const shared = site.retried?.key ?? null;
+  const retried =
+    refusal === null || site.retried === null
+      ? null
+      : (lines
+          .slice(refusalIndex + 1)
+          .find(
+            (line) =>
+              slogField(line, "msg") === site.retried?.message &&
+              (shared === null || slogField(line, shared) === slogField(refusal, shared))
+          ) ?? null);
+  return { site: site.id, tied: reasons.length === 0, reasons, refusal, retried };
+}
+
+/** How long after a cut its site's refusal line may come: the client reads the cut at its next use. */
+const SITE_REFUSAL_AFTER_US = 10_000_000;
+
+/**
+ * runSpansWait waits, for at most --limit-s, until every span the server log names open has its
+ * end record: a span still open at a window's end counts until it ends, and the run waits for it
+ * (Verification v30 rule (3)). It exits 1 naming each span still open at the limit.
+ */
+async function runSpansWait(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--log", "--limit-s"]);
+  const log = required(flags, "--log");
+  const limitS = Number(required(flags, "--limit-s"));
+  if (!Number.isFinite(limitS) || limitS <= 0)
+    throw new InputError("--limit-s takes a positive number of seconds");
+  const by = performance.now() + limitS * 1000;
+  for (;;) {
+    const { spans } = spanRecords([{ name: log, text: readIfPresent(log) ?? "" }]);
+    const open = spans.filter((span) => span.end === null).map((span) => span.span);
+    if (open.length === 0) {
+      console.log(`every span of ${log} has ended`);
+      return 0;
+    }
+    if (performance.now() >= by) {
+      console.log(
+        `${open.length} spans of ${log} still open after ${limitS} s: ${open.join("; ")}`
+      );
+      return 1;
+    }
+    await Bun.sleep(500);
+  }
+}
+
+/**
+ * timerWindowsOf is a run's windows, each under the role's 5 s: a drive's cold phase
+ * (c-cold-index's set) and its measured window (c-short-transactions'), or a cold case's cold
+ * phase and its window from the new postmaster's start, which c-cold-index decides on and which a
+ * role setting other than the run's makes no evidence. A cold control's first boot under the
+ * limit is a window of its own ("boot", ControlBoot), and its cold phase starts at cold_from_us;
+ * what lies between, the reset, the measured boot with no defaults and their second making, is
+ * in no window.
+ */
+export function timerWindowsOf(
+  run: Pick<
+    Run,
+    | "window_start_us"
+    | "load_start_us"
+    | "load_end_us"
+    | "lock_waits_end_us"
+    | "tail_s"
+    | "cold_case"
+  >
+): TimerWindow[] {
+  const end = windowEndUs(run);
+  const limit = ROLE_TIMER.transaction_timeout_ms;
+  const cold = run.cold_case;
+  if (cold === undefined)
+    return [
+      {
+        name: "cold",
+        from_us: run.window_start_us,
+        to_us: run.load_start_us,
+        limit_ms: limit,
+        set: "every",
+        setting: "fails",
+      },
+      {
+        name: "measured",
+        from_us: run.load_start_us,
+        to_us: end,
+        limit_ms: limit,
+        set: "r1-moved",
+        setting: "fails",
+      },
+    ];
+  const boot = cold.control_boot;
+  return [
+    ...(boot === undefined
+      ? []
+      : [
+          {
+            name: "boot",
+            from_us: boot.started_us,
+            to_us: boot.exited_us,
+            limit_ms: limit,
+            set: "every" as const,
+            setting: "fails" as const,
+          },
+        ]),
+    {
+      name: "cold",
+      from_us: boot?.cold_from_us ?? run.window_start_us,
+      to_us: cold.postmaster_start_us,
+      limit_ms: limit,
+      set: "every",
+      setting: "fails",
+    },
+    {
+      name: cold.case,
+      from_us: cold.postmaster_start_us,
+      to_us: end,
+      limit_ms: limit,
+      set: "every",
+      setting: "no-evidence",
+    },
+  ];
+}
+
+/** readTimerInput reads what a run directory holds for timerJudgement. */
+export function readTimerInput(dir: string, run: Run, arm: TimerInput["arm"]): TimerInput {
+  const json = <T>(name: string) =>
+    parseJSON(readIfPresent(`${dir}/${name}`) ?? "null") as T | null;
+  // A cold case keeps PostgreSQL's log of the start before the event apart; where the collector
+  // wrote on in the same file, the later copy holds the earlier whole.
+  const before = readIfPresent(`${dir}/logs/postgresql-before.log`) ?? "";
+  const after = readIfPresent(`${dir}/logs/postgresql.log`) ?? "";
+  return {
+    arm,
+    windows: timerWindowsOf(run),
+    serverLogs: serverLogs(dir),
+    pgLog: before === "" || after.startsWith(before) ? after : `${before}\n${after}`,
+    role: json<RoleTimerRecord>("role-timer.json"),
+    inventory: json<TimerInventory>("timer-inventory.json"),
+  };
+}
+
+/** baseCutsOf is each base 25P04 on a backend the wait's drives saw wait on its holder. */
+function baseCutsOf(wait: WaitReport, timer: TimerJudgement): CutReport[] {
+  const waiters = wait.phase === null ? [] : allWaitDrives(wait.phase).flatMap(intendedWaiters);
+  return timer.windows
+    .flatMap((window) => window.base_evidence)
+    .filter((cut) =>
+      waiters.some(
+        (waiter) =>
+          waiter.pid === cut.pid &&
+          Math.floor(waiter.backend_start_us / 1_000_000) === cut.session_start_s &&
+          cut.at_ms * 1000 >= waiter.first_us
+      )
+    );
+}
+
 async function runAnalyze(flags: Flags): Promise<number> {
   // The catalog is the run's own: no flag puts another file in its place (readMeaningCatalog).
   if (flags.has("--meaning-catalog")) {
@@ -31354,6 +39665,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : `a cold case's control build is judged with --expect control, not ${expect}`
     );
   }
+  // The length proof by the database's own timer (Verification v30): the role setting, the spans,
+  // PostgreSQL's log of every cut and backend end, and the code's timers, judged per window. A
+  // base and a control are failing controls, whose 25P04s are their evidence of a transaction
+  // over 5 s; a head and a run judged against nothing are judged for their pass.
+  const timerInput = readTimerInput(
+    dir,
+    run,
+    expect === "baseline" || expect === "reverted" || expect === "control" ? "base" : "head"
+  );
+  const timer = timerJudgement(timerInput);
   // Production's pair of reads of the embedding commit, which each window's time per block read
   // is compared with, and the base run a head run is compared with, each as the caller names it.
   const productionPath = optional(flags, "--production-io");
@@ -31368,10 +39689,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // A cold case's measured window starts with PostgreSQL's new start: every transaction from there
   // on runs on what the stop and the page-cache drop left.
   const measuredStart = coldCase?.postmaster_start_us ?? run.load_start_us;
-  // The failover case judges its margin and its time per block read over one window, from the new
-  // postmaster's start to the judged window's end: its pair ends at the read after the tail
-  // (statements.json), as hnsw_insert_cost.tail does, so embedding commits that drain in the tail
-  // count too. A drive and the restart case keep the measured load's end.
+  // The failover case judges its time per block read over one window, from the new postmaster's
+  // start to the judged window's end: its pair ends at the read after the tail (statements.json),
+  // as hnsw_insert_cost.tail does, so embedding commits that drain in the tail count too. A drive
+  // and the restart case keep the measured load's end.
   const failoverPair = coldCase?.case === "failover";
   // A drive runs its lock-wait phase after its load span unless its inputs name none: then its
   // measured window ends with the load span, as a base's may (Inputs.lock_wait_phase).
@@ -31384,6 +39705,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
+  if (run.evidence_waiver !== undefined)
+    notes.push(`the evidence setting was waived for this run's boots: ${run.evidence_waiver.why}`);
+  // A cold case's control whose server source holds no R3 observer (r3Waiver) is judged by the
+  // database's timer alone, its R3 problems listed apart; the waiver holds only for the run's own
+  // server commit, and a head keeps R3's rule.
+  const r3Waived =
+    coldCase !== null && expect === "control" && run.r3_waiver?.commit === run.server_commit
+      ? run.r3_waiver
+      : null;
+  if (r3Waived !== null) notes.push(`R3 was not asked of this control: ${r3Waived.why}`);
+  notes.push(...timer.notes.map((note) => `the database's timer, listed apart: ${note}`));
   const snapshotText =
     coldCase?.case === "failover" && coldCase.recovery_snapshot !== undefined
       ? readIfPresent(`${dir}/${coldCase.recovery_snapshot}`)
@@ -31420,15 +39752,21 @@ async function runAnalyze(flags: Flags): Promise<number> {
         );
   // The start side of the outage is judged from the client release where a barrier whose every
   // check holds kept every client out until then: a failover's snapshot, or a restart's admission.
+  // It ends where the restored rules first admitted a new login, which the postmaster's reload of
+  // them puts a few ms past the release's mark.
   const releasedByBarrier =
     coldCase?.case === "failover"
       ? recoveryProblems.length === 0
       : admissionName !== undefined && admissionProblems.length === 0;
+  const effectiveUs =
+    coldCase?.case === "failover"
+      ? recoverySnapshot?.release_effective_us
+      : restartAdmission?.release_effective_us;
   const outageEnd =
     coldCase === null
       ? null
       : releasedByBarrier
-        ? (coldCase.client_release_us ?? coldCase.postmaster_start_us)
+        ? (effectiveUs ?? coldCase.client_release_us ?? coldCase.postmaster_start_us)
         : (coldCase.ready_us ?? coldCase.postmaster_start_us);
   // A cold case's outage starts at the earlier of stop_us and PostgreSQL's own receipt of the
   // stop, which its log records: the recipe reads stop_us just before it asks for the stop, and
@@ -31979,12 +40317,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
   }
+  // The samples are no proof of length or coverage (the database's timer is): what they did not
+  // cover is noted for the record and fails nothing.
   if (coldCase !== null) {
-    if (!outageCrossed) {
-      evidenceFailures.push(
-        "no sample follows PostgreSQL's new start, so the cold case's window after it is not sampled"
-      );
-    }
+    if (!outageCrossed) notes.push("no sample follows PostgreSQL's new start");
     if (outageErrors > 0) {
       notes.push(
         `the sampler failed ${outageErrors} times while PostgreSQL was stopped, before its first sample after the start`
@@ -32019,16 +40355,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     sampler_errors: sampleErrors,
     cpu: clockTicksPerSecond === null ? "unknown" : `${clockTicksPerSecond} ticks a second`,
   };
-  if (firstUs === null || firstUs > windowStart) {
-    evidenceFailures.push("the samples begin after the window starts");
-  }
-  if (lastUs === null || lastUs < windowEnd) {
-    evidenceFailures.push("the samples end before the window ends");
-  } else if (!gapAfterJudged) {
-    evidenceFailures.push(
-      "fewer than two samples follow the window's end, so a transaction open at its end has no bound"
-    );
-  }
+  if (firstUs === null || firstUs > windowStart)
+    notes.push("the samples begin after the window starts");
+  if (lastUs === null || lastUs < windowEnd) notes.push("the samples end before the window ends");
   const clockSamples = await readSamplerTiming(`${dir}/clock-samples.ndjson.gz`);
   const nodePauses = judgeNodePauses({
     windowStart,
@@ -32051,9 +40380,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
           },
   });
   evidenceFailures.push(...nodePauses.failures);
-  if (sampleErrors > 0) {
-    evidenceFailures.push(`the sampler failed ${sampleErrors} times inside the window`);
-  }
+  if (sampleErrors > 0) notes.push(`the sampler failed ${sampleErrors} times inside the window`);
 
   // The two loads: each its length, and what each kind got. The measured window's is the one the
   // head is decided on; the cold phase's runs the same kinds at the same rates first.
@@ -32065,8 +40392,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     const summary = JSON.parse(text) as LoadSummary;
     const seconds = (summary.load_end_us - summary.load_start_us) / 1e6;
-    if (summary.setup_only)
-      evidenceFailures.push("a pre-crash setup load cannot stand for the full validation load");
     if (seconds < lengthS - 1) {
       evidenceFailures.push(`the ${phase} load ran ${seconds} s, short of ${lengthS} s`);
     }
@@ -32125,6 +40450,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
     );
   }
   if (expect !== "head") notes.push(...scheduleProblems);
+  // The searches that answered 503 over the load span, leaving out the minutes after the measured
+  // boot, its one start: a share past about 1 % is flagged, a "not working" finding that fails
+  // nothing here.
+  const loadRequests =
+    coldCase === null ? await readLoadRequests(`${dir}/load/measured/requests.ndjson.gz`) : null;
+  const searchShare =
+    loadRequests === null
+      ? null
+      : searchUnavailableShare(loadRequests, run.load_start_us, loadSpanEnd, [run.window_start_us]);
+  for (const [kind, one] of Object.entries(searchShare?.by_kind ?? {}))
+    if (one.flagged)
+      notes.push(
+        `searches of kind ${kind} answered 503 in ${one.unavailable} of ${one.sent} sent in the load span (${((one.share ?? 0) * 100).toFixed(2)} %), past about ${SEARCH_503_SHARE * 100} %: a not-working finding`
+      );
 
   // The logs: the recount's and the block index's lines, and the stub's batches.
   const measured = readLines(`${dir}/${run.logs.measured}`);
@@ -32193,7 +40532,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
     "in the cold phase, ",
     r3Outage
   );
-  const r3Problems = r3.problems;
   // Every long transaction R3 confirmed in either span, the measured window's last: one open
   // across the boundary is in both.
   const r3ByKey = new Map([...r3Cold.byKey, ...r3.byKey]);
@@ -32303,6 +40641,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     if (migration) return "the migration runner";
     if (indexBuild) return CONCURRENT_INDEX_BUILD_APART;
     if (recipeBackend(pid, backendStartUs, application)) return "a session of the recipe's own";
+    // The sampler logs in as the administrative role and names its session at every read; after
+    // a cold case's start its counts of the backlogs read a cold cache for seconds.
+    if (application === BACKLOG_APPLICATION) return "the recipe's refusal backlog sampler";
     for (const state of cacheStates.values()) {
       if (pid === state.pid && backendStartUs === state.backend_start_us) {
         return "the recipe's read of shared_buffers";
@@ -32325,8 +40666,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     listen_sessions: all.filter((tx) => listeners.has(tx.pid)).length,
     migration_runner: all.filter((tx) => tx.migration && !listeners.has(tx.pid)).length,
     not_client_backends: all.filter((tx) => tx.backendType !== "client backend").length,
-    recipe_sessions: all.filter((tx) => recipeBackend(tx.pid, tx.backendStartUs, tx.application))
-      .length,
+    recipe_sessions: all.filter(
+      (tx) =>
+        recipeBackend(tx.pid, tx.backendStartUs, tx.application) ||
+        tx.application === BACKLOG_APPLICATION
+    ).length,
     concurrent_index_builds: indexBuilds.length,
   };
   const unidentifiedCounted = unidentified.filter(
@@ -32478,7 +40822,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
             Math.ceil((marginPauseBounds.get(key)?.lifetime_upper_bound_ms ?? 0) * 1000)
           );
     const answer: MeaningAttribution = {
-      excluded: false,
+      tied: false,
       tie: null,
       reason: "no approved meaning-opening evidence",
       caller: null,
@@ -32491,16 +40835,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : boundUs === null
           ? null
           : "sampled lifetime upper bound",
-      statement_least_duration_ms: null,
-      outside_statement_upper_bound_ms: null,
-      outside_statement_limit_ms:
-        coldCase?.case === "failover" && judgement.phase === "measured" ? 2500 : 5000,
-      statement_runs: [],
     };
-    // Verification v25: the initiating search path tied by the transaction's own backend session
-    // and vxid (R3's line where it already names the initiator, else the evidence line's
-    // initiating_path), or a catalog query_id that the tested commit's code proves no path
-    // outside the exclusion sends.
+    // The tie the result names: the initiating search path tied by the transaction's own backend
+    // session and vxid (R3's line where it already names the initiator, else the evidence line's
+    // initiating_path), or a catalog query_id that the tested commit's code proves only a search
+    // sends.
     const r3Path = [...(r3Evidence?.paths ?? [])].find((path) => initiatingSearch(path) !== null);
     const evidencePath = evidenceOn
       ? evidence.get(`${tx.pid}@${tx.backendStartUs}#${tx.vxid}`)
@@ -32517,18 +40856,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
       catalogByQueryId
     );
     if (opening !== undefined) {
-      answer.excluded = true;
+      answer.tied = true;
       answer.opening_proved = true;
       answer.tie = r3Path !== undefined ? "R3 opening path" : "evidence opening path";
       answer.caller = initiatingSearch(opening)?.caller ?? null;
       answer.path = opening;
-      answer.reason =
-        "its initiating search path ties it to a search by meaning (Verification v25)";
+      answer.reason = "its initiating search path ties it to a search by meaning";
     } else if (meaningCatalog.catalog !== null && witnessed.length > 0) {
-      answer.excluded = true;
+      answer.tied = true;
       answer.tie = "catalog query_id";
       answer.meaning_statement_proved = true;
-      answer.reason = `query_id ${witnessed[0]} is sent by no path outside the exclusion (Verification v25)`;
+      answer.reason = `query_id ${witnessed[0]} is sent by a search alone`;
     } else {
       answer.reason =
         !evidenceOn && r3Path === undefined
@@ -32539,12 +40877,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     attributionByKey.set(key, answer);
     return answer;
-  };
-  const meaningTransaction = (judgement: Judged) => meaningAttribution(judgement).excluded;
-  const transactionLine = (into: string[], line: string, meaning: boolean) => {
-    // Only c-cold-index changes. The normal drive's R1/moved-wait checks remain unchanged.
-    if (coldCase !== null && meaning) return;
-    into.push(line);
   };
   const describe = (judgement: Judged) => {
     const { tx, activity } = judgement;
@@ -33476,15 +41808,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
       caseIncomplete.push(
         "the emulated failover ran a priming/planning warm-up or did not record its omission"
       );
-    if (
-      !existsSync(`${dir}/load/setup/summary.json`) ||
-      !existsSync(`${dir}/load/setup/requests.ndjson.gz`)
-    )
-      caseIncomplete.push(
-        "the emulated failover did not retain its pre-crash setup load and requests"
-      );
   }
   const caseServerErrors: string[] = [];
+  // What a cold case's own facts fail (Verification v34): at either arm, a restart of Dispatch and
+  // an acknowledged write missing after the case; at the head, an interrupted read the server did
+  // not follow to its end and a kind of request Dispatch did not answer again.
+  const caseFailures: string[] = [];
+  const headCaseFailures: string[] = [];
   let caseReport: Record<string, unknown> | null = null;
   if (coldCase !== null) {
     const residencyText = readIfPresent(`${dir}/${coldCase.residency}`);
@@ -33587,12 +41917,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
           "mincore does not show every named embeddings/index and document_search/GIN file out of the page cache before the start"
         );
     }
+    // The load runs from before the stop through the start to a load span past the client
+    // release, so requests are in flight across the event and the window after it carries the load.
+    const release = coldCase.client_release_us ?? coldCase.ready_us ?? coldCase.postmaster_start_us;
     if (
-      coldCase.case !== "failover" &&
-      !(run.load_start_us < coldCase.stop_us && coldCase.stop_us < run.load_end_us)
+      !(
+        run.load_start_us < coldCase.stop_us &&
+        run.load_end_us - release >= (run.inputs.duration_s - 1) * 1_000_000
+      )
     ) {
       caseIncomplete.push(
-        "the stop did not fall inside the measured load, so it was not made under load"
+        "the measured load did not run from before the stop to a load span past the client release, so the event was not made under load"
       );
     }
     if (
@@ -33656,23 +41991,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // no answer to a request sent after it is the head's.
     const outageFailed: Record<string, number> = {};
     const afterFailed: Record<string, number> = {};
-    let requestsRead = false;
-    if (existsSync(`${dir}/load/measured/requests.ndjson.gz`)) {
-      requestsRead = true;
-      for await (const line of gzipLines(`${dir}/load/measured/requests.ndjson.gz`)) {
-        const request = parseJSON(line) as {
-          kind?: string;
-          sent_us?: number;
-          status?: number;
-        } | null;
-        if (request === null || typeof request.sent_us !== "number") continue;
-        const status = request.status ?? 0;
-        if (status !== 0 && status < 500) continue;
-        const tally =
-          reconnected !== null && request.sent_us >= reconnected ? afterFailed : outageFailed;
-        tally[request.kind ?? "unknown"] = (tally[request.kind ?? "unknown"] ?? 0) + 1;
-      }
-    } else {
+    const loaded = await readLoadRequests(`${dir}/load/measured/requests.ndjson.gz`);
+    const requestsRead = loaded !== null;
+    const requests = loaded ?? [];
+    for (const request of requests) {
+      if (request.status !== 0 && request.status < 500) continue;
+      const tally =
+        reconnected !== null && request.sent_us >= reconnected ? afterFailed : outageFailed;
+      tally[request.kind] = (tally[request.kind] ?? 0) + 1;
+    }
+    if (!requestsRead) {
       caseIncomplete.push(
         "load/measured/requests.ndjson.gz is missing: the load's answers across the stop are not known"
       );
@@ -33687,36 +42015,156 @@ async function runAnalyze(flags: Flags): Promise<number> {
         `the measured load's requests that got a 5xx or no answer before Dispatch reconnected, the outage's: ${JSON.stringify(outageFailed)}`
       );
     }
+    // The reads the crash cut and how the server followed each (Verification v34): a failover that
+    // interrupts no read in flight is no failover evidence, and at the head each read it cut must
+    // run again and answer on its retry, or answer an error within its own bound.
+    const logs = serverLogs(dir);
+    const followed = followReads({
+      logs,
+      requests,
+      outageStartUs: outageStart ?? coldCase.stop_us,
+      stoppedUs: coldCase.stopped_us,
+      postmasterStartUs: coldCase.postmaster_start_us,
+      windowEndUs: windowEnd,
+    });
+    const awaitText =
+      coldCase.await_read === undefined
+        ? undefined
+        : readIfPresent(`${dir}/${coldCase.await_read}`);
+    if (coldCase.case === "failover" && followed.crash_interrupted === 0)
+      caseIncomplete.push(
+        "no failover evidence: the crash interrupted no read in flight, by the server's lines and the load's answers"
+      );
+    if (coldCase.case === "failover") headCaseFailures.push(...followed.problems);
+    // Dispatch answers again with no restart of its own and no manual step: each kind's first
+    // successful answer after the new start, and one measured process and boot throughout.
+    const answers = firstAnswers(requests, run.inputs.rates, coldCase.postmaster_start_us, release);
+    for (const [kind, answer] of Object.entries(answers))
+      if (answer.first_answer === null)
+        headCaseFailures.push(
+          `Dispatch answered no ${kind} request sent after the new postmaster's start (${answer.sent_after_start} sent)`
+        );
+    // How long each kind, the searches apart, went on answering 503 after the new start: a search
+    // kind past about 2 minutes is flagged for the architect, and fails nothing here.
+    const searchUnavailable = unavailableAfterStart(requests, coldCase.postmaster_start_us);
+    for (const [kind, unavailable] of Object.entries(searchUnavailable.by_kind))
+      if (unavailable.flagged)
+        notes.push(
+          `searches of kind ${kind} answered 503 until ${(unavailable.last_after_start_ms ?? 0) / 1000} s after the new start (${unavailable.count} of them, the first at ${(unavailable.first_after_start_ms ?? 0) / 1000} s), past about ${SEARCH_503_AFTER_START_S} s: the figures go to the architect`
+        );
+    const boots = (readIfPresent(`${dir}/logs/measured.log`) ?? "")
+      .split("\n")
+      .filter((line) => line.includes('msg="dispatch: listening"')).length;
+    const pidAtStop = coldCase.server_pid_at_stop;
+    const pidAtEnd = coldCase.server_pid_at_end;
+    if (typeof pidAtStop !== "number" || typeof pidAtEnd !== "number")
+      caseIncomplete.push(
+        "run.json records no measured server process at the stop and at the window's end, so no restart of Dispatch is ruled out"
+      );
+    else if (pidAtStop !== pidAtEnd || boots !== 1)
+      caseFailures.push(
+        `Dispatch restarted across the case: its process was ${pidAtStop} at the stop and ${pidAtEnd} at the window's end, and logs/measured.log holds ${boots} boots`
+      );
+    // Every write the load got a success answer for, read back after the case.
+    const acknowledgedText =
+      coldCase.acknowledged_writes === undefined
+        ? undefined
+        : readIfPresent(`${dir}/${coldCase.acknowledged_writes}`);
+    const acknowledged =
+      acknowledgedText === undefined
+        ? null
+        : (parseJSON(acknowledgedText) as AcknowledgedWrites | null);
+    if (acknowledged === null) {
+      caseIncomplete.push(
+        "acknowledged-writes.json is missing: no write the load got a success answer for is read back after the case"
+      );
+    } else {
+      const lost = acknowledged.missing.map(
+        (write) =>
+          `an acknowledged ${write.kind} answered at ${isoOf(write.end_us)} is missing after the case: ${write.why}`
+      );
+      caseFailures.push(...lost.slice(0, FAILURE_LINES));
+      if (lost.length > FAILURE_LINES)
+        caseFailures.push(`and ${lost.length - FAILURE_LINES} more acknowledged writes missing`);
+    }
+    // The practice the database and Dispatch ran: no warming production cannot run, and the
+    // head's own cache replay after the new start.
+    const practice = practiceFacts({
+      readings: (["measured-start", "measured-end"] as const).map((label) => ({
+        label,
+        state: cacheStates.get(label),
+      })),
+      statements: readStatements(`${dir}/statements.json`),
+      logs,
+      windowStartUs: windowStart,
+      postmasterStartUs: coldCase.postmaster_start_us,
+    });
+    caseIncomplete.push(...practice.problems.map((problem) => `no evidence: ${problem}`));
+    if (expect === "head" && practice.replays_began_after_start === 0)
+      caseIncomplete.push(
+        "the head's cache replay logged no replay begun after the new start, so the practice it runs is not shown"
+      );
+    // Dispatch reconnects through its usual connections: logins under its own application names
+    // after the new start, as the Dispatch role where the run records it, in PostgreSQL's log.
+    const logins = [...timerLog(timerInput.pgLog).backends.values()]
+      .filter(
+        (backend) =>
+          (timerInput.role === null || backend.user === timerInput.role.role) &&
+          dispatchApplication(backend.application) &&
+          backend.authorized_ms !== null &&
+          backend.authorized_ms * 1000 >= coldCase.postmaster_start_us
+      )
+      .sort((a, b) => (a.authorized_ms ?? 0) - (b.authorized_ms ?? 0));
+    if (logins.length === 0)
+      caseIncomplete.push(
+        "PostgreSQL's log shows no login of Dispatch's own connections after the new start, so its reconnection through them is not shown"
+      );
     // The cold long transaction: an embedding commit of the window after the start that the
-    // samples saw open past 5 s or that R3 confirmed long. The control must show one; the head
-    // fails on one.
+    // samples saw open past 5 s, that R3 confirmed long or that the role's limit cut. The control
+    // must show one; the head fails on one. A control R3 is waived for shows it by the cut alone.
     const embeddingCommit = PATHS.findIndex((path) => path.id === "embedding-commit");
-    const coldLong = [
-      ...judged
-        .filter(
-          (judgement) =>
-            judgement.phase === "measured" &&
-            judgement.path === embeddingCommit &&
-            judgement.verdict === "over 5 s"
-        )
-        .map(
-          (judgement) =>
-            `sampled: pid ${judgement.tx.pid}, vxid ${judgement.tx.vxid}, open at least ${judgement.lowerUs / 1000} ms`
-        ),
-      ...[...r3.byKey]
-        .filter(([key]) => {
-          const judgement = judgedByKey.get(key);
-          return (
-            judgement !== undefined &&
-            judgement.path === embeddingCommit &&
-            judgement.phase === "measured"
-          );
-        })
-        .map(([, confirmed]) => `R3 confirmed: ${confirmed.Tx}, ${confirmed.AgeMs} ms`),
-    ];
+    // A 25P04 under the role's transaction_timeout of the window after the start, on the
+    // embedding commit's statement, shows it open that long (timerJudgement's base_evidence).
+    const coldCuts = timer.windows
+      .filter((window) => window.window === coldCase.case)
+      .flatMap((window) => window.base_evidence)
+      .filter((cut) => cut.path === "embedding-commit")
+      .map(
+        (cut) =>
+          `cut at the role's limit: backend ${cut.pid} at ${isoOf(cut.at_ms * 1000)}, ${JSON.stringify(cut.statement ?? "")}`
+      );
+    const coldLong =
+      r3Waived !== null
+        ? coldCuts
+        : [
+            ...judged
+              .filter(
+                (judgement) =>
+                  judgement.phase === "measured" &&
+                  judgement.path === embeddingCommit &&
+                  judgement.verdict === "over 5 s"
+              )
+              .map(
+                (judgement) =>
+                  `sampled: pid ${judgement.tx.pid}, vxid ${judgement.tx.vxid}, open at least ${judgement.lowerUs / 1000} ms`
+              ),
+            ...[...r3.byKey]
+              .filter(([key]) => {
+                const judgement = judgedByKey.get(key);
+                return (
+                  judgement !== undefined &&
+                  judgement.path === embeddingCommit &&
+                  judgement.phase === "measured"
+                );
+              })
+              .map(([, confirmed]) => `R3 confirmed: ${confirmed.Tx}, ${confirmed.AgeMs} ms`),
+            ...coldCuts,
+          ];
     if (expect === "control" && coldLong.length === 0) {
       failures.push(
-        "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was seen open past 5 s or confirmed long by R3"
+        r3Waived !== null
+          ? "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was cut at the role's limit, the database's timer this control is judged by"
+          : "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was seen open past 5 s, confirmed long by R3 or cut at the role's limit"
       );
     }
     // A restart's admission: when its session connected and when the release came, each from
@@ -33754,6 +42202,61 @@ async function runAnalyze(flags: Flags): Promise<number> {
         problems: admissionProblems,
       };
     }
+    // A control's first boot under the role's limit (ControlBoot): where the limit cut it, its
+    // 25P04 in PostgreSQL's log (the boot window's base evidence) and the server's own line of it,
+    // whose message names the path, are the base's evidence; the reset, the measured boot with no
+    // defaults, their second making and the replacement of the role's backends are its record, and
+    // every backend serving each later window must have logged in after that making.
+    const controlBoot = coldCase.control_boot;
+    let controlBootReport: Record<string, unknown> | null = null;
+    if (controlBoot !== undefined) {
+      const bootWindow = timer.windows.find((window) => window.window === "boot");
+      const cutLines = (readIfPresent(`${dir}/${controlBoot.log}`) ?? "")
+        .split("\n")
+        .filter((line) => line.includes("SQLSTATE 25P04"));
+      const between = (one: { at_us: number }) =>
+        one.at_us >= controlBoot.started_us && one.at_us <= controlBoot.cold_from_us;
+      const resets = (timerInput.role?.resets ?? []).filter(between);
+      const madeAgain = (timerInput.role?.made ?? []).filter(between);
+      const replaced = (timerInput.role?.replacements ?? []).filter(between);
+      if (controlBoot.cut) {
+        if (cutLines.length === 0)
+          caseIncomplete.push(
+            `no evidence of the control's boot cut: ${controlBoot.log} has no line naming SQLSTATE 25P04`
+          );
+        if ((bootWindow?.base_evidence ?? []).length === 0)
+          caseIncomplete.push(
+            "no evidence of the control's boot cut: PostgreSQL's log shows no 25P04 on a backend of the Dispatch role inside the boot window"
+          );
+        if (resets.length === 0 || madeAgain.length === 0 || replaced.length === 0)
+          caseIncomplete.push(
+            "role-timer.json records no reset, second making or replacement of the role's backends between the control's cut boot and its cold window"
+          );
+      }
+      controlBootReport = {
+        log: controlBoot.log,
+        cut: controlBoot.cut,
+        boot: { from: isoOf(controlBoot.started_us), exited: isoOf(controlBoot.exited_us) },
+        server_lines: cutLines.map((line) => ({ path: slogField(line, "msg"), line })),
+        base_evidence: bootWindow?.base_evidence ?? [],
+        resets,
+        measured_boot:
+          controlBoot.measured_boot_us === undefined || controlBoot.listened_us === undefined
+            ? null
+            : {
+                started: isoOf(controlBoot.measured_boot_us),
+                listened: isoOf(controlBoot.listened_us),
+              },
+        made_again: madeAgain,
+        replaced,
+        cold_from: isoOf(controlBoot.cold_from_us),
+        serving: Object.fromEntries(
+          timer.windows
+            .filter((window) => window.window !== "boot")
+            .map((window) => [window.window, window.serving])
+        ),
+      };
+    }
     caseReport = {
       case: coldCase.case,
       interpretation:
@@ -33763,7 +42266,57 @@ async function runAnalyze(flags: Flags): Promise<number> {
       recovery_snapshot: recoverySnapshot,
       admission,
       judged_window: { from: isoOf(coldCase.postmaster_start_us), to: isoOf(windowEnd) },
-      failover_margin_ms: coldCase.case === "failover" ? 2500 : null,
+      // The Dispatch role's defaults through the window after the start, 5 s as in every window:
+      // the making before it and the reads at its start and end.
+      role_setting: {
+        made: timerInput.role?.made ?? [],
+        marks: (timerInput.role?.marks ?? []).filter((mark) => mark.window === coldCase.case),
+      },
+      control_boot: controlBootReport,
+      practice: {
+        arm:
+          expect === "control"
+            ? "the base: its code runs no cache replay and no read retry, so it is judged by its long transaction over 5 s"
+            : "the head: Dispatch's cache replay after a start, its pool's ping before a hand-out and its retry of reads a failover cuts, each its own code's",
+        recipe: run.inputs.cache_preparation?.after_start ?? null,
+        extension: run.pg_prewarm_extension ?? null,
+        ...practice,
+      },
+      load: {
+        start: isoOf(run.load_start_us),
+        until: typeof coldCase.load_until_us === "number" ? isoOf(coldCase.load_until_us) : null,
+        end: isoOf(run.load_end_us),
+      },
+      await_read: awaitText === undefined ? null : (parseJSON(awaitText) ?? null),
+      interrupted_reads: {
+        in_flight_at_stop: followed.in_flight_at_stop,
+        crash_interrupted: followed.crash_interrupted,
+        reruns: followed.reruns.map((rerun) => ({
+          ...rerun,
+          first_failure: isoOf(rerun.first_failure_us),
+          ended: isoOf(rerun.ended_us),
+        })),
+        unended: followed.unended,
+        unfollowed: followed.unfollowed,
+        problems: followed.problems,
+      },
+      answering_again: {
+        first_answers: answers,
+        dispatch_process: { at_stop: pidAtStop ?? null, at_end: pidAtEnd ?? null, boots },
+        manual_steps:
+          "none: from the stop to the window's end the recipe sent Dispatch only the load and /healthz reads (short-transactions.sh st_cold_window)",
+        reconnection: {
+          logins: logins.length,
+          first_login:
+            logins[0]?.authorized_ms === undefined || logins[0].authorized_ms === null
+              ? null
+              : isoOf(logins[0].authorized_ms * 1000),
+          application: logins[0]?.application ?? null,
+        },
+      },
+      acknowledged_writes: acknowledged,
+      errors: windowErrors(requests, outageStart ?? coldCase.stop_us, windowEnd),
+      search_unavailable: searchUnavailable,
       relation_cases:
         recoverySnapshot === null
           ? null
@@ -33866,24 +42419,43 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "the base ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and each moved wait's base control is its own drive of the base on a fresh database, under the same samplers and node-pause rule, which this run does not hold"
       );
     }
+    // The base runs under the same role setting as the head, which its 25P04s are evidence by.
+    failures.push(
+      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+      ...timer.windows.flatMap((window) =>
+        window.failures.map((failure) => `${window.window}: ${failure}`)
+      )
+    );
+    // Beside what the samples and R3 saw, a 25P04 under the role's 5 s on a path whose site starts
+    // no shorter timer of its own shows a transaction of that path over 5 s (timerJudgement's
+    // base_evidence): tied by its backend and the statement PostgreSQL logged with it. A span
+    // over 5 s shows nothing at the base.
+    const timerCuts = timer.windows.flatMap((window) =>
+      window.base_evidence.map((cut) => ({ ...cut, window: window.window }))
+    );
     for (const [index, def] of PATHS.entries()) {
       if (def.role !== "r1") continue;
       const over = long.filter((judgement) => judgement.path === index);
       const confirmed = over.filter((judgement) => r3ByKey.has(txKey(judgement.tx)));
+      const cut = timerCuts.filter((one) => one.path === def.id);
       const longest = paths[index]?.longest ?? null;
       const commit = historicalFixes.get(def.id);
       if (commit !== undefined) {
-        if (over.length > 0) {
+        if (over.length > 0 || cut.length > 0) {
           failures.push(
-            `R1 group ${def.id} has ${over.length} transactions open past 5 s here, so ${commit}, which --historical-fixes names, did not remove its cause before this build`
+            `R1 group ${def.id} has ${over.length} transactions open past 5 s and ${cut.length} cut at the role's 5 s here, so ${commit}, which --historical-fixes names, did not remove its cause before this build`
           );
         } else {
           notes.push(
             `R1 group ${def.id} is accepted through ${commit}, the commit that removed its cause: its control is this base with that commit's change reverted, driven the same way`
           );
         }
+      } else if (confirmed.length === 0 && cut[0] !== undefined) {
+        notes.push(
+          `R1 group ${def.id} reproduces by the database's timer: ${cut.length} 25P04 under the role's 5 s in ${[...new Set(cut.map((one) => one.window))].join(" and ")}, the first on backend ${cut[0].pid} at ${isoOf(cut[0].at_ms * 1000)} in ${JSON.stringify(cut[0].statement ?? "")}`
+        );
       } else if (longest === null) {
-        failures.push(`R1 group ${def.id} was not seen in any sample`);
+        failures.push(`R1 group ${def.id} was not seen in any sample nor cut at the role's 5 s`);
       } else if (over.length === 0) {
         failures.push(
           `R1 group ${def.id}: no transaction of it held one vxid across more than 5 s of samples in either phase; its longest was open at least ${longest.open_at_least_ms} ms`
@@ -33908,7 +42480,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
     for (const wait of waits) {
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
-      } else if (wait.base_bound !== null && wait.sampled_over_5s === 0 && wait.r3_over_5s === 0) {
+      } else if (
+        wait.base_bound !== null &&
+        wait.sampled_over_5s === 0 &&
+        wait.r3_over_5s === 0 &&
+        baseCutsOf(wait, timer).length === 0
+      ) {
         // A wait the base bounds itself (Site.baseBound) whose drive, its holder past 5 s, shows no
         // waiting transaction past 5 s, in the samples or in R3: its control is that the waiting
         // request stood in the protected transaction. A bound on the client does not end the
@@ -33918,9 +42495,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
             `moved wait ${wait.id}, which the base bounds at ${wait.base_bound.bound_ms} ms (${wait.base_bound.bound}): its contention drive shows no waiting request in the same virtualtransaction as the same call's protected writes (${describePairs(wait.contention)})`
           );
         }
-      } else if (wait.confirmed_long === 0) {
+      } else if (wait.confirmed_long === 0 && baseCutsOf(wait, timer).length === 0) {
         failures.push(
-          `moved wait ${wait.id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${wait.sampled_over_5s} seen past 5 s, ${wait.r3_confirmed} confirmed by R3)`
+          `moved wait ${wait.id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${wait.sampled_over_5s} seen past 5 s, ${wait.r3_confirmed} confirmed by R3), and none was cut at the role's 5 s`
         );
       } else if (wait.lock === "cursor" && wait.contention?.verdict !== "waited") {
         // The no-wait drive at the base shows the pass asking for the held row and waiting.
@@ -33929,6 +42506,15 @@ async function runAnalyze(flags: Flags): Promise<number> {
         );
       }
       const planned = run.inputs.lock_waits.sites.find((site) => site.id === wait.id);
+      if (
+        wait.driven &&
+        wait.phase !== null &&
+        baseProofApart(wait.phase, planned) &&
+        wait.phase.completion?.ok !== true
+      )
+        notes.push(
+          `moved wait ${wait.id}: the base's call did not complete after the release (${wait.phase.completion?.detail ?? "nothing was read"}); its control is its transaction over 5 s, since v34 asks the base's protected write only of a wait the base bounds itself or a read-only site`
+        );
       if (
         wait.driven &&
         planned?.read_witness !== undefined &&
@@ -33944,11 +42530,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // The failing control of an R1 group accepted through the commit that removed its cause
     // (--historical-fixes): the base with that commit's change reverted, driven the same way. Each
     // group named there must reproduce here, a transaction of it seen open past 5 s in the samples
-    // and confirmed long by R3, in either phase, with R3's observation complete and the load span
-    // under production's cache pressure, as the base's own run must; the head, driven the
-    // same way, then shows it no longer does. Groups it does not name and the moved waits are the
-    // base run's to reproduce, not this one's.
-    failures.push(...r3Cold.problems, ...r3Problems);
+    // and confirmed long by R3, or cut at the role's 5 s, in either phase, with R3's observation
+    // whole but for its coverage records, the role setting holding and the load span under
+    // production's cache pressure, as the base's own run must; the head, driven the same way, then
+    // shows it no longer does. Groups it does not name and the moved waits are the base run's to
+    // reproduce, not this one's.
+    failures.push(
+      ...r3Cold.problemsBeyondCoverage,
+      ...r3.problemsBeyondCoverage,
+      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+      ...timer.windows.flatMap((window) =>
+        window.failures.map((failure) => `${window.window}: ${failure}`)
+      )
+    );
     if (spanShare.read_share !== null && spanShare.read_share < PRESSURE_READ_SHARE_FLOOR) {
       failures.push(
         `the load span read ${spanShare.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${spanShare.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
@@ -33961,9 +42555,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
         (judgement) => judgement.path === index && r3ByKey.has(txKey(judgement.tx))
       );
       const top = confirmed[0];
-      if (top === undefined) {
+      const cut = timer.windows
+        .flatMap((window) => window.base_evidence)
+        .find((one) => one.path === def.id);
+      if (top === undefined && cut !== undefined) {
+        notes.push(
+          `R1 group ${def.id} reproduces with ${commit} reverted by the database's timer: a 25P04 under the role's 5 s on backend ${cut.pid} at ${isoOf(cut.at_ms * 1000)} in ${JSON.stringify(cut.statement ?? "")}`
+        );
+      } else if (top === undefined) {
         failures.push(
-          `R1 group ${def.id} does not reproduce with ${commit} reverted: no transaction of it was both seen open past 5 s and confirmed long by R3 (its longest was open at least ${paths[index]?.longest?.open_at_least_ms ?? 0} ms), so ${commit} is not shown to have removed its cause`
+          `R1 group ${def.id} does not reproduce with ${commit} reverted: no transaction of it was both seen open past 5 s and confirmed long by R3 (its longest was open at least ${paths[index]?.longest?.open_at_least_ms ?? 0} ms), nor cut at the role's 5 s, so ${commit} is not shown to have removed its cause`
         );
       } else {
         notes.push(
@@ -33989,110 +42590,57 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "the head ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and a head window that ends before its last lock-wait drive ends does not count"
       );
     }
-    if (coldCase === null) failures.push(...refusalBacklog.failures);
-    if (coldCase?.case === "failover") {
-      for (const judgement of judged) {
-        if (judgement.phase !== "measured") continue;
-        const { tx } = judgement;
-        const observedAge = tx.maxObservedAgeUs === undefined ? null : tx.maxObservedAgeUs / 1000;
-        const lifetimeBound =
-          judgement.upperUs === null
-            ? null
-            : Math.max(
-                judgement.upperUs / 1000,
-                marginPauseBounds.get(txKey(tx))?.lifetime_upper_bound_ms ?? 0
-              );
-        if (
-          (observedAge !== null && observedAge >= 2500) ||
-          lifetimeBound === null ||
-          lifetimeBound >= 2500
-        )
-          transactionLine(
-            failures,
-            `emulated failover margin: ${pathID(judgement.path)} pid ${tx.pid}, vxid ${tx.vxid}: observed age ${observedAge ?? "unknown"} ms, lifetime upper bound ${lifetimeBound ?? "unknown"} ms; every overlapping server transaction must stay strictly below 2500 ms from the new postmaster's start`,
-            meaningTransaction(judgement)
-          );
-      }
+    // A backlog the record cannot prove drained proves the head no more than one that did not.
+    if (coldCase === null) failures.push(...refusalBacklog.failures, ...refusalBacklog.unproven);
+    // The length proof by the database's own timer (timerJudgement): the role setting, each
+    // window's spans, cuts and unwatched transactions, and the code's timers. The window a run
+    // decides on, a drive's measured window or a cold case's window after the start, fails on each
+    // transaction of its set over its limit or with no bound; a window with a cut no site's own
+    // timer explains is no evidence, and the run goes again. The cold phase's long or unbounded
+    // transactions are the cold inventory's.
+    failures.push(...timer.problems.map((problem) => `the database's timer: ${problem}`));
+    for (const window of timer.windows) {
+      failures.push(
+        ...window.no_evidence.map((reason) => `${window.window}: no evidence: ${reason}`)
+      );
+      if (window.window === "cold") continue;
+      failures.push(
+        ...window.failures.map((failure) => `${window.window}: ${failure}`),
+        ...window.unproven.map((entry) => `${window.window}: unproven: ${entry}`)
+      );
     }
-    // The head keeps every transaction of an R1 group and of a moved wait in the measured window
-    // within 5 s, in the samples and in R3's records, with R3's observation of that window
-    // complete; each of them is driven there; and a transaction of that window whose sightings
-    // disagree, or a row there that names none, is evidence that cannot be judged on any path. A
-    // census path's long transaction fails nothing, and the cold phase's long transactions are
-    // the cold inventory's. A cold case's window after the start decides on every path: each of
-    // its transactions past 5 s, or that cannot be judged against 5 s, census paths among them,
-    // is unresolved, so none is passed as the census's.
     const decides = (judgement: Judged) => coldCase !== null || target(judgement);
     const targetLines: string[] = [];
-    const evidenceLines: string[] = [];
     for (const judgement of judged) {
-      if (
-        judgement.phase !== "measured" ||
-        (judgement.verdict === "5 s or less" && !pauseBounds.has(txKey(judgement.tx)))
-      )
-        continue;
-      const { tx, verdict, why, lowerUs, upperUs } = judgement;
+      if (judgement.phase !== "measured" || !decides(judgement)) continue;
+      const { tx, verdict, lowerUs } = judgement;
       const name = `a ${pathID(judgement.path)} transaction (pid ${tx.pid}, vxid ${tx.vxid}, first seen ${isoOf(tx.firstSeenUs)})`;
       const pauseBound = pauseBounds.get(txKey(tx));
-      if (tx.gaps > 0) {
-        transactionLine(
-          evidenceLines,
-          `${name} cannot be judged against 5 s: ${why}`,
-          meaningTransaction(judgement)
+      if (pauseBound !== undefined) {
+        targetLines.push(
+          `${name} has lifetime upper bound ${pauseBound.lifetime_upper_bound_ms} ms across the node pause ending at ${pauseBound.pause}; this counts as open more than 5 s at the head, not as an observed age`
         );
-      } else if (decides(judgement) && pauseBound !== undefined) {
-        transactionLine(
-          targetLines,
-          `${name} has lifetime upper bound ${pauseBound.lifetime_upper_bound_ms} ms across the node pause ending at ${pauseBound.pause}; this counts as open more than 5 s at the head, not as an observed age`,
-          meaningTransaction(judgement)
-        );
-      } else if (decides(judgement) && verdict === "over 5 s") {
-        transactionLine(
-          ioWaitAlone(judgement) ? ioWaitLines : targetLines,
-          `${name} was open at least ${lowerUs / 1000} ms${ioWaitAlone(judgement) ? `, waiting on I/O at each of its ${judgement.activity.rows} samples` : ""}`,
-          meaningTransaction(judgement)
-        );
-      } else if (decides(judgement)) {
-        transactionLine(
-          targetLines,
-          `${name} cannot be judged against 5 s: ${why}; open at least ${lowerUs / 1000} ms, at most ${upperUs === null ? "unknown" : `${upperUs / 1000} ms`}`,
-          meaningTransaction(judgement)
+      } else if (verdict === "over 5 s") {
+        (ioWaitAlone(judgement) ? ioWaitLines : targetLines).push(
+          `${name} was open at least ${lowerUs / 1000} ms${ioWaitAlone(judgement) ? `, waiting on I/O at each of its ${judgement.activity.rows} samples` : ""}`
         );
       }
     }
-    listFailures(targetLines, "transactions of an R1 group or a moved wait past 5 s or not judged");
-    listFailures(evidenceLines, "transactions whose sightings disagree");
-    listFailures(
-      suspects
-        .filter((row) => row.atUs >= measuredStart)
-        .map(
-          (row) =>
-            `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction ${
-              row.vxid === ""
-                ? `open since ${isoOf(row.xactStartUs ?? row.atUs)} with no vxid`
-                : `with vxid ${row.vxid} and no backend_start`
-            }, which no sighting bounds`
-        ),
-      "rows that name no transaction"
-    );
-    failures.push(...r3Problems);
+    listFailures(targetLines, "transactions of an R1 group or a moved wait seen open past 5 s");
+    failures.push(...r3.problemsBeyondCoverage);
     const r3TargetLines: string[] = [];
     for (const [key, confirmed] of r3.byKey) {
       const judgement = judgedByKey.get(key);
       if (judgement !== undefined && decides(judgement) && judgement.phase === "measured") {
-        transactionLine(
-          ioWaitAlone(judgement) ? ioWaitLines : r3TargetLines,
-          `R3 confirmed a ${pathID(judgement.path)} transaction long: ${confirmed.Tx}, ${confirmed.AgeMs} ms`,
-          meaningTransaction(judgement)
+        (ioWaitAlone(judgement) ? ioWaitLines : r3TargetLines).push(
+          `R3 confirmed a ${pathID(judgement.path)} transaction long: ${confirmed.Tx}, ${confirmed.AgeMs} ms`
         );
       }
     }
     for (const confirmed of r3Unmatched) {
       if (r3CensusOnly.has(confirmed)) continue;
-      transactionLine(
-        r3TargetLines,
-        `R3 confirmed ${confirmed.Tx} long (${confirmed.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`,
-        false
+      r3TargetLines.push(
+        `R3 confirmed ${confirmed.Tx} long (${confirmed.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`
       );
     }
     listFailures(r3TargetLines, "long transactions R3 confirmed");
@@ -34177,7 +42725,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
         );
       }
     }
-    failures.push(...(coldCase === null ? serverErrorsOf(load) : caseServerErrors));
+    failures.push(
+      ...(coldCase === null
+        ? serverErrorsOf(load)
+        : [...caseServerErrors, ...caseFailures, ...headCaseFailures])
+    );
     failures.push(...scheduleProblems);
     // A head run counts beside the base run it is compared with: the same inputs but the
     // lock-wait phase's (fixture, cache preparation, the cold phase's and the load span's lengths,
@@ -34291,29 +42843,22 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   if (expect === "control") {
-    // A control's reproduction counts only on whole evidence of the window after the start: the
-    // samples (their gaps, transactions whose sightings disagree, rows naming none), R3's complete
-    // observation, a valid pair of statement reads beside production's pair. The reproduction
-    // itself stays recorded in cold_case.reproduced whatever the evidence; a missing or invalid
-    // piece of it makes the control's verdict nonpassing with its reason among the failures.
-    listFailures(
-      [...long, ...indeterminate]
-        .filter((judgement) => judgement.phase === "measured" && judgement.tx.gaps > 0)
-        .map(
-          (judgement) =>
-            `a ${pathID(judgement.path)} transaction (pid ${judgement.tx.pid}, vxid ${judgement.tx.vxid}, first seen ${isoOf(judgement.tx.firstSeenUs)}) cannot be judged against 5 s: ${judgement.why}`
-        ),
-      "transactions whose sightings disagree"
+    // A control's reproduction counts only under the role setting, with R3's observation whole but
+    // for its coverage records (or, where R3 is waived, its problems listed apart) and a valid pair
+    // of statement reads beside production's pair. The reproduction itself stays recorded in
+    // cold_case.reproduced whatever the evidence; a missing or invalid piece of it makes the
+    // control's verdict nonpassing with its reason among the failures.
+    failures.push(
+      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+      ...timer.windows.flatMap((window) => [
+        ...window.failures.map((failure) => `${window.window}: ${failure}`),
+        ...window.no_evidence.map((reason) => `${window.window}: ${reason}`),
+      ]),
+      ...(r3Waived === null ? r3.problemsBeyondCoverage : []),
+      ...caseFailures
     );
-    listFailures(
-      suspects
-        .filter((row) => row.atUs >= measuredStart)
-        .map(
-          (row) => `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction no sighting bounds`
-        ),
-      "rows that name no transaction"
-    );
-    failures.push(...r3Problems);
+    if (r3Waived !== null)
+      notes.push(...r3.problemsBeyondCoverage.map((problem) => `R3, listed apart: ${problem}`));
     if (productionPair === null) {
       failures.push(
         "no --production-io: the window's time per block read stands beside no production pair"
@@ -34385,7 +42930,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : protectedPathVerdict === "pass" && missingDrives.length > 0
           ? "incomplete: undriven moved waits"
           : protectedPathVerdict;
-  // Exclusions already participate in the c-cold-index verdict. Other checks are unchanged.
+  // Each phase's transactions tied to a search by meaning, named beside every other: c-cold-index
+  // judges both alike (Verification v34), so the split decides nothing.
   const phaseSearch = (from: number, to: number, reading: R3Reading) => {
     const mine = judged.filter(
       ({ tx }) =>
@@ -34397,8 +42943,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
       ...reading.unnamed,
     ];
     const group = (meaning: boolean) => {
-      const sampled = mine.filter((judgement) => meaningTransaction(judgement) === meaning);
-      // Without samples, the statement's least duration and outside-time bound are unknown.
+      const sampled = mine.filter((judgement) => meaningAttribution(judgement).tied === meaning);
+      // Without samples, a transaction R3 alone saw is tied to no search.
       const r3Only = meaning ? [] : onlyR3;
       const confirmed = sampled.flatMap(
         (judgement) => reading.byKey.get(txKey(judgement.tx)) ?? []
@@ -34468,29 +43014,28 @@ async function runAnalyze(flags: Flags): Promise<number> {
         })),
       };
     };
-    const excluded = group(true);
-    const retained = group(false);
+    const tied = group(true);
+    const untied = group(false);
     return {
       from: isoOf(from),
       to: isoOf(to),
-      meaning_search: excluded,
-      all_other_transactions: retained,
-      meaning_candidates_retained: [
-        ...retained.transactions.filter(
+      meaning_search: tied,
+      all_other_transactions: untied,
+      meaning_candidates_untied: [
+        ...untied.transactions.filter(
           (tx) =>
             tx.opening_proved || tx.meaning_statement_proved || tx.census_label === "meaning-search"
         ),
-        ...retained.r3_only_transactions.filter((tx) => tx.opening_proved),
+        ...untied.r3_only_transactions.filter((tx) => tx.opening_proved),
       ],
     };
   };
   const meaningSearch = {
     interpretation:
-      "Verification v25: a transaction tied to a search by meaning by its initiating search path or an exclusive catalog query_id is excluded from c-cold-index",
-    verification: "Verification v25",
-    deciding_verdict: verdict,
+      "Verification v34: c-cold-index excludes no search, so a transaction tied to a search by meaning by its initiating search path or a catalog query_id only a search sends is judged as every other; the split names them",
+    verification: "Verification v34",
     identification:
-      "the initiating search path, from R3's line where it names the initiator or else the evidence line, tied by backend session and vxid; or a catalog query_id the tested commit proves exclusive. The cosine-distance census pattern proves no exclusion.",
+      "the initiating search path, from R3's line where it names the initiator or else the evidence line, tied by backend session and vxid; or a catalog query_id the tested commit proves only a search sends. The cosine-distance census pattern ties nothing.",
     catalog: {
       file: meaningCatalog.file,
       sha256: meaningCatalog.sha256,
@@ -34558,6 +43103,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     meaning_search: meaningSearch,
     failures,
     notes,
+    evidence_waiver: run.evidence_waiver ?? null,
+    r3_waiver: r3Waived,
+    // The length proof (Verification v30): each window's setting, spans, cuts, NOTIFY work, lock
+    // waits and unwatched transactions; the samples below are the samplers' account, no proof.
+    length_by_timer: timer,
     samples: coverage,
     v12,
     sampling_rule: "Verification v20",
@@ -34638,11 +43188,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
     census: { paths: censusPaths, transactions: census },
     concurrent_index_builds: concurrentIndexBuilds,
     refusal_backlog: refusalBacklog,
+    search_unavailable_share: searchShare,
     cold_phase: {
       paths: coldPaths,
       transactions: coldInventory,
       r3_unmatched: coldUnmatched,
       unknown: coldUnknown,
+      // The cold phase's transactions over 5 s or with no bound, by the database's timer.
+      by_timer: timer.windows.find((window) => window.window === "cold") ?? null,
     },
     pressure,
     postgres_container: postgresContainer,
@@ -34742,6 +43295,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
               ? "not read"
               : `the load span ${JSON.stringify(requestSchedule.load_span)}; the lock-wait drives' part ${JSON.stringify(requestSchedule.drives)}; from the load span's start through the last drive ${JSON.stringify(requestSchedule.through_last_drive)}`
           }`,
+          `- the searches that answered 503 over the load span, leaving out ${SEARCH_503_AFTER_START_S} s after the measured boot (a share past ${SEARCH_503_SHARE * 100} % is flagged): ${searchShare === null ? "not read" : JSON.stringify(searchShare.by_kind)}`,
         ]
       : []),
   ];
@@ -34759,7 +43313,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `- the start's log lines: ${JSON.stringify(caseReport.recovery_lines)}`,
       `- the embedding commit's time per block read after the start: ${JSON.stringify(caseReport.storage)}`,
       `- embedding commits past 5 s after the start: ${JSON.stringify(caseReport.cold_long_transactions)}`,
-      `- the load's failures across the stop: ${JSON.stringify(caseReport.load_failures)}`
+      `- the load's failures across the stop: ${JSON.stringify(caseReport.load_failures)}`,
+      `- the load across the event (from before the stop to a load span past the release): ${JSON.stringify(caseReport.load)}`,
+      `- the Dispatch role's setting through the window: ${JSON.stringify(caseReport.role_setting)}`,
+      ...(caseReport.control_boot === null
+        ? []
+        : [
+            `- the control's first boot under the role's limit (its cut, the reset, the measured boot, the second making, the replaced backends, and the backends serving each later window against that making): ${JSON.stringify(caseReport.control_boot)}`,
+          ]),
+      `- the reads the crash interrupted and how the server followed each: ${JSON.stringify(caseReport.interrupted_reads)}`,
+      `- Dispatch answering again (each kind's first success after the start, its process, its reconnection): ${JSON.stringify(caseReport.answering_again)}`,
+      `- the answers of 503 after the start, by kind, the searches apart (the first, the last and the span; a search kind still answering 503 past ${SEARCH_503_AFTER_START_S} s is flagged): ${JSON.stringify(caseReport.search_unavailable)}`,
+      `- acknowledged writes read back after the case: ${JSON.stringify(caseReport.acknowledged_writes)}`,
+      `- the requests that answered an error from the stop to the window's end, by kind: ${JSON.stringify(member(caseReport.errors, "by_kind") ?? null)}`,
+      `- the practice (autoprewarm, the recipe's own pg_prewarm, the cache replay's lines): ${JSON.stringify(caseReport.practice)}`
     );
   }
   const markdown = analysisMarkdown(
@@ -34791,7 +43358,7 @@ function analysisMarkdown(
     phases: Record<string, unknown>;
     resources: Record<string, unknown>;
     transactions: Record<string, unknown>;
-    meaning_search: { phases: Record<string, unknown>; deciding_verdict: string };
+    meaning_search: { phases: Record<string, unknown> };
     write_capture: CaptureRecord | null;
     base_r3_coverage: { cold: R3CoverageListed[]; measured: R3CoverageListed[] } | null;
     statement_rollbacks: StatementRollbacks;
@@ -34822,8 +43389,7 @@ function analysisMarkdown(
     `- resources (the processors this machine reports, its cgroup's limits, the Job's Downward API limits, GOMAXPROCS, shared_buffers; null where unknown): ${JSON.stringify(analysis.resources)}`,
     `- phases: ${JSON.stringify(analysis.phases)}`,
     `- transactions: ${JSON.stringify(analysis.transactions)}`,
-    `- meaning-search split by phase, beside all other server transactions (observed ages and conservative lifetime bounds remain distinct): ${JSON.stringify(analysis.meaning_search.phases)}`,
-    `- Verification v18 meaning-search rule (decides c-cold-index, not the normal drive's R1/moved-wait checks): ${analysis.meaning_search.deciding_verdict}`,
+    `- the searches by meaning split by phase, beside all other server transactions, judged alike by c-cold-index (observed ages and conservative lifetime bounds remain distinct): ${JSON.stringify(analysis.meaning_search.phases)}`,
     `- write capture of the lock-wait phase (its triggers' cost per write statement, calibrated at its install): ${JSON.stringify(analysis.write_capture)}`,
     ...pressureLines,
     "",
