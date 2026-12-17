@@ -2733,6 +2733,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
+- **History capability probes across builds.**
+  Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (Routes, below).
+  The history support probe therefore keeps `before=probe` and sends `X-Dispatch-Agent-History-Probe: true` (`contracts.DispatchAgentHistoryProbeHeader`).
+  A process that understands the header returns `200` with `supported:false` when no valid history reply arrives.
+  An older process ignores that header and returns `409 AGENT_HISTORY_NO_ANSWER` in the same case.
+  The page reads both answers as unavailable history (`web/src/features/agent-view/useAgentStream.ts`).
+  Valid history pages keep their existing response.
+
 - **Socket frames.**
   A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
   A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
@@ -3152,7 +3160,6 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It is woken by `dispatch_check_states_owed`, which `check_states_owe` notifies each time a trigger of a table a state is computed from marks an issue owed in the writer's own transaction, whichever build wrote it, and which Postgres delivers at the commit and never for a rollback (`check_states_owed`, migrations `20261206090012` to `20261206090025`).
   It runs in every process and takes no lease of the loop: each settle of an issue runs under the issue's own lease, `check-states:<issue>`, so two processes settle two issues at once and never one issue twice, and a process that finds an issue's lease held passes it over and runs again a second later.
   A pass settles up to 20 issues that hold a mark due by the database's clock, the issue of the oldest mark first, each in at most 5 rounds (`checkStatesProduction`).
-  Passes start at least a second apart, and an idle pass asks for its next pass a second later, so a lost notification leaves no mark waiting for the next write; an idle pass reads `check_states_owed` alone.
   A round reads the issue's due marks and computes each state from what Dispatch stores (the check blocks of the issue's Verification document, their results and retractions, the stored heads and former heads of its pull requests, the repository the issue resolves to) and from the listener's CI record of each head, with no call to GitHub.
   Then, in one transaction under the issue's owner lock, it stores each state that differs from the one it stored last and each head's set of checks that moved (`check_states`, `check_state_sets`, each row with `event_seq` 0, since no event carried it), deletes the rows of heads no open pull request is or was at, and deletes the marks it read, by id; it raises no serial (`check_state_serials`).
   A read of a CI record that fails stores `unknown` for `read_failed` and leaves one mark due 30 s on, doubled at each further failure up to 10 minutes; a pass that failed is tried again 30 s later.
@@ -3169,6 +3176,13 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   - **A `test` handoff waits for no mark** and stores no `check_states_serial`, as in `legion-envoy-v37.0.0` (`recordHandoff`, `api/handoffs.go`).
     With no serial stored the wait would guard nothing, while its refusal, `503 CHECK_STATES_UNSETTLED`, kept under the request's `Idempotency-Key`, would leave a handoff unrecorded that `legion-envoy-v37.0.0` records, since its clients ask again under the key after every 5xx.
     A release that appends the event and stores the serial again restores the wait with them.
+
+  - Passes start at least a second apart.
+    A pass runs at start, on each notification, after each LISTEN of the process's shared listener that succeeds, the first one and each one after a lost connection (`pglisten.Hub.Wake`), and at the earliest due time of a mark held for later.
+    With nothing due and no mark held for later, the loop holds no timer and sends the database no statement.
+    Postgres delivers no notification sent while the listener has no connection, so the pass after the next LISTEN settles every mark written meanwhile, and the pass at start every mark written before the process listened.
+    A mark that falls due while a pass runs, after the pass read which issues hold a due mark, earns another pass a second later.
+    A mark the settler leaves for later notifies `dispatch_check_states_owed` at its commit (migration `20261216210824_check_states_owed_notify_later`), so the settler of every process, not only the one that left it, sets its timer to the new earliest due time.
 
 - The block schema is one value per process, built from the store's type nodes (`schemanodes.Installer`), installed at boot beside the migration run and again when a supertag or attribute node changes:
   the triggers of migration `20261109051232` notify `dispatch_block_schema`.
@@ -3468,7 +3482,7 @@ Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN co
 A channel is registered only for a loop that will run:
 `dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.
-Postgres does not replay a notification sent while nothing listened, so the hub signals every loop after each successful LISTEN, the first included, and a change made while it was redialing (backing off 1 to 30 s) is caught up then.
+Postgres does not replay a notification sent while nothing listened, so the hub signals every loop after each successful LISTEN, the first included, and a change made while it was redialing (backing off from 1 s, doubling to 30 s, plus up to half again, so at most 45 s) is caught up then.
 
 **The GitHub intake** (`delivery.Intake`) checks each message's subject before it decodes anything:
 only `notifications.github.<owner>.<repo>.pr.<n>`, with nothing after the number or `.checks` after it, the settlement of the pull request's checks, of every repository, `notifications.github.<owner>.<repo>.workflow.<file>.<action>` and `notifications.github.<owner>.<repo>.push.branch.<branch>` can carry a kind it handles, with the merge window's `pr.<n>.review` and `merge_group` of a repository `DISPATCH_MERGE_WINDOW_REPOS` names, and every other subject
@@ -5551,6 +5565,11 @@ An update of `pull_request_heads` that moves none of those five columns marks no
 `20261206090025_check_states_backfill` runs after every trigger and marks each issue that holds an open pull request, attributed or linked, once, so the settler's first pass publishes the states that stand at deploy.
 The release before this one neither reads nor writes any of these tables or columns and rolls beside this one: the triggers mark its writes too, a close it writes sets `closed_at` through the trigger, a push it writes clears `ci_record_expires_at` through the trigger, and records no former head.
 
+Migration `20261216210824_check_states_owed_notify_later` adds the trigger `check_states_owed_notify_later`: each insert into `check_states_owed` due later than its transaction's start notifies `dispatch_check_states_owed` at its commit, whichever build inserts it, so the check states settler of every process sets its timer to the new earliest due time (Background loops, above).
+Only the settler inserts such a mark; a mark `check_states_owe` inserts is due at once, notifies itself, and the trigger's condition leaves it out.
+Its own migration, so the transaction holds `check_states_owed`'s `SHARE ROW EXCLUSIVE` alone, for its catalog write.
+The release before this one runs its pass each second beside this one, and reads once more on each notification the trigger sends.
+
 Migration `20261206162945_handoffs_check_states_serial` adds `handoffs.check_states_serial`, a nullable `bigint` with no default, and its check (`>= 0`) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
 A `test` handoff of a release that appends `check.state_changed` stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); this release appends none, so every handoff it writes holds null, as every other handoff and every handoff the release before the migration writes does, and a read leaves it out.
 
@@ -6926,6 +6945,10 @@ a question of plain words matches an item that holds any of them, and BM25 score
 The keyword candidates come from the `bm25` indexes over `search_items` (above), each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind:
 the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`search_items_bm25_issue` to `search_items_bm25_message`), and the best of each issue's and document's `name` (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
+pg_textsearch 1.5.1 tests every narrowing of a scan (the projects, the owner and access tests, the dates, the row's vector) on the rows the scan hands back, after the scan, and drives the scan deeper until enough rows pass, so a search of a small project walks the postings of its words in every other project too, and each row it passes over costs what the tests cost.
+So each scan tests the row's own project label, `search_items.project_key`, before its owner probes, and a one-project label before its vector too (`searchBM25Label` in `api/search_bm25.go`, which says why it is written `(…) is true`), so a row of another project costs one comparison of a column of its row.
+Nothing moves an item or its owner to another project (`TestNothingMovesASearchItemToAnotherProject`), so the label drops no row the owner tests keep.
+On production on 2026-12-17, in second runs of [the measurement](dispatch://INFRA-8556/artifact/bm25-read-label-is-true-production-txt) against [the small projects' read](dispatch://INFRA-8556/artifact/bm25-read-tiny-projects-v40-3-0-production-txt), [the medium projects' read](dispatch://INFRA-8556/artifact/bm25-read-medium-projects-v40-3-0-production-txt) and [the first read](dispatch://INFRA-8556/artifact/bm25-read-explain-v40-3-0-production-txt) without the label, the read of a search of a project of 594 of 1.02 million items took 0.46 to 1.13 s with the label against 9.8 to 15.2 s without it, of a phrase in a project of 20,811 items 2.0 s against 8.6 s, of a project of 44,546 items 0.67 to 1.16 s against 2.0 to 5.3 s, and of INFRA (467,337) 3.0 to 3.8 s against 2.8 to 3.7 s, each with the same rows in the same order and with the same scores.
 Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no ordered scan can choose them;
 the title list also reads the name index by a Boolean scan.
 The body list holds the candidates of the text scans by their text's score.
@@ -7378,6 +7401,8 @@ Once Define has called its model, a `5xx` it answers is its key's answer: a repe
 
 A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
 Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
+A reply with any definition whose words or meaning is empty or holds only white space defines nothing, not even its other definitions.
+Define saves it as the failure `the model gave no definition: malformed`, with no definitions and its call's `malformed` fault, and does not call the model again for it.
 
 ### One pacer per deployment
 
