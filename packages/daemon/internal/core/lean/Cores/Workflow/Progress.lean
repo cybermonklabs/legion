@@ -199,6 +199,13 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | mergedIntoIssueBase : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
+  /-- R13: the task stands at its merge, its own pull request merged to main, and the issue's close is held by the
+  other pull requests of its set: the core tells the engine to tell the holds (`tell_close_holds`, `Step.lean:252-255`),
+  which tells their owners and takes the merge once nothing holds it (`workflow/pullrequest.go:1520-1531`
+  `setHolds`, `tellHolds`). -/
+  | closeHeld : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
+      s.pullRequest.mergedIntoIssueBase = false → s.closeHeld = true →
+      NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
   /-- R13, R34: the reviewer's completion left the round at the reviewing step: the owner is told the round is stuck
   (`settleRound`, `Step.lean:423-448`). -/
   | reviewRound : Idle t → phaseAt t = Reviewing → ReportTaken s t →
@@ -282,6 +289,14 @@ def OwesApart (s : State) : Prop :=
   ∀ o ∈ s.owed, ∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
     r.place = o.place ∧ r.generation = s.generation
 
+/-- Every positive entry of an open run, and every owed entry, is at most its role's highest entry the state reads: the
+highest of the current generation's runs (`highestEntry`) or of the role's entries over every generation (`roleEntry`;
+`State.entries` is loaded as the highest entry of each role over all runs, `corerun/workflowcore/load.go:536-567`). So
+the entry a move raises (`enterReady`, `Step.lean:242`) is above every entry of an open run or an owe. -/
+def EntriesBelow (s : State) : Prop :=
+  (∀ r ∈ s.openRuns, 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role)) ∧
+    ∀ o ∈ s.owed, o.entry ≤ max (highestEntry s.runs o.role) (roleEntry s.entries o.role)
+
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
@@ -291,7 +306,7 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/events.go:126-160`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -331,7 +346,9 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
-    (t.state = TaskPassed → onMainByOwnPullRequest t = false → Int64.ofNat t.line.length < t.«at» + 1) ∧
+    (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1) ∧
+    (Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
+      s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
@@ -518,6 +535,15 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
+/-- **Exclusion (a finding of this proof)**: the engine hands the core no start of a task that waits for its agent with no
+held start of the generation. `adoptWaits` (`corerun/workflowcore/events.go:120-160`) hands exactly such a start (a
+wait a re-admission carried, or one an earlier release wrote), and the copy's `awaitAgent` then owes it through its free
+branch while the task still waits for its agent (`Step.lean:753-757`): `ProgressEvents.lean` gives the state. Until the
+copy clears the wait there, the theorem covers facts without such a hand-off. -/
+def HandOffNotStale (s : State) (e : Event) : Prop :=
+  e.kind = EventAwaitAgent → ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place →
+    t.wait = WaitAgent → ∃ i, HeldStart s t i
+
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`). The run of an owed task is open from the transaction that applied its owe
 (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery (`daemon/outbox.go:5026-5038`,
@@ -525,7 +551,7 @@ a later transaction) and before any report of its worker; so a delivery, and a r
 task owed to it open. The completion route takes a tester's report, and a plan role's, only with the verdict pass or
 fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
 def EventOK (s : State) (e : Event) : Prop :=
-  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
+  (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧ HandOffNotStale s e ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
