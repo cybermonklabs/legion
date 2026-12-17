@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "claims.go",
         "claude_bridge.go",
+        "claude_bridge_dumpable_linux.go",
+        "claude_bridge_dumpable_other.go",
         "claude_bridge_held.go",
         "cli.go",
         "config_reference.go",
