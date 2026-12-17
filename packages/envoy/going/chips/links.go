@@ -4,32 +4,38 @@ import (
 	"iter"
 	"regexp"
 	"strings"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // RewriteLinks is markdown with each of its links outside code written by link, which is given
 // the link as written, its words and its href and writes what stands in its place to out. The
 // links are markdown's inline links, [words](href), and its autolinks, <dispatch://...>, whose
-// words are their href. Code spans and fenced code blocks, escaped characters, pictures and all
-// other text stay as written.
+// words are their href. Code spans and code blocks, escaped characters, pictures and all other
+// text stay as written.
 func RewriteLinks(markdown string, link func(out *strings.Builder, written, words, href string)) string {
 	return rewriteMarkdown(markdown, link, writeText)
 }
 
 // rewriteMarkdown is markdown with each of its links outside code written by link, as
 // RewriteLinks writes them, and each run of its plain text written by text. Plain text is what
-// stands outside fenced code blocks, code spans, escaped characters, pictures and links, so a
-// writer of text changes no code, no link and no address. text is given the markdown the run
-// stands in, the lines between two fenced code blocks, and the run's bounds in it, so it can read
-// what stands either side of the run, and writes what stands in its place to out. Fenced code
+// stands outside code blocks, code spans, escaped characters, pictures and links, so a writer of
+// text changes no code, no link and no address. The code blocks are those text reads
+// (text.CodeRanges): fenced and indented, in a quote or a list item too. text is given the
+// markdown the run stands in, the text between two code blocks, and the run's bounds in it, so it
+// can read what stands either side of the run, and writes what stands in its place to out. Code
 // blocks, code spans, escaped characters and pictures stay as written.
 func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) string {
 	var out strings.Builder
 	out.Grow(len(markdown))
 	from := 0
-	for block := range fencedBlocks(markdown) {
-		rewriteInline(&out, markdown[from:block.start], link, text)
-		out.WriteString(markdown[block.start:block.end])
-		from = block.end
+	for _, code := range dispatchtext.CodeRanges(markdown) {
+		if !code.Block || code.Start < from {
+			continue
+		}
+		rewriteInline(&out, markdown[from:code.Start], link, text)
+		out.WriteString(markdown[code.Start:code.End])
+		from = code.End
 	}
 	rewriteInline(&out, markdown[from:], link, text)
 	return out.String()
@@ -109,7 +115,6 @@ func fencedBlocks(markdown string) iter.Seq[fencedBlock] {
 // reads one.
 func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
 	var out strings.Builder
-	// written is where the markdown not yet written to out starts.
 	written := 0
 	for block := range fencedBlocks(markdown) {
 		if drop(block.info, markdown[block.body:block.bodyEnd]) {

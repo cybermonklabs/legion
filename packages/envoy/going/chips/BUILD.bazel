@@ -22,6 +22,7 @@ go_test(
     name = "chips_test",
     srcs = [
         "bare_test.go",
+        "chips_test.go",
         "keep_test.go",
         "render_test.go",
     ],

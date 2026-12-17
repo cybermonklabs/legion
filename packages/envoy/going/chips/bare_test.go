@@ -42,6 +42,11 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 			"`DEMO-3` and ``a `DEMO-3` b`` and\n```\nDEMO-3 was read\n```\n~~~\nDEMO-3\n~~~\nstay beside [DEMO-21](dispatch://DEMO-21).",
 		},
 		{
+			"a key in an indented block, a quoted fence and a fence in a list item",
+			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n- item\n\n  ```\n  DEMO-3 in a list item's fence\n  ```\n",
+			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n- item\n\n  ```\n  DEMO-3 in a list item's fence\n  ```\n",
+		},
+		{
 			"a key in a reference, an address, a name or a longer key",
 			"DEMO-3/spec, dispatch://DEMO-3, https://dispatch.example/issues/DEMO-3, $DEMO-3, #DEMO-3, @DEMO-3, " +
 				"a_DEMO-3, DEMO-3_b, x.DEMO-3, DEMO-3-b, DEMO-30, XDEMO-3, DEMO-3x and 4DEMO-3 stay beside DEMO-21.",

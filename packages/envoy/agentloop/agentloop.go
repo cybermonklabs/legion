@@ -398,7 +398,6 @@ type CallOneOf struct {
 	Tools    []string
 }
 
-// Error is the refusal's sentence.
 func (c CallOneOf) Error() string { return c.Sentence }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.

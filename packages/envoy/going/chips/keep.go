@@ -33,11 +33,9 @@ func KeepLinkWords(answer string, items Items) string {
 			out.WriteString(written)
 			return
 		}
-		// The words as written, but the spaces they end in, which the parenthesis stands after.
 		out.WriteString(strings.TrimRightFunc(words, unicode.IsSpace))
 		out.WriteString(" ([")
 		out.WriteString(named.Short())
-		// What follows the words as written: their closing bracket, the address and the title.
 		out.WriteString(written[1+len(words):])
 		out.WriteString(")")
 	})

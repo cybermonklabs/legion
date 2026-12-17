@@ -39,11 +39,10 @@ const pageOrigin = "http://dispatch.invalid"
 
 var pageOrigins = text.ServerOrigins(pageOrigin, nil, nil)
 
-// issueTab is a link to a tab of an issue's page, which the bar draws as the issue's title: by
-// its reference (dispatch://DEMO-3/plan; the conversation is also dispatch://DEMO-3/log) or by its
-// dashboard path (/issues/DEMO-3/plan). The Decisions tab is its document, decisions.md, which
-// text.ParseRef reads.
-var issueTab = regexp.MustCompile(`^(?:dispatch://|/issues/)([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)/(verification|plan|steps|activity|children|artifacts|collaborators|conversation|log)$`)
+// issueTabLink is a link to a tab of an issue's page, which the bar draws as the issue's title: by
+// its reference (dispatch://DEMO-3/plan) or by its dashboard path (/issues/DEMO-3/plan), the tab
+// read as text reads one (text.IssueTab).
+var issueTabLink = regexp.MustCompile(`^(dispatch://|/issues/)(` + text.IssueKeyShape + `)/([a-z]+)$`)
 
 // Target is what a link names as the bar reads its href: the item a reference or a dashboard path
 // names (text.ParseRef), or, where tab is set, that tab of the page of the issue ref names.
@@ -71,15 +70,10 @@ func ParseTarget(href string) (Target, bool) {
 		page, _, _ = strings.Cut(page, "#")
 		page, _, _ = strings.Cut(page, "?")
 	}
-	if match := issueTab.FindStringSubmatch(page); match != nil {
-		if match[2] == "log" && !strings.HasPrefix(href, "dispatch://") {
-			return Target{}, false
+	if match := issueTabLink.FindStringSubmatch(page); match != nil {
+		if tab, ok := text.IssueTab(match[3], match[1] == "dispatch://"); ok {
+			return Target{ref: text.Ref{Kind: "issue", IssueKey: match[2], ID: match[2]}, tab: tab}, true
 		}
-		tab := match[2]
-		if tab == "log" {
-			tab = "conversation"
-		}
-		return Target{ref: text.Ref{Kind: "issue", IssueKey: match[1], ID: match[1]}, tab: tab}, true
 	}
 	ref, ok := text.ParseRef(value, origins)
 	if !ok || (ref.Kind != "issue" && ref.Kind != "artifact" && ref.Kind != "ask" && ref.Kind != "comment" &&

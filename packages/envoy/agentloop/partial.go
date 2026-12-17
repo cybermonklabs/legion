@@ -61,7 +61,6 @@ func (p *finalPartials) begin(call int) {
 	*p = finalPartials{Output: p.Output, limit: p.limit, over: p.over, call: call}
 }
 
-// The object's own parse answers a snapshot as its JSON text.
 func (p *finalPartials) ParsePartial(text string) (any, bool) {
 	if p.limit > 0 && len(text) > p.limit {
 		p.over()

@@ -195,21 +195,7 @@
 // offered them sorted, and the model writes a call's arguments in that order. A call's input is
 // read by key, so no call fails for it.
 //
-// The SDK parses the whole reply so far on each delta for the snapshot OnPartial is given, which
-// over one reply is work in the square of its length. So a snapshot is parsed at each delta of a
-// reply up to 16 KiB long, more than a reply of 4,096 output tokens, and past that only once the
-// reply has grown by half since the last, which keeps the parses within three times its length;
-// and none is parsed of a reply whose first byte that is not white space can start no JSON value,
-// which no schema's object is (partial.go). The reply's value is read whole as the call ends.
-//
-// The SDK hands the snapshots on through a stream of their own, which says nothing of the model
-// call each is of, and the run reads it on a goroutine of its own while the SDK gives OnStep each
-// call that ended on another, so a call's last snapshots can reach OnPartial after OnStep was
-// given that call. Each snapshot therefore rides that stream tagged with the call whose reply it
-// is, set as the SDK prepares each call, and OnPartial is given it with that call, counted from
-// the run's first call as Result.Steps counts them, every snapshot of a call before any of the
-// next: a caller tells where a call's snapshots end from the calls they are of, in the order it
-// is given them.
+// How a structured reply's snapshots are parsed and told to OnPartial is finalPartials' (partial.go).
 //
 // # The Final schema is held to the strict subset
 //
