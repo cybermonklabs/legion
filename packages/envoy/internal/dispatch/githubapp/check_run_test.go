@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // checkRunCommit is the commit the check runs below were made for.
@@ -311,6 +313,7 @@ func TestCheckRunsAtReadsStatusAndConclusionOnEveryPage(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("page") {
 		case "1":
+			githubtest.LinkNextPage(w, r, 2)
 			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"status":"in_progress","external_id":"intent"}]}`, checkRunCommit)
 		case "2":
 			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":502,"name":"merge-bot","head_sha":%q,"status":"completed","conclusion":"success","external_id":"intent"}]}`, checkRunCommit)

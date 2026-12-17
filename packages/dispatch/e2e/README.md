@@ -687,6 +687,8 @@ Every existing compatibility, migration, first-rollout, roll and rollback assert
 | Two-build route walks, both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
 | Both focus rows | First page of the focused A or B tab. |
 | Given-pair rolls and applicable retention-pair rolls, both directions | Outgoing tab before the stop, plus a fresh survivor tab after it. The outgoing tab stays in its original document for every lazy-file and route assertion. |
+| Residuals R-1, R-2 | B's page against A's API, the context's first B page. Its entry chunk names B's build, and its document sockets open on A. |
+| Saved edits (c-pages, the root's test) | B's page against A's API, the context's first B page. The later pass against B's API loads B's entry from the context's cache, so it records no measurement. In both passes, before and after the prune's reload, its entry chunk names B's build and its document sockets open on that pass's server. |
 
 Later same-side navigations do not replace a first served measurement with a cached entry.
 The measured same-tab switches already install HTTP routes for their fault scenarios, including the retired tab's held label save before its reload.
