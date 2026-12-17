@@ -579,11 +579,15 @@ func (s *gitLockSweep) decide(ctx context.Context, first bool, guard time.Durati
 			// pass wanted and no line of its own.
 			continue
 		}
+		// The path's identity first: the walk compared each descriptor with the first read's
+		// device and inode, and once the file at the path is another, a descriptor that matched
+		// them holds that first file, deleted or renamed, or another file that took its freed
+		// inode number, and not the lock at the path.
 		switch why := later.keeps(lock.path); {
-		case why != "":
-			s.kept(lock, now, why)
 		case err != nil || !os.SameFile(info, lock.info) || !info.ModTime().Equal(lock.info.ModTime()):
 			s.kept(lock, now, "it changed between the two reads")
+		case why != "":
+			s.kept(lock, now, why)
 		default:
 			s.removed(lock, now)
 		}

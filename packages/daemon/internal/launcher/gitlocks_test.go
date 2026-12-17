@@ -1525,6 +1525,33 @@ func TestAClockPassKeepsALockThatChangedBetweenTheTwoReads(t *testing.T) {
 		awaitPass(t, done, log)
 		requireKept(t, log, path, "it changed between the two reads")
 	})
+
+	// A descriptor of the container's that matches the first read's device and inode holds the
+	// first file, which another writer's file replaced at the path (here kept open after its
+	// removal; on a busy machine, any file that took its freed inode number): the lock at the
+	// path changed, and nothing holds it.
+	t.Run("another file took its place while the first stays open", func(t *testing.T) {
+		c := newLockClone(t)
+		path := c.lock("index.lock", "stale at the first read", time.Hour)
+		log := &lockedBuffer{}
+		proc := newGatedProc(t, os.Getpid())
+		s := c.sweep(log, proc.dir)
+		done := make(chan struct{})
+		go func() { defer close(done); s.pass(context.Background(), false) }()
+		proc.through(t, "first")
+		first, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = first.Close() })
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		c.plant(path, "a second writer's", time.Hour)
+		proc.through(t, "second")
+		awaitPass(t, done, log)
+		requireKept(t, log, path, "it changed between the two reads")
+	})
 }
 
 // The sweep waits for no quiet container: a git or jj of the issue that holds no descriptor of
