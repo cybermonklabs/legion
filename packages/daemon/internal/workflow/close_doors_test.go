@@ -14,7 +14,8 @@ import (
 )
 
 // Each door that writes done, one case for each row of the plan's table of doors (D16), by the
-// names there: an issue whose pull request merged closes only by its checks or by a person. Door 9,
+// names there: an issue whose pull request merged closes only by its checks or by a person. Door 7,
+// the owning architect's done on a child, is Dispatch's: it refuses that write (R35). Door 9,
 // admission's release of an unslotted root, is admission's (internal/admit), and doors 11 and 12
 // write nothing new.
 func TestEachDoorToDone(t *testing.T) {
@@ -31,8 +32,6 @@ func TestEachDoorToDone(t *testing.T) {
 		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
 		{"5/TestAMemberOfAClosedTreeClosesOnItsChecks", TestAMemberOfAClosedTreeClosesOnItsChecks},
 		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
-		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
-		{"7/TestAnArchitectsDoneOnAnUnmergedChildIsSetBack", TestAnArchitectsDoneOnAnUnmergedChildIsSetBack},
 		{"8/TestCloseRootRefusesARootWhosePullRequestMerged", TestCloseRootRefusesARootWhosePullRequestMerged},
 		{"10/TestTheStatusRepairWritesTestingForVerifying", TestTheStatusRepairWritesTestingForVerifying},
 	} {
@@ -160,88 +159,6 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
-// The owning architect's done on a child whose pull request merged is set back, as a session's
-// write is, and the architect that wrote it is told what the close waits for: such a child closes
-// by its checks. The child has an architect of its own, which each of the child's notices reaches
-// while it holds its role, and the tree's architect wrote the done. So the set-back is told on the
-// tree root's notices, which reach the architect that wrote it, and the child's own architect holds
-// only the close-waits of the child's entry into verifying.
-func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	childArchitect, err := claim.NewToken("legion", waitChild, claim.RoleArchitect)
-	if err != nil {
-		t.Fatalf("the architect token of %s: %v", waitChild, err)
-	}
-	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', $2, $3, 'architect', 1, 'session-child-architect', '', 'working', 0, 0, 0, 0)`,
-		string(childArchitect), waitRoot, waitChild); err != nil {
-		t.Fatalf("seed the architect claim of %s: %v", waitChild, err)
-	}
-	rig.mergeChild()
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if got := rig.statusWrites(waitChild, "testing"); got != 2 {
-		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
-	}
-	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
-	if len(onChild) != 1 || len(onRoot) != 1 {
-		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want the entry's on %s, whose own architect it reaches, and the set-back's on %s, whose architect wrote the done",
-			waitChild, onChild, waitRoot, onRoot, waitChild, waitRoot)
-	}
-}
-
-// The owning architect's done on a child with no merged pull request is set back, as every
-// architect's status on a child is (record.EndChildRule): the child stays at its work, and nothing
-// of a close wait is told, since no merge decides its close.
-func TestAnArchitectsDoneOnAnUnmergedChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Implementing, "in_progress")
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
-	rig.stands(waitChild, phase.Implementing, "in_progress")
-	if got := rig.statusWrites(waitChild, "in_progress"); got != 1 {
-		t.Fatalf("the child's in_progress writes = %d, want the set-back's one", got)
-	}
-	if notices := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); len(notices) != 0 {
-		t.Fatalf("close-waits notices = %+v, want none: nothing of the child merged", notices)
-	}
-}
-
-// A child run again keeps the merge snapshot of an earlier generation (record.Issue.Merge), which no
-// clear touches, but its own generation's work has not merged: it is at work, it opened no next
-// change, and its generation holds no merged pull request. Its owning architect's done is set back
-// as on any unmerged child, and the architect is told nothing of a close wait. Read from the
-// snapshot alone, the rule told the architect "Its pull request merged", which was not why.
-func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeIsSetBack(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Implementing, "in_progress")
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitChild, record.Merge{Number: 41, Head: headOne, SHA: waitChildMerge,
-			Base: "main", Repo: waitRepo, MergedAt: waitMergedAt.Add(-time.Hour)})
-		return err
-	})
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
-	rig.stands(waitChild, phase.Implementing, "in_progress")
-	for _, key := range []string{waitChild, waitRoot} {
-		if notices := noticesOfKind(t, rig.pool, key, "close-waits"); len(notices) != 0 {
-			t.Fatalf("close-waits notices on %s = %+v, want none: nothing of its generation merged", key, notices)
-		}
-	}
-}
-
 // The merge GitHub reports for an issue's current pull request is the issue's newest merge: every
 // clear deletes the rows of the generation it leaves, so only the current generation's pull request
 // has a row to merge. Its snapshot replaces one of an earlier merge even where the report names no
@@ -306,65 +223,6 @@ func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 	}
 }
 
-func TestUnrecordedChildRejectsSessionStatusWrites(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, actor, parent, status string
-		closedParent                bool
-	}{
-		{"unrelated architect todo", "session-foreign", waitRoot, "todo", false},
-		{"sub-architect sibling todo", "session-sub", "LEGION-211", "todo", false},
-		{"session todo under closed ancestor", "session-architect", "LEGION-211", "todo", true},
-		{"architect done", "session-architect", waitRoot, "done", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newWaitRig(t, "")
-			rig.engine.cfg.Repositories = testRepositories
-			rig.seedRoot(phase.Implementing, "in_progress")
-			seedArchitectClaim(t, rig.pool, waitRoot)
-			rig.seedChild("LEGION-210", phase.Implementing, "in_progress")
-			parentPhase, parentStatus := phase.Implementing, "in_progress"
-			if tc.closedParent {
-				parentPhase, parentStatus = phase.Done, "done"
-			}
-			rig.seedChild("LEGION-211", parentPhase, parentStatus)
-			for _, c := range []struct{ session, tree, issue string }{
-				{"session-foreign", "LEGION-999", "LEGION-999"},
-				{"session-sub", waitRoot, "LEGION-210"},
-			} {
-				token, err := claim.NewToken("legion", c.issue, claim.RoleArchitect)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values ($1, 'LEGION', $2, $3, 'architect', 1, $4, '', 'working', 0, 0, 0, 0)`, string(token), c.tree, c.issue, c.session); err != nil {
-					t.Fatal(err)
-				}
-			}
-			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: waitChild, Project: "LEGION", Seq: 1, Status: record.Carry("backlog"), Parent: record.Carry(tc.parent)})
-			})
-			rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: tc.status, PriorStatus: "backlog", StatusChanged: true, Title: waitChild, Parent: tc.parent, Rank: "V", ActorSession: tc.actor})
-			if got := issueRecord(t, rig.pool, waitChild); got != nil {
-				t.Errorf("unrecorded child entered workflow: %+v", got)
-			}
-			var restores int
-			if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert' and payload->>'status' = 'backlog' and payload->>'observedSeq' = '2' and payload->>'observedStatus' = $2`, waitChild, tc.status).Scan(&restores); err != nil {
-				t.Fatal(err)
-			}
-			if restores != 1 {
-				t.Errorf("backlog set-backs = %d, want one fenced on event 2 and %s", restores, tc.status)
-			}
-			var starts int
-			if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, waitChild).Scan(&starts); err != nil {
-				t.Fatal(err)
-			}
-			if starts != 0 {
-				t.Errorf("child start rows = %d, want none", starts)
-			}
-		})
-	}
-}
-
 func TestUnrecordedChildAcceptsPersonAndControllerTodo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, session, person string }{
@@ -388,5 +246,49 @@ func TestUnrecordedChildAcceptsPersonAndControllerTodo(t *testing.T) {
 				t.Fatalf("backlog set-backs = %d, want none", got)
 			}
 		})
+	}
+}
+
+// The managing architect sets its own child todo in Dispatch, which Dispatch takes only from
+// triage, before the child starts and while no person or controller parked it (R35, design row
+// 14). The daemon takes that todo on a child it holds no record of as it takes a person's: the
+// child enters the root's tree, and nothing is set back.
+func TestTheManagingArchitectsTodoOnItsTriageChildEntersTheTree(t *testing.T) {
+	t.Parallel()
+	entered := func(session, person string) record.Issue {
+		t.Helper()
+		rig := newWaitRig(t, "")
+		rig.engine.cfg.Repositories = testRepositories
+		rig.seedRoot(phase.Implementing, "in_progress")
+		// The root's architect claim: session-architect, on the root's tree and issue.
+		seedArchitectClaim(t, rig.pool, waitRoot)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: waitChild, Project: "LEGION", Seq: 1,
+				Status: record.Carry("triage"), Parent: record.Carry(waitRoot)})
+		})
+		rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+			StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: session, PersonActor: person})
+		var setBacks int
+		if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`,
+			waitChild).Scan(&setBacks); err != nil {
+			t.Fatal(err)
+		}
+		if setBacks != 0 {
+			t.Errorf("the daemon queued %d set-backs of %s after the todo of session %q, person %q; want none", setBacks, waitChild, session, person)
+		}
+		got := issueRecord(t, rig.pool, waitChild)
+		if got == nil || got.Tree != waitRoot {
+			t.Fatalf("%s after the todo of session %q, person %q = %+v, want it recorded in %s's tree", waitChild, session, person, got, waitRoot)
+		}
+		return *got
+	}
+	person := entered("", "person-1")
+	if person.Phase != phase.Admitted || person.Status != "todo" {
+		t.Fatalf("%s after a person's todo stands at %s with status %s, want admitted at todo", waitChild, person.Phase, person.Status)
+	}
+	if architect := entered("session-architect", ""); architect.Phase != person.Phase || architect.Generation != person.Generation ||
+		architect.Status != person.Status {
+		t.Fatalf("%s after its architect's todo stands at %s, generation %d, status %s; want it where a person's todo puts it: %s, generation %d, status %s",
+			waitChild, architect.Phase, architect.Generation, architect.Status, person.Phase, person.Generation, person.Status)
 	}
 }

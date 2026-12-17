@@ -143,16 +143,14 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
-// written is a route of the daemon's own write of the child's status in Dispatch — an architect's
-// set_child_todo or rerun_child — as Dispatch answered it (issue), and the fact the route then
-// applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
-// record does not hold, carrying the write's own event, which applies to one it holds.
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+// architectTodo is the root's architect setting the child todo in Dispatch itself, from triage
+// (design row 14, R35), as Dispatch shows the child after it (issue): the event of that write,
+// which names the architect's session, as the consumer delivers it.
+func (r *childArchitectRig) architectTodo(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
 	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
+	fact.Observed, fact.Type, fact.StatusChanged, fact.ActorSession = false, "issue.updated", true, "ses-root-architect"
 	r.apply(id, fact)
 }
 
@@ -275,9 +273,8 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 
 // Every door a child comes through starts its own architect when it starts the child's first
 // phase, and that architect is told what it owns at its launch. The child is set to todo by the
-// architect above it, run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
+// architect above it in Dispatch, set todo by a person under a live tree, or freed by the close of
+// the issue it waited on. Each door's facts go through the daemon's own handlers,
 // the rows they write through the real outbox runner, and the architect's launch through its
 // claim's machine: the start creates and spawns the child's architect claim, on the child and in
 // the root's tree, and the first notice published to that architect is its catch-up, naming the
@@ -285,20 +282,10 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 // while it waits: the architect starts with the child's first phase and not with its entry.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
-	t.Run("set_child_todo", func(t *testing.T) {
+	t.Run("the architect's todo", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
+		rig.architectTodo("release", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
-	})
-
-	t.Run("rerun_child", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
-		// The child closed with no merge in its record: an architect's rerun runs it as today only
-		// on a person's confirmation that its work never merged (D17).
-		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
-		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
 	t.Run("a person's todo under a live tree", func(t *testing.T) {
@@ -375,7 +362,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
 			}
 
-			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+			rig.architectTodo("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {

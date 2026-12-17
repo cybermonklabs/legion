@@ -368,10 +368,10 @@ func TestStatusTransitionAtRequiresTheDeliveredEventAndItsPreviousStatus(t *test
 		statusLogEvent(3, "issue.updated", "todo", "child"),
 	}
 	for _, tc := range []struct {
-		name string
-		events []json.RawMessage
-		seq int64
-		status, prior string
+		name           string
+		events         []json.RawMessage
+		seq            int64
+		status, prior  string
 		changed, fails bool
 	}{
 		{"legacy status write", events, 3, "todo", "triage", true, false},
@@ -394,7 +394,7 @@ func TestParentAtRejectsAnUnprovableOmittedParent(t *testing.T) {
 	created := json.RawMessage(`{"seq":1,"issue_key":"LEGION-169","type":"issue.created","payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168"}}`)
 	for _, tc := range []struct {
 		name, payload, want string
-		fails bool
+		fails               bool
 	}{
 		{"title edit", `{"key":"LEGION-169","status":"todo","changed":["title"]}`, "LEGION-168", false},
 		{"unknown changed fields", `{"key":"LEGION-169","status":"todo"}`, "", true},

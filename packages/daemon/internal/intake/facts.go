@@ -79,9 +79,6 @@ type DispatchIssue struct {
 	ActorSession string
 	// ActorMissing means a delivered event did not identify its writer.
 	ActorMissing bool
-	// PriorStatus is the status immediately before a session's unrecorded-child event, read from
-	// Dispatch's log during preparation. Empty when no such history was prepared.
-	PriorStatus string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
@@ -445,36 +442,12 @@ func dispatchResolved(resolved *dispatch.ResolvedPriority) record.Resolved {
 	return record.Resolved{Priority: dispatchPriority(resolved.Priority), From: resolved.From, Known: true}
 }
 
-// ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
-// key its grant names: each a root that queued in admission before a person made it a child of
-// Tree, under the Dispatch parent the release read. Admission adopts every one into Tree or, when
-// any cannot join it (workflow's AdoptionRefusal, or Tree is not live), refuses the whole fact and
-// writes nothing.
-type ChildAdoption struct {
-	Tree     string
-	Children []AdoptedChild
-}
-
-// AdoptedChild is one child a ChildAdoption moves into its tree, as the release's own Dispatch
-// read showed it: its Dispatch parent, the status and the keys it waits on, and the sequence
-// Dispatch had run to at that read. The daemon's copy of those links can be older than the read
-// — a person's re-parent and link are one edit of Dispatch, whose event the consumer may not have
-// delivered — and an adopted root is already recorded, so no observation of it applies to correct
-// the copy (settleObserved). The read therefore travels with the fact: the mirror takes it
-// (blockers.Mirror) before the adoption judges the child, as a reading of the parent, the status
-// and the blockers at Seq, each of which it changes only where the copy holds it from an older
-// reading or from none, leaving the labels and the rank, which the read does not carry, as the
-// copy holds them; and the workflow holds the child on it as well as on the copy's row (workflow's
-// enterChild).
+// AdoptedChild is the issue an adoption moves into a tree (workflow's Engine.Adopt), with the
+// Dispatch parent it is recorded under.
 type AdoptedChild struct {
-	Issue     string
-	Parent    string
-	Status    string
-	BlockedBy []string
-	Seq       int64
+	Issue  string
+	Parent string
 }
-
-func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 

@@ -67,9 +67,9 @@ func OutOfWorkflow(status string) bool {
 }
 
 // EndChildRule is how a child ends, in the short form that the daemon's refusals and notices to an
-// architect carry. An architect cannot mark incomplete work done or defer it, so the daemon sets
-// back every status a session of the tree writes on a child (workflow's sessionStatusWrite), and the
-// controller and a person keep the authority to cancel, defer or redistribute work.
+// architect carry. An architect cannot mark incomplete work done or defer it: Dispatch takes from
+// an agent session only the managing architect's todo on a child in triage (design row 14, R35),
+// and the controller and a person keep the authority to cancel, defer or redistribute work.
 //
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
@@ -79,7 +79,7 @@ func OutOfWorkflow(status string) bool {
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
 // packages/pi-legion/src/tools.test.ts holds the description to that file.
 const EndChildRule = "A child closes from its merge and its checks. " +
-	"You write no status on a child, and the daemon sets such a write back. " +
+	"You set a child of yours todo in Dispatch only while it is in triage; Dispatch refuses every other status you write on a child. " +
 	"To cancel, defer or redistribute a child, ask the controller (escalate) or a person."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
@@ -122,8 +122,7 @@ func RunsAgain(issue Issue) bool {
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
 // nothing there, and while such a merge stands each start of a phase worker moves the working copy
 // to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started),
-// its first step takes no plan of an earlier generation (workflow's planFirstStep), and another
-// tree's release does not take it (workflow's closedTreesMember).
+// and its first step takes no plan of an earlier generation (workflow's planFirstStep).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -341,13 +340,14 @@ func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 
 // ReassertedStatuses is every status Dispatch may show for key that the daemon has queued a
 // re-assert of its own over and not yet finished (ReassertStatusWrite, still in the outbox), keyed
-// by that status: a session's write the workflow sets back (workflow's sessionStatusWrite), and the
-// status an act writes ahead of its fact, whose set-back the route queues before the write and the
-// fact drops once it is taken (api's queueSetBack, Store.DropSetBacksOver). A set-back that a later
-// status change supersedes leaves the outbox in that change's own transaction, where its event
-// reaches the workflow (SupersededSetBacks), or when the outbox finishes it without writing, where
-// its event does not, so its status is no longer among these. The rows are read in key's own
-// project (claim.ProjectOfKey), whichever project's daemon queued them.
+// by that status: a session's write on a root, which the workflow sets back (workflow's
+// sessionStatusWrite), and the status an act writes ahead of its fact, whose set-back the route
+// queues before the write and the fact drops once it is taken (api's queueSetBack,
+// Store.DropSetBacksOver). A set-back that a later status change supersedes leaves the outbox in
+// that change's own transaction, where its event reaches the workflow (SupersededSetBacks), or
+// when the outbox finishes it without writing, where its event does not, so its status is no
+// longer among these. The rows are read in key's own project (claim.ProjectOfKey), whichever
+// project's daemon queued them.
 func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string) (map[string]bool, error) {
 	over := map[string]bool{}
 	if err := eachSetBack(ctx, store, tx, key, func(_ int64, write StatusWrite) {
@@ -510,25 +510,6 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 		above = append(above, root)
 	}
 	return above
-}
-
-// OwnsUnder says whether the architect of architectIssue, an issue of tree, owns target, an issue
-// of the same tree, for a move of target into or out of the workflow. members is the tree's
-// records (Store.TreeIssues). The tree root's architect owns every issue of its tree. A
-// sub-architect owns only the issues under its own issue through their recorded parents
-// (Ancestors), and not its own issue: an architect above it moves that issue, as one set it todo.
-// A chain that leaves the tree, or loops back on itself, ends at the root, so only the root's
-// architect owns an issue on such a chain.
-//
-// It is the one statement of that rule, and two readers ask it: the API's operations on a child
-// (api's childOfTree) and the engine's read of whose done stands a held merged child in verifying
-// (workflow's architectOwns). Written twice, the API could refuse an architect a child whose done
-// the engine takes from that architect, or the other way round.
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
-	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
 // chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's

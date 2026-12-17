@@ -36,7 +36,7 @@ func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	return indexes
 }
 
-// SessionClaimsTree is read for each status change a session writes on a recorded issue
+// SessionClaimsTree is read for each status change a session writes on a recorded root
 // (sessionStatusWrite) and on the ask events of a recorded root (the ask mirror's
 // dispatchAskOpened, closer and replyToAsk), all under the one fact lock. Its statement finds the
 // claims recording one session by the index on md5(claims.session) (claims_session), and the tree

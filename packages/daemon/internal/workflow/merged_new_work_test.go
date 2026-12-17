@@ -381,10 +381,9 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // the issue, ends the change, so the record names no change open, and marks the request
 // closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
 // no pull request: the issue stands in verifying again. So does the request of the controller's
-// set_status or of an architect's rerun_child whose write's echo, the daemon's own event naming no
-// asker, applies before the route's own fact: the route recorded who asked before its write, and
-// the echo takes that asker, whether the change starts at once or the request waits for its merge
-// read.
+// set_status whose write's echo, the daemon's own event naming no asker, applies before the
+// route's own fact: the route recorded who asked before its write, and the echo takes that asker,
+// whether the change starts at once or the request waits for its merge read.
 //
 // The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
 // it. Another person's done, and a session's done the daemon takes as a person's move, close the
@@ -406,9 +405,7 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // A person's request its asker's backlog kept, with that person's confirmation that the work never
 // merged, rides the rerun the asker's todo then takes as today (ReenterChild): the rerun carries it
 // at its own generation, so the rerun's merge ends it and the judge of the close starts no change
-// for it. A done of an agent of the running tree on a closed child the record holds closed, while
-// Dispatch shows the controller's backlog, is set back as any such session's done
-// (sessionStatusWrite): it ends nothing and posts no message of a close.
+// for it.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -465,18 +462,16 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	// the reading the write is fenced on, the child's sequence 1. Dispatch's echo of the write, the
 	// daemon's own event naming no asker, applies first, at the write's sequence 2, and takes the
 	// row (intake's ApplyFact); the route's own fact then comes at that same sequence and changes
-	// nothing. The request keeps its asker, the controller's set_status or an architect's
-	// rerun_child, whether the change starts at once or the request waits for its merge read, and
-	// the owner's withdrawal with evidence ends it.
+	// nothing. The request keeps its asker, the controller's set_status, whether the change starts
+	// at once or the request waits for its merge read, and the owner's withdrawal with evidence
+	// ends it.
 	for _, tc := range []struct {
 		name, asker string
 		role        claim.Role
 		merged      bool
 	}{
 		{name: "the controller's request whose echo applies first starts the change", asker: "controller", role: claim.RoleController, merged: true},
-		{name: "an architect's rerun_child whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
 		{name: "the controller's request whose echo applies first waits for its merge read", asker: "controller", role: claim.RoleController},
-		{name: "an architect's rerun_child whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -727,34 +722,6 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].kind != record.DefectKindRequest || rows[0].carriedBy != changeGeneration ||
 			!rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the reasons of %s after the rerun merged = %+v, want a-person's request ended by that merge", waitChild, rows)
-		}
-	})
-
-	t.Run("an agent's done on a closed child of a running tree is set back and ends nothing", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		closedChild(t, rig, false)
-		seedClaimSession(t, rig.pool, reviewClaim, "ses-reviewer")
-		rig.fact(todoBy("person", 2))
-		rig.waitsOn(waitChild, record.RequesterPerson)
-		backlog := todoBy("controller", 3)
-		backlog.Status = "backlog"
-		rig.observe(backlog)
-		done := closedBy("", 4)
-		done.ActorSession = "ses-reviewer"
-		rig.observe(done)
-		if got := rig.requests(waitChild); len(got) != 1 || got[0].person != "a-person" || got[0].withdrawn != "" {
-			t.Errorf("the requests of %s after the agent's done = %+v, want a-person's open", waitChild, got)
-		}
-		if found := closeMessages(t, rig, waitChild); len(found) != 0 {
-			t.Errorf("the messages of the close of %s = %q, want none: an agent's done on a running tree is set back", waitChild, found)
-		}
-		if rig.firstID(waitChild, "dispatch_status", "kind", string(record.ReassertStatusRow)) == 0 {
-			t.Errorf("%s holds no status write that sets the agent's done back, want one", waitChild)
-		}
-		iceboxThenDone(t, rig, "a-person", 4)
-		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
-			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
 		}
 	})
 

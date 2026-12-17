@@ -8,10 +8,11 @@
 // own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration
 // load, the real store and its migrations, the real HTTP API, the real claim supervision, the real
 // openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
-// transports production has — the GitHub envelopes of the ENVOY_NOTIFICATIONS stream and the
-// daemon's own HTTP routes, called as the tree's architect with a capability grant its session
-// bought — and every step is judged by what GET /legion/v1/state answers, with the Dispatch
-// stand-in's record of what the daemon wrote to it and the architect's own notices beside it.
+// transports production has — the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, among them
+// the architect's own todo of each child in Dispatch, and the daemon's own HTTP routes, called as
+// an architect with a capability grant its session bought — and every step is judged by what GET
+// /legion/v1/state answers, with the Dispatch stand-in's record of what the daemon wrote to it and
+// the architect's own notices beside it.
 // Nothing reads the store to judge a step, and nothing calls into the workflow package.
 //
 // Unlike this package's other live proofs it carries no `e2e` build tag and has no script of its
@@ -40,7 +41,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -185,7 +185,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
 	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.board.place(child, "backlog", r.root, false)
+		r.board.place(child, "triage", r.root, false)
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
@@ -237,9 +237,9 @@ func (r *admissionIssuesLive) seedTrees() {
 			{Key: r.accepting, Project: r.cfg.Project, Seq: 1,
 				Status: record.Carry("needs_review"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
 			{Key: r.childOne, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("triage"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
 			{Key: r.childTwo, Project: r.cfg.Project, Seq: 1,
-				Status: record.Carry("backlog"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("triage"), Parent: record.Carry(r.root), Blockers: record.Carry[[]string](nil)},
 		} {
 			if err := r.records.PutDispatchIssue(ctx, tx, reading); err != nil {
 				return err
@@ -260,7 +260,7 @@ func (r *admissionIssuesLive) seedTrees() {
 		}
 		writePrompt(t, r.cfg, architect)
 	}
-	r.note("seeded: %s at admitted with its gate approved and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
+	r.note("seeded: %s at admitted with its gate approved and %s and %s filed beneath it in triage; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)
 }
 
@@ -323,23 +323,6 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
 	}
 	return &admissionIssuesArchitect{session: session, secret: registered.Secret}
-}
-
-// grant is a capability grant minted for the root's architect now, as its `legion` tool mints one
-// per operation.
-func (r *admissionIssuesLive) grant() string {
-	t := r.t
-	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: r.architect.session, Secret: r.architect.secret, Tree: r.root, Issue: r.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the architect's grant: %v", err)
-	}
-	return granted.GrantID
 }
 
 // quoted is GET /legion/v1/state now, with its `admission` member printed under the step as the
@@ -442,19 +425,16 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 	r.note("read back: one children-first notice on %s's architect topic — %s", r.root, told[0].Payload)
 }
 
-// Step 2. The architect sets the two children todo. Each takes a slot of its own and starts
-// planning, which fills a cap of 2 from one tree — the count that was one slot before this change
-// — and their parent still holds none and stays at admitted, because its children are now in the
+// Step 2. The architect sets the two children todo in Dispatch itself, from triage, as `dispatch
+// issue-update` writes it, and Dispatch's event of each write, whose actor is the architect's
+// session, records the child in the root's tree. Each takes a slot of its own and starts planning,
+// which fills a cap of 2 from one tree — the count that was one slot before this change — and
+// their parent still holds none and stays at admitted, because its children are now in the
 // workflow it waits for.
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
-	status, body := childrenTodo(r.d, r.grant(), r.childOne, r.childTwo)
-	if status != http.StatusOK {
-		t.Fatalf("set_child_todo of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
-	}
-	r.note("drove POST /legion/v1/children/todo of %s, then %s, by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "todo", r.root, map[string]string{"kind": "session", "id": dispatch.DaemonSession(child)})
+		r.publishStatus(child, "todo", r.root, map[string]string{"kind": "session", "id": r.architect.session})
 	}
 
 	state := r.waitForState("both children holding a slot", func(state api.State) bool {
@@ -518,8 +498,8 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 }
 
 // Step 4. A person moves both children to backlog in Dispatch, which takes them out of the
-// workflow and frees the two slots they held. The move is a person's because the architect writes
-// no status on a child: the daemon sets such a write back. The line hands the slots to the
+// workflow and frees the two slots they held. The move is a person's because Dispatch refuses an
+// architect's backlog of a child (record.EndChildRule). The line hands the slots to the
 // returning issue first, whose work came back, and to the parent, whose children have now left:
 // the parent's first phase starts, which is the order children-first keeps, and both issues hold
 // slots of the same cap that held the children.
@@ -555,10 +535,9 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 }
 
 // publishStatus publishes Dispatch's own event of key's move to status under parent by actor,
-// which the daemon's consumer reads as it reads any issue event: the daemon's own session
-// (dispatch.DaemonSession) for the event Dispatch relays for a write the architect's route made,
-// or a user for a person's move. The board is moved with it, as Dispatch's board moves, and stores
-// the event (publishDispatch).
+// which the daemon's consumer reads as it reads any issue event: the architect's session for its
+// own todo of a child it filed, or a user for a person's move. The board is moved with it, as
+// Dispatch's board moves, and stores the event (publishDispatch).
 func (r *admissionIssuesLive) publishStatus(key, status, parent string, actor map[string]string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)

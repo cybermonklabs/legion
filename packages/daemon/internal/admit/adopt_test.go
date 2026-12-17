@@ -552,8 +552,8 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLeftTheWorkflow(t *t
 
 // A labelled todo child of a root held under a running tree's unreleased child is recorded in the
 // held root's tree, as any todo child of a waiting root is: it waits with the held root and takes no
-// slot and no architect, even with a slot free. When the running tree's architect releases the held
-// root, the child joins that tree with it.
+// slot and no architect, even with a slot free. When a person sets the unreleased child todo, the
+// tree records it, and admission's sweep adopts the held root into that tree with its child.
 func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -578,19 +578,15 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
-	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
+	apply(t, pool, admission, "parent-todo", intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
+		Title: parent, Parent: tree, Rank: "C", PersonActor: "alice"}, admission.engine)
 	for _, key := range []string{held, child} {
-		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
-			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
+		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 {
+			t.Fatalf("%s = %#v, want it in the tree of %s at generation 2", key, got, tree)
 		}
 	}
-	assertWaiting(t, pool, nil)
-	// Both joined the tree and took slots of their own, behind the tree's root: the child ranks
-	// above the root it was held under, so it is the first of the two.
-	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow},
-		{Issue: child, Index: 1, AdmittedAt: fixedNow}, {Issue: held, Index: 2, AdmittedAt: fixedNow}})
-	if starts := architectStarts(t, pool, child); starts != 1 {
-		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase in the tree of %s", child, starts, tree)
+	if got := issue(t, pool, held); got.Parent == nil || *got.Parent != parent {
+		t.Fatalf("%s = %#v, want it under %s", held, got, parent)
 	}
 }
 

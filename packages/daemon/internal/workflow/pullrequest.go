@@ -1638,10 +1638,8 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // this process's boot has taken the links of the running issues (AwaitBoot), the merge moves the
 // issue nowhere either: it waits in merging, and the boot's sweep takes it.
 // Its callers never pass a merge into another issue's branch that is no merge of the issue
-// (record.MergedIntoIssueBranch): the issue stays where
-// it stands. The take itself is takeMerge's, which the owning architect's done on a child held
-// with its task stopped also makes (stoppedMergeVerifies): such a child does not await its merge,
-// so its merge moved it nowhere.
+// (record.MergedIntoIssueBranch): the issue stays where it stands. The take itself is takeMerge's.
+// A child held with its task stopped does not await its merge, so its merge moves it nowhere.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes
 	// on from merging itself, so every row takeMerge writes reads one shape.
@@ -1659,9 +1657,9 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
-	// merging keeps and stoppedMergeVerifies sets on the walk, and the move below writes the move to
-	// verifying or done, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
-	// reason and any unknown origin with it.
+	// merging keeps, and the move below writes the move to verifying or done, which ends the hold
+	// on the task's row (moveTask, record.Store.MoveTask), its reason and any unknown origin with
+	// it.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
 	if !takenMerge(s).Last {
 		return nil, e.endEarlierMerge(ctx, tx, s, pr)

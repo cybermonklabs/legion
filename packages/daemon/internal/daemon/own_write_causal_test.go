@@ -32,12 +32,12 @@ import (
 )
 
 // The tests of two status requests a caller makes, one after the other, on a closed child whose
-// work merged, through the real set_status and rerun_child routes against a real Dispatch. Each
-// schedule makes the two remote writes in their causal order and then applies what each actually
-// left, its route's own fact and its Dispatch event, in one legal order. The request the first
-// committed write made must survive with its asker whichever representation applies first, and
-// a later committed todo on the change it opened asks for the work that change is doing already,
-// so it only reasserts the status.
+// work merged, through the real set_status route against a real Dispatch. Each schedule makes the
+// two remote writes in their causal order and then applies what each actually left, its route's
+// own fact and its Dispatch event, in one legal order. The request the first committed write made
+// must survive with its asker whichever representation applies first, and a later committed todo
+// on the change it opened asks for the work that change is doing already, so it only reasserts the
+// status.
 
 // causalWriteOutcome is what happens to one status request on its way to Dispatch and back, which
 // decides what it leaves: only a committed write has a Dispatch event, and only a writer that had
@@ -119,7 +119,7 @@ type causalRouteCall struct {
 
 // causalRig is one schedule's daemon: the merged-new-work rig over a store, its child closed with
 // its merge known, so a todo on it starts a change at once, and the root's architect, which owns
-// the child, supervised so that its grant redeems.
+// the child, supervised so that its grant redeems (own_write_fence_order_test.go mints one).
 type causalRig struct {
 	*mnwRig
 	d         *mnwDispatch
@@ -181,12 +181,12 @@ func (r *causalRig) consumerApply(t *testing.T, fact intake.DispatchIssue) {
 	}
 }
 
-// beginCausalRoute starts the route request role makes, set_status for the operator's grant and a
-// controller session's, rerun_child for the owning architect, and returns once its write has
-// Dispatch's answer or its route has answered: a route held at its own fact's preparation waits
-// for the schedule, which then runs the daemon's own preparation of it (prepareObserved). A write
-// sent again after it was never sent is the same request at the same reading, which sends the
-// standing row's key again: one operation, never a second request.
+// beginCausalRoute starts the set_status request role makes, under the operator's grant or a
+// controller session's, and returns once its write has Dispatch's answer or its route has answered:
+// a route held at its own fact's preparation waits for the schedule, which then runs the daemon's
+// own preparation of it (prepareObserved). A write sent again after it was never sent is the same
+// request at the same reading, which sends the standing row's key again: one operation, never a
+// second request.
 func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome causalWriteOutcome) *causalRouteCall {
 	t.Helper()
 	reading, err := r.client.IssueRow(r.ctx, mnwChild)
@@ -197,18 +197,12 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 		milestones: make(chan causalRouteStop, 2), done: make(chan *httptest.ResponseRecorder, 1), release: make(chan struct{}),
 		readingSeq: reading.LastSeq, closedAtCall: r.issue(mnwChild).Phase == phase.Done}
 	var grant credential.Grant
-	path := "/legion/v1/issues/status"
 	fields := map[string]any{"issue": mnwChild, "status": "todo", "expectedSequence": reading.LastSeq}
 	switch role {
 	case record.RequesterPerson:
 		grant, err = r.grants.MintOperatorController(1)
 	case claim.RoleController:
 		grant, err = r.grants.MintController("ses-causal-controller", 1)
-	case claim.RoleArchitect:
-		grant, err = r.grants.Mint(r.architect)
-		// rerun_child reads the child from Dispatch itself and takes only the grant and the issue.
-		path = "/legion/v1/children/rerun"
-		fields = map[string]any{"issue": mnwChild}
 	default:
 		t.Fatalf("no status route for asker %s", role)
 	}
@@ -241,7 +235,7 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 	start := func() {
 		go func() {
 			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(body)))
+			handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/legion/v1/issues/status", bytes.NewReader(body)))
 			call.milestones <- causalRouteStop{answer: answer}
 			call.done <- answer
 		}()
@@ -277,10 +271,8 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 		call.finished = true
 		switch {
 		case len(call.remote.keys) == 0:
-			changed := strings.Contains(stopped.answer.Body.String(), "ISSUE_CHANGED")
-			running := role == claim.RoleArchitect && strings.Contains(stopped.answer.Body.String(), "CHILD_RUNNING")
-			if stopped.answer.Code != http.StatusConflict || !changed && !running {
-				t.Fatalf("a route that sent no status request = %d %s, want an occupied or stale reading, or rerun_child's running child",
+			if stopped.answer.Code != http.StatusConflict || !strings.Contains(stopped.answer.Body.String(), "ISSUE_CHANGED") {
+				t.Fatalf("a route that sent no status request = %d %s, want an occupied or stale reading",
 					stopped.answer.Code, stopped.answer.Body)
 			}
 		case outcome == causalRefused:
@@ -429,11 +421,11 @@ func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcom
 
 // assertCausalRequests holds the record to the request the schedule's writes made, by their causal
 // order: the first write Dispatch committed made a request, a person's (the operator's grant,
-// naming no Dispatch user), the controller's or an architect's; a later committed todo on the
-// change it opened reasserts its status and adds none; a write Dispatch did not commit makes none.
-// The request stands exactly once with its asker. The owner's withdrawal with evidence ends a
-// request of the controller or of an architect and is refused for a person's, which a session's
-// done leaves open and a person's own done ends, both as Dispatch's events.
+// naming no Dispatch user) or the controller's; a later committed todo on the change it opened
+// reasserts its status and adds none; a write Dispatch did not commit makes none. The request
+// stands exactly once with its asker. The owner's withdrawal with evidence ends a request of the
+// controller and is refused for a person's, which a session's done leaves open and a person's own
+// done ends, both as Dispatch's events.
 func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall, trace []causalRouteAction) {
 	t.Helper()
 	var requests []record.Defect
@@ -684,18 +676,17 @@ func (s *causalStore) reset(t *testing.T) {
 	}
 }
 
-// Every pair of askers, the operator's grant, a controller session and the owning architect, and
-// every pair of outcomes of their two requests, each in every legal order of what those requests
-// actually leave (causalEnabled), through the real routes: a route's own refusal (rerun_child of a
-// child it cannot run again, a reading another write holds) and Dispatch's refusal leave nothing,
-// a lost answer of a committed write leaves its event, and a request sent again after it was never
-// sent is one operation. Each pair of askers runs its 25 rows in a subtest of its own, at the same
-// time as the other pairs, on a scratch Dispatch and a store of its own, so no two schedules that
-// run at once share the child or the record they write; a pair's schedules run one at a time on its
-// store, which each empties first.
+// Every pair of askers, the operator's grant and a controller session, and every pair of outcomes
+// of their two requests, each in every legal order of what those requests actually leave
+// (causalEnabled), through the real route: a route's own refusal (a reading another write holds)
+// and Dispatch's refusal leave nothing, a lost answer of a committed write leaves its event, and a
+// request sent again after it was never sent is one operation. Each pair of askers runs its 25 rows
+// in a subtest of its own, at the same time as the other pairs, on a scratch Dispatch and a store
+// of its own, so no two schedules that run at once share the child or the record they write; a
+// pair's schedules run one at a time on its store, which each empties first.
 func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 	t.Parallel()
-	roles := []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect}
+	roles := []claim.Role{record.RequesterPerson, claim.RoleController}
 	var schedules atomic.Int64
 	rows := 0
 	for _, first := range roles {
@@ -734,8 +725,8 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 			})
 		}
 	}
-	if rows != 225 {
-		t.Fatalf("the matrix holds %d rows, want every pair of the 3 askers and the 5 outcomes: 225", rows)
+	if rows != 100 {
+		t.Fatalf("the matrix holds %d rows, want every pair of the 2 askers and the 5 outcomes: 100", rows)
 	}
 	// The pairs' subtests run once this function has returned, and its cleanup once they all have.
 	t.Cleanup(func() { t.Logf("explored %d schedules over %d asker and outcome rows", schedules.Load(), rows) })

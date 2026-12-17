@@ -343,8 +343,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // the controller when a slot it released is still free after that (wakeForFreeSlot), in the pass
 // the pass rule below gives each fact, its own or the owed pass (intake.OwedPass). The workflow
 // handler runs first: it records every live-tree child, leaving admission to record only a
-// still-unrecorded root or orphan. A release's adoption of children it cannot adopt
-// (adoptChildren) is the one fact admission refuses. A Dispatch issue fact's Reread is written
+// still-unrecorded root or orphan. A Dispatch issue fact's Reread is written
 // first (applyReread), before anything of the fact itself is recorded or promoted. The entry
 // sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
 // (convergeEntries). Every fact, that one included, ends at endPass: the project's admission
@@ -581,15 +580,12 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
-// release's adoption.
+// applyFact is Apply's work, and reports the issues whose slots it released. No fact of
+// admission's is refused, so its refusal is nil.
 func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
 	if owed, ok := fact.(intake.OwedPass); ok {
 		released, err := a.applyOwedPass(ctx, tx, owed)
 		return released, nil, err
-	}
-	if adoption, ok := fact.(intake.ChildAdoption); ok {
-		return a.adoptChildren(ctx, tx, adoption)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)
@@ -1859,11 +1855,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		// record's LastDispatchSeq would reach the snapshot's own sequence, so the real event, once
 		// it finally arrives, would be dropped by that same sequence fence — nothing would ever run
 		// the transition this snapshot stands in for. A snapshot no newer than the record — a
-		// session's own status write the daemon already recorded through sessionStatusWrite,
-		// echoed back by a boot listing taken before the daemon's own reassert landed — is level,
-		// not a change to apply: status stays what recordObservation below already knows, an
-		// admitted root's or a live tree's own state, not the record it briefly showed on
-		// Dispatch. Re-read afterward: the engine's own write (phase, hold) must not be
+		// session's own status write on a root, which the daemon already recorded through
+		// sessionStatusWrite, echoed back by a boot listing taken before the daemon's own reassert
+		// landed — is level, not a change to apply: status stays what recordObservation below
+		// already knows, an admitted root's or a live tree's own state, not the record it briefly
+		// showed on Dispatch. Re-read afterward: the engine's own write (phase, hold) must not be
 		// clobbered by recordObservation writing back the stale copy this call fetched before the
 		// engine ran.
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {

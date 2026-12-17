@@ -52,7 +52,7 @@ func NewMirror(store record.Store, project string) *Mirror {
 	return &Mirror{store: store, project: project}
 }
 
-// Apply mirrors Dispatch issue facts, adoption reads, periodic observations and claim events.
+// Apply mirrors Dispatch issue facts, periodic observations and claim events.
 // It leaves every other fact unchanged.
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
@@ -70,20 +70,6 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
 			return intake.Result{}, err
-		}
-	case intake.ChildAdoption:
-		// Adoption supplies a fresh Dispatch reading that no later issue observation may repeat.
-		// The fact carries status, blockers and parent so admission judges the adopted child from
-		// that reading rather than from an older mirror row.
-		for _, child := range fact.Children {
-			if child.Seq == 0 {
-				continue
-			}
-			reading := record.DispatchReading{Key: child.Issue, Project: m.project, Seq: child.Seq,
-				Status: record.Carry(child.Status), Parent: record.Carry(child.Parent), Blockers: record.Carry(child.BlockedBy)}
-			if err := m.put(ctx, tx, reading); err != nil {
-				return intake.Result{}, fmt.Errorf("mirror the adoption's read of %s: %w", child.Issue, err)
-			}
 		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {

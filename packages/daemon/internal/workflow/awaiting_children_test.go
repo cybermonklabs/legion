@@ -277,7 +277,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				"The wait ends when no child under " + cwParent + " is open: each one set todo and run until it leaves the workflow",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
-				"Set each child that should run todo with set_child_todo. " + record.EndChildRule,
+				"Set each child that should run todo in Dispatch. " + record.EndChildRule,
 			}, tc.carries...) {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
@@ -724,9 +724,10 @@ const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start 
 // parent holds, and change nothing. A parent whose last open child has gone since the last pass is
 // told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
 // testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// set_child_todo on one that should run, and the rule for ending a child (record.EndChildRule), as
-// every refusal over children still in the workflow does. A worker acts on no child, so its refusal
-// ends by naming the architect that does and gives none of the architect's rules.
+// its todo in Dispatch on one that should run, and the rule for ending a child
+// (record.EndChildRule), as every refusal over children still in the workflow does. A worker acts
+// on no child, so its refusal ends by naming the architect that does and gives none of the
+// architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -734,7 +735,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	architects := "Act on the children: set each one that should run todo with set_child_todo. " +
+	architects := "Act on the children: set each one that should run todo in Dispatch. " +
 		otherProjectChild + " " + record.EndChildRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 

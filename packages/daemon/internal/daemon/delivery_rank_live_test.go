@@ -567,19 +567,20 @@ func (p *deliveryRankProof) ownPlace(setting string) {
 	r := p.board().project("A", setting, 1)
 	parent := r.file("Parent tree", 2, nil)
 	child := r.file("Released child", 2, map[string]any{"parent": parent.Key})
-	r.setStatus(child.Key, "backlog")
 	r.seedTree(parent, phase.Admitted)
 	r.boot()
 	holder := r.putHolder("Filling capacity")
 	other := r.file("Middle root", 2, nil)
 	r.before(other.Key, child.Key)
-	session, secret := r.launch(parent.Key, claim.RoleArchitect)
-	grant := sessionGrants(r.t, r.d, session, secret, parent.Key)
-	code, body := childrenTodo(r.d, grant(), child.Key)
+	session, _ := r.launch(parent.Key, claim.RoleArchitect)
+	// The write `dispatch issue-update --status todo` makes on the architect's session: Dispatch
+	// takes the managing architect's todo while the child is still in triage.
+	code, body := dispatchAnswerWith(r.t, r.baseURL, http.MethodPatch, "/api/v1/issues/"+child.Key,
+		map[string]any{"status": "todo", "actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken))
 	if code != http.StatusOK {
-		r.t.Fatalf("set_child_todo of %s: %d %s", child.Key, code, body)
+		r.t.Fatalf("the architect's todo of %s in Dispatch: %d %s", child.Key, code, body)
 	}
-	p.note("architect of %s set %s todo: HTTP %d", parent.Key, child.Key, code)
+	p.note("architect of %s set %s todo in Dispatch from triage: HTTP %d", parent.Key, child.Key, code)
 	r.todo(other)
 	r.wait("both starts waiting", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)

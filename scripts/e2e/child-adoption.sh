@@ -1,21 +1,32 @@
 #!/usr/bin/env bash
 # The live proof that a labelled root still queued in admission, which a person then makes a child
-# of a live tree, joins that tree and runs there (INFRA-252): admission's sweep adopts it once its
-# recorded parent is in the tree, an architect's set_child_todo (POST /legion/v1/children/todo)
-# adopts it from todo, from backlog and from the state INFRA-214 reached before it answers, a todo
-# root under an unreleased child of the tree (one its architect has not set todo) waits in no line,
-# past a root of its own parked on its chain too; set_child_todo of such a root or of its child
-# alone is refused by name (PARENT_NOT_RECORDED) until the architect sets each unrecorded parent
-# above it todo, after which it joins the tree; and a child recorded in another live tree is
-# refused by name.
-# The tree's root keeps its phase and its slot while a child of it is open, since an open child
-# stops no phase under way, so the child the sweep adopts, like each child set_child_todo adopts,
-# waits for a slot of its own.
+# of a live tree, T, joins that tree and runs there (INFRA-252), in seven steps:
+#   queued-root-leaves-the-line
+#       C, queued, then re-parented under T: admission's sweep adopts it once its recorded parent
+#       is in T. T keeps its phase and its slot while a child of it is open, so C waits for a slot
+#       of its own, and runs in T on the slot a person frees; a person then moves C to backlog.
+#   held-under-an-unreleased-child
+#       H, a todo root under P, a child of T nobody has set todo and the daemon has not recorded,
+#       waits in no line with slots free; once a person sets P todo, the sweep adopts H into T
+#       under P.
+#   child-of-an-ancestry-held-root-waits-with-it
+#       K3, a todo child of such a root, H3, waits with it; once a person sets P3, above H3, todo,
+#       the sweep adopts H3 into T under P3, and K3 with it.
+#   ancestry-held-past-a-parked-root-on-its-chain
+#       R6 is held under T past Q6, a root of its own parked on its chain; once a person sets Q6
+#       todo under T, and then P6, between Q6 and R6, the sweep adopts Q6 and then R6 into T.
+#   ancestry-held-root-queues-once-its-parent-leaves
+#       H2, held under P2, takes a free slot as its own root once a person moves P2, which the
+#       daemon has not recorded, out from under T.
+#   a-root-that-ran-keeps-queueing
+#       R, which ran as a tree of its own, is never held under T, and takes a free slot.
+#   ancestry-held-root-queues-once-a-recorded-ancestor-leaves
+#       H5, held under T through Q, a recorded member of T, takes a free slot as its own root once
+#       a person moves Q out from under T.
 # The whole daemon is booted by the function `legion start` calls, over a real PostgreSQL and a
 # real nats-server, and driven only through the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream
-# and its own HTTP routes; every step of it is read back from GET /legion/v1/state,
-# rerun_child's refusal of a running child, what the daemon wrote to the Dispatch stand-in, and the
-# daemon's own record of each issue's tree
+# and its own HTTP routes; every step of it is read back from GET /legion/v1/state and the
+# daemon's own record of each issue's tree, parent and Dispatch chain
 # (packages/daemon/internal/daemon/child_adoption_live_test.go, which this script builds with
 # `-tags e2e`). Each check prints `== <name>`, what it observed and `ok <name>`; the first that
 # fails ends the run non-zero, naming it.

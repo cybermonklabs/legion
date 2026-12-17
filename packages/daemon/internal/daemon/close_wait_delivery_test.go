@@ -498,15 +498,15 @@ func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) 
 
 // A notice of any other kind is published as it is, and its published line names no phase, no
 // status and no phase_read_at: the read of the issue is close-wait-standing's and
-// close-wait-no-result's alone. The notice is the close-waits the workflow queues on the
-// architect's own issue when it sets back that architect's done on a merged child (workflow's
-// architectsDoneSetBack), here on the root in implementing.
+// close-wait-no-result's alone. The notice is the close-waits of the root's entry into verifying
+// (workflow's waitEntered), queued on the root, which stands in implementing at the attempt: the
+// delivery publishes it all the same.
 func TestANoticeOfAnotherKindPublishesWithNoIssueRead(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t, claim.RoleTester)
 	r.publisher.setAbsent()
 	notice := record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
-		Reason: "The daemon set your done on LEGION-2 back. Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."}
+		Reason: "Pull request acme/widgets#42 of LEGION-1 merged. LEGION-1 now waits in verifying for the checks of its goal, with the status testing. Read what the close waits for in close-wait.md and in legion state."}
 	row := r.enqueue("LEGION-1", notice)
 	r.attempt(row)
 	r.published(row, notice, nil)

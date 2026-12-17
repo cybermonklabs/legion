@@ -1133,10 +1133,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := records.SessionClaimsTree(ctx, tx, "ALPHA-1", "ses-r115704")
 			return err
 		}),
-		"internal/record Postgres.ArchitectIssueOfSession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "ALPHA-1", "ses-r115700")
-			return err
-		}),
 		"internal/store Store.EveryClaimOfProjectTx 1": func() error { _, err := nowStore.EveryClaimOfProject(ctx, "alpha"); return err },
 		"internal/record Postgres.ProjectClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)

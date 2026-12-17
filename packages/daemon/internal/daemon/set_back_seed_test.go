@@ -522,94 +522,6 @@ func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
 	}
 }
 
-func TestUnrecordedChildSetBackReadsPriorStatusFromDispatchHistory(t *testing.T) {
-	t.Parallel()
-	rig := unrecordedChildSetBackRig(t, false)
-	rig.drainSetBack(t)
-	if !slices.Equal(rig.client.statuses, []string{"triage"}) {
-		t.Fatalf("status writes = %v, want triage from Dispatch's immediately preceding event, not the mirror's backlog", rig.client.statuses)
-	}
-}
-
-func TestUnrecordedChildSetBackLeavesLaterPersonStatus(t *testing.T) {
-	t.Parallel()
-	rig := unrecordedChildSetBackRig(t, true)
-	rig.drainSetBack(t)
-	if len(rig.client.statuses) != 0 || rig.client.issues["LEGION-209"].Status != "todo" {
-		t.Fatalf("status writes = %v, Dispatch status = %s; want no write over the person's later todo", rig.client.statuses, rig.client.issues["LEGION-209"].Status)
-	}
-}
-
-type unrecordedChildRig struct {
-	pool   *store.Pool
-	client *chainDispatch
-	runner *outbox
-}
-
-// drainSetBack runs the child's status lane and fails t unless the lane ran the set-back the rig
-// queued: a lane that lists none of it writes nothing, which would pass either test unexamined.
-func (rig *unrecordedChildRig) drainSetBack(t *testing.T) {
-	t.Helper()
-	if drained, _ := rig.runner.drain(t.Context(), "LEGION-209", []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
-		t.Fatal("status lane did not drain")
-	}
-	var left int
-	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-209' and kind = 'dispatch_status'`).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if left != 0 {
-		t.Fatalf("status rows left = %d, want the set-back run and finished by the drain", left)
-	}
-}
-
-func unrecordedChildSetBackRig(t *testing.T, laterPerson bool) *unrecordedChildRig {
-	t.Helper()
-	const child = "LEGION-209"
-	line := newAncestryLine(t, basisSeedRoot)
-	rig := &unrecordedChildRig{pool: line.pool, client: line.client,
-		runner: &outbox{pool: line.pool, records: line.records, dispatch: line.client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}}
-	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return line.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "LEGION", Seq: 1,
-			Status: record.Carry("backlog"), Parent: record.Carry(basisSeedRoot)})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rig.client.eventLog = []json.RawMessage{
-		json.RawMessage(`{"seq":1,"type":"issue.created","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-209","status":"backlog"}}`),
-		json.RawMessage(`{"seq":2,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-209","status":"triage","changed":["status"]}}`),
-		json.RawMessage(`{"seq":3,"type":"issue.updated","actor":{"kind":"session","id":"other-architect"},"payload":{"key":"LEGION-209","status":"todo","changed":["status"]}}`),
-	}
-	shown := shownUnder(child, "todo", basisSeedRoot, true)
-	shown.LastSeq = 3
-	if laterPerson {
-		rig.client.eventLog = append(rig.client.eventLog,
-			json.RawMessage(`{"seq":4,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-209","status":"icebox","changed":["status"]}}`),
-			json.RawMessage(`{"seq":5,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-209","status":"todo","changed":["status"]}}`))
-		shown.Status, shown.LastSeq = "todo", 5
-	}
-	rig.client.issues[child] = shown
-	fact := intake.DispatchIssue{Key: child, Parent: basisSeedRoot, Seq: 3, Type: "issue.updated", Status: "todo",
-		StatusChanged: true, ActorSession: "other-architect", Title: child, Rank: "V", ResolvedRepo: "acme/widgets", HandedOver: true}
-	prepared, err := line.w.prepareRepository(t.Context(), fact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(t.Context(), rig.pool, "dispatch", "unrecorded-child-todo", prepared, blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
-		t.Fatal(err)
-	}
-	if got := readIssue(t, rig.pool, child); got != nil {
-		t.Fatalf("unauthorized child = %+v, want no workflow record", got)
-	}
-	var queued int
-	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`, child).Scan(&queued); err != nil {
-		t.Fatal(err)
-	}
-	if queued != 1 {
-		t.Fatalf("set-backs queued = %d, want one before the status lane runs", queued)
-	}
-	return rig
-}
-
 func TestUnrecordedChildSessionEditDoesNotUndoTodo(t *testing.T) {
 	t.Parallel()
 	line, fact := sessionChildHistoryRig(t, "todo", "todo", true)
@@ -658,79 +570,12 @@ func TestUnrecordedChildUnknownWriterTitleEditDoesNotBlockTodo(t *testing.T) {
 	}
 }
 
-func TestOldDispatchSessionStatusWriteOnUnrecordedChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	line, fact := sessionChildHistoryRig(t, "triage", "todo", true)
-	prepared, err := line.w.prepareRepository(t.Context(), fact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "old-status-write", prepared,
-		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
-		t.Fatal(err)
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("session's unrecorded child = %+v, want no record", got)
-	}
-	var status string
-	if err := line.pool.QueryRow(t.Context(), `select payload->>'status' from outbox where issue = 'LEGION-169' and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`).Scan(&status); err != nil || status != "triage" {
-		t.Fatalf("set-back status = %q, %v; want triage from the prior event", status, err)
-	}
-}
-
-func TestUnrecordedChildPersonTodoSupersedesPendingSessionWrite(t *testing.T) {
-	t.Parallel()
-	line, session := sessionChildHistoryRig(t, "triage", "todo", true)
-	prepared, err := line.w.prepareRepository(t.Context(), session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handlers := []intake.Handler{blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit}
-	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "session-todo", prepared, handlers...); err != nil {
-		t.Fatal(err)
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("unauthorized session admitted child: %+v", got)
-	}
-	line.client.eventLog = append(line.client.eventLog,
-		json.RawMessage(`{"seq":4,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"icebox","parent":"LEGION-168","changed":["status"]}}`),
-		json.RawMessage(`{"seq":5,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168","changed":["status"]}}`),
-		json.RawMessage(`{"seq":6,"type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"body":"not a status change"}}`))
-	shown := line.client.issues["LEGION-169"]
-	shown.LastSeq = 6
-	line.client.issues["LEGION-169"] = shown
-	person := session
-	person.Seq, person.ActorSession, person.PersonActor, person.StatusChanged = 5, "", "alice", true
-	prepared, err = line.w.prepareRepository(t.Context(), person)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "person-todo", prepared, handlers...); err != nil {
-		t.Fatal(err)
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got == nil || got.Tree != "LEGION-168" {
-		t.Fatalf("person's later todo left child = %+v, want it recorded in the tree", got)
-	}
-	var pending int
-	if err := line.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-169' and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("pending set-backs = %d, %v; want none after the person's later todo", pending, err)
-	}
-}
-
+// A person's todo whose Dispatch history then shows a session's re-parent of the child lends the
+// person's name to nothing after it: the event is prepared as Dispatch's view stands, which the
+// session's re-parent made, so the prepared fact names no person.
 func TestPersonStatusDoesNotAuthorizeALaterSessionReparent(t *testing.T) {
 	t.Parallel()
 	line, session := sessionChildHistoryRig(t, "triage", "todo", true)
-	prepared, err := line.w.prepareRepository(t.Context(), session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handlers := []intake.Handler{blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit}
-	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "session-todo-before-reparent", prepared, handlers...); err != nil {
-		t.Fatal(err)
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("unauthorized session admitted child: %+v", got)
-	}
 	line.client.eventLog = append(line.client.eventLog,
 		json.RawMessage(`{"seq":4,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"icebox","parent":"LEGION-168","changed":["status"]}}`),
 		json.RawMessage(`{"seq":5,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168","changed":["status"]}}`),
@@ -740,69 +585,21 @@ func TestPersonStatusDoesNotAuthorizeALaterSessionReparent(t *testing.T) {
 	line.client.issues["LEGION-169"] = shown
 	person := session
 	person.Seq, person.ActorSession, person.PersonActor, person.StatusChanged = 5, "", "alice", true
-	prepared, err = line.w.prepareRepository(t.Context(), person)
+	prepared, err := line.w.prepareRepository(t.Context(), person)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if prepared.PersonActor != "" {
 		t.Fatalf("later session reparent was attributed to %q", prepared.PersonActor)
 	}
-	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "person-todo-before-reparent", prepared, handlers...); err != nil {
-		t.Fatal(err)
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("the later session reparent started unauthorized work: %+v", got)
-	}
 }
 
-func TestUnrecordedChildSessionStatusWithMissingHistoryRetries(t *testing.T) {
+// A set-back's payload (record.ReassertStatusWrite) is one the earlier release's strict decoder
+// reads: it carries no key that release's status write does not know.
+func TestASetBackPayloadIsReadableByOldDecoder(t *testing.T) {
 	t.Parallel()
-	line, fact := sessionChildHistoryRig(t, "triage", "todo", false)
-	if _, err := line.w.prepareRepository(t.Context(), fact); err == nil {
-		t.Fatal("preparation accepted an event with no preceding status in Dispatch's log")
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("child = %+v, want no record after the failed history read", got)
-	}
-}
-
-func TestUnrecordedChildSessionStatusWithStaleHistoryRetries(t *testing.T) {
-	t.Parallel()
-	line, fact := sessionChildHistoryRig(t, "triage", "todo", true)
-	line.client.eventLog = line.client.eventLog[:2]
-	if _, err := line.w.prepareRepository(t.Context(), fact); err == nil {
-		t.Fatal("preparation accepted a history that does not contain the delivered status event")
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("child = %+v, want no record after the stale history read", got)
-	}
-}
-
-func TestUnrecordedChildSessionStatusWithMissingIntermediateEventRetries(t *testing.T) {
-	t.Parallel()
-	line, fact := sessionChildHistoryRig(t, "triage", "todo", true)
-	line.client.eventLog = []json.RawMessage{line.client.eventLog[0], line.client.eventLog[2]}
-	if _, err := line.w.prepareRepository(t.Context(), fact); err == nil {
-		t.Fatal("preparation accepted a history missing the immediately preceding status event")
-	}
-	if got := readIssue(t, line.pool, "LEGION-169"); got != nil {
-		t.Fatalf("child = %+v, want no record after the incomplete history read", got)
-	}
-}
-
-func TestUnrecordedChildSetBackPayloadIsReadableByOldDecoder(t *testing.T) {
-	t.Parallel()
-	line, fact := sessionChildHistoryRig(t, "triage", "todo", true)
-	prepared, err := line.w.prepareRepository(t.Context(), fact)
+	row, err := record.NewOutboxRow("LEGION-168", record.ReassertStatusWrite("in_progress", "todo", 3), time.Now())
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "old-decoder", prepared,
-		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
-		t.Fatal(err)
-	}
-	var raw []byte
-	if err := line.pool.QueryRow(t.Context(), `select payload from outbox where issue = 'LEGION-169' and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var old struct {
@@ -813,13 +610,13 @@ func TestUnrecordedChildSetBackPayloadIsReadableByOldDecoder(t *testing.T) {
 		CloseGeneration uint64 `json:"closeGeneration"`
 		ObservedSeq     int64  `json:"observedSeq"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&old); err != nil {
-		t.Fatalf("earlier strict decoder refused %s: %v", raw, err)
+		t.Fatalf("earlier strict decoder refused %s: %v", row.Payload, err)
 	}
-	if old.Kind != "reassert" || old.Status != "triage" || old.ObservedStatus != "todo" || old.ObservedSeq != 3 {
-		t.Fatalf("earlier decoder read %+v, want triage over todo fenced on sequence 3", old)
+	if old.Kind != "reassert" || old.Status != "in_progress" || old.ObservedStatus != "todo" || old.ObservedSeq != 3 {
+		t.Fatalf("earlier decoder read %+v, want in_progress over todo fenced on sequence 3", old)
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -50,12 +49,12 @@ import (
 //     architect is writing the design, and once the gate opens it gives the row back, is named
 //     blocked by that issue, and takes the row again and starts its planning when the issue
 //     closes;
-//  4. a child its architect sets todo through set_child_todo is held, the answer saying why with
-//     the issue it waits on, as the state does, and starts when that issue closes, the architect
-//     above it (here its tree's) told so by a child-status notice naming the issue it waited on;
-//     and a child set todo out of backlog is recorded by the call's own todo write, held at
-//     admitted and named blocked on that same issue as the answer says, while an unblocked one
-//     set todo beside it starts, and the same call again writes nothing and starts no second run;
+//  4. a child its architect sets todo in Dispatch, from triage, is recorded in its tree and held,
+//     its record saying why with the issue it waits on, as admission.blocked does, and starts when
+//     that issue closes, the architect above it (here its tree's) told so by a child-status notice
+//     naming the issue it waited on; and of two children a person sets todo out of backlog, the one
+//     that waits on that same issue is held at admitted and named blocked on it, while the
+//     unblocked one starts;
 //  5. a waiting root a person moves to backlog and back to todo is still checked, since only a tree
 //     that ran starts again when Legion takes it back, and is admitted when its blocker closes;
 //  6. a root waiting on an issue Legion keeps no record of and nobody handed to it is admitted by
@@ -215,7 +214,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return false
 	})
-	grant := architectGrants(t, d, lastLaunch(t, rt, architect), free)
+	architectSession, architectSecret := registerLaunch(t, d, lastLaunch(t, rt, architect))
+	grant := sessionGrants(t, d, architectSession, architectSecret, free)
 
 	// Dispatch refuses a new issue whose title shares a word with one already in its project as a
 	// possible duplicate, so the issues this step and the last add share no word with those before.
@@ -319,33 +319,29 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s holds a row again and the state still lists it blocked by %v\nstate %s", free, waits, body)
 	}
 
-	// 4. The architect of the root behind the blocked one sets todo a child that waits on an issue
-	// Dispatch has not finished. The child is todo already, so the call writes nothing, and its
-	// answer says why the child cannot start: the projection's own answer, which read_record reads.
+	// 4. The architect of the root behind the blocked one sets todo in Dispatch, from triage, a
+	// child that waits on an issue Dispatch has not finished. The event of that todo records the
+	// child in the tree, held at admitted, and its record says why it cannot start: the projection's
+	// own answer, which read_record reads, naming the issue it waits on, as admission.blocked does.
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
-	setDispatchStatus(t, baseURL, child, "todo")
-	_, body = settled(t, d, "record the child "+child+" under "+free, func(s api.State) bool {
+	blockersArchitectTodo(t, baseURL, architectSession, child)
+	state, body = settled(t, d, "record the child "+child+" under "+free, func(s api.State) bool {
 		recorded, ok := s.Issues[child]
 		return ok && recorded.Phase == phase.Admitted
 	})
-	t.Logf("the child is recorded and held at %s before set_child_todo:\n%s", phase.Admitted, body)
-
-	heldAnswer := setChildTodoOn(t, d, grant(), child)
-	if heldAnswer.Running || heldAnswer.Status != "todo" || heldAnswer.Why == nil || heldAnswer.Why.State != api.WhyBlocked ||
-		!strings.Contains(heldAnswer.Why.Reason, blocked) {
-		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-		t.Fatalf("set_child_todo of %s answered %+v; want it not running, at todo, and blocked on %s. The daemon's own state names that "+
-			"same wait at the same moment, admission.blocked = %v\nstate %s", child, heldAnswer, blocked, state.Admission.Blocked, body)
+	t.Logf("the child its architect set todo is recorded and held at %s:\n%s", phase.Admitted, body)
+	if held := state.Issues[child]; held.Tree != free || held.Why == nil || held.Why.State != api.WhyBlocked || !strings.Contains(held.Why.Reason, blocked) {
+		t.Fatalf("Legion holds %s in the tree of %s with why %+v once its architect set it todo; want it in the tree of %s, blocked on %s\nstate %s",
+			child, held.Tree, held.Why, free, blocked, body)
 	}
-	state, body = settled(t, d, "read the record of "+child+" after set_child_todo", func(api.State) bool { return true })
-	if record := state.Issues[child]; !reflect.DeepEqual(record.Why, heldAnswer.Why) {
-		t.Fatalf("set_child_todo of %s answered why %+v and the state reads %+v; want the one answer\nstate %s", child, heldAnswer.Why, record.Why, body)
+	if waits, ok := blockedOn(state, child); !ok || !slices.Equal(waits, []string{blocked}) {
+		t.Fatalf("the state's admission.blocked is %v; want %s named as waiting on %s, as its record's why says\nstate %s",
+			state.Admission.Blocked, child, blocked, body)
 	}
 
-	// The same call out of backlog: Dispatch shows these two children in backlog, so each call
-	// writes its child todo, and records it from its own write, in the request, at the sequence
-	// Dispatch answered the write with: the blocked child held at admitted and named in
-	// admission.blocked on the issue the answer names, the free one started.
+	// Two children a person parks in backlog, where no architect's todo takes them from, and then
+	// sets todo: the one that waits on that same issue is held at admitted and named in
+	// admission.blocked on it, and the free one starts.
 	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
 	ready := createBlockersIssue(t, baseURL, cfg.Project, "Queued logging refactor", free, nil)
 	for _, key := range []string{stalled, ready} {
@@ -368,77 +364,31 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 	for _, key := range []string{stalled, ready} {
 		if recorded, ok := state.Issues[key]; ok {
-			t.Fatalf("Legion keeps a record of %s at %s while Dispatch shows it in backlog; want none before its release\nstate %s",
+			t.Fatalf("Legion keeps a record of %s at %s while Dispatch shows it in backlog; want none before its todo\nstate %s",
 				key, recorded.Phase, body)
 		}
 	}
-	t.Logf("the daemon mirrors %s and %s in backlog and keeps no record of either before set_child_todo:\n%s", stalled, ready, body)
+	t.Logf("the daemon mirrors %s and %s in backlog and keeps no record of either before a person sets them todo:\n%s", stalled, ready, body)
 
-	// On this bench the todo events of the calls' writes can reach the daemon before an answer, so a
-	// record at the answer alone does not show the call wrote it. The fact path's own ledger of
-	// every fact it applied (processed_events) shows each call applied a fact of its own for its
-	// write, under the own-write id no Dispatch event carries.
-	ownWrites := func() int {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'api' and event_id like 'api:status/own-write:%'`).
-			Scan(&count); err != nil {
-			t.Fatalf("read the facts the API applied for its own status writes: %v", err)
-		}
-		return count
-	}
-	ownWritesBefore := ownWrites()
-	answers := map[string]api.ChildTodoResponse{}
 	for _, key := range []string{stalled, ready} {
-		answers[key] = setChildTodoOn(t, d, grant(), key)
+		setDispatchStatus(t, baseURL, key, "todo")
 	}
-	appliedByCalls := ownWrites() - ownWritesBefore
-	var recordedAtAnswer int
-	if err := pool.QueryRow(t.Context(), `select count(*) from issues where key = any($1)`, []string{stalled, ready}).
-		Scan(&recordedAtAnswer); err != nil {
-		t.Fatalf("read the daemon's records of %s and %s as the calls answered: %v", stalled, ready, err)
-	}
-	if appliedByCalls != 2 || recordedAtAnswer != 2 {
-		t.Fatalf("set_child_todo of %s and %s out of backlog applied %d of its own todo writes and the daemon recorded %d of the two "+
-			"as it answered; want both writes applied by the calls themselves and both children recorded, not left to their todo events "+
-			"coming back through the Dispatch consumer", stalled, ready, appliedByCalls, recordedAtAnswer)
-	}
-	t.Logf("set_child_todo of %s and %s out of backlog answered %+v", stalled, ready, answers)
-	if held := answers[stalled]; held.Running || held.Why == nil || held.Why.State != api.WhyBlocked || !strings.Contains(held.Why.Reason, blocked) {
-		t.Fatalf("set_child_todo of %s answered %+v; want it not running and blocked on %s", stalled, held, blocked)
-	}
-	// The rank reader may start the free child before its answer reads the record, or after.
-	if free := answers[ready]; !free.Running && (free.Why == nil || free.Why.State == api.WhyBlocked) {
-		t.Fatalf("set_child_todo of %s answered %+v; want it running, or not yet started for a reason other than a blocker", ready, free)
-	}
-	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
-		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
+	state, body = settled(t, d, "record "+stalled+" and start "+ready+" once a person set them todo", func(s api.State) bool {
+		_, recorded := s.Issues[stalled]
+		return recorded && s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
 	})
-	t.Logf("the state once the release of %s and %s answered:\n%s", stalled, ready, body)
+	t.Logf("the state once a person set %s and %s todo:\n%s", stalled, ready, body)
 	if waits, ok := blockedOn(state, stalled); state.Issues[stalled].Phase != phase.Admitted || !ok || !slices.Equal(waits, []string{blocked}) {
-		t.Fatalf("Legion took %s, answered held on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s, "+
-			"as the answer said\nstate %s", stalled, blocked, state.Issues[stalled].Phase, state.Admission.Blocked, phase.Admitted, blocked, body)
+		t.Fatalf("Legion took %s, which waits on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s\nstate %s",
+			stalled, blocked, state.Issues[stalled].Phase, state.Admission.Blocked, phase.Admitted, blocked, body)
 	}
 	if got := state.Issues[ready].Phase; got != phase.Planning {
-		t.Fatalf("the free child %s is at %s after its release; want its first phase, %s\nstate %s", ready, got, phase.Planning, body)
+		t.Fatalf("the free child %s is at %s after a person set it todo; want its first phase, %s\nstate %s", ready, got, phase.Planning, body)
 	}
 	if waits, ok := blockedOn(state, ready); ok {
 		t.Fatalf("%s started and the state lists it blocked by %v\nstate %s", ready, waits, body)
 	}
-	releasedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
-
-	// The same call again on the child that started writes nothing and starts no second run.
-	ownWritesBefore = ownWrites()
-	if again := setChildTodoOn(t, d, grant(), ready); !again.Running || again.Status != "todo" && again.Status != "in_progress" {
-		t.Fatalf("set_child_todo of the started %s answered %+v; want it running", ready, again)
-	}
-	if wrote := ownWrites() - ownWritesBefore; wrote != 0 {
-		t.Fatalf("set_child_todo of the started %s applied %d own writes; want none", ready, wrote)
-	}
-	state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	if got := state.Issues[ready].Generation; got != releasedRun[ready] {
-		t.Fatalf("%s is at generation %d after the second set_child_todo; want its one run, %d\nstate %s", ready, got, releasedRun[ready], body)
-	}
+	recordedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
 
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	setDispatchStatus(t, baseURL, blocked, "done")
@@ -462,8 +412,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
 	}
 
-	// The child released out of backlog was held on that same issue, so its close starts it too.
-	// Both children of that release then close, as a person would, so that no child of theirs is
+	// The child that stood in backlog was held on that same issue, so its close starts it too.
+	// Both children a person set todo then close, as a person would, so that no child of theirs is
 	// still running when the tree's root closes in step 8.
 	state, body = settled(t, d, "start the held child "+stalled+" once its blocker closed", func(s api.State) bool {
 		return s.Issues[stalled].Phase != phase.Admitted
@@ -472,17 +422,16 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the child %s left %s into %s once %s closed; want its first phase, %s\nstate %s",
 			stalled, phase.Admitted, got, blocked, phase.Planning, body)
 	}
-	// The release's own todo events reached the daemon before the close of the issue they waited
-	// on, which Dispatch published after them, and changed nothing: each child is still in the run
-	// its release recorded, the free one still planning.
-	for key, run := range releasedRun {
+	// The close starts the held child in the run its todo recorded and moves the free one nowhere:
+	// each is still in that run, the free one still planning.
+	for key, run := range recordedRun {
 		if got := state.Issues[key].Generation; got != run {
-			t.Fatalf("the released child %s is in run %d once its todo event landed; want run %d, the one its release recorded\nstate %s",
-				key, got, run, body)
+			t.Fatalf("the child %s is in run %d once %s closed; want run %d, the one its todo recorded\nstate %s",
+				key, got, blocked, run, body)
 		}
 	}
 	if got := state.Issues[ready].Phase; got != phase.Planning {
-		t.Fatalf("the free child %s moved to %s once its todo event landed; want it still planning\nstate %s", ready, got, body)
+		t.Fatalf("the free child %s moved to %s once %s closed; want it still planning\nstate %s", ready, got, blocked, body)
 	}
 	for _, key := range []string{stalled, ready} {
 		setDispatchStatus(t, baseURL, key, "done")
@@ -626,14 +575,13 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	elsewhere := createUnhandedIssue(t, baseURL, cfg.Project, "Vendor firmware upgrade")
 	setDispatchStatus(t, baseURL, elsewhere, "in_progress")
 	unlinked := createBlockersIssue(t, baseURL, cfg.Project, "Unlinked sibling task", free, []string{elsewhere})
-	setDispatchStatus(t, baseURL, unlinked, "todo")
-	settled(t, d, "record the child "+unlinked+" under "+free, func(s api.State) bool {
+	blockersArchitectTodo(t, baseURL, architectSession, unlinked)
+	state, body = settled(t, d, "record the child "+unlinked+" under "+free, func(s api.State) bool {
 		recorded, ok := s.Issues[unlinked]
 		return ok && recorded.Phase == phase.Admitted
 	})
-	if answer := setChildTodoOn(t, d, grant(), unlinked); answer.Running || answer.Why == nil || answer.Why.State != api.WhyBlocked ||
-		!strings.Contains(answer.Why.Reason, elsewhere) {
-		t.Fatalf("set_child_todo of %s answered %+v; want it not running and blocked on %s", unlinked, answer, elsewhere)
+	if why := state.Issues[unlinked].Why; why == nil || why.State != api.WhyBlocked || !strings.Contains(why.Reason, elsewhere) {
+		t.Fatalf("Legion holds %s with why %+v once its architect set it todo; want it blocked on %s\nstate %s", unlinked, why, elsewhere, body)
 	}
 	var unlinking struct {
 		BlockedBy []string `json:"blocked_by"`
@@ -1160,31 +1108,14 @@ func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
 	return read.PrimaryArtifactID
 }
 
-// setChildTodoOn is the architect's set_child_todo of issue under grant, which must answer 200.
-func setChildTodoOn(t *testing.T, d *daemon, grant, issue string) api.ChildTodoResponse {
+// blockersArchitectTodo is the architect whose registered session is session setting key todo in
+// Dispatch itself, as `dispatch issue-update --status todo` writes it from triage (design row 14,
+// R35): the scratch server's agent bearer, naming the session as the write's actor.
+func blockersArchitectTodo(t *testing.T, baseURL, session, key string) {
 	t.Helper()
-	status, body := childrenTodo(d, grant, issue)
+	status, answer := dispatchAnswerWith(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key,
+		map[string]any{"status": "todo", "actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken))
 	if status != http.StatusOK {
-		t.Fatalf("set_child_todo of %s = %d; body %s", issue, status, body)
+		t.Fatalf("the todo of %s in Dispatch by the architect's session %s = %d: %s", key, session, status, answer)
 	}
-	var answer api.ChildTodoResponse
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode set_child_todo of %s from %s: %v", issue, body, err)
-	}
-	return answer
-}
-
-// childrenTodo is the architect's set_child_todo under grant of each of keys in order, one call per
-// child, stopping at the first that does not answer 200: that call's status and body, or the last
-// call's.
-func childrenTodo(d *daemon, grant string, keys ...string) (int, []byte) {
-	d.t.Helper()
-	var status int
-	var body []byte
-	for _, key := range keys {
-		if status, body = d.request(http.MethodPost, "/legion/v1/children/todo", map[string]string{"grantId": grant, "issue": key}, false); status != http.StatusOK {
-			break
-		}
-	}
-	return status, body
 }

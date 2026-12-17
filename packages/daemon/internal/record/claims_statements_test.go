@@ -203,10 +203,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.SessionClaimsTree(ctx, tx, "LEGION-5", "ses-30")
 			return err
 		}),
-		recordOne("internal/record Postgres.ArchitectIssueOfSession 1", scansOf(sessionScan(2), treeScan(1)), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-42", "ses-shared")
-			return err
-		}),
 		recordOne("internal/record Postgres.SessionOfTree 1",
 			scansOf(sessionScan(0), treeScan(recordTreeClaims), tokenScan,
 				pgplan.Scan{Index: "claim_sessions_pkey", Key: []string{"project"}, Rows: 1}),
@@ -658,10 +654,10 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 }
 
 // The record's reads of claims keep main's answers where a read names a rule of its own: the
-// root's architect answers for a session two architects of one tree record, the reading daemon's
-// own claim project's root architect answers ArchitectLaunches and ArchitectServed, and the lowest
-// token in "C" order where no claim is of its own project; StepAgentClaims answers the live
-// architect alone, and an architect an operator spawned under another claim project.
+// reading daemon's own claim project's root architect answers ArchitectLaunches and
+// ArchitectServed, and the lowest token in "C" order where no claim is of its own project;
+// StepAgentClaims answers the live architect alone, and an architect an operator spawned under
+// another claim project.
 func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -674,24 +670,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 		must(t, err)
 	}
 	s := NewStore()
-	t.Run("the root's architect answers for a session two architects of its tree record", func(t *testing.T) {
-		inTx(t, st, func(tx pgx.Tx) {
-			insert(tx, "legion-legion-legion-501-architect", "legion", "LEGION-500", "LEGION-501", "ses-a", "idle", 1, 0)
-			insert(tx, "legion-legion-legion-500-zarchitect", "legion", "LEGION-500", "LEGION-500", "ses-a", "idle", 1, 0)
-			got, found, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-500", "ses-a")
-			must(t, err)
-			if !found || got != "LEGION-500" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want the root LEGION-500, whose claim was written second and whose token sorts last", got, found)
-			}
-			insert(tx, "legion-legion-legion-513-architect", "legion", "LEGION-510", "LEGION-513", "ses-b", "idle", 1, 0)
-			insert(tx, "legion-legion-legion-512-architect", "legion", "LEGION-510", "LEGION-512", "ses-b", "idle", 1, 0)
-			got, found, err = s.ArchitectIssueOfSession(ctx, tx, "LEGION-510", "ses-b")
-			must(t, err)
-			if !found || got != "LEGION-512" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want LEGION-512, the lower token's, of two child architects", got, found)
-			}
-		})
-	})
 	t.Run("the reading daemon's own claim project's root architect answers", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			insert(tx, "legion-acme-legion-600-architect", "acme", "LEGION-600", "LEGION-600", "", "idle", 7, 70)
@@ -744,7 +722,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 // HolderClaimsOfIssue answers HolderClaims' claims of that issue alone; SessionClaimsTree and
 // SessionOfTree answer as TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll
 // expects. So the test fails a read that drops one of its conditions on tree or issue:
-// ArchitectIssueOfSession's tree, ArchitectLaunches' issue or its tree = issue, ArchitectServed's
+// ArchitectLaunches' issue or its tree = issue, ArchitectServed's
 // issue or its tree, the issue of StepAgentClaims' first arm or the tree of its second, the issue
 // of RoleHolders, of IssueClaims and of HolderClaimsOfIssue, HolderClaims' slot holders, the tree
 // of SessionClaimsTree, and the tree of either half of SessionOfTree.
@@ -763,28 +741,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 		must(t, err)
 	}
 	s := NewStore()
-	t.Run("the root's architect answers for a session two architects of its tree and a retired one of another tree record", func(t *testing.T) {
-		inTx(t, st, func(tx pgx.Tx) {
-			// ses-r0 is the session of the fixture's retired root architect of LEGION-1000, whose token
-			// sorts before both of these.
-			insert(tx, "legion-legion-legion-501-architect", "legion", "LEGION-500", "LEGION-501", "ses-r0", "idle", 1, 0)
-			insert(tx, "legion-legion-legion-500-zarchitect", "legion", "LEGION-500", "LEGION-500", "ses-r0", "idle", 1, 0)
-			got, found, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-500", "ses-r0")
-			must(t, err)
-			if !found || got != "LEGION-500" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want the root LEGION-500, not the root of another tree that records the session", got, found)
-			}
-			// ses-r5 is the session of the fixture's retired architect of LEGION-1001, a child in the
-			// tree LEGION-1000, whose token sorts before both of these.
-			insert(tx, "legion-legion-legion-513-architect", "legion", "LEGION-510", "LEGION-513", "ses-r5", "idle", 1, 0)
-			insert(tx, "legion-legion-legion-512-architect", "legion", "LEGION-510", "LEGION-512", "ses-r5", "idle", 1, 0)
-			got, found, err = s.ArchitectIssueOfSession(ctx, tx, "LEGION-510", "ses-r5")
-			must(t, err)
-			if !found || got != "LEGION-512" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want LEGION-512, the lower token's, of two child architects, not a child of another tree that records the session", got, found)
-			}
-		})
-	})
 	t.Run("the reading daemon's own claim project's root architect answers, and no architect of another issue or tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			insert(tx, "legion-acme-legion-600-architect", "acme", "LEGION-600", "LEGION-600", "", "idle", 7, 70)

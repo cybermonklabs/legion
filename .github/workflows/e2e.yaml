@@ -125,7 +125,7 @@ jobs:
         run: .github/scripts/dispatch-worker-image.sh
 
   # One job per proof. Its limit is the script's own row, measured from that script's header with
-  # headroom: child-adoption drives eleven steps of a whole booted daemon through its envelopes
+  # headroom: child-adoption drives seven steps of a whole booted daemon through its envelopes
   # and routes, and every proof builds its driver first.
   proof:
     # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first

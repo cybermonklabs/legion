@@ -311,25 +311,8 @@ func (r *retroRig) person(t *testing.T, key, status string) {
 	}
 }
 
-// ownerSession is the session of the root's architect, which holds its claim in the tree, so the
-// daemon sets its status write on a child back (sessionStatusWrite).
+// ownerSession is the session of the root's architect, which holds its claim in the tree.
 const ownerSession = "ses-root-architect"
-
-// owner is the root architect's move of key to status, from its session (ownerSession, which
-// seedOwner records).
-func (r *retroRig) owner(t *testing.T, key, status string) {
-	t.Helper()
-	fact := r.moved(t, key, status, ownerSession)
-	if result := r.apply(fmt.Sprintf("%s-%s-%d-by-owner", key, status, fact.Seq), fact); result.Refusal != nil {
-		t.Fatalf("the owning architect's %s on %s was refused: %+v", status, key, result.Refusal)
-	}
-}
-
-// seedOwner records the root architect's claim holding ownerSession, as its launch leaves it.
-func (r *retroRig) seedOwner(t *testing.T) {
-	t.Helper()
-	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "working", "", ownerSession)
-}
 
 // report is the report of key's retro after its close, from the implementer's claim, on run
 // generation, with a rating of the plan: the fact the completion route applies (intake.RetroReport).

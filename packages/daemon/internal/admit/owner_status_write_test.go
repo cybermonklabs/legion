@@ -194,17 +194,6 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 	return fact
 }
 
-// echo applies the event of the daemon's own write of status on key, which Dispatch sends back
-// with the daemon's actor and no session.
-func (r *ownerRig) echo(key, status string) {
-	r.t.Helper()
-	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 1
-	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-the-daemon", key, seq, status), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
-		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
-		HandedOver: recorded.HandedOver, DaemonActor: true})
-}
-
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	if r.mirrored {
@@ -262,34 +251,6 @@ func (r *ownerRig) check(key string) *record.ProductionCheck {
 	return check
 }
 
-// setClaimState moves the claim of role on issue to state.
-func (r *ownerRig) setClaimState(issue string, role claim.Role, state supervise.ClaimState) {
-	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update claims set state = $3 where issue = $1 and role = $2`, issue, string(role), string(state)); err != nil {
-		r.t.Fatalf("set the %s claim of %s to %s: %v", role, issue, state, err)
-	}
-}
-
-// noticeOwner is the issue whose architect hears a notice of kind about key: the owner walk the
-// outbox runs when it sends the notice (record.OwningIssue), over the claims as the store holds them.
-func (r *ownerRig) noticeOwner(key string, kind record.NoticeKind) string {
-	r.t.Helper()
-	about := issue(r.t, r.pool, key)
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		r.t.Fatalf("project token: %v", err)
-	}
-	var owner string
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		walk, err := record.ReadOwnerWalk(context.Background(), record.NewStore(), tx, project, about.Tree)
-		if err != nil {
-			r.t.Fatalf("read the owner walk of %s: %v", about.Tree, err)
-		}
-		owner = walk.Owner(about, record.NoticeStartsAtParent(kind, claim.RoleArchitect))
-	})
-	return owner
-}
-
 // rowsFor is every row of rows that is of key.
 func rowsFor(rows []effect, key string) []effect {
 	var of []effect
@@ -330,16 +291,6 @@ func rolesOf(rows []effect, op record.SuperviseOp) []claim.Role {
 // own, which the outbox runs on its own.
 func sameRoles(got, want []claim.Role) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
-}
-
-// supervisedByRole is rows, each a supervise row, sorted by the role it names, for a comparison of
-// the rows of a walk over every claim in any order (sameRoles).
-func supervisedByRole(rows []effect) []effect {
-	return slices.SortedFunc(slices.Values(rows), func(a, b effect) int {
-		left, _ := a.payload.(record.SuperviseRequest)
-		right, _ := b.payload.(record.SuperviseRequest)
-		return strings.Compare(string(left.Role), string(right.Role))
-	})
 }
 
 // childNotices is every child-closed, child-status and status-reasserted notice of rows: what the
@@ -400,19 +351,12 @@ func (r *ownerRig) assertLeft(key, status string) {
 	}
 }
 
-// assertSetBack holds that the write fact, of status on the issue whose record was before, is set
+// assertSetBack holds that the write fact, of status on the root whose record was before, is set
 // back: the record keeps its phase, its status and its run, it records the event's sequence, and
 // one status write of the daemon's own status over status is queued for it, at the sequence of the
 // write it undoes. Nothing ends: no claim of the tree is stopped, no pod goes, and no architect is
 // told, since the writer holds a claim in the tree.
 func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake.DispatchIssue) {
-	r.t.Helper()
-	r.assertSetBackSince(before, status, fact, 0)
-}
-
-// assertSetBackSince is assertSetBack over the rows queued after the first from of them, for a
-// write on a record whose earlier moves queued rows of their own.
-func (r *ownerRig) assertSetBackSince(before record.Issue, status string, fact intake.DispatchIssue, from int) {
 	r.t.Helper()
 	key := before.Key
 	got := issue(r.t, r.pool, key)
@@ -420,7 +364,7 @@ func (r *ownerRig) assertSetBackSince(before record.Issue, status string, fact i
 		r.t.Fatalf("%s after the write of %s = phase %s, status %s, generation %d, seq %d: want phase %s, status %s and generation %d kept, seq %d",
 			key, status, got.Phase, got.Status, got.Generation, got.LastDispatchSeq, before.Phase, before.Status, before.Generation, fact.Seq)
 	}
-	rows := effects(r.t, r.pool)[from:]
+	rows := effects(r.t, r.pool)
 	if writes, want := payloadsOf[record.StatusWrite](rowsFor(rows, key)), []record.StatusWrite{record.ReassertStatusWrite(before.Status, status, fact.Seq)}; !reflect.DeepEqual(writes, want) {
 		r.t.Fatalf("status writes queued for %s after the write of %s = %+v, want the set-back alone, %+v", key, status, writes, want)
 	}
@@ -443,153 +387,42 @@ func (r *ownerRig) assertSetBackSince(before record.Issue, status string, fact i
 	}
 }
 
-// An architect writes no status on a child, the one it owns included: a child closes from its
-// merge and its checks, and only the controller or a person cancels, defers or redistributes it.
-// So the owning architect's done, backlog, icebox or triage on a child whose work has not merged
-// is set back, as any other session's write of the tree is.
-func TestTheOwningArchitectsStatusOutOfTheWorkflowOnAChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog", "icebox", "triage"} {
-		t.Run(status, func(t *testing.T) {
-			rig := seedOwnerTree(t, nil)
-			before := issue(t, rig.pool, ownerChild)
-			fact := rig.write(ownerChild, status, rootArchitect)
-			rig.assertSetBack(before, status, fact)
-		})
-	}
-}
-
-// A sub-architect's done on an issue under its own is set back too, its claim running or
-// suspended: the daemon reads which claim the writer's session holds with no regard to the claim's
-// state, so the session of a suspended claim is still a session of the tree.
-func TestASubArchitectsDoneOnAnIssueUnderItsOwnIsSetBack(t *testing.T) {
+// A session's status write on a child that Dispatch took is a person's move, whoever wrote it:
+// Dispatch judges who may write a child's status and refuses every other write (R35, design row
+// 14), so the daemon reads no claim of the writer. The child leaves the workflow at the status as a
+// person's move takes it out, and nothing is set back.
+func TestASessionsStatusWriteOnAChildIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
+		name, key, status, session string
 	}{
-		{name: "its claim running", state: supervise.StateWorking},
-		{name: "its own claim suspended", state: supervise.StateSuspended},
+		{"the root's architect writes done", ownerChild, record.DoneStatus, rootArchitect},
+		{"the root's architect writes backlog", ownerChild, "backlog", rootArchitect},
+		{"the root's architect writes icebox", ownerChild, "icebox", rootArchitect},
+		{"the root's architect writes triage", ownerChild, "triage", rootArchitect},
+		{"the child's own architect writes done", ownerChild, record.DoneStatus, childArchitect},
+		{"the child's implementer writes backlog", ownerChild, "backlog", childImplementer},
+		{"a sibling's implementer writes done", ownerChild, record.DoneStatus, siblingImplementer},
+		{"a sub-architect writes done on an issue under its own", ownerGrandchild, record.DoneStatus, childArchitect},
+		{"the root's architect writes done on a grandchild", ownerGrandchild, record.DoneStatus, rootArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
-			rig.setClaimState(ownerChild, claim.RoleArchitect, tc.state)
-			before := issue(t, rig.pool, ownerGrandchild)
-			fact := rig.write(ownerGrandchild, record.DoneStatus, childArchitect)
-			rig.assertSetBack(before, record.DoneStatus, fact)
+			rig.write(tc.key, tc.status, tc.session)
+			rig.assertLeft(tc.key, tc.status)
 		})
 	}
 }
 
-// The root's architect's done on a grandchild under a running sub-architect is set back as on any
-// child.
-func TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectIsSetBack(t *testing.T) {
+// A session's write on a root is still set back (workflow's sessionStatusWrite): Dispatch judges no
+// root, and a root leaves the workflow only by its own architect's sign-off or close_root. So a
+// sub-architect's done on the root of its tree changes nothing.
+func TestASubArchitectsDoneOnTheRootIsSetBack(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, nil)
-	before := issue(t, rig.pool, ownerGrandchild)
-	fact := rig.write(ownerGrandchild, record.DoneStatus, rootArchitect)
+	before := issue(t, rig.pool, ownerRoot)
+	fact := rig.write(ownerRoot, record.DoneStatus, childArchitect)
 	rig.assertSetBack(before, record.DoneStatus, fact)
-}
-
-// A status that moves the workflow, and todo, are the daemon's to write, so the owning
-// architect's write of one is set back as any other session's of the tree.
-func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{"in_progress", "testing", "needs_review", "retro", "todo"} {
-		t.Run(status, func(t *testing.T) {
-			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
-				// The write must change the status Dispatch showed, or it is an edit and no write.
-				if status == "in_progress" {
-					child := issues[ownerChild]
-					child.Phase, child.Status, child.DispatchStatus = phase.Testing, "testing", "testing"
-				}
-			})
-			before := issue(t, rig.pool, ownerChild)
-			fact := rig.write(ownerChild, status, rootArchitect)
-			rig.assertSetBack(before, status, fact)
-		})
-	}
-}
-
-// A phase worker owns no issue, so any status it writes on a child is set back: the child's own
-// worker, a sibling's and the root's alike.
-func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	for _, writer := range []struct{ name, session string }{
-		{"the child's own implementer", childImplementer},
-		{"a sibling's implementer", siblingImplementer},
-		{"the root's implementer", rootImplementer},
-	} {
-		for _, status := range []string{record.DoneStatus, "backlog"} {
-			t.Run(writer.name+" writes "+status, func(t *testing.T) {
-				rig := seedOwnerTree(t, nil)
-				before := issue(t, rig.pool, ownerChild)
-				fact := rig.write(ownerChild, status, writer.session)
-				rig.assertSetBack(before, status, fact)
-			})
-		}
-	}
-}
-
-// A child's own architect does not own its own issue: an architect above it ends the child, as one
-// released it. So the child's architect's done or backlog on its own issue is set back.
-func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog"} {
-		t.Run(status, func(t *testing.T) {
-			rig := seedOwnerTree(t, nil)
-			before := issue(t, rig.pool, ownerChild)
-			fact := rig.write(ownerChild, status, childArchitect)
-			rig.assertSetBack(before, status, fact)
-		})
-	}
-}
-
-// A sub-architect owns nothing outside its own issue's subtree: its done on its sibling, on the
-// root and on an issue under its sibling is set back.
-func TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack(t *testing.T) {
-	t.Parallel()
-	for _, target := range []struct{ name, key string }{
-		{"its sibling", ownerSibling},
-		{"the root", ownerRoot},
-		{"an issue under its sibling", ownerNephew},
-	} {
-		t.Run(target.name, func(t *testing.T) {
-			rig := seedOwnerTree(t, nil)
-			before := issue(t, rig.pool, target.key)
-			fact := rig.write(target.key, record.DoneStatus, childArchitect)
-			rig.assertSetBack(before, record.DoneStatus, fact)
-		})
-	}
-}
-
-// The owning architect's done on a child whose pull request merged is set back, as any other
-// session's write on the tree is: such a child closes by its checks or by a person (D16, door 7).
-// The child stays in verifying, the daemon writes its status back, and the architect is told
-// close-waits.
-func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testing.T) {
-	t.Parallel()
-	t.Run("waiting in verifying", func(t *testing.T) {
-		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
-			child := issues[ownerChild]
-			child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
-			delete(issues, ownerGrandchild)
-		})
-		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
-		rig.merge(ownerChild, 42)
-		if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
-			t.Fatalf("%s after its merge = phase %s, want verifying: this test proves nothing", ownerChild, got.Phase)
-		}
-		rig.write(ownerChild, record.DoneStatus, rootArchitect)
-		if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying || got.Status != "testing" {
-			t.Fatalf("%s after its owner's done = phase %s, status %s, want it kept in verifying at testing", ownerChild, got.Phase, got.Status)
-		}
-		var setBack int
-		if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-			and payload->>'status' = 'testing' and payload->>'observedStatus' = 'done'`, ownerChild).Scan(&setBack); err != nil || setBack != 1 {
-			t.Fatalf("the set-back writes of %s = %d, %v; want one writing testing over the done", ownerChild, setBack, err)
-		}
-	})
 }
 
 // A person's move of a child ends the child alone. Each recorded issue under it stays as it is:
@@ -664,11 +497,10 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 	}
 }
 
-// A tree's root left the workflow at done while its architect's turn still runs. The architect's
-// done or backlog on a child there is set back, as on a child of a running tree, while a person's
-// move of that child stands: it takes the child out of the workflow, and the daemon writes nothing
-// back over it.
-func TestTheOwningArchitectsMoveInAClosedTreeIsSetBackAndAPersonsStands(t *testing.T) {
+// A tree's root left the workflow at done while its architect's turn still runs. A person's done or
+// backlog on a child there stands: it takes the child out of the workflow, and the daemon writes
+// nothing back over it.
+func TestAPersonsMoveOfAChildInAClosedTreeStands(t *testing.T) {
 	t.Parallel()
 	closed := func(issues map[string]*record.Issue) {
 		root := issues[ownerRoot]
@@ -676,67 +508,79 @@ func TestTheOwningArchitectsMoveInAClosedTreeIsSetBackAndAPersonsStands(t *testi
 	}
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
-			person := seedOwnerTree(t, closed)
-			person.write(ownerChild, status, "")
-			if got := issue(t, person.pool, ownerChild); got.Phase != phase.Done || got.Status != status {
+			rig := seedOwnerTree(t, closed)
+			rig.write(ownerChild, status, "")
+			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != status {
 				t.Fatalf("%s after a person's %s in a closed tree = phase %s, status %s, want it out of the workflow at %s", ownerChild, status, got.Phase, got.Status, status)
 			}
-			if writes := payloadsOf[record.StatusWrite](rowsFor(effects(t, person.pool), ownerChild)); len(writes) != 0 {
+			if writes := payloadsOf[record.StatusWrite](rowsFor(effects(t, rig.pool), ownerChild)); len(writes) != 0 {
 				t.Fatalf("status writes queued for %s after a person's %s in a closed tree = %+v, want none: the move stands", ownerChild, status, writes)
 			}
-
-			owner := seedOwnerTree(t, closed)
-			before := issue(t, owner.pool, ownerChild)
-			fact := owner.write(ownerChild, status, rootArchitect)
-			owner.assertSetBack(before, status, fact)
 		})
 	}
 }
 
 // A person's done on a merged child that waits in verifying closes it before its checks close it,
-// with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
-// on it afterwards is set back as any session's write of the tree is: the child stays done, the
-// daemon writes done back over the backlog, and the check runs on with its claims and its pod. A
-// person's backlog on the same record stands: the other claims of the child are suspended, while
-// the checking role's claim and the pod stay and the check runs on, since a park of a merged closed
-// child keeps a running check (workflow's leave).
-func TestTheOwningArchitectsBacklogOfAChildAPersonClosedAfterItsMergeIsSetBack(t *testing.T) {
+// with its production check open (workflow's personClosedPast, then its leave). A person's backlog
+// on it afterwards stands: the other claims of the child are suspended, while the checking role's
+// claim and the pod stay and the check runs on, since a park of a merged closed child keeps a
+// running check (workflow's leave).
+func TestAPersonsBacklogOfAChildAPersonClosedAfterItsMergeKeepsItsCheck(t *testing.T) {
 	t.Parallel()
-	closedAfterItsMerge := func() *ownerRig {
-		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
-			delete(issues, ownerGrandchild)
-			child := issues[ownerChild]
-			child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
-		})
-		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
-		rig.merge(ownerChild, 42)
-		rig.write(ownerChild, record.DoneStatus, "")
-		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
-			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
-		}
-		return rig
+	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
+		delete(issues, ownerGrandchild)
+		child := issues[ownerChild]
+		child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
+	})
+	rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
+	rig.merge(ownerChild, 42)
+	rig.write(ownerChild, record.DoneStatus, "")
+	if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
+		t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 	}
 
-	person := closedAfterItsMerge()
-	before := len(effects(t, person.pool))
-	person.write(ownerChild, "backlog", "")
-	added := rowsFor(effects(t, person.pool)[before:], ownerChild)
-	if got := issue(t, person.pool, ownerChild); got.Phase != phase.Done || got.Status != "backlog" {
+	before := len(effects(t, rig.pool))
+	rig.write(ownerChild, "backlog", "")
+	added := rowsFor(effects(t, rig.pool)[before:], ownerChild)
+	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("%s after a person's backlog = phase %s, status %s, want done at backlog", ownerChild, got.Phase, got.Status)
 	}
 	suspended := rolesOf(added, "suspend")
-	if check := person.check(ownerChild); len(suspended) == 0 || slices.Contains(suspended, claim.RoleTester) ||
+	if check := rig.check(ownerChild); len(suspended) == 0 || slices.Contains(suspended, claim.RoleTester) ||
 		len(payloadsOf[record.IssueSuspend](added)) != 0 || check == nil || !check.Open() {
 		t.Fatalf("the rows a person's backlog on %s added = %#v, with its check %+v, want the other claims suspended, the tester's claim and the pod kept and the check open",
 			ownerChild, added, check)
 	}
+}
 
-	owner := closedAfterItsMerge()
-	prior := len(effects(t, owner.pool))
-	closedAt := issue(t, owner.pool, ownerChild)
-	fact := owner.write(ownerChild, "backlog", rootArchitect)
-	owner.assertSetBackSince(closedAt, "backlog", fact, prior)
-	if check := owner.check(ownerChild); check == nil || !check.Open() {
-		t.Fatalf("the production check of %s after its owner's backlog = %+v, want it open still", ownerChild, check)
+// The managing architect sets its own child todo in Dispatch, which takes it only from triage,
+// before the child starts and while no person or controller parked it (R35, design row 14). On a
+// child a person took back to triage, the daemon takes that todo as it takes a person's: the child
+// enters the tree again, and nothing is set back.
+func TestTheManagingArchitectsTodoOnAChildAPersonTookBackToTriageEntersTheTree(t *testing.T) {
+	t.Parallel()
+	entered := func(session string) record.Issue {
+		t.Helper()
+		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) { delete(issues, ownerGrandchild) })
+		rig.write(ownerChild, "triage", "")
+		rig.assertLeft(ownerChild, "triage")
+		before := len(effects(t, rig.pool))
+		rig.write(ownerChild, "todo", session)
+		for _, write := range payloadsOf[record.StatusWrite](rowsFor(effects(t, rig.pool)[before:], ownerChild)) {
+			if write.Kind == record.ReassertStatusRow {
+				t.Errorf("the todo of session %q on %s queued the set-back %+v, want none", session, ownerChild, write)
+			}
+		}
+		return issue(t, rig.pool, ownerChild)
+	}
+	person := entered("")
+	if person.Left() || person.Generation != 2 {
+		t.Fatalf("%s after a person's todo = phase %s, status %s, generation %d, want it in the tree again at generation 2",
+			ownerChild, person.Phase, person.Status, person.Generation)
+	}
+	if architect := entered(rootArchitect); architect.Phase != person.Phase || architect.Status != person.Status ||
+		architect.Generation != person.Generation {
+		t.Fatalf("%s after its architect's todo = phase %s, status %s, generation %d; want it where a person's todo puts it: phase %s, status %s, generation %d",
+			ownerChild, architect.Phase, architect.Status, architect.Generation, person.Phase, person.Status, person.Generation)
 	}
 }

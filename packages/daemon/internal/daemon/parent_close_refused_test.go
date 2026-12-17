@@ -14,7 +14,8 @@ import (
 
 // With Dispatch's parent-status rule on, as the deployment runs it, a person's close of a root
 // that holds a child in backlog is refused, and the root's tree runs on: the daemon holds no path
-// that needs a parent closed over an open child.
+// that needs a parent closed over an open child. A person then sets the child todo, since a child a
+// person parked takes no todo of its architect's (R35), and the child starts in the root's tree.
 func TestAParentCloseWithAnOpenChildIsRefused(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{
@@ -34,11 +35,9 @@ func TestAParentCloseWithAnOpenChildIsRefused(t *testing.T) {
 	if shown, err := r.dispatchStatus(root); err != nil || shown == record.DoneStatus {
 		t.Fatalf("Dispatch shows %s as %q (%v) after the refused close, want it open", root, shown, err)
 	}
-	status, body = childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
-	if status != http.StatusOK {
-		t.Fatalf("set_child_todo of %s after the refused close = %d %s, want 200", child, status, body)
-	}
-	r.awaitIssue(child, "set_child_todo after the refused close", func(issue api.Issue) error {
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	t.Logf("a person set %s todo after the refused close", child)
+	r.awaitIssue(child, "a person's todo after the refused close", func(issue api.Issue) error {
 		if issue.Phase != phase.Planning {
 			return fmt.Errorf("%s stands at phase %s, want planning", child, issue.Phase)
 		}
