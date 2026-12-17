@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The state route authenticates nobody and the values of `view` are the caller's, so the warning
+// The values of `view` are the caller's, so the warning
 // for a request that names a view other than `observed` is logged at most once a minute in all,
 // whoever asks. A request that is not logged is counted, and the next line, a minute after the
 // last, names that count (`skipped`). Every such request is still served the whole state. A request
@@ -19,14 +19,14 @@ func TestTheStateRouteLogsTheOtherViewWarningAtMostOnceAMinuteAndNamesTheCountOf
 	var logged strings.Builder
 	clock := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	start := clock
-	server := NewServer("127.0.0.1", 8437, Options{State: &observingSource{observed: observedFixture()},
+	server := NewServer("127.0.0.1", 8437, Options{State: &observingSource{observed: observedFixture()}, OperatorToken: testOperatorToken,
 		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}, Log: slog.New(slog.NewJSONHandler(&logged, nil)),
 		Now: func() time.Time { return clock }})
 	serve := func(at time.Duration, query string) string {
 		t.Helper()
 		clock = start.Add(at)
 		recorder := httptest.NewRecorder()
-		server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state"+query, nil))
+		server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"+query))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET state%s at +%s = %d %s, want 200", query, at, recorder.Code, recorder.Body)
 		}

@@ -194,6 +194,23 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       // The one run, a bounded child under the short bound; the failed preparation runs no leg.
       rowLimit("short")
     );
+
+    test(
+      "under a TMPDIR too long for any socket below it, the leg's helpers still serve their sockets",
+      async () => {
+        // The stand-in helper refuses a socket path past the 107 bytes Linux holds, as the Go
+        // helper does, so a leg that made its scratch directory under this TMPDIR reads these rows
+        // UNKNOWN: its helper made no socket.
+        const [run] = await runStandIns({ ...passingControls, longTmpdir: true });
+        if (run === undefined) throw new Error("one run, want one");
+        expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
+          verdicts: { T1: "PASS", T2: "PASS", T3: "PASS", T4: "PASS" },
+        });
+        // The leg read the long TMPDIR and made its directory under /tmp, which it says.
+        expect(run.stderr).toContain("the scratch directory goes under /tmp");
+      },
+      rowLimit("short")
+    );
   }
 );
 

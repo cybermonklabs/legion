@@ -559,8 +559,14 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		served := servedLayout(pod, slot, repo, bundle)
 		written, ok := served[owner]
-		if !ok {
+		if !ok && (launcher != claim.RoleController || write.launched != nil || len(served) == 0) {
 			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
+		}
+		if !ok {
+			// The controller's default owner has no live repository left: the bundle is the
+			// owners the project's are still of (appauth.ControllerCredential), which are
+			// written, and the default's directory keeps what it holds.
+			written = served[bundle.Default]
 		}
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {

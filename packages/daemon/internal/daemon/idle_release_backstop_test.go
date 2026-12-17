@@ -161,9 +161,7 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(c.at)); err != nil {
-				t.Fatalf("move %s into %s: %v", pauseIssue, c.at, err)
-			}
+			r.standAt(c.at)
 			worker := r.claim(c.role, supervise.StateSuspended)
 			worker.ServedEntry, worker.GivenEntry = c.served, c.served
 			switch {

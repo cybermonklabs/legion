@@ -118,11 +118,12 @@ predecessor that is gone or is the claimant's own client instance (dispatch://IN
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as a step of the `envoy-session-stall` job.
+runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
-the directory `LEGION_ENVOY_STACK_BIN` names. It provisions the local NATS server with the copied
-buckets before starting the listener, as
+the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
+(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
+provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
 
@@ -137,14 +138,23 @@ Real client processes drive the listener on loopback:
 Every client reaches the listener through a recording proxy of its own
 (`role-takeover/listener-proxy.ts`), so each request and the listener's answer to it is read from
 a log rather than inferred. Each proxy, like natsd and the listener, binds a port the kernel
-chooses and reports it, and the smoke reads the port from that report.
+chooses and reports it, and the smoke reads the port from that report. The two hand-back rows
+also record every write the listener's role claim bucket stored, as it happens
+(`role-takeover/kv-watch.ts`, a JetStream key-value watch of the `envoy_roles` bucket, which
+delivers only stored writes, each with its revision and store time), so they read the mark, the
+adoption and the reaper's delete even where the claim is gone by the time the row looks, and check
+from the listener's own records that nothing renewed the marked claim and nothing deleted it
+inside the live window of its last renewal. A row that needs a live Oh My Pi holder for one call
+has the holder's process register on a timer of its own (`{"op":"heartbeats"}`, ended by
+`{"op":"heartbeats-stop"}`) through that call.
 
 `extensions/role-topics.test.ts` drives `omp-client.ts` the same way, as a Bun test against the
 stack `envoy-stack.ts` starts with the listener's Slack webhook on: it posts signed, mention-free
 Slack events and reads which sessions were shown them (`ENVOY_ROLE_TOPICS`, in the package
 README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim` records among
 them, so that test compares the client instance id a claim recorded with the one the listener's
-role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, in the envoy-session-stall job.
+role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, which the env of its target
+`//packages/pi-envoy:bun_test_role_topics` sets, in the `test-arm64` leg.
 
 [`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/docs/nats-callout-sessions.md#nats-callout-sessionssh)
 drives the same two clients as the sessions of its stack behind the NATS auth service, with no
@@ -247,7 +257,7 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
 ```
 
 `<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
-`packages/envoy`, as the `envoy-session-stall` job does:
+`packages/envoy`, as the `test-arm64` leg's prepare step does in CI:
 
 ```bash
 go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
@@ -361,21 +371,30 @@ requests a client built before dispatch://INFRA-783 sends, which that smoke driv
 because no client in the checkout can be made to send them (`old_register`, `old_claim`,
 `old_handback`), and the readers every row states its outcome in — one field of
 `GET /v1/roles/<role>` (`role_field`, and `role_holder`, `role_instance`, `role_handed_back`,
-`role_reason`, `role_unrenewed` over it) and the registry's answer for a session (`registered`,
-`unregistered`). It is sourced, never run, and reads three variables the caller sets:
-`envoy_url`, `work` and `curl_max_time`.
+`role_reason`, `role_unrenewed` over it, and `role_claim_holder` and `role_claim_instance`, which
+read the claim whether or not its holder registered inside the live window, provided the claim
+stands and its holder's registration is not gone, for a row that asks whether a refused claim or a
+release left the claim where it was) and the registry's answer for a session
+(`registered`, `unregistered`). It is sourced, never run, and reads three variables the caller
+sets: `envoy_url`, `work` and `curl_max_time`, and one a background loop may set, `answer_file`,
+the file its calls leave their answers in in place of `${work}/answer.json`.
 
 ## role-takeover/clients.sh
 
 The clients themselves, in the third sourced file `smoke-role-takeover.sh` brings in, beside the
 Bun drivers it starts: a recording proxy and a process per client (`start_proxy`, `start_omp`,
-`start_claude`), the stdin and stdout one command is sent and answered over (`client_fifo`,
-`client_ready`, `send`), the readers of each client's proxy log — the claims it made
-(`claim_status`, `claim_holder`, `first_claim_status`, `first_claim_holder`, `made_claim`,
-`claim_count`), the registrations it sent (`instance_id`, `registered_at`,
-`first_registered_at`), the requests of either kind (`claim_writes`), its deregistration
-(`delete_answer`) and its hand-backs (`release_status`, `release_instance`, `released`) — and the
-two ways a row makes a holder answer for its claim (`renew_omp`, `renew_claude`). It is sourced,
+`start_claude`, which is `launch_claude` then `claude_started`), the stdin and stdout one command is
+sent and answered over (`client_fifo`, `client_ready`, `send`), the readers of each client's proxy
+log — the claims it made (`claim_status`, `claim_holder`, `first_claim_status`,
+`first_claim_holder`, `made_claim`, `claim_count`), the registrations it sent (`instance_id`,
+`registered_at`, `registered_done_at`, `registered_taken_at`, `first_registered_at`), the requests of either kind
+(`claim_writes`), its deregistration (`delete_answer`) and its hand-backs (`release_status`,
+`release_instance`, `released`) — and the ways a row makes a holder answer for its claim
+(`renew_omp`, `renew_claude`, and `start_claude_held_off`, which has the holder's own
+`claude-client.ts` repeat that registration on timers of its own (`{"op":"repeat"}`, then
+`{"op":"repeat-stop"}` and `{"op":"repeat-wait"}`) while a second Claude Code channel server
+boots, until the claim that server makes as it boots has been answered, so the renewals go on
+however long the boot takes and however long the script stalls meanwhile). It is sourced,
 never run: it starts no process of its own, and it reads the scratch directory, the driver
 directory, the checkout, the listener and natsd URLs, the Oh My Pi client's windows, the two
 client timeouts and the run id that the smoke sets.

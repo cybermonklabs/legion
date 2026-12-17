@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "controller_test",
     srcs = ["liveness_test.go"],
+    deadline = 900,  # keep
     embed = [":controller"],
     tags = ["x86_64"],
     deps = [

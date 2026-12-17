@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -274,7 +275,7 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	// No listener creates a bucket it copies, so the server holds them before the seeded listener
 	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
 	// user, so the provisioning connection presents the seed too.
-	bustest.ProvisionURL(t, natsURL, 1, testnats.SeedOption(t, seed))
+	bustest.ProvisionURL(t, natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 
