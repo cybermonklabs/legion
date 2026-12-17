@@ -2,7 +2,7 @@
 // connection its configuration lists no static user for (nats-server's auth callout, config mode),
 // and it answers with a NATS user of that connection's own, or refuses it.
 //
-// A connection presents one of two credentials. A session sends its broker access token in the
+// A connection presents one of three credentials. A session sends its broker access token in the
 // CONNECT's token field and, in its signature field, a proof of the key the token is bound to over
 // the server's own per-connection nonce (ciphertoken.VerifyConnectionProof); it is answered with
 // its own delivery channel and nothing of another session's (natsgrant.Session), and refused while
@@ -13,7 +13,10 @@
 // it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
 // for the user it sent (config.ParseNATSServices, config.NATSService.User), so one account named
 // in a stepdown entry and in an entry of another kind holds one of the two grants on each
-// connection. Every other connection is refused.
+// connection. ClickHouse's NATS reader sends a NATS user JWT that the issuer
+// BROKER_NATS_CLICKHOUSE_ISSUER names signed, and its user key's signature over the nonce, as a
+// client given a credentials file sends them; it is answered with natsgrant.ClickHouse in
+// natsgrant.ClickHouseAccount (decideClickHouse). Every other connection is refused.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
@@ -25,6 +28,9 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -71,6 +77,10 @@ type Deps struct {
 	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
 	// the row held released.
 	Hold *HoldView
+	// ClickHouseIssuer is BROKER_NATS_CLICKHOUSE_ISSUER as config.ParseNATSClickHouseIssuer reads
+	// it: the public key of the account key that signs ClickHouse's NATS user JWTs, whose seed the
+	// deployment holds and the broker never does. Empty admits no such credential.
+	ClickHouseIssuer string
 }
 
 func (d Deps) now() time.Time {
@@ -96,8 +106,12 @@ type Request struct {
 	// Nonce is the nonce the server sent this connection, which a session's proof signs.
 	Nonce string
 	// Token and Sig are the CONNECT's token and signature fields: a session's access token
-	// and its proof, which nats.go sends base64url-encoded.
+	// and its proof, which nats.go sends base64url-encoded; or, beside JWT, the user key's
+	// signature over Nonce.
 	Token, Sig string
+	// JWT is the CONNECT's user JWT, which a client given a credentials file sends: ClickHouse's
+	// NATS reader's credential.
+	JWT string
 	// User and Password are the CONNECT's user and password: a service's user,
 	// natscred.ServiceUser, or natscred.StepDownUser to ask for its account's stepdown entry,
 	// and its platform identity token.
@@ -108,20 +122,24 @@ type Request struct {
 
 // Decision is the user the service answers a connection with.
 type Decision struct {
-	// Name is the user's name, "session/<id>" or "<kind>/<machine id or account>", which the
-	// server reports as the connection's authorized user (/connz).
+	// Name is the user's name, "session/<id>", "<kind>/<machine id or account>" or
+	// "clickhouse/<user key>", which the server reports as the connection's authorized user (/connz).
 	Name string
 	// Grant is what the user may publish and subscribe.
 	Grant natsgrant.Permissions
 	// Expires is when the user expires: when the credential it was issued for does.
 	Expires time.Time
+	// Account is the account the user is placed in, when it is not the service's own
+	// (Settings.Account): natsgrant.ClickHouseAccount for ClickHouse's reader, "" for every other.
+	Account string
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
 const (
-	credentialSession = "session"
-	credentialService = "service"
-	credentialNone    = "none"
+	credentialSession    = "session"
+	credentialService    = "service"
+	credentialClickHouse = "clickhouse"
+	credentialNone       = "none"
 )
 
 // Refusal is a connection the service refuses. Reason is the one line the server is answered with,
@@ -171,16 +189,20 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
+	labelUserJWTInvalid    = "user_jwt_invalid"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
+// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, ClickHouse's user
+// JWT beside its signature and no token or user, or none of them.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
 	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
 		return credentialService
+	case req.JWT != "" && req.Sig != "" && req.Token == "" && req.User == "":
+		return credentialClickHouse
 	}
 	return credentialNone
 }
@@ -206,6 +228,8 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
+// consumer-age job's is natsgrant.ConsumerAge, which reads the two streams' infos, their stored
+// messages and ClickHouse's durables' infos, and is held to no project the same way. The
 // proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
 // proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
 // operator's grant is the hold row's phase's, which decideOperator reads.
@@ -240,6 +264,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFindConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
+	case config.NATSConsumerAge:
+		return natsgrant.ConsumerAge()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -297,8 +323,71 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		return outsideTheHold(ctx, deps, decision)
 	case credentialService:
 		return decideService(ctx, deps, services, req)
+	case credentialClickHouse:
+		decision, err := decideClickHouse(deps, req)
+		if err != nil {
+			return Decision{}, err
+		}
+		return outsideTheHold(ctx, deps, decision)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+}
+
+// longestClickHouseCredential is the longest life ClickHouse's user JWT may have from its issue:
+// the deployment issues one that expires 30 days after its issue, and the next one well before
+// that, so two live JWTs overlap and a rotation stops no read. The proof clock skew beside it is
+// the bound every other credential the broker compares with its own clock is held to.
+const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
+
+// decideClickHouse decides ClickHouse's NATS reader's connection from its user JWT and its
+// signature over the server's nonce, as nats-server decides a user JWT in operator mode: the JWT
+// decodes with a valid signature of its issuer (jwt.DecodeUserClaims), that issuer is
+// BROKER_NATS_CLICKHOUSE_ISSUER and signed for no other account, it names a user key, an expiry
+// this broker's clock has not passed and an issue at most longestClickHouseCredential before it,
+// and that user key signed the nonce, so the JWT alone, without its seed, admits nobody. The
+// signature is base64url, or standard base64, as nats-server reads one (server/auth.go). The JWT's
+// own permissions and limits are not read: the answer is natsgrant.ClickHouse, in
+// natsgrant.ClickHouseAccount, until the JWT's expiry. No issuer configured admits no JWT.
+func decideClickHouse(deps Deps, req Request) (Decision, error) {
+	if deps.ClickHouseIssuer == "" {
+		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+	}
+	user, err := jwt.DecodeUserClaims(req.JWT)
+	if err != nil {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT invalid").because(err)
+	}
+	if user.Issuer != deps.ClickHouseIssuer || user.IssuerAccount != "" {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT not signed by the ClickHouse issuer")
+	}
+	if !nkeys.IsValidPublicUserKey(user.Subject) {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no user key")
+	}
+	if user.Expires <= 0 {
+		return Decision{}, refuse(labelNoExpiry, "user JWT names no expiry")
+	}
+	expires := time.Unix(user.Expires, 0)
+	now := deps.now()
+	if !expires.After(now) || (user.NotBefore > 0 && time.Unix(user.NotBefore, 0).After(now.Add(ciphertoken.ProofClockSkew))) {
+		return Decision{}, refuse(labelTokenNotLive, "user JWT not live")
+	}
+	if user.IssuedAt <= 0 || expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential {
+		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(req.Sig)
+	if err != nil {
+		sig, err = base64.StdEncoding.DecodeString(req.Sig)
+	}
+	if err != nil {
+		return Decision{}, refuse(labelProofInvalid, "proof invalid: signature encoding")
+	}
+	key, err := nkeys.FromPublicKey(user.Subject)
+	if err != nil {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no user key").because(err)
+	}
+	if req.Nonce == "" || key.Verify([]byte(req.Nonce), sig) != nil {
+		return Decision{}, refuse(labelProofInvalid, "proof invalid: nonce signature")
+	}
+	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires, Account: natsgrant.ClickHouseAccount}, nil
 }
 
 // guard refuses a grant the service must never answer with, whatever produced it; admit

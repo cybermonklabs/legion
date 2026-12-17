@@ -637,6 +637,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	req := Request{
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
+		JWT:  claims.ConnectOptions.JWT,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
 	}
 	kind := credentialKind(req)
@@ -724,16 +725,20 @@ func asRefusal(err error) *Refusal {
 
 // admit is the verdict an answer carries, settled before it is counted: refused when the decision
 // refused, and otherwise the user decision admits, once the grant guard (guard) passes it, placed
-// in account, which the user's audience names: a hub in config mode places the client in the
-// account its user's audience names (nats-server server/auth_callout.go,
-// assignAccountAndPermissions). Every answer the service sends passes here, whatever decided it, so
-// this is the one place the guard runs and the one place the account is named.
+// in the decision's own account where it names one (Decision.Account) and in account otherwise,
+// which the user's audience names: a hub in config mode places the client in the account its
+// user's audience names (nats-server server/auth_callout.go, assignAccountAndPermissions). Every
+// answer the service sends passes here, whatever decided it, so this is the one place the guard
+// runs and the one place the account is named.
 func admit(account string, req Request, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
+	}
+	if decision.Account != "" {
+		account = decision.Account
 	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account

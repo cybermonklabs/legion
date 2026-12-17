@@ -1105,6 +1105,85 @@ func OSSVFindConsumers() Permissions {
 	}
 }
 
+// ClickHouseAccount is the hub account the NATS auth service places ClickHouse's NATS reader in
+// (ClickHouse), apart from the account every other client sits in (BROKER_NATS_ACCOUNT): an
+// account is a subject space of its own, so the reader's reply inboxes under _INBOX. are its own,
+// and no client of another account can publish into them or read them. A hub declares it with
+// imports, from the account that keeps JetStream, of the subjects ClickHouse publishes alone. The
+// auth service names it as the audience of the reader's user, and a hub that does not declare it
+// refuses the reader.
+const ClickHouseAccount = "CLICKHOUSE"
+
+// CIEventsStream is the stream of CI's job events, and ClickHouseCIDurable ClickHouse's durable
+// pull consumer of it, which its row of topology's table declares. ClickHouse's grant names both
+// whether or not a deployment runs the stream yet: a pull of a durable that does not exist draws no
+// message.
+const (
+	CIEventsStream      = "ENVOY_CI_EVENTS"
+	ClickHouseCIDurable = "clickhouse-ci"
+)
+
+// clickHouseDurables are ClickHouse's two durable pull consumers, each <stream>.<durable>: the
+// notification stream's (bus.ClickHouseDurable) and the CI stream's.
+func clickHouseDurables() []string {
+	return []string{bus.Stream + "." + bus.ClickHouseDurable, CIEventsStream + "." + ClickHouseCIDurable}
+}
+
+// ClickHouse is the grant of ClickHouse's NATS reader, admitted by its own credential
+// (BROKER_NATS_CLICKHOUSE_ISSUER) into ClickHouseAccount: ClickHouse's NATS table engine binds an
+// existing durable pull consumer by its name and reads it. Publish, for each of its two durables
+// (clickHouseDurables), in order: the durable's info (CONSUMER.INFO), which the engine's client
+// reads when it binds, its pull (CONSUMER.MSG.NEXT) and its acknowledgements
+// ($JS.ACK.<stream>.<durable>.>). It names each durable whole, so it reads no other consumer of
+// either stream, and holds no consumer create: a create carries any filter subject in its body, so
+// a holder could read every message of the stream, and the listener that owns each stream creates
+// the durable. It holds no stream info, no stored-message get (STREAM.MSG.GET), no direct get
+// (DIRECT.GET), no consumer delete, and publishes nothing outside the JetStream API. Subscribe:
+// every reply inbox (_INBOX.>), since the engine's client takes no inbox prefix of its own
+// (ClickHouse sets none on libnats); in ClickHouseAccount those are its own. As every grant that
+// holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; across the account boundary that answer reaches the reader's own
+// account alone. It has no deny list.
+func ClickHouse() Permissions {
+	var publish []string
+	for _, durable := range clickHouseDurables() {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durable,
+			jsAPI+"CONSUMER.MSG.NEXT."+durable,
+			jsAck+durable+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{inboxes}}
+}
+
+// ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of
+// the oldest message each of ClickHouse's durables has not acknowledged, the one subscribe of its
+// grant (ConsumerAge). It is one subject token of its own.
+const ConsumerAgeInbox = "_INBOX_consumer_age"
+
+// ConsumerAge is the grant of that job, a BROKER_NATS_SERVICES entry of kind consumer-age, which
+// reads each of ClickHouse's durables' info for its acknowledgement floor and the stored message
+// just past it for its time. Publish, for the notification stream and then the CI stream: the
+// stream's info (STREAM.INFO), its stored-message get (STREAM.MSG.GET), and the info of
+// ClickHouse's durable of it (CONSUMER.INFO). A stored-message get reads any one message of the
+// stream, body included, so a holder can read what the stream keeps one message at a time; it can
+// create, change, acknowledge or delete nothing, and pulls from no consumer. As every grant that
+// holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
+// inbox prefix alone (ConsumerAgeInbox), never _INBOX.>, where other clients' replies arrive. It
+// has no deny list.
+func ConsumerAge() Permissions {
+	var publish []string
+	for _, s := range []struct{ stream, durable string }{{bus.Stream, bus.ClickHouseDurable}, {CIEventsStream, ClickHouseCIDurable}} {
+		publish = append(publish,
+			jsAPI+"STREAM.INFO."+s.stream,
+			jsAPI+"STREAM.MSG.GET."+s.stream,
+			jsAPI+"CONSUMER.INFO."+s.stream+"."+s.durable,
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
+}
+
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
 // sits under ReplyRoot.

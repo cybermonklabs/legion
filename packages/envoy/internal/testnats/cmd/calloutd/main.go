@@ -63,17 +63,20 @@ func main() {
 	}
 }
 
-// run starts the service on the server -nats names with the keys in -keys, admitting the services
-// -services lists by the tokens of -service-tokens, prints "calloutd: ready" once its subscription
-// has reached the server, and returns once a signal has stopped it.
+// run starts the service on the servers -nats names with the keys in -keys, admitting the services
+// -services lists by the tokens of -service-tokens and ClickHouse's user JWTs -clickhouse-issuer
+// signed, placing each client in the account -account names, prints "calloutd: ready" once its
+// subscription has reached the server, and returns once a signal has stopped it.
 func run(args []string) error {
 	flags := flag.NewFlagSet("calloutd", flag.ContinueOnError)
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
-	server := flags.String("nats", "", "the server's client URL")
+	server := flags.String("nats", "", "the servers' client URLs, comma separated")
 	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after the ready line every service is refused")
+	account := flags.String("account", "", "the hub account every client but ClickHouse's reader is placed in, as BROKER_NATS_ACCOUNT names it")
+	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -83,8 +86,12 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
 	}
-	if *keys == "" || *server == "" || (*introspect == "" && len(services) == 0) {
-		return errors.New("-keys and -nats are each required, and -introspect unless -services is given")
+	clickHouseIssuer, err := config.ParseNATSClickHouseIssuer(*clickHouse)
+	if err != nil {
+		return fmt.Errorf("-clickhouse-issuer: %w", err)
+	}
+	if *keys == "" || *server == "" || (*introspect == "" && len(services) == 0 && clickHouseIssuer == "") {
+		return errors.New("-keys and -nats are each required, and -introspect unless -services or -clickhouse-issuer is given")
 	}
 	accounts, err := readServiceTokens(*tokenDir)
 	if err != nil {
@@ -98,15 +105,17 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	service, err := natscallout.Start(ctx, natscallout.Settings{
-		URLs:           []string{*server},
+		URLs:           strings.Split(*server, ","),
 		SeedFile:       filepath.Join(*keys, "service.seed"),
 		IssuerSeedFile: filepath.Join(*keys, "issuer.seed"),
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
+		Account:        *account,
 	}, natscallout.Deps{
-		Introspect:   sessions,
-		ServiceToken: tokens.caller,
-		Log:          slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		Introspect:       sessions,
+		ServiceToken:     tokens.caller,
+		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		ClickHouseIssuer: clickHouseIssuer,
 	})
 	if err != nil {
 		return err
