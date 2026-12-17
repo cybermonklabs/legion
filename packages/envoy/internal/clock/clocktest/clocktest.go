@@ -21,7 +21,19 @@
 // which names the timer's deadline and the move's target. A move whose timer's function waits for
 // the test to act is made off the test goroutine through StartMove, whose join, on the test
 // goroutine, is that move's one bound and names the function it waits for. A channel timer (After,
-// NewTimer, Sleep) is fired by a non-blocking send on its channel, whose buffer holds one.
+// NewTimer, NewTimerAt, Sleep) is fired by a non-blocking send on its channel, whose buffer holds
+// one.
+//
+// The fake stands at a channel timer's deadline when the move sends on its channel, and the move
+// goes on to its target only after it lets the fake's lock go, so the code the send wakes may read
+// the fake at that deadline, at a later deadline the move reaches, or at its target, whichever the
+// scheduler gives it: a move past a Sleep's moment does not make the code after the Sleep read the
+// target. A test whose woken code must read a later moment, as code reads its clock some time
+// after a timer on the real clock fell due, gives that code a clock which reads ahead of the fake
+// by an offset it sets (WithNow), and moves the fake to the timer's deadline. It sets the offset
+// after the code under test has read the clock for its wait's start and armed its timer, and
+// before the move: an offset set before that reading shifts the start as much as the wake, so the
+// code reads no late wake at all.
 //
 // A timer armed for a moment the fake has already reached, a wait of zero or less, fires as it is
 // armed, as the real clock's does, and is never pending: an AfterFunc's function starts on a
@@ -120,7 +132,9 @@ func Held() *Fake { return &Fake{held: true, wall: time.Now} }
 // moments it stamps or judges are another source's, such as a writer whose backoff after a lost
 // compare-and-swap is a pause of its own, on a clock nothing has to move, while the moments it
 // stamps stand on a fake the test moves: on that fake, the pause would end only when the test
-// moved it.
+// moved it. An instant handed to the clock's NewTimerAt, or to a timer's ResetAt, is a moment of
+// c, not of now: where the two read apart, code that arms for an instant it took from Now arms
+// that far off its mark.
 func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
 }
@@ -358,9 +372,9 @@ func (c *Fake) dueLocked(target time.Time) *timer {
 }
 
 // Arms returns how many times a deadline has been armed since the fake was made. It counts each
-// NewTimer, After, AfterFunc, Sleep, Reset and ResetAt, and each deadline context whose parent has
-// not already ended. A wait of zero or less, or a ResetAt of an instant the fake has passed, also
-// counts: it fires as it is armed and never appears in Armed.
+// NewTimer, NewTimerAt, After, AfterFunc, Sleep, Reset and ResetAt, and each deadline context whose
+// parent has not already ended. A wait of zero or less, or a NewTimerAt or ResetAt of an instant the
+// fake has passed, also counts: it fires as it is armed and never appears in Armed.
 func (c *Fake) Arms() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -494,6 +508,17 @@ func (c *Fake) After(d time.Duration) <-chan time.Time { return c.NewTimer(d).C(
 func (c *Fake) NewTimer(d time.Duration) clock.Timer {
 	t := &timer{fake: c, c: make(chan time.Time, 1)}
 	c.arm(t, func(now time.Time) time.Time { return now.Add(d) })
+	return t
+}
+
+// NewTimerAt arms a channel timer for the instant at under one hold of the fake's lock, so no move
+// comes between the fake's reading and the arm, as ResetAt arms one again. at is a moment as Now
+// reads it, every step of StepWall in it, so the timer is placed at at less those steps on the
+// fake's own moment, where the timers run; an at the fake has already reached fires it at once,
+// sending the fake's present plus the steps, as a NewTimer of zero or less does.
+func (c *Fake) NewTimerAt(at time.Time) clock.Timer {
+	t := &timer{fake: c, c: make(chan time.Time, 1)}
+	c.arm(t, func(time.Time) time.Time { return at.Add(-c.stepped) })
 	return t
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,11 +262,28 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
 // with it, has been heard by another running member's meta group since its own start (heard), and
-// holds every running member's JetStream statistics (statisticsHeld). JetStream answers an account
-// info request on every running member, and every running member's routes hold the reply wildcard
-// that request made on every other running member (replyRoutesReady), each until the end of a wait
-// on a server's own fact (testDeadline). A test calls it after starting or stopping a member,
-// before it asks JetStream for anything that needs the meta group.
+// holds every running member's JetStream statistics (statisticsHeld), while every running member
+// routes to every other running member over at least one pool connection, every route connection
+// has stood at least routeSettle, and the connections stay the same while those records are read
+// (routeSet). JetStream answers an
+// account info request on every running member, and every running member's routes hold the reply
+// wildcard that request made on every other running member (replyRoutesReady), each until the end
+// of a wait on a server's own fact (testDeadline). Every cluster start waits for it, and a test
+// calls it again after it stops, starts, restarts, reloads or lame-ducks a member, before it asks
+// JetStream for anything that needs the meta group, a three-copy create, raise or restore
+// included.
+//
+// The settled routes keep a later three-copy create, raise or restore placeable: a pool connection
+// that registers as the only pool connection between two members makes each store the other's
+// record with no JetStream statistics until the other's next STATSZ, up to 10 s later, and a meta
+// leader holding such a record refuses the create, "no suitable peers for placement, peer offline"
+// (statisticsHeld). A duplicate route nats-server drops while the cluster forms registers so about
+// 1 s later (routeSettle); routes that have each stood routeSettle, with a pool connection between
+// every two members, and did not change while the records were read have no such registration
+// pending. A drop of every pool connection between two members after the wait still clears the
+// record.
+// The cost: each call waits until every route has stood routeSettle, so a call right after a member
+// restarts takes at least routeSettle.
 //
 // The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
 // wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
@@ -420,15 +438,15 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
-// awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it
-// begins, restarting a mute member as AwaitReady says.
+// awaitMeta is AwaitReady's wait for the meta group and the settled routes, until testDeadline
+// (until), read once as it begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	// listening is when the wait began listening for the members: its call, or its last restart.
 	listening := time.Now()
 	restarts := 0
-	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
-		err := c.metaReady(peerRecords)
+	until(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
+		err := c.settledMeta(memberRoutes)
 		if err == nil {
 			return nil, true
 		}
@@ -443,6 +461,81 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+// settledMeta is nil when the route set read with read is settled (routeSet), metaReady holds over
+// nats-server's own records, and the route set read after metaReady is the one read before it.
+func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {
+	before, err := c.routeSet(read)
+	if err != nil {
+		return err
+	}
+	if err := c.metaReady(peerRecords); err != nil {
+		return err
+	}
+	after, err := c.routeSet(read)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		return fmt.Errorf("the routes changed while the members' records were read: %s, then %s", before, after)
+	}
+	return nil
+}
+
+// routeSettle is how long each route connection of every running member must have stood before
+// AwaitReady trusts the members' records. nats-server v2.15.1 can drop both sides' connection of a
+// pair that solicited each other at once (handleDuplicateRoute, server/route.go:2534-2538) and
+// solicits it again after DEFAULT_ROUTE_RECONNECT, 1 s (server/const.go:153); if that was the only
+// pool connection between the two, the new one takes the count from 0 to 1 and clears each one's
+// record of the other (server/route.go:2371-2389). 2 s outlasts that reconnect.
+const routeSettle = 2 * time.Second
+
+// memberRoutes is srv's route connections, as nats-server's route monitor reports them.
+func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
+	routes, err := srv.Routez(&natsserver.RoutezOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return routes.Routes, nil
+}
+
+// routeSet is every running member's route connections read with read, each as member, route id
+// and peer, sorted and joined, or an error naming the first member whose routes are not settled:
+// it routes to every other running member over at least one pool connection, and each of its route
+// connections started at least routeSettle ago. A connection pinned to an account (Routez's
+// Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
+// pool connection to that peer is down, and the pool's next registration, the first again, clears
+// each member's record of the other (server/route.go:2371-2389).
+func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
+	var set []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		routes, err := read(srv)
+		if err != nil {
+			return "", fmt.Errorf("read member %s's routes: %w", c.Name(i), err)
+		}
+		peers := map[string]bool{}
+		for _, route := range routes {
+			if age := time.Since(route.Start); age < routeSettle {
+				return "", fmt.Errorf("member %s's route %d to %s started %s ago", c.Name(i), route.Rid, route.RemoteName, age.Round(time.Millisecond))
+			}
+			if route.Account == "" {
+				peers[route.RemoteName] = true
+			}
+			set = append(set, fmt.Sprintf("%s/%d/%s", c.Name(i), route.Rid, route.RemoteName))
+		}
+		for j, other := range c.Servers {
+			if j != i && other.running() && !peers[c.Name(j)] {
+				return "", fmt.Errorf("member %s has no pool route to member %s", c.Name(i), c.Name(j))
+			}
+		}
+	}
+	slices.Sort(set)
+	return strings.Join(set, " "), nil
 }
 
 // MetaLeader is the index of the running member that leads the JetStream meta group, or -1 while

@@ -20,7 +20,7 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import { deleteStalePendingEdits, openPendingEdits } from "./pending-edits";
+import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   NOTHING_DROPPED,
   type PendingState,
@@ -29,12 +29,13 @@ import {
   startPendingSync,
 } from "./pending-sync";
 
+export { type KeptEntry, keptEntries } from "./kept-text";
 export {
-  deletePendingEdits,
   openPendingEdits,
   type PendingEdits,
   type PendingKey,
   type RestoredEdit,
+  type RowWriter,
 } from "./pending-edits";
 export {
   type PendingState,
@@ -101,8 +102,8 @@ export interface ConnectionCallbacks {
    * document that read answered. The connection has stopped reconnecting, since the provider would
    * send the same count, and the same copy of the document, again; the host drops the connection
    * and its copy and reads the document again, which opens a new connection with the count of that
-   * read. That connection's sweep drops the edits the browser kept at a lower count
-   * (`deleteStalePendingEdits`), and no other.
+   * read. That connection keeps the rows the browser kept at a lower count and sends none of them
+   * (`restoreRows`).
    */
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionStatus): void;
@@ -110,6 +111,9 @@ export interface ConnectionCallbacks {
   onPending(state: PendingState): void;
   /** Fires once, when the server's first sync completes after admission. */
   onSynced(): void;
+  /** What each row this connection's page writes records: the signed-in login, whose rows alone,
+   *  with the rows of no login, the connection restores and counts, and the document. */
+  writer: RowWriter;
 }
 
 export interface DocumentConnectionOptions {
@@ -310,8 +314,8 @@ export function createDocumentConnection({
       // document again: the stored document is outside the Proof schema
       // (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was deleted after this connection's read of it
       // (`DOCUMENT_DELETED_CLOSE_CODE`), whose count a reconnect would send again. A page that
-      // sent history a rebuild replaced drops the restored row the server refused for it, saved
-      // before that rebuild.
+      // sent history a rebuild replaced keeps the restored row the server refused for it, saved
+      // before that rebuild, as one that parks.
       if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
         provider.disconnect();
         if (event.reason === DOCUMENT_REBUILT_CLOSE_REASON) {
@@ -372,16 +376,14 @@ export function createDocumentConnection({
     remoteOrigin: provider,
     // Its origin is not the provider's, so the provider sends these bytes.
     send: (update) => provider.documentUpdateHandler(update, sync),
-    // The rows the browser kept of this document at a lower count of deletes than the read that
-    // opened this connection answered are dropped before the store opens, so no row is restored
-    // first: a tab that closed before the server's `DOCUMENT_DELETED_CLOSE_CODE` reached it
-    // left what its person typed while the document was deleted, and the restore that brought
-    // the document back would let this load send it. A drop that fails leaves no store: the sync
-    // then keeps this tab's edits in memory, at the same count, and restores no stored row.
+    // The store holds every row it restores to the count of deletes the read that opened this
+    // connection answered: a row stamped below it is kept and never sent (`restoreRows`). Each
+    // row this page writes names the signed-in login and the document (`writer`). A browser
+    // that cannot open IndexedDB gives no store: the sync then keeps this tab's rows in memory,
+    // held to the same count and written for the same login and document.
     deleteCount: callbacks.deleteCount,
-    store: deleteStalePendingEdits(artifactId, callbacks.deleteCount).then(() =>
-      openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount)
-    ),
+    writer: callbacks.writer,
+    store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
   });
   void websocket.connect();
   return {

@@ -27,7 +27,7 @@ import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import type { PendingEdits, PendingKey } from "../src/pending-edits";
+import { newFormKey, type PendingEdits, type PendingKey } from "../src/pending-edits";
 import { type PendingSync, type RefusalOutcome, startPendingSync } from "../src/pending-sync";
 import { FRAGMENT_NAME } from "../src/roots";
 import { readField } from "../src/sync-wire";
@@ -399,7 +399,7 @@ interface TraceScene {
   sync: PendingSync;
   keys: Record<"a" | "b" | "c" | "d" | "r", PendingKey>;
   updates: Record<"a" | "b" | "c" | "d" | "r", Uint8Array>;
-  replaced: Parameters<PendingEdits["replace"]>[];
+  replaced: Parameters<PendingEdits["replace"]>[0][];
 }
 
 /**
@@ -419,13 +419,13 @@ async function buildScene(
   const artifact = artifactId();
   const doc = browserDoc(client, room);
 
-  const replaced: Parameters<PendingEdits["replace"]>[] = [];
+  const replaced: Parameters<PendingEdits["replace"]>[0][] = [];
   const rawStore = await storeFor(artifact, client);
   const store: PendingEdits = {
     ...rawStore,
-    replace(drop, add) {
-      replaced.push([drop, add]);
-      return rawStore.replace(drop, add);
+    replace(change) {
+      replaced.push(change);
+      return rawStore.replace(change);
     },
   };
   const sync = startPendingSync({
@@ -459,11 +459,11 @@ async function buildScene(
   Y.applyUpdate(doc, d, SERVER);
 
   const keys = {
-    a: [artifact, client, 1] satisfies PendingKey,
+    a: newFormKey(artifact, client, 1),
     b: await storedRow(artifact, OTHER_ON_REFUSED, b),
-    c: [artifact, client, 3] satisfies PendingKey,
+    c: newFormKey(artifact, client, 3),
     d: await storedRow(artifact, OTHER_INDEPENDENT, d),
-    r: [artifact, client, 2] satisfies PendingKey,
+    r: newFormKey(artifact, client, 2),
   };
   return { artifact, client, doc, keys, replaced, sync, updates: { a, b, c, d, r } };
 }
@@ -524,20 +524,24 @@ async function playRefusalFromTrace(
   return sync.refused();
 }
 
-/** Asserts what a refusal of the scene's R leaves: R, B and C dropped in one transaction, A and D
- *  kept beside the recovery row, and 3 counted. */
-async function expectSceneDropped(scene: TraceScene, answered: RefusalOutcome): Promise<void> {
+/** Asserts what a refusal of the scene's R leaves: R, B and C parked in one transaction that
+ *  deletes nothing, A and D sendable beside the recovery row, and 3 counted. */
+async function expectSceneParked(scene: TraceScene, answered: RefusalOutcome): Promise<void> {
   const { artifact, client, keys, replaced } = scene;
+  const recovery = newFormKey(artifact, client, 4);
   expect(answered).toEqual({ changed: true, dropped: 3 });
   expect(replaced).toHaveLength(1);
-  expect(sortedKeys(replaced[0]?.[0] ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
-  expect(replaced[0]?.[1].map((row) => row.kind)).toEqual(["recovery"]);
+  expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
+  expect(replaced[0]?.drop).toEqual([]);
+  expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
-    sortedKeys([keys.a, keys.d, [artifact, client, 4]])
+    sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])
   );
+  const sendable = (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
+  expect(sortedKeys(sendable)).toEqual(sortedKeys([keys.a, keys.d, recovery]));
 }
 
-test("edit-refused.trace, a refused Update in a frame of its own, drops R, B and C in one transaction and keeps A and D", async () => {
+test("edit-refused.trace, a refused Update in a frame of its own, parks R, B and C in one transaction and keeps A and D", async () => {
   const trace = readTrace("edit-refused");
   const updates = sentSyncFrames(trace, messageYjsUpdate);
   if (updates.length !== 2) {
@@ -561,10 +565,10 @@ test("edit-refused.trace, a refused Update in a frame of its own, drops R, B and
   scene.sync.frameWritten(frameR.raw);
 
   const outcome = await playRefusalFromTrace(trace, frameR.index, scene.sync);
-  await expectSceneDropped(scene, outcome);
+  await expectSceneParked(scene, outcome);
 });
 
-test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, drops R, B and C in one transaction and keeps A and D", async () => {
+test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, parks R, B and C in one transaction and keeps A and D", async () => {
   const trace = readTrace("step2-refused");
   const step2s = sentSyncFrames(trace, messageYjsSyncStep2);
   if (step2s.length !== 1) {
@@ -579,10 +583,10 @@ test("step2-refused.trace, a refused reconnect SyncStep2 that holds A and R, dro
 
   const scene = await buildScene(trace, room, client, a, r);
   // On reconnect the page writes one SyncStep2 frame (covering every recorded row so far); playing
-  // the trace's SyncStep2, stateless refusal, SyncStatus(0) and close drives the same drop.
+  // the trace's SyncStep2, stateless refusal, SyncStatus(0) and close drives the same park.
   scene.sync.socketOpened();
   scene.sync.frameWritten(step2.raw);
 
   const outcome = await playRefusalFromTrace(trace, step2.index, scene.sync);
-  await expectSceneDropped(scene, outcome);
+  await expectSceneParked(scene, outcome);
 });

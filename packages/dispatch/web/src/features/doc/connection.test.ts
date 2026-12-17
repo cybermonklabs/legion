@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
   DOCUMENT_DELETED_CLOSE_CODE,
@@ -8,6 +8,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
+import { newFormKey } from "@legion/proof-editor/pending-store";
 import {
   appendParagraph,
   artifactId,
@@ -73,9 +74,6 @@ beforeAll(async () => {
 });
 
 afterEach(closeStores);
-afterEach(() => {
-  setSystemTime();
-});
 
 test("wsUrl builds an encoded same-origin document websocket URL", () => {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -110,11 +108,14 @@ test("colorForLogin maps each of the six slots to its exact base #rrggbb hex fro
   for (const [, color] of drawn) expect(color).toMatch(/^#[0-9a-fA-F]{6}$/);
 });
 
-test("pending document labels describe retained, read-only, rebuilt, and unretained edits", () => {
+// The notice speaks of the edits the page can send. Rows it keeps and cannot send - ones that
+// park, ones stamped below the document's count of deletes - have a link of their own
+// (`KeptEditsLink`), so `kept` changes no notice and no rebuilt line is shown for them.
+test("pending document labels describe retained, read-only and unretained edits, and leave kept rows to their own link", () => {
   const retained = {
     count: 2,
+    kept: 0,
     readOnly: false,
-    rebuiltAt: undefined,
     stored: true,
   };
   expect(connectionLabel("offline", pendingNotice("offline", retained))).toBe(
@@ -126,9 +127,7 @@ test("pending document labels describe retained, read-only, rebuilt, and unretai
   expect(pendingNotice("connecting", { ...retained, stored: false })).toBe(
     "Edits typed now will not survive a reload."
   );
-  expect(pendingNotice("connected", { ...retained, rebuiltAt: 0 })).toBe(
-    `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`
-  );
+  expect(pendingNotice("connected", { ...retained, count: 0, kept: 3 })).toBeUndefined();
   expect(pendingNotice("connected", retained)).toBeUndefined();
   expect(connectionLabel("connected", pendingNotice("connected", retained))).toBe("connected");
   expect(pendingNotice("offline", { ...retained, count: 1 })).toBe(
@@ -257,6 +256,7 @@ async function withProvider(
       onUpdateRefused: (dropped) => refused.push(dropped),
       schemaCreatable: 1,
       schemaVersion: 1,
+      writer: { document: undefined, login: "alice" },
     });
     await body({
       admissions,
@@ -370,7 +370,9 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
     socket.receive(syncStatusFrame(true, artifact));
 
     const clientId = connection.doc.clientID;
-    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([[artifact, clientId, 2]]));
+    await waitFor(async () =>
+      expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 2)])
+    );
   });
 });
 
@@ -395,12 +397,20 @@ test("unknown outcome: an edit typed while the socket is down is named at once",
           expect(OpenSocket.opened).toHaveLength(1);
 
           const dot = render(
-            createElement(ConnectionDot, { connection: "offline", pending: pending.at(-1) })
+            createElement(ConnectionDot, {
+              artifactId: artifact,
+              connection: "offline",
+              pending: pending.at(-1),
+            })
           );
           try {
             expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
             dot.rerender(
-              createElement(ConnectionDot, { connection: "connecting", pending: pending.at(-1) })
+              createElement(ConnectionDot, {
+                artifactId: artifact,
+                connection: "connecting",
+                pending: pending.at(-1),
+              })
             );
             expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
           } finally {
@@ -428,7 +438,11 @@ test("unknown outcome: a connected edit is named at the deadline and cleared by 
 
       await onFakeClock(async () => {
         const indicator = () =>
-          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+          createElement(ConnectionDot, {
+            artifactId: artifact,
+            connection: "connected",
+            pending: pending.at(-1),
+          });
         const dot = render(indicator());
         try {
           typeInto(connection.doc, "sent without acknowledgement");
@@ -515,7 +529,7 @@ test("a reconnect's writable admission restores another tab's row only once that
       await Promise.all(running);
       // The row stays under its own key until the server answers the bytes it was stored as.
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual([typed?.key]));
-      expect(pending.every((state) => state.rebuiltAt === undefined)).toBe(true);
+      expect(pending.every((state) => state.kept === 0)).toBe(true);
       expect(reconnectRestores).toEqual([true]);
     });
   } finally {
@@ -567,7 +581,7 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
     typeAfterHeading(doc, " Mine.");
     await waitFor(async () =>
       expect(sortedKeys(await rowsOf(artifact))).toEqual(
-        sortedKeys([more?.key, [artifact, doc.clientID, 1]])
+        sortedKeys([more?.key, newFormKey(artifact, doc.clientID, 1)])
       )
     );
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 2, readOnly: false }));
@@ -577,7 +591,7 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
     await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, readOnly: false }));
     expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed. More. Mine.");
-    expect(pending.every((state) => state.rebuiltAt === undefined)).toBe(true);
+    expect(pending.every((state) => state.kept === 0)).toBe(true);
   });
 });
 
@@ -744,23 +758,17 @@ test("a readmission that turns writable restores the rows the read-only admissio
 });
 
 // The browser kept a row of this document at one count of the document's deletes, and this load's
-// read answered another. A tab that closed before the server's delete close reached it left what
-// its person typed while the document was deleted, and the document's restore would let the next
-// load restore and send it; the connection drops every row written at a lower count before its
-// store opens, so none is restored. A row written at the count the read answered is restored and
-// sent as ever, and so is one an earlier build wrote, which names no count, where the document
-// was never deleted (count 0).
+// read answered another. A row written at a lower count was typed before the document's last
+// delete: the connection neither restores nor sends it, and keeps it, for the person to copy or
+// discard (`KeptEditsPanel`), counted as kept. A row written at the count the read answered is
+// restored and sent as ever, and so is one an earlier build wrote, which names no count, where
+// the document was never deleted (count 0).
 test.each([
   ["a row written at the count the read answered is restored and sent", 3, 3, true],
-  [
-    "a row written at a lower count than the read answered is not sent, and is deleted",
-    3,
-    4,
-    false,
-  ],
+  ["a row written at a lower count than the read answered is not sent, and is kept", 3, 4, false],
   ["a row an earlier build wrote is restored where the read answered 0", undefined, 0, true],
   [
-    "a row an earlier build wrote is not sent, and is deleted, where the read answered 1",
+    "a row an earlier build wrote is not sent, and is kept, where the read answered 1",
     undefined,
     1,
     false,
@@ -772,18 +780,20 @@ test.each([
   await savedEdit(artifact, server, " saved", written);
   await withProvider(
     artifact,
-    async ({ connection, socket, synced }) => {
+    async ({ connection, pending, socket, synced }) => {
       const first = await socket(0);
       serveInYgoOrder(first, server, "read-write", artifact);
       await waitFor(() => expect(synced()).toBe(true));
       if (restored) {
         await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared saved"));
         answerUpdates(first, server, artifact);
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
       } else {
         expect(paragraphText(connection.doc).toString()).toBe("shared");
         expect(syncPayloads(first, artifact, 2)).toEqual([]);
+        expect(await rowsOf(artifact)).toHaveLength(1);
+        await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, kept: 1 }));
       }
-      await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
     },
     0,
     OpenSocket,
@@ -791,27 +801,27 @@ test.each([
   );
 });
 
-// The sweep runs once, as the connection opens, and the rows a writable admission replays are read
-// later, and are every other tab's. A tab that is still open at a lower count, offline, records a
-// row after the sweep; the restore leaves that row out, and deletes it, rather than replaying it
-// on a socket that carries the row's count. A row another tab records at the connection's own
-// count is replayed. A row a tab records at a higher count, having read the document after a
-// restore this page has not heard of, is that tab's to send: it is neither replayed nor deleted.
+// The rows a writable admission replays are read when it syncs, and are every other tab's. A tab
+// that is still open at a lower count, offline, records a row after the connection opened; the
+// restore leaves that row out and keeps it, rather than replaying it on a socket that carries the
+// row's count. A row another tab records at the connection's own count is replayed. A row a tab
+// records at a higher count, having read the document after a restore this page has not heard of,
+// is that tab's to send: it is neither replayed nor deleted.
 test.each([
   [
-    "a row another tab records at a lower count after the sweep is not replayed, and is deleted",
+    "a row another tab records at a lower count after the connection opened is not replayed, and is kept",
     2,
     false,
-    0,
+    1,
   ],
   [
-    "a row another tab records at the connection's own count after the sweep is replayed",
+    "a row another tab records at the connection's own count after the connection opened is replayed",
     3,
     true,
     0,
   ],
   [
-    "a row another tab records at a higher count after the sweep is neither replayed nor deleted",
+    "a row another tab records at a higher count after the connection opened is neither replayed nor deleted",
     4,
     false,
     1,
@@ -823,8 +833,8 @@ test.each([
     artifact,
     async ({ connection, pending, socket, synced }) => {
       const first = await socket(0);
-      // The store has opened, and the sweep before it has run, once the host has been told of the
-      // browser's edits for the first time.
+      // The store has opened once the host has been told of the browser's edits for the first
+      // time.
       await waitFor(() => expect(pending.length).toBeGreaterThan(0));
       await savedEdit(artifact, server, " late", recordedAt);
       serveInYgoOrder(first, server, "read-write", artifact);
@@ -997,7 +1007,9 @@ test("a writable page stores the stamp it made offline ahead of what its person 
     stampHeadingId(doc);
     typeParagraph(doc);
     await waitFor(async () =>
-      expect(await rowsOf(artifact)).toEqual([1, 2].map((seq) => [artifact, doc.clientID, seq]))
+      expect(await rowsOf(artifact)).toEqual(
+        [1, 2].map((seq) => newFormKey(artifact, doc.clientID, seq))
+      )
     );
   });
 
@@ -1006,7 +1018,7 @@ test("a writable page stores the stamp it made offline ahead of what its person 
     serveInYgoOrder(await socket(0), server, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
     expect(connection.doc.getXmlFragment("prosemirror").toString()).toContain("Typed.");
-    expect(pending.every((state) => state.rebuiltAt === undefined)).toBe(true);
+    expect(pending.every((state) => state.kept === 0)).toBe(true);
   });
 });
 
@@ -1029,7 +1041,7 @@ test("a writable page's stamp the server acknowledges is never counted or stored
       // the room acknowledges the typing too, no row is left.
       typeParagraph(doc);
       await waitFor(async () =>
-        expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]])
+        expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
       );
       const typing = syncPayloads(first, artifact, 2).at(-1);
       if (typing === undefined) {
@@ -1060,12 +1072,14 @@ test("unknown outcome: a connected document says when IndexedDB refuses to keep 
       await waitFor(() => expect(synced()).toBe(true));
       expect(statuses.at(-1)).toBe("connected");
       await waitFor(() =>
-        expect(pending).toEqual([
-          { count: 0, readOnly: false, rebuiltAt: undefined, stored: false },
-        ])
+        expect(pending).toEqual([{ count: 0, kept: 0, readOnly: false, stored: false }])
       );
       const dot = render(
-        createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) })
+        createElement(ConnectionDot, {
+          artifactId: artifact,
+          connection: "connected",
+          pending: pending.at(-1),
+        })
       );
       try {
         expect(dot.getByText("Edits typed now will not survive a reload.")).toBeVisible();
@@ -1210,46 +1224,45 @@ test("a close with another code reconnects and tells the host nothing", async ()
   }
 });
 
-test("the notice of an update refusal says the last edit was not saved, and how many later edits built on it", () => {
-  const state = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
+test("the notice of an update refusal says the last edit was not saved and is kept in this browser, and how many later edits built on it", () => {
+  const state = { count: 0, kept: 0, readOnly: false, stored: true };
   const first = "Your last edit was not saved: it holds content this document does not take.";
-  expect(pendingNotice("connected", { ...state, refused: 1 })).toBe(first);
-  expect(pendingNotice("offline", { ...state, refused: 1 })).toBe(first);
+  expect(pendingNotice("connected", { ...state, refused: 1 })).toBe(
+    `${first} It is kept in this browser.`
+  );
+  expect(pendingNotice("offline", { ...state, refused: 1 })).toBe(
+    `${first} It is kept in this browser.`
+  );
   expect(pendingNotice("connected", { ...state, refused: 2 })).toBe(
-    `${first} 1 later edit that builds on it was not saved.`
+    `${first} 1 later edit that builds on it was not saved either. Both are kept in this browser.`
   );
   expect(pendingNotice("connected", { ...state, refused: 3 })).toBe(
-    `${first} 2 later edits that build on it were not saved.`
+    `${first} 2 later edits that build on it were not saved either. All are kept in this browser.`
   );
   expect(pendingNotice("connected", { ...state, refused: 0 })).toBeUndefined();
 });
 
 // The notices of edits still at risk come before the refusal's, which reports edits already lost.
 test("the notice of edits still at risk comes before the notice of an update refusal", () => {
-  const state = { count: 2, readOnly: false, rebuiltAt: undefined, stored: true, refused: 1 };
+  const state = { count: 2, kept: 1, readOnly: false, stored: true, refused: 1 };
+  const refusal =
+    "Your last edit was not saved: it holds content this document does not take. It is kept in this browser.";
   expect(pendingNotice("offline", state)).toBe(
     "2 edits saved in this browser, not confirmed by Dispatch yet."
   );
   expect(pendingNotice("connecting", state)).toBe(
     "2 edits saved in this browser, not confirmed by Dispatch yet."
   );
-  expect(pendingNotice("connected", state)).toBe(
-    "Your last edit was not saved: it holds content this document does not take."
-  );
-  // A read-only document with no unsent edit still says what the refusal lost.
-  expect(pendingNotice("connected", { ...state, count: 0, readOnly: true })).toBe(
-    "Your last edit was not saved: it holds content this document does not take."
-  );
+  expect(pendingNotice("connected", state)).toBe(refusal);
+  // A read-only document with no unsent edit still says what the refusal cost.
+  expect(pendingNotice("connected", { ...state, count: 0, readOnly: true })).toBe(refusal);
 });
 
 test("each notice that can outlast an update refusal is followed by the refusal's notice, and how many later edits built on it", () => {
-  const base = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
-  const rebuilt = `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`;
+  const base = { count: 0, kept: 0, readOnly: false, stored: true };
   const readOnly = "2 edits saved in this browser can't be sent: this document is read-only.";
   const unkept = "Edits typed now will not survive a reload.";
   const standing: [ShownPending, string][] = [
-    [{ ...base, rebuiltAt: 0 }, rebuilt],
-    [{ ...base, count: 2, rebuiltAt: 0 }, rebuilt],
     [{ ...base, count: 2, readOnly: true }, readOnly],
     [{ ...base, count: 2, readOnly: true, stored: false }, readOnly],
     [{ ...base, stored: false }, unkept],
@@ -1260,12 +1273,14 @@ test("each notice that can outlast an update refusal is followed by the refusal'
     for (const shown of ["connecting", "connected", "offline"] satisfies ConnectionState[]) {
       expect(pendingNotice(shown, state)).toBe(notice);
       expect(pendingNotice(shown, { ...state, refused: 0 })).toBe(notice);
-      expect(pendingNotice(shown, { ...state, refused: 1 })).toBe(`${notice} ${first}`);
+      expect(pendingNotice(shown, { ...state, refused: 1 })).toBe(
+        `${notice} ${first} It is kept in this browser.`
+      );
       expect(pendingNotice(shown, { ...state, refused: 2 })).toBe(
-        `${notice} ${first} 1 later edit that builds on it was not saved.`
+        `${notice} ${first} 1 later edit that builds on it was not saved either. Both are kept in this browser.`
       );
       expect(pendingNotice(shown, { ...state, refused: 4 })).toBe(
-        `${notice} ${first} 3 later edits that build on it were not saved.`
+        `${notice} ${first} 3 later edits that build on it were not saved either. All are kept in this browser.`
       );
     }
   }
@@ -1284,6 +1299,11 @@ function refuseUpdate(socket: OpenSocket, name: string, seed: [client: number, c
 /** Every SyncStep2 and Update payload a socket wrote. */
 function payloadsOf(socket: OpenSocket, name: string): Uint8Array[] {
   return [...syncPayloads(socket, name, 1), ...syncPayloads(socket, name, 2)];
+}
+
+/** The keys of the rows a document's store would restore: every row but those that park. */
+async function sendableKeys(artifact: string): Promise<PendingKey[]> {
+  return (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
 }
 
 /**
@@ -1317,7 +1337,7 @@ async function storeRefusalRows(artifact: string, server: Y.Doc) {
   return { keys, refusedAt, updates: { a, b, c, d, r } };
 }
 
-test("a refused update stops the connection, which drops the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
+test("a refused update stops the connection, which parks the refused row, its page's later rows and the rows built on it, keeps every other row, and the next connection sends none of them", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const { keys, refusedAt, updates } = await storeRefusalRows(artifact, server);
@@ -1345,9 +1365,13 @@ test("a refused update stops the connection, which drops the refused row, its pa
     expect(answered).toEqual({ changed: true, dropped: 3 });
     const dropped = answered?.dropped;
     const rows = await rowsOf(artifact);
-    expect(rows).toContainEqual(keys.d);
-    for (const key of [keys.a, keys.r, keys.c, keys.b]) {
-      expect(rows).not.toContainEqual(key);
+    const sendable = await sendableKeys(artifact);
+    // The room took A, so its answer cleared A's row; D is still to send.
+    expect(rows).not.toContainEqual(keys.a);
+    expect(sendable).toContainEqual(keys.d);
+    for (const key of [keys.r, keys.c, keys.b]) {
+      expect(rows).toContainEqual(key);
+      expect(sendable).not.toContainEqual(key);
     }
     await settle();
     expect(OpenSocket.opened).toHaveLength(1);
@@ -1356,7 +1380,7 @@ test("a refused update stops the connection, which drops the refused row, its pa
       state === undefined ? undefined : pendingNotice("connected", { ...state, refused: dropped });
   });
   expect(notice).toBe(
-    "Your last edit was not saved: it holds content this document does not take. 2 later edits that build on it were not saved."
+    "Your last edit was not saved: it holds content this document does not take. 2 later edits that build on it were not saved either. All are kept in this browser."
   );
 
   // The host reads the document again: a new document over a new connection.
@@ -1374,7 +1398,7 @@ test("a refused update stops the connection, which drops the refused row, its pa
   });
 });
 
-test("a refused reconnect SyncStep2 that holds every row drops what the refusal message names, as a refused Update does", async () => {
+test("a refused reconnect SyncStep2 that holds every row parks what the refusal message names, as a refused Update does", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const { keys, refusedAt } = await storeRefusalRows(artifact, server);
@@ -1396,15 +1420,17 @@ test("a refused reconnect SyncStep2 that holds every row drops what the refusal 
 
     expect(await refused[0]).toEqual({ changed: true, dropped: 3 });
     const rows = await rowsOf(artifact);
-    expect(rows).toContainEqual(keys.a);
-    expect(rows).toContainEqual(keys.d);
+    const sendable = await sendableKeys(artifact);
+    expect(sendable).toContainEqual(keys.a);
+    expect(sendable).toContainEqual(keys.d);
     for (const key of [keys.r, keys.c, keys.b]) {
-      expect(rows).not.toContainEqual(key);
+      expect(rows).toContainEqual(key);
+      expect(sendable).not.toContainEqual(key);
     }
   });
 });
 
-test("a close with another code, a 4413 with another reason and a refusal close whose message names nothing drop no row", async () => {
+test("a close with another code, a 4413 with another reason and a refusal close whose message names nothing park no row", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
@@ -1413,7 +1439,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
       serveInYgoOrder(await socket(0), server, "read-write", artifact);
       const doc = connection.doc;
       typeInto(doc, " kept");
-      const kept: PendingKey[] = [[artifact, doc.clientID, 1]];
+      const kept: PendingKey[] = [newFormKey(artifact, doc.clientID, 1)];
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual(kept));
 
       (await socket(0)).closeWith(4400, "another code");
@@ -1441,11 +1467,11 @@ test("a close with another code, a 4413 with another reason and a refusal close 
   }
 });
 
-test("a page that restores another tab's refused row sends it once, drops it at the refusal, and its next connection sends nothing of it", async () => {
+test("a page that restores another tab's refused row sends it once, parks it at the refusal, and its next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const refusedRow = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
-  await storedRow(artifact, 9001, refusedRow);
+  const refusedKey = await storedRow(artifact, 9001, refusedRow);
   await withProvider(artifact, async ({ refused, socket }) => {
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
@@ -1458,7 +1484,8 @@ test("a page that restores another tab's refused row sends it once, drops it at 
     serveInYgoOrder(next, server, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
     answerUpdates(next, server, artifact);
-    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([refusedKey]));
+    expect(await sendableKeys(artifact)).toEqual([]);
     expect(payloadsOf(next, artifact).some((update) => carries(update, 9001))).toBe(false);
     expect(refused).toEqual([]);
     expect(outsideSchema()).toBe(0);
@@ -1645,6 +1672,7 @@ test("a second tab on the document receives nothing of an update the server refu
       onStatus() {},
       onSynced() {},
       onUpdateRefused() {},
+      writer: { document: undefined, login: undefined },
       schemaCreatable: 1,
       schemaVersion: 1,
     });
@@ -1692,7 +1720,7 @@ test("a reconnect's early Update that parks on the room is cleared by its answer
       // The room lacks P, so U parks, and the room answers a parked update 1.
       second.receive(syncStatusFrame(true, artifact));
       await waitFor(async () =>
-        expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]])
+        expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
       );
       second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
       second.receive(awarenessFrame(artifact));
@@ -1766,7 +1794,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
       );
     });
     const told =
-      "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take. 1 later edit that builds on it was not saved.";
+      "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take. 1 later edit that builds on it was not saved either. Both are kept in this browser.";
     expect(notices).toEqual([told, told]);
   } finally {
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });
@@ -1774,20 +1802,16 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a recovery row built on a history a rebuild replaced is dropped when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
+test("a recovery row built on a history a rebuild replaced parks when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
-  const savedAt = Date.UTC(2026, 11, 1, 9, 30, 0, 0);
-  setSystemTime(savedAt);
-  try {
-    await (await storeFor(artifact, 8201)).replace(
-      [],
-      [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }]
-    );
-  } finally {
-    setSystemTime();
-  }
+  await (await storeFor(artifact, 8201)).replace({
+    add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
+    drop: [],
+    park: [],
+  });
+  const recoveryKey = newFormKey(artifact, 8201, 1);
   const rebuilt = serverWith("shared", 200);
   await withProvider(
     artifact,
@@ -1802,9 +1826,9 @@ test("a recovery row built on a history a rebuild replaced is dropped when the s
       first.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
 
       await waitFor(() => expect(outsideSchema()).toBe(1));
-      // The drop committed and was reported before the host was told to read the document again.
-      expect(await rowsOf(artifact)).toEqual([]);
-      expect(pending.at(-1)?.rebuiltAt).toBe(savedAt);
+      // The park committed and was reported before the host was told to read the document again.
+      expect(await rowsOf(artifact)).toEqual([recoveryKey]);
+      expect(pending.at(-1)?.kept).toBe(1);
     }
   );
   await withProvider(artifact, async ({ outsideSchema, socket, synced }) => {
@@ -1863,7 +1887,7 @@ async function holdTheStore(): Promise<() => Promise<void>> {
   };
 }
 
-test("an edit typed while the refusal's IndexedDB transaction is held open is in no row and never sent, and the page says what was not saved", async () => {
+test("an edit typed while the refusal's IndexedDB transaction is held open is in no row and never sent, and the page says what was not saved and is kept", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   let holdNextRead = false;
@@ -1930,7 +1954,7 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
           : pendingNotice("connected", { ...state, refused: dropped });
     });
     expect(notice).toBe(
-      "Your last edit was not saved: it holds content this document does not take."
+      "Your last edit was not saved: it holds content this document does not take. It is kept in this browser."
     );
 
     // The reload sends neither the refused update nor what was typed while the store was held.
@@ -1939,7 +1963,9 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
       serveInYgoOrder(next, server, "read-write", artifact);
       await waitFor(() => expect(synced()).toBe(true));
       answerUpdates(next, server, artifact);
-      await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+      await waitFor(async () =>
+        expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)])
+      );
       expect(payloadsOf(next, artifact).some((update) => carries(update, client, refusedAt))).toBe(
         false
       );
@@ -1963,7 +1989,9 @@ test("an update the room answers 0 with no close keeps its row, and a reconnect 
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
     typed = syncPayloads(first, artifact, 2)[0];
     first.receive(syncStatusFrame(false, artifact));
-    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([[artifact, client, 1]]));
+    await waitFor(async () =>
+      expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)])
+    );
     await settle();
     expect(OpenSocket.opened).toHaveLength(1);
 
@@ -1974,7 +2002,7 @@ test("an update the room answers 0 with no close keeps its row, and a reconnect 
     expect(syncPayloads(second, artifact, 1).at(-1)).toEqual(typed);
     second.receive(syncStatusFrame(false, artifact));
     await settle();
-    expect(await rowsOf(artifact)).toEqual([[artifact, client, 1]]);
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)]);
     expect(refused).toEqual([]);
   });
 
@@ -1988,7 +2016,7 @@ test("an update the room answers 0 with no close keeps its row, and a reconnect 
     await waitFor(() => expect(syncPayloads(next, artifact, 2)).toEqual([savedTyping]));
     next.receive(syncStatusFrame(false, artifact));
     await settle();
-    expect(await rowsOf(artifact)).toEqual([[artifact, client, 1]]);
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)]);
   });
 });
 
@@ -2008,7 +2036,11 @@ test("unknown outcome: a connected document whose every edit is acknowledged wit
         // document page does.
         const seen: string[] = [];
         const indicator = () =>
-          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+          createElement(ConnectionDot, {
+            artifactId: artifact,
+            connection: "connected",
+            pending: pending.at(-1),
+          });
         const dot = render(indicator());
         const drawn = (at: number) => {
           dot.rerender(indicator());
