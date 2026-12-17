@@ -581,11 +581,23 @@ func (h Harness) caseB(ctx context.Context) (err error) {
 		return err
 	}
 	// Updates inside the predicate grow the index past twice its size by its population, which
-	// stays 2000, and below the six times that scaling by the table's rows would ask for.
+	// stays 2000, and below the six times that scaling by the table's rows would ask for. The server
+	// may rebuild it at the pass after it passes twice, before the harness reads it, so the rounds
+	// stop at a rebuild or at two and a half times, and the size the rebuild started from, which its
+	// line names, is what is judged.
+	mark = from(p)
 	var size int64
+	rebuiltEarly := false
 	for range 6 {
 		if err = h.grow(ctx, name, 1, ` where kind = 'in'`); err != nil {
 			return err
+		}
+		now, err := h.read(ctx, name)
+		if err != nil {
+			return err
+		}
+		if rebuiltEarly = now.HNSW["b_pop_h1"] != below.HNSW["b_pop_h1"]; rebuiltEarly {
+			break
 		}
 		if err = h.DB.Pool.QueryRow(ctx, `select pg_catalog.pg_relation_size('upkeep_proof.b_pop_h1')`).Scan(&size); err != nil {
 			return err
@@ -594,7 +606,7 @@ func (h Harness) caseB(ctx context.Context) (err error) {
 			break
 		}
 	}
-	if size <= baseline*5/2 || size >= baseline*6 {
+	if !rebuiltEarly && (size <= baseline*5/2 || size >= baseline*6) {
 		return fmt.Errorf("the index grew to %d bytes from its baseline %d, not between 2.5 and 6 times it", size, baseline)
 	}
 	waitCtx, cancel := bounded(ctx, 2*time.Minute)
@@ -604,10 +616,14 @@ func (h Harness) caseB(ctx context.Context) (err error) {
 	if len(polls) > 0 {
 		last = polls[len(polls)-1]
 	}
-	if err = judgeRebuilt("size_by_predicate", below, last, "b_pop_h1", nil); err != nil {
+	var line Line
+	if len(changed(below.HNSW, last.HNSW)) > 0 {
+		line, _ = h.rebuildLine(waitCtx, p, mark, name, "b_pop_h1", indexupkeep.OutcomeCompleted)
+	}
+	if err = judgeRebuiltBySize(below, last, "b_pop_h1", line, baseline); err != nil {
 		return errors.Join(err, waitErr)
 	}
-	return h.record("b", map[string]any{"baseline_bytes": baseline, "grown_bytes": size})
+	return h.record("b", map[string]any{"baseline_bytes": baseline, "grown_bytes": size, "rebuild": line})
 }
 
 // partition makes a partition of public.meaning_vectors for project key, with rows rows and, where

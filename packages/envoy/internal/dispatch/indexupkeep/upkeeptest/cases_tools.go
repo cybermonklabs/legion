@@ -147,12 +147,14 @@ func (h Harness) leftovers(ctx context.Context, table string, of []string) ([]In
 	return Leftovers(indexes, of), err
 }
 
-// waitNoLeftover waits for a pass after mark to end with none of the leftovers present at the end,
-// atEnd, still on table, and judges the drops logged after mark for them. Only those are judged, by
-// OID: the pass that drops them may then start the index's rebuild again, whose own _ccnew is the
-// running statement's index, not a leftover of the one that ended.
+// waitNoLeftover waits for the leftovers present at the end, atEnd, to be gone from table and for a
+// pass to end after that, so the pass that dropped them has logged each drop, and judges the drops
+// logged after mark for them. Only those are judged, by OID: the pass that drops them may then start
+// the index's rebuild again, whose own _ccnew is the running statement's index, not a leftover of
+// the one that ended.
 func (h Harness) waitNoLeftover(ctx context.Context, p Process, mark int, table string, of []string, atEnd []Index) error {
 	var left []Index
+	gone := -1
 	waitCtx, cancel := bounded(ctx, 2*time.Minute)
 	defer cancel()
 	err := h.wait(waitCtx, "no leftover of "+strings.Join(of, ", "), func() (bool, error) {
@@ -163,7 +165,13 @@ func (h Harness) waitNoLeftover(ctx context.Context, p Process, mark int, table 
 		left = slices.DeleteFunc(now, func(x Index) bool {
 			return !slices.ContainsFunc(atEnd, func(e Index) bool { return e.OID == x.OID })
 		})
-		return len(left) == 0 && passes(p, mark) >= 1, nil
+		if len(left) > 0 {
+			return false, nil
+		}
+		if gone < 0 {
+			gone = from(p)
+		}
+		return passes(p, gone) >= 1, nil
 	})
 	if judged := judgeLeftoverDropped(atEnd, left, after(p, mark, indexupkeep.LineLeftoverDropped, table)); judged != nil {
 		return errors.Join(judged, err)
