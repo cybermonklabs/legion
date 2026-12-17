@@ -1267,6 +1267,46 @@ func TestAHeldResultAloneDoesNotSettleAStopWhoseFrameHasNoCancelAnswer(t *testin
 	s.release()
 }
 
+// The window a held answer to a cancel must not settle: in a writable journal the stop's records
+// are durable before its press, so it presses with none pending. Claude Code's own turn, which F
+// waits queued behind, then writes an assistant line, whose output record the journal is still
+// syncing when Claude Code removes F at the stop's cancel, answering it true, answers the interrupt
+// and ends its own turn aborted, so all those lines wait behind that record. A stop whose records
+// were durable at its press is not settled from those held lines: once they are acted on, F's
+// withdrawal is durable before the stop answers, and the stop is answered stopped naming F, F's
+// line withdrawn, and F written once. A bridge that settles any stop from a held answer to its
+// cancel answers this one stopped at once, without F.
+func TestAStopPressedWithItsRecordsDurableNamesASendWhoseCancelAnswerWaitsBehindAnotherRecord(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	files.holdSyncs(t)
+	holding(files, false)
+	r := heldRig(t, &fakeHeld{}, files, clock, nil, nil)
+	w, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF, "cancelscript queued,init,line:F-queued,gate:own-output,assistant,cancel:true,waitinterrupt,aborted"))
+	holding(files, true)
+	stop := r.requestStop("stop", turn)
+	heldSyncOf(t, r, files, JournalStopTarget, cancelF).free()
+	r.logged("stop stop holds the records of its turn durable in")
+	r.release("own-output")
+	r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, r, cancelF)
+	r.waitFor("the own turn's output record, naming F, to wait for its sync", func() bool {
+		return slices.ContainsFunc(r.journalOf(JournalOutput), func(record JournalRecord) bool {
+			return slices.ContainsFunc(record.Handovers, func(a JournalAttempt) bool { return a.UUID == cancelF })
+		})
+	})
+	if got, answered := stop.answerWithin(time.Second); answered {
+		t.Fatalf("the stop was answered %+v while Claude Code's answers wait behind the output record; the bridge logged:\n%s", got, r.log)
+	}
+	holding(files, false)
+	freeHeldSyncs(files)
+	stop.stopAnswer("stop", "stopped", "dispatch-f")
+	fc.deliveryAnswer("f", "withdrawn by a stop of turn "+turn, "withdrawn")
+	w.turnState("watch", false)
+	if n := r.writes(cancelF); n != 1 {
+		t.Fatalf("the bridge wrote F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+	}
+}
+
 // A Send a restart's failed read left owed, which a stop then targets with its intent to withdraw
 // it, never runs after that stop. The journal stalls on the stop's records past its 1 s wait, so
 // the stop presses with them pending, and a read of the restored transcript succeeds while the stop

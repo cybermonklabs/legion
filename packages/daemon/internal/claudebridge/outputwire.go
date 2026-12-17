@@ -53,21 +53,21 @@ type heldOutput struct {
 
 // lineHead is what a stop reads of a held line (heldEnd, heldInterruptAnswer, heldCancelAnswer): its
 // type and subtype, a result's terminal reason and the inputs it names, a lifecycle row's command
-// and state, and a control response's request id, subtype and answer.
+// and state, and a control response's request id, subtype and answer. The subtypes, the command, the
+// state and the answer are read raw and decoded where they are used (decoded), so a value of an
+// unexpected type costs that field alone, not the type and result fields every held line is read for.
 type lineHead struct {
 	Type             string          `json:"type"`
-	Subtype          string          `json:"subtype"`
+	Subtype          json.RawMessage `json:"subtype"`
 	TerminalReason   string          `json:"terminal_reason"`
 	UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
 	UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
-	CommandUUID      string          `json:"command_uuid"`
-	State            string          `json:"state"`
+	CommandUUID      json.RawMessage `json:"command_uuid"`
+	State            json.RawMessage `json:"state"`
 	Response         struct {
-		RequestID string `json:"request_id"`
-		Subtype   string `json:"subtype"`
-		// Body is read raw, as controlResponse reads it, so an answer of another shape costs the
-		// answer alone, not the rest of the head.
-		Body json.RawMessage `json:"response"`
+		RequestID string          `json:"request_id"`
+		Subtype   json.RawMessage `json:"subtype"`
+		Body      json.RawMessage `json:"response"`
 	} `json:"response"`
 }
 
@@ -114,10 +114,12 @@ func (b *bridge) heldInterruptAnswer(l *heldOutput) {
 }
 
 // heldCancelAnswer marks Claude Code's answer to a cancel a stop wrote heard where l, held, is that
-// answer (cancelRequest): Claude Code read the cancel, though the bridge has not acted on its answer,
-// so the stop waits for it no longer (awaitsTarget), and cancelled true is Claude Code's word that it
-// removed the frame from its queue unrun, which ends the frame's part in the stop's step (heldEnd).
-// Acting on the answer later still withdraws the frame (cancelAnswered).
+// answer (cancelRequest) and the stop pressed with its records pending (pressedPending): Claude Code
+// read the cancel, though the bridge has not acted on its answer, so the stop waits for it no longer
+// (awaitsTarget), and cancelled true is Claude Code's word that it removed the frame from its queue
+// unrun, which ends the frame's part in the stop's step (heldEnd). Acting on the answer later still
+// withdraws the frame (cancelAnswered). A stop whose records were durable at its press reads the
+// answer only when the loop acts on it, so a withdrawal that becomes durable meanwhile is named.
 func (b *bridge) heldCancelAnswer(l *heldOutput) {
 	if len(b.cancelling) == 0 || l.line.file != nil && l.line.size > nativeReadBuffer {
 		return
@@ -125,14 +127,14 @@ func (b *bridge) heldCancelAnswer(l *heldOutput) {
 	head := l.readHead()
 	id := head.Response.RequestID
 	c, ok := b.cancelling[id]
-	if head.Type != "control_response" || !ok || c.heard {
+	if head.Type != "control_response" || !ok || c.heard || !c.p.pressedPending {
 		return
 	}
 	var answer struct {
 		Cancelled bool `json:"cancelled"`
 	}
 	c.heard = true
-	c.removed = head.Response.Subtype == "success" && json.Unmarshal(head.Response.Body, &answer) == nil && answer.Cancelled
+	c.removed = decoded[string](head.Response.Subtype) == "success" && json.Unmarshal(head.Response.Body, &answer) == nil && answer.Cancelled
 	b.cancelling[id] = c
 	b.resumeStop(c.p)
 }
@@ -149,7 +151,8 @@ func (b *bridge) heldCancelAnswer(l *heldOutput) {
 // is held, it ends at the drop itself (endUnrunStep), since none will come. No held line before that
 // result may be a command's lifecycle or a line it cannot read, either of which could make it a
 // command's result or another step's; a queued or cancelled row of a frame the stop cancelled is
-// neither.
+// neither where the stop pressed with its records pending (pressedPending). For any other stop, no
+// held line before l may be a result or a lifecycle row at all, and l must be the result.
 func (b *bridge) heldEnd(l *heldOutput) bool {
 	p := b.pendingStop
 	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || b.seeding || b.commandResult {
@@ -180,13 +183,17 @@ func (b *bridge) heldEnd(l *heldOutput) bool {
 		case "":
 			return false
 		case "command_lifecycle":
-			if h := b.handed[b.lineUUID(head.CommandUUID)]; h == nil || h.stop != p || head.State != "queued" && head.State != "cancelled" {
+			if !p.pressedPending {
+				return false
+			}
+			state := decoded[string](head.State)
+			if h := b.handed[b.lineUUID(decoded[string](head.CommandUUID))]; h == nil || h.stop != p || state != "queued" && state != "cancelled" {
 				return false
 			}
 		case "system":
-			ran = ran || head.Subtype == "init"
+			ran = ran || decoded[string](head.Subtype) == "init"
 		case "result":
-			if !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+			if held != l && !p.pressedPending || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
 				return false
 			}
 			return dropped || !b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
