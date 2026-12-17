@@ -86,6 +86,8 @@ import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
 import Cores.Workflow.Faults.GateUnreadWaits
 import Cores.Workflow.Faults.AttesterUnreadWaits
+import Cores.Workflow.EntryZeroRuns
+import Cores.Workflow.Witnesses.EntryZeroRuns
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly
