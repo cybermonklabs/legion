@@ -602,14 +602,12 @@ const contractSeam =
 const seedSeam = "packages/daemon/internal/daemon/approved_version_news_control_seed_live_test.go";
 const lineRoleSeam =
   "packages/daemon/internal/daemon/approved_version_news_control_line_role_live_test.go";
-const passSeam = "packages/daemon/internal/daemon/approved_version_news_control_pass_live_test.go";
 const daemonSeams = [
   [transactSeam, "seedTransact"],
   [taskSeam, "recordTaskAt"],
   [contractSeam, "versionNewsPluginContract"],
   [seedSeam, "seedIssueAt"],
   [lineRoleSeam, "seedLineRole"],
-  [passSeam, "versionNewsTesterPass"],
 ];
 // The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
 // control_compat copies.
@@ -666,7 +664,7 @@ control_compat ${JSON.stringify(tree)}`,
 }
 
 /** Runs control_compat over a scratch base tree that holds the head's seams of other packages
- * (headSeams), the checkout's part-one files and six Go files of package daemon. DEFINED says,
+ * (headSeams), the checkout's part-one files and five Go files of package daemon. DEFINED says,
  * for each seam of daemonSeams in its order, whether those files define it. Answers the tree, its
  * original daemon files, the run's output and its exit. */
 function controlCompat(...defined: boolean[]) {
@@ -678,7 +676,6 @@ function controlCompat(...defined: boolean[]) {
     "claims_test.go",
     "seed_at_test.go",
     "roles_test.go",
-    "testing_test.go",
   ];
   const originals = Object.fromEntries(
     daemonSeams.map(([, name], place) => [
@@ -698,9 +695,8 @@ function controlCompat(...defined: boolean[]) {
 
 // Part one's control builds this checkout's part-one driver in a scratch copy of the base. Its
 // seed calls seedTransact, recordTaskAt, seedIssueAt and seedLineRole; its claims register their
-// contract through versionNewsPluginContract; and it builds a tester's passing completion through
-// versionNewsTesterPass. The control writes each seam an older base lacks as an e2e test file of
-// package daemon, without changing a seam the base already defines.
+// contract through versionNewsPluginContract. The control writes each seam an older base lacks as
+// an e2e test file of package daemon, without changing a seam the base already defines.
 describe("the control's seam files", () => {
   test("are written where the base defines no seam", () => {
     const run = controlCompat(...daemonSeams.map(() => false));
@@ -712,8 +708,6 @@ describe("the control's seam files", () => {
       expect(written).toContain("\npackage daemon\n");
       expect(written).toMatch(new RegExp(`^func ${name}\\(`, "m"));
     }
-    // The base's testing move reads the tester's verdict, so its passing completion names one.
-    expect(readFileSync(join(run.tree, passSeam), "utf8")).toContain('Verdict: "pass"');
   });
 
   test("are not written where the base defines every seam", () => {

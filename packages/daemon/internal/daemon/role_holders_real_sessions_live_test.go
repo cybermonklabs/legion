@@ -95,7 +95,7 @@ type rhrRun struct {
 	// panes is each claim's own model endpoint, by token.
 	panes map[claim.Token]*rhrPane
 	// tester is the U tester's one armed call: its testing turn calls the legion tool's
-	// handoff_complete without a verdict once the step writes its test record and passing state.
+	// handoff_complete with verdict pass once the step writes its test record.
 	tester *paneCall
 	// t1 and u are in testing on open pull requests; v to z are in planning; bulk is the fleet.
 	t1, u, v, w, x, y, z string
@@ -220,7 +220,7 @@ func newRHRRun(t *testing.T) *rhrRun {
 	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
 	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm("Issue: "+r.u+". Phase: testing.",
-		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes."}, true)
+		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes.", "verdict": "pass"}, true)
 
 	r.seed()
 	if r.mode == "" {
@@ -374,8 +374,7 @@ func (r *rhrRun) seed() {
 	// U's tester passes, and the reviewer that pass starts is launched at the head the record holds,
 	// a full commit ID, over the base tip GitHub answers for that pull request (readReviewBase), so
 	// GitHub answers U's pull request whole. Each seeded head is a full commit ID of its issue, and
-	// U's is the head its tester's test record names and the passing check state is set at
-	// (daemonStartedRole).
+	// U's is the head its tester's test record names (daemonStartedRole).
 	u := handoffRecordsPull{number: r.prNumber(r.u), branch: "legion/" + r.u, head: headCommit(r.u, "test"), base: headCommit(r.u, "base tip")}
 	r.github = handoffRecordsDaemonGitHub(t, u.branch, u.number, &handoffRecordsHead{sha: u.head}, u)
 	ctx := context.Background()
@@ -1087,10 +1086,9 @@ func (r *rhrRun) endByStop() {
 	r.check(!rhrNames(r.listed(r.t1), session), "the stopped tester's session %s is still listed on %s", session, r.t1)
 }
 
-// A role the daemon starts itself: the real tester's own legion tool completes testing without a
-// verdict, naming its test record's full-SHA head. The passing check state at that head is applied
-// through intake before the turn is released (testedAs), so the issue moves to reviewing and the
-// daemon launches the reviewer, whose real pane readies.
+// A role the daemon starts itself: the real tester's own legion tool completes testing with a
+// pass, naming its test record's full-SHA head, the issue moves to reviewing, and the daemon
+// launches the reviewer, whose real pane readies.
 func (r *rhrRun) daemonStartedRole() {
 	tester := r.up(claim.RoleTester, r.u)
 	r.converge(r.u, 90*time.Second)
@@ -1105,7 +1103,6 @@ func (r *rhrRun) daemonStartedRole() {
 		r.t.Fatalf("write the test handoff as %s = %d %s", tester.Session, status, answer)
 	}
 	r.note("the test handoff of %s is written as the tester's own session %s at head %s", r.u, tester.Session, head)
-	testedAs(r.t, r.st.Pool(), r.u, head, true)
 	r.tester.release()
 	result := r.tester.awaitResult(r.t, 2*time.Minute)
 	r.note("the tester's turn called legion handoff_complete; the tool answered (error %t): %s", result.isError, result.text)

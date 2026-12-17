@@ -60,10 +60,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.implement()
 	tester := l.worker(claim.RoleTester)
 	tester.take()
-	// The check state at the head the tester tested, which the store holds before its completion
-	// as Dispatch's event of the tester's result puts it there, moves the issue on.
-	testedAs(t, l.st.Pool(), l.key, l.headOf(l.key), true)
-	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds"}, l.report(tester))
+	passed := l.client(root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
 	if !passed.OK {
 		t.Fatalf("the tester's phase completion %s, want it taken", passed)
 	}

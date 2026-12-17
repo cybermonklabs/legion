@@ -27,10 +27,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The part of the check states proof's rig that a case of the testing move needs, which reads the
-// states the rest of the rig proves Dispatch publishes: a tester that records its results with the
-// real `dispatch result`, writes its test record with the real `dispatch handoff-write`, and
-// completes testing with no verdict, and a daemon that moves the issue by the states alone.
+// The part of the check states proof's rig that a case of the testing move needs: a tester that
+// records its results with the real `dispatch result`, writes its test record with the real
+// `dispatch handoff-write`, and completes testing with its verdict, which moves the issue, since
+// the daemon holds no state of it.
 //
 // Each such tester is a real `omp --mode rpc` under the real `legion worker-shim`, started by
 // localruntime_live_test.go's runtime with this checkout's `@sjawhar/pi-envoy` and
@@ -53,11 +53,6 @@ import (
 // statesLegionBinEnv names a prebuilt `legion` of this checkout for the run's panes; unset, the
 // driver builds ./cmd/legion itself (buildProofLegion).
 const statesLegionBinEnv = "CHECK_STATES_LEGION_BIN"
-
-// statesBrokerPIDEnv names the pid of the run's own nats-server: the variable
-// scripts/e2e/lib/live-daemon-proof.sh holds it in, which scripts/e2e/check-states.sh exports
-// before the run starts, so the driver stops exactly the broker the run started and no other.
-const statesBrokerPIDEnv = "nats_pid"
 
 // statesTesterProvider is the provider name of the testers' model stand-in in the run's models.yml.
 const statesTesterProvider = "statestester"
@@ -92,15 +87,13 @@ type statesTesterRun struct {
 
 // statesPanes is the rig of a run that drives a tester: the checkout the CLI runs from, the home,
 // configuration and session state of every CLI run, the daemon's proxy to Dispatch, the testers'
-// model stand-in, the Oh My Pi home and profile, the overlays every pane is told, and the pid of
-// the broker completion-before-event stopped (0 while none is).
+// model stand-in, the Oh My Pi home and profile, and the overlays every pane is told.
 type statesPanes struct {
 	root, cliHome string
 	proxy         *statesDaemonProxy
 	tester        *completionStandin
 	home, profile string
 	overlays      []string
-	stopped       int
 	// running is each tester whose pane the rig started or stopped itself (startPane, stopPane):
 	// true runs a real pane at its next launch, false a placeholder.
 	mu      sync.Mutex
@@ -124,8 +117,6 @@ func statesDocumentNamed(document string) string {
 		return "the Verification document of k3, whose ci_check names " + statesCIJob
 	case statesVerification:
 		return "a Verification document of two before_merge checks, k1 and k2"
-	case statesVerificationCI:
-		return "a Verification document of k1, k2 and k3, whose ci_check names " + statesCIJob
 	case statesNoBeforeMerge:
 		return "a Verification document whose one check, k3, is after_merge: no before_merge check"
 	}

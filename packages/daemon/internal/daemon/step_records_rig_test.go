@@ -589,10 +589,9 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion at the implementation head it read. It names no
-// verdict: the check states at that head decide the move.
+// testCompletion is the tester's passing completion at the implementation head it read.
 func testCompletion(head string) api.HandoffCompleteRequest {
-	return api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: head}
+	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
 }
 
 // test is one round of the tester, which passes. On a stored walk whose steps run the tester and
@@ -737,27 +736,14 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 	r.finishOf(r.key, c, word, req, next)
 }
 
-// finishOf calls finishOfWithStates with seedPassing true, so a tester's completion that moves
-// issue on out of testing, or that waits in testing for the review its step runs together with, is
-// decided by a passing check state at its commit.
+// finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
+// under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
+// next.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
-	r.finishOfWithStates(issue, c, word, req, next, true)
-}
-
-// finishOfWithStates writes the handoff word names, when word is not empty. When seedPassing is
-// true and c is a tester whose completion moves issue on out of testing, or whose step runs
-// together with the reviewer's (runsTogetherOf), so its pass waits in testing for the review, it
-// applies a passing check state at req's commit (testedAs); with seedPassing false it applies
-// none, so the states a caller applied, a fail among them, decide the move. It then completes c's
-// turn with req and waits for issue to reach next.
-func (r *stepRecordsRig) finishOfWithStates(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase, seedPassing bool) {
 	t := r.t
 	t.Helper()
 	if word != "" {
 		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
-	}
-	if seedPassing && c.role == claim.RoleTester && (next != phase.Testing || r.runsTogetherOf(issue)) {
-		testedAs(t, r.st.Pool(), issue, req.Commit, true)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)

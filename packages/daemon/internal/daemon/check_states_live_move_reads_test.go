@@ -16,36 +16,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // What a case of the testing move reads of the daemon: GET /legion/v1/state, the daemon's own log,
 // its store, its runtime's launches and the notices its outbox published.
 
-// statesWithin is the bound the approved checks give the daemon's answer: the line after a result,
-// the move and the reviewer's start after the tester's completion, the move after the terminal CI
-// event, and the move after the broker comes back. It is measured from the operation that triggers
-// the answer: the start of the result's write, the moment complete takes while the stand-in holds
-// the answer that makes the tool's call (so before the tool's request), the post of the delivery,
-// or the SIGCONT.
+// statesWithin is the bound the approved checks give the daemon's answer: the move and the
+// reviewer's start after the tester's completion, and the time the daemon is watched after a
+// result's write for a state that must not reach it. It is measured from the operation that
+// triggers the answer: the start of the result's write, or the moment complete takes while the
+// stand-in holds the answer that makes the tool's call (so before the tool's request).
 const statesWithin = 10 * time.Second
 
 // statesLate is how long a case reads on for an answer past statesWithin, so an answer that comes
 // late fails at the bound, naming how late it came, apart from one that never comes.
 const statesLate = time.Minute
 
-// statesCompletion, statesWrite and statesContinue name the operations a bound is measured from.
+// statesCompletion and statesWrite name the operations a bound is measured from.
 const (
 	statesCompletion = "the tester's completion"
 	statesWrite      = "the start of the result's write"
-	statesContinue   = "the SIGCONT"
 )
-
-// statesMoveDecided is the daemon's line of the testing move, written where it writes the
-// tester's notice of a wait or of a move back, and the move to reviewing (workflow's
-// logTestingMove).
-const statesMoveDecided = "workflow: the testing move decided"
 
 // statesPhaseChanged and statesLaunched are the daemon's records of a move (workflow's transition)
 // and of a worker's start (supervise's launch, written once the runtime started its process).
@@ -58,50 +49,6 @@ const (
 // daemon writes a move's record once its transaction commits and a launch's once the runtime's
 // start returns, so a read can see either a moment before its record exists.
 const statesRecordWait = 5 * time.Second
-
-// moveLine is the newest line of the testing move of issue whose move is move, read as
-// recordAfterRead reads; a line the daemon's log does not hold by then is UNKNOWN and fails the
-// row at assertion.
-func (r *statesProof) moveLine(issue *statesIssue, move, assertion string) *loggedRecord {
-	r.t.Helper()
-	line := r.recordAfterRead(func(l loggedRecord) bool {
-		return l.Message == statesMoveDecided && l.Attrs["issue"] == issue.key && l.Attrs["move"] == move
-	})
-	if line == nil {
-		r.fail(assertion, "UNKNOWN: the daemon's log holds no %q line of %s with move %s %s after the read, so what the move names cannot be read",
-			statesMoveDecided, issue.key, move, statesRecordWait)
-	}
-	return line
-}
-
-// attrStrings is a list attribute of a line of the daemon's log, as strings; nil where the line has
-// none or the list is empty. The driver keeps a list attribute as the text the log shows
-// (recordingLog's decodeAttr), "[k1 k2]" for the checks k1 and k2, so the list is that text's
-// words between its brackets; a check id holds no blank.
-func attrStrings(value any) []string {
-	text, _ := value.(string)
-	inner, opened := strings.CutPrefix(text, "[")
-	inner, closed := strings.CutSuffix(inner, "]")
-	if !opened || !closed {
-		return nil
-	}
-	return strings.Fields(inner)
-}
-
-// heldStates is what the daemon's store holds of issue's checks at its head (record.Store's
-// HeadStates), read in a transaction of its own.
-func (r *statesProof) heldStates(issue *statesIssue, assertion string) record.HeadStates {
-	r.t.Helper()
-	var held record.HeadStates
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, err = r.records.HeadStates(ctx, tx, issue.key, liveRepo, issue.h1())
-		return err
-	}); err != nil {
-		r.fail(assertion, "read the states the daemon holds of %s at %s: %v", issue.key, issue.h1(), err)
-	}
-	return held
-}
 
 // phaseOf is issue's phase as GET /legion/v1/state shows it now. An answer that holds no such issue
 // is UNKNOWN and fails the row at assertion: the daemon's phase of it cannot be read.
@@ -120,7 +67,9 @@ func (r *statesProof) phaseOf(issue *statesIssue, assertion string) phase.Phase 
 // phase, so a read that comes late neither passes a late move nor fails a timely one. It fails at
 // assertion at once when the issue leaves testing for another phase, and when it is still in
 // testing statesLate after from; a move recorded before from, or later than the bound, fails at
-// `<assertion>-within`; a move the daemon's log holds no record of is UNKNOWN.
+// `<assertion>-within`; a move the daemon's log holds no record of is UNKNOWN. The tester's verdict
+// made the move, so it then holds that Dispatch stored the issue's states at H1, where its pull
+// request opened, and sent them to nobody (storedNotSent).
 func (r *statesProof) movesWithin(issue *statesIssue, want phase.Phase, assertion string, from time.Time, trigger string) {
 	r.t.Helper()
 	got := r.phaseOf(issue, assertion)
@@ -146,16 +95,11 @@ func (r *statesProof) movesWithin(issue *statesIssue, want phase.Phase, assertio
 	}
 	r.note("read back: GET /legion/v1/state shows %s in %s (read %s after %s); the daemon recorded the move %s after %s (bound %s)",
 		issue.key, got, seen, trigger, took.Round(time.Millisecond), trigger, statesWithin)
-	states, sets := r.publishedStates(issue), r.publishedSets(issue)
-	if len(states) == 0 && len(sets) == 0 {
-		r.fail("published-states", "UNKNOWN: Dispatch's check_states and check_state_sets hold no state of %s, whose move the states decided", issue.key)
+	if issue.opened {
+		r.storedNotSent(issue, issue.h1())
+		return
 	}
-	for _, state := range states {
-		r.note("  Dispatch's published state: %s", state)
-	}
-	for _, set := range sets {
-		r.note("  Dispatch's published set: %s", set)
-	}
+	r.storedNotSent(issue)
 }
 
 // staysTesting holds, for statesWithin from from, the moment of trigger, that GET
@@ -354,30 +298,18 @@ func (r *statesProof) noBeforeMergeCheck(issue *statesIssue) string {
 	return read.VerificationArtifactID
 }
 
-// emptySet holds that Dispatch publishes of issue no row of check_states and one row of
+// emptySet holds that Dispatch stores of issue no row of check_states and one row of
 // check_state_sets, the set at its head, with no check, computed from the Verification document
-// document: the published state of a head whose issue has a document with no before_merge check,
-// and not of an issue with no document.
+// document: the stored state of a head whose issue has a document with no before_merge check, and
+// not of an issue with no document.
 func (r *statesProof) emptySet(issue *statesIssue, document string) {
 	r.t.Helper()
-	states, sets := r.publishedStates(issue), r.publishedSets(issue)
+	states, sets := r.dispatchStates(issue), r.dispatchSets(issue)
 	if len(states) != 0 || len(sets) != 1 || sets[0].head != issue.h1() || len(sets[0].checks) != 0 || sets[0].document != document {
 		r.fail("empty-set", "Dispatch's check_states hold %v of %s and its check_state_sets %v, want no state and only the set at %s with no check, from the Verification document %s",
 			states, issue.key, sets, issue.h1(), document)
 	}
 	r.note("read back: Dispatch's check_states and check_state_sets hold of %s only the set at %s, with no check, computed from the Verification document %s", issue.key, issue.h1(), document)
-}
-
-// issueClaims is the tokens of every claim of a phase worker the daemon holds of issue, sorted.
-func (r *statesProof) issueClaims(issue *statesIssue) []string {
-	var tokens []string
-	for _, held := range r.d.claims() {
-		if held.Issue == issue.key && slices.Contains(statesWorkerRoles, held.Role) {
-			tokens = append(tokens, string(held.Token))
-		}
-	}
-	slices.Sort(tokens)
-	return tokens
 }
 
 // roleSessions is every session a tester's or an implementer's result of the run may be written
