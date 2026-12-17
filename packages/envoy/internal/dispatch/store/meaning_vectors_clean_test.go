@@ -810,9 +810,12 @@ func TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept(t *testing.T) {
 	}
 }
 
-// meaningVectorWritesSQL answers, in the transaction that runs it, how many rows that transaction
-// has deleted, updated and inserted in the partitions of meaning_vectors, and inserted in
-// meaning_vectors_dirty (pg_stat_get_xact_*, exact and current within the transaction).
+// meaningVectorWritesSQL answers how many rows the backend that runs it has deleted, updated and
+// inserted in the partitions of meaning_vectors, and inserted in meaning_vectors_dirty, by
+// pg_stat_get_xact_*. On PostgreSQL 15 and later those read the backend's pending counts, which also
+// hold the counts of its earlier transactions until the backend flushes them (at most once a
+// second, while idle), so a transaction's own writes are the difference of two reads made in it,
+// one before them and one after: nothing flushes inside a transaction.
 const meaningVectorWritesSQL = `select coalesce(sum(pg_stat_get_xact_tuples_deleted(h.inhrelid) + pg_stat_get_xact_tuples_updated(h.inhrelid)), 0)::bigint,
 	       coalesce(sum(pg_stat_get_xact_tuples_inserted(h.inhrelid)), 0)::bigint,
 	       pg_stat_get_xact_tuples_inserted('public.meaning_vectors_dirty'::regclass)
@@ -854,7 +857,9 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 				return n
 			}
 			// writes runs statement in a transaction and answers what it wrote to the partitions and
-			// to meaning_vectors_dirty, with the comment's copies in its own view, then commits.
+			// to meaning_vectors_dirty, read as the difference of the counters before and after it in
+			// that transaction (meaningVectorWritesSQL), with the comment's copies in its own view,
+			// then commits.
 			writes := func(statement string) (changed, inserted, dirty int64, seen int) {
 				t.Helper()
 				tx, err := db.Pool.Begin(ctx)
@@ -862,12 +867,17 @@ func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
+				var changedBefore, insertedBefore, dirtyBefore int64
+				if err := tx.QueryRow(ctx, meaningVectorWritesSQL).Scan(&changedBefore, &insertedBefore, &dirtyBefore); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := tx.Exec(ctx, statement, window); err != nil {
 					t.Fatalf("the write: %v", err)
 				}
 				if err := tx.QueryRow(ctx, meaningVectorWritesSQL).Scan(&changed, &inserted, &dirty); err != nil {
 					t.Fatal(err)
 				}
+				changed, inserted, dirty = changed-changedBefore, inserted-insertedBefore, dirty-dirtyBefore
 				seen = copies(tx)
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatal(err)
