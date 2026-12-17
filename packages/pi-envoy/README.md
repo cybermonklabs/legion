@@ -642,6 +642,12 @@ GitHub Actions they never skip:
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test ./extensions/*-omp.test.ts
 ```
 
+`bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
+needs neither variable: each lane runs the pinned Oh My Pi as the declared `omp` tool, and the
+delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux (the
+`tmux` tool) for its tmux place. The `omp` tool is built for x86_64 alone, so Bazel skips both
+lanes on another machine.
+
 ## Published package
 
 Released installs come from npm as `@sjawhar/pi-envoy`:

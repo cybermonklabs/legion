@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -970,4 +971,74 @@ func paragraphUpdate() []byte {
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
 	})
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
+}
+
+// A session runs the catch-up's read on one generic plan for every room and cursor
+// (catchUpStatement), so that plan must read each table it touches through an index: one that
+// scanned doc_updates whole would read every document's history on each catch-up of any room.
+func TestTheGenericPlanOfTheCatchUpReadReadsEachTableThroughAnIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	room := createIssueDocument(t, database, 1, "A paragraph.\n")
+	plan := explaintest.ExplainAfter(t, ctx, database.Pool, []explaintest.Statement{{SQL: "set local enable_seqscan = off"}},
+		explaintest.Statement{SQL: catchUpStatement, Args: []any{room, int64(0)}}, "force_generic_plan", "json")
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("the catch-up's generic plan reads %v, which no index condition keys:\n%s", unkeyed, plan)
+	}
+}
+
+// A session keeps one plan of the catch-up's read only while a plan made for the values a
+// catch-up binds costs no less than the generic plan (catchUpStatement). Priced from the bound
+// cursor, a cursor one row behind the head of a long history would make the custom plan the
+// cheaper, and the session would plan the read again on every catch-up.
+func TestACustomPlanOfTheCatchUpReadCostsWhatItsGenericPlanCosts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	room := createIssueDocument(t, database, 1, "A paragraph.\n")
+	updates := make([][]byte, 400)
+	for index := range updates {
+		updates[index] = paragraphUpdate()
+	}
+	appendUpdates(t, NewPgVersioned(database), room, updates...)
+	if _, err := database.Pool.Exec(ctx, "analyze doc_updates"); err != nil {
+		t.Fatalf("analyze the stored rows: %v", err)
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "prepare catch_up_cost(uuid, bigint) as "+catchUpStatement); err != nil {
+		t.Fatalf("prepare the catch-up: %v", err)
+	}
+	defer func() { _, _ = conn.Exec(context.WithoutCancel(ctx), "deallocate catch_up_cost") }()
+	through := storedHead(t, database, room) - 1
+	cost := func(mode string) float64 {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
+			t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, fmt.Sprintf("explain (format json) execute catch_up_cost('%s', %d)", room, through)).Scan(&raw); err != nil {
+			t.Fatalf("explain the catch-up under %s: %v", mode, err)
+		}
+		var plans []struct {
+			Plan struct {
+				TotalCost float64 `json:"Total Cost"`
+			}
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("read the plan under %s: %v\n%s", mode, err, raw)
+		}
+		return plans[0].Plan.TotalCost
+	}
+	if generic, custom := cost("force_generic_plan"), cost("force_custom_plan"); custom != generic {
+		t.Errorf("a custom plan of the catch-up from one row behind the head of %d rows costs %.2f, the generic plan %.2f; want the same cost", len(updates), custom, generic)
+	}
 }
