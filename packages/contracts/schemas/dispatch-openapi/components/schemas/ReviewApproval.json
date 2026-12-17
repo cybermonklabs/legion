@@ -1,0 +1,49 @@
+{
+  "properties": {
+    "commit_sha": {
+      "description": "The commit of the review: the one its authenticated review event carried where head_from_event is true, and otherwise the head GitHub's listing moved it to.",
+      "type": "string"
+    },
+    "head_from_event": {
+      "description": "Whether an authenticated review event wrote the review, so commit_sha is the commit it was given on.",
+      "type": "boolean"
+    },
+    "review_id": {
+      "description": "GitHub's id of the review.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "reviewer": {
+      "description": "The review's author, as GraphQL spells the login: an App's name[bot] is name.",
+      "type": "string"
+    },
+    "reviewer_type": {
+      "description": "GitHub's account type of the reviewer: User for a person, Bot for an App; empty where no event or read said.",
+      "type": "string"
+    },
+    "state": {
+      "description": "APPROVED, CHANGES_REQUESTED or DISMISSED: the reviewer's latest opinion.",
+      "type": "string"
+    },
+    "submitted_at": {
+      "description": "When the review was submitted.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "write_access": {
+      "description": "Whether GitHub's writers-only read listed the reviewer: an approval counts only where it did.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "review_id",
+    "reviewer",
+    "reviewer_type",
+    "state",
+    "commit_sha",
+    "head_from_event",
+    "write_access",
+    "submitted_at"
+  ],
+  "type": "object"
+}

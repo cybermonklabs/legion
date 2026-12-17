@@ -267,7 +267,26 @@ var (
 	HandoffIDInput       = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
-	InsertDoesNotFit     = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
+	// HeadApprovalByAuthor refuses a session's approval of a pull request's head where the session
+	// is one of the pull request's authors: a session its commits' Omp-Session trailers, its body or
+	// its Legion footer name (POST /api/v2/head-approvals).
+	HeadApprovalByAuthor = both("HEAD_APPROVAL_BY_AUTHOR", http.StatusForbidden)
+	HeadApprovalInput    = both("HEAD_APPROVAL_INPUT", http.StatusBadRequest)
+	// HeadApprovalSessionRequired refuses an approval of a head under any credential but a
+	// broker-issued token, the one credential that proves a session, before anything is read.
+	HeadApprovalSessionRequired = both("HEAD_APPROVAL_SESSION_REQUIRED", http.StatusForbidden)
+	// HeadApprovalSessionOrigin refuses a session's approval of a head where its broker-issued
+	// token comes from a workflow run, or from an origin Dispatch cannot tell from one: a token
+	// naming no person whose service is no pod's Kubernetes account.
+	HeadApprovalSessionOrigin = both("HEAD_APPROVAL_SESSION_ORIGIN", http.StatusForbidden)
+	// HeadAuthorUnknown refuses a session's approval of a head where Dispatch cannot know every
+	// author of the pull request: no trailer, body line or Legion footer names a session, GitHub
+	// listed fewer of its commits than it holds, or its commit list ends at another commit than
+	// the head. Only a GitHub approval passes such a head.
+	HeadAuthorUnknown = both("HEAD_AUTHOR_UNKNOWN", http.StatusConflict)
+	// HeadNotCurrent refuses an approval of a head that is not the pull request's current head.
+	HeadNotCurrent   = both("HEAD_NOT_CURRENT", http.StatusConflict)
+	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.

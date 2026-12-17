@@ -174,4 +174,9 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
 	// as every row that can create no such row is (noObject).
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// A head approval is a row of head_approvals, keyed by a GitHub pull request and its head, no
+	// node of the graph and no row of a project-owned kind. One row serves both versions
+	// (declareRow), so neither path is a route postCalls holds, and no /api/v1 row there answers for
+	// it: it is called with the empty body, as every row that can create no such row is (noObject).
+	"POST /api/v2/head-approvals": {postCall: noObject},
 }

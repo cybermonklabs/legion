@@ -3,7 +3,8 @@
   "review": {
     "id": 555000111,
     "user": {
-      "login": "sjawhar"
+      "login": "sjawhar",
+      "type": "User"
     },
     "body": "Looks good, ship it.",
     "commit_id": "992c2a2249d47a1a2a6b2f3e4c5d6e7f8091a2b3",

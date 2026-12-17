@@ -1,0 +1,249 @@
+{
+  "get": {
+    "description": "Every approval Dispatch holds of the pull request repo= (owner/name) and number= name, of both kinds: head_approvals, each session's approval of one of its heads (POST /api/v2/head-approvals), oldest first; and reviews, each GitHub review the merge window holds, the reviewer's latest opinion, by submission time and review id, with the reviewer's account type (reviewer_type, User or Bot), whether GitHub's writers-only read listed the reviewer (write_access), and its commit_sha, which is the commit its authenticated review event carried only where head_from_event is true: GitHub's listing moves a review's commit to the pull request's current head. {repo, number, head_approvals, reviews}. 400 HEAD_APPROVAL_INPUT for a repo that is no owner/name or a number below 1.",
+    "operationId": "getApiV2HeadApprovals",
+    "parameters": [
+      {
+        "name": "repo",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "number",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HeadApprovals"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cli": {
+      "no_command": "dispatch approve-head writes an approval; the shadow job and a tester read both kinds of approval with dispatch api."
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "HEAD_APPROVAL_INPUT": 400,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  },
+  "post": {
+    "description": "Record the calling session's approval of a pull request's head, the approval of a head that no Legion issue owns which a session gives: repo is the repository, owner/name, number the pull request's number, and head_sha the head approved, 40 lowercase hexadecimal characters. The session is the one the caller's token proves, and only a token the secrets broker issued proves one: the shared agent token, a personal token and a service-account token are each 403 HEAD_APPROVAL_SESSION_REQUIRED from the request alone, before the store is read, and a sign-in the same once it resolves. A broker-issued token of a workflow run, or one naming no person whose service is no pod's Kubernetes account, so of an origin Dispatch cannot tell from a workflow's, is 403 HEAD_APPROVAL_SESSION_ORIGIN; a person's sign-in or machine login, an entry naming a person (a role pod's) and a pod's account approve. Dispatch then reads the pull request from GitHub now: a head that is not its current head is 409 HEAD_NOT_CURRENT, and an approval of an earlier head does not carry; a pull request whose commits GitHub listed in part (it lists at most 250), whose commit list ends at another commit than the head it answered, or whose commits' Omp-Session trailers, body and Legion footer name no session, is 409 HEAD_AUTHOR_UNKNOWN, so only a GitHub approval passes its head; and a caller one of those names, an author of the pull request, is 403 HEAD_APPROVAL_BY_AUTHOR. A task subagent records with its parent's session, so it is refused as its parent is. Answers 201 the new approval, which wakes the merge window's evaluator, and 200 the stored one where the session approved that head before. 400 HEAD_APPROVAL_INPUT for a repo, number or head_sha the record does not take, 404 NOT_FOUND where GitHub holds no such pull request, 503 GITHUB_APP_UNCONFIGURED without the App's key, and 502 GITHUB_UNREADABLE for a read of GitHub that failed.",
+    "operationId": "postApiV2HeadApprovals",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/HeadApprovalInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HeadApproval"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HeadApproval"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cli": {
+      "bindings": [
+        {
+          "path": "approve-head",
+          "bind": [
+            {
+              "in": "body",
+              "name": "repo",
+              "flag": "--repo"
+            },
+            {
+              "in": "body",
+              "name": "number",
+              "flag": "--pr"
+            },
+            {
+              "in": "body",
+              "name": "head_sha",
+              "flag": "--head"
+            }
+          ],
+          "examples": [
+            "approve-head --repo acme/widgets --pr 7 --head 1111111111111111111111111111111111111111",
+            "approve-head --repo acme/gadgets --pr 12 --head 2222222222222222222222222222222222222222"
+          ]
+        }
+      ]
+    },
+    "x-refusal-codes": {
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "GITHUB_APP_UNCONFIGURED": 503,
+      "GITHUB_UNREADABLE": 502,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "HEAD_APPROVAL_BY_AUTHOR": 403,
+      "HEAD_APPROVAL_INPUT": 400,
+      "HEAD_APPROVAL_SESSION_ORIGIN": 403,
+      "HEAD_APPROVAL_SESSION_REQUIRED": 403,
+      "HEAD_AUTHOR_UNKNOWN": 409,
+      "HEAD_NOT_CURRENT": 409,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "session"
+  }
+}

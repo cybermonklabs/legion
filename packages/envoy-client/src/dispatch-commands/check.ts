@@ -84,6 +84,8 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_inbox: true,
   dispatch_deploy: true,
   dispatch_deploys: true,
+  // A pull request's head is named by its repository and number, which no issue owns.
+  dispatch_approve_head: true,
   dispatch_merge_bot_shadow: true,
   dispatch_merge_bot_staging: true,
   // A session's own conversation belongs to no issue, so the call names the session instead.

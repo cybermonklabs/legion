@@ -181,6 +181,19 @@ function answerFor(
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "POST /api/v1/head-approvals":
+      return response(
+        {
+          id: "01234567-0000-4000-8000-000000000007",
+          repo: "acme/widgets",
+          number: 7,
+          head_sha: "1".repeat(40),
+          session: SESSION,
+          actor: { kind: "session", id: SESSION },
+          created_at: "2026-01-02T03:04:05Z",
+        },
+        201
+      );
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
     // An arbitrary rendering response, not a valid empty comparison day from the server.
@@ -577,6 +590,7 @@ const writeCommands = [
   "dispatch_review",
   "dispatch_result",
   "dispatch_deploy",
+  "dispatch_approve_head",
   "dispatch_artifact",
   "dispatch_artifact_delete",
   "dispatch_artifact_restore",

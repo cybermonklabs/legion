@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "head_approvals": {
+      "description": "Each session's approval of a head of the pull request, oldest first.",
+      "items": {
+        "$ref": "#/components/schemas/HeadApproval"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "number": {
+      "description": "The pull request's number.",
+      "type": "integer"
+    },
+    "repo": {
+      "description": "The pull request's repository, owner/name in lower case.",
+      "type": "string"
+    },
+    "reviews": {
+      "description": "Each GitHub review of the pull request the merge window holds, by submission time and review id.",
+      "items": {
+        "$ref": "#/components/schemas/ReviewApproval"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "head_approvals",
+    "reviews"
+  ],
+  "type": "object"
+}

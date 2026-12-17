@@ -1130,6 +1130,18 @@ function deployProblem(value: unknown): string | undefined {
   return undefined;
 }
 
+/** What is wrong with `dispatch approve-head`'s repo, pr and head, or undefined where all hold. */
+function approveHeadProblem(value: unknown): string | undefined {
+  const input = value as { readonly pr?: unknown; readonly head?: unknown };
+  const repo = deployRepoProblem(value);
+  if (repo !== undefined) return repo;
+  if (typeof input.pr !== "number" || !Number.isInteger(input.pr) || input.pr < 1)
+    return "pr must be a pull request's number, 1 or more";
+  if (typeof input.head !== "string" || !DEPLOY_COMMIT.test(input.head))
+    return "head must be 40 lowercase hexadecimal characters";
+  return undefined;
+}
+
 /** The refusal of the first rule a result call breaks, or undefined when it keeps them. The two
  *  shapes are one command because a retraction answers for one recorded result: the reader of
  *  `dispatch results` sees the result and its retraction together. A CI job's record is the
@@ -3114,6 +3126,38 @@ export const dispatchToolSpecs = [
       check: (value) => deployRepoProblem(value) === undefined,
       message: "repo must be owner/repo",
       refusal: (value) => deployRepoProblem(value) ?? "repo must be owner/repo",
+    },
+  },
+  {
+    name: "dispatch_approve_head",
+    example: { repo: "acme/widgets", pr: 7, head: "1111111111111111111111111111111111111111" },
+    description:
+      "Approve the current head of a pull request that you did not write. A pull request that no Legion issue owns " +
+      "merges when its required checks pass and one approval stands at its exact head: this approval, from a session " +
+      "that is not one of its authors, or a GitHub approving review from a person with write access other than its " +
+      "author. No Legion reviewer is required. Dispatch takes your session from your own broker-issued credential, so " +
+      "the shared agent token is refused, and so is a workflow run's session (HEAD_APPROVAL_SESSION_ORIGIN): only a " +
+      "person's sign-in or machine login, a role pod's session or a pod's own account approves. It reads the pull request from GitHub now and refuses a head that is not its " +
+      "current head: an approval of an earlier head does not carry to a later one. It refuses you where you are one " +
+      "of its authors: a session that an Omp-Session trailer of its commits, its body or its Legion footer names. A " +
+      "task subagent records with its parent's session, so it is refused as its parent is. Where no commit, body or " +
+      "footer names a session, or GitHub lists only part of its commits, Dispatch knows no author and refuses with " +
+      "HEAD_AUTHOR_UNKNOWN: only a person's GitHub approval passes that head. Approving the same head again changes " +
+      "nothing. --dry-run checks the arguments and sends nothing; --json prints the complete wire answer.",
+    arguments: (z) => ({
+      repo: z.string().describe("The pull request's repository, owner/name."),
+      pr: z.number().describe("The pull request's number."),
+      head: z
+        .string()
+        .describe(
+          "The head you approve: the pull request's current head commit, 40 lowercase hexadecimal characters."
+        ),
+      json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    }),
+    validation: {
+      check: (value) => approveHeadProblem(value) === undefined,
+      message: "Name repo, pr and head.",
+      refusal: (value) => approveHeadProblem(value) ?? "Name repo, pr and head.",
     },
   },
   {

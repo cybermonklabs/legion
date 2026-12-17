@@ -151,9 +151,11 @@ func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 			if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
 				t.Fatalf("ReadWindow's reviews after the pass = %q, want %q: mallory cannot write here", got, want)
 			}
+			// A review event's approval is kept once a writers-only read leaves its reviewer out, with
+			// write_access false and that read recorded, so it counts for nothing and waits on no read.
 			var kept int
-			if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where reviewer = 'mallory'`).Scan(&kept); err != nil || kept != 0 {
-				t.Fatalf("%d rows keep mallory's approval (%v), want none", kept, err)
+			if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where reviewer = 'mallory' and (write_access or not write_access_read)`).Scan(&kept); err != nil || kept != 0 {
+				t.Fatalf("%d rows keep mallory's approval counting or unread (%v), want none", kept, err)
 			}
 			if row.wantNoFacts {
 				if got := factsRow(t, r, 8); got != "" {

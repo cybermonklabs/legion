@@ -225,6 +225,11 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 // kind are read from the declarations (declaredClass) and not from the mounted route, so a table
 // routes() or mountRow built wrong fails the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
+	// A row that refuses a credential from the request alone (RefuseBeforeCaller) answers a
+	// personal token its own refusal before the gate looks the token up, read-only or not.
+	if code, held := beforeCallerRefusals[route.Method+" "+route.Pattern]; held && token.personal {
+		return code
+	}
 	if !route.CallerIntrospection {
 		if route.Method != http.MethodGet {
 			return contracts.DispatchReadOnlyToken
@@ -299,9 +304,37 @@ func liveSocketAnswer(token readOnlyWalkToken) string {
 	return contracts.DispatchReadOnlyToken
 }
 
+// beforeCallerRefusals is the refusal each row whose RefuseBeforeCaller is set answers a personal
+// token, which it refuses before the limited-token gate looks the token up. Each walk holds it to
+// the rows that set the hook (heldToTheBeforeCallerRows).
+var beforeCallerRefusals = map[string]string{
+	"POST /api/v1/head-approvals": "HEAD_APPROVAL_SESSION_REQUIRED",
+	"POST /api/v2/head-approvals": "HEAD_APPROVAL_SESSION_REQUIRED",
+}
+
+// heldToTheBeforeCallerRows fails where a row sets RefuseBeforeCaller and beforeCallerRefusals
+// does not name it, or names a row that does not set it.
+func heldToTheBeforeCallerRows(t *testing.T, table []apiRoute) {
+	t.Helper()
+	hooked := 0
+	for _, route := range table {
+		name := route.Method + " " + route.Pattern
+		_, held := beforeCallerRefusals[name]
+		if (route.RefuseBeforeCaller != nil) != held {
+			t.Errorf("%s sets RefuseBeforeCaller %t, and beforeCallerRefusals names it %t: give it its refusal there", name, route.RefuseBeforeCaller != nil, held)
+		}
+		if held {
+			hooked++
+		}
+	}
+	if hooked != len(beforeCallerRefusals) {
+		t.Errorf("the table mounts %d of the %d rows beforeCallerRefusals names", hooked, len(beforeCallerRefusals))
+	}
+}
+
 // readOnlyTally counts what one token's walk met, for its log line.
 type readOnlyTally struct {
-	walked, readOnly, cut, scopes, served int
+	walked, readOnly, cut, scopes, early, served int
 }
 
 // count adds one row whose expected answer was want, where "" is a row that served the token.
@@ -314,8 +347,10 @@ func (tally *readOnlyTally) count(want string) {
 		tally.cut++
 	case readWalkScopeCode:
 		tally.scopes++
-	default:
+	case "":
 		tally.served++
+	default:
+		tally.early++
 	}
 }
 
@@ -338,6 +373,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	caller := newBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
+	heldToTheBeforeCallerRows(t, table)
 	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
 
 	for _, token := range tokens {
@@ -389,9 +425,9 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d ran their handler; GET %s refused %s",
+		t.Logf("%s: walked %d of the table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d refused before the caller resolved, %d ran their handler; GET %s refused %s",
 			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.early, tally.served, liveSocketPattern, liveWant)
 	}
 	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
@@ -414,6 +450,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	caller := newBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
+	heldToTheBeforeCallerRows(t, table)
 	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
 
 	for _, token := range tokens {
@@ -468,9 +505,9 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
+		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d refused before the caller resolved, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
 			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
+			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.early, tally.served, liveSocketPattern, liveWant)
 	}
 	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }

@@ -783,8 +783,9 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 // writes is such a review (writePull), so it carries write access.
 const windowReviewArgs = `first:20,writersOnly:true`
 
-// windowReviewNodes is what every read of a pull request's opinionated reviews asks of each one.
-const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}`
+// windowReviewNodes is what every read of a pull request's opinionated reviews asks of each one,
+// the author's account type (__typename: User, Bot, ...) among it.
+const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login __typename} commit{oid}}`
 
 // windowPullSelection is what the list and the direct read ask of each pull request where no
 // approval check is configured (WindowReconcile.selection). GraphQL provides the stack
@@ -911,7 +912,8 @@ type windowReview struct {
 	State       string    `json:"state"`
 	SubmittedAt time.Time `json:"submittedAt"`
 	Author      *struct {
-		Login string `json:"login"`
+		Login    string `json:"login"`
+		Typename string `json:"__typename"`
 	} `json:"author"`
 	Commit *struct {
 		OID string `json:"oid"`
@@ -1085,6 +1087,9 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 // readRetained reads directly (readDirect) each pull request the list did not record and that is
 // not closed, of those Dispatch holds with an APPROVED review, one a writers-only read answered or
 // one an event recorded that no such read has answered yet, as queued, or with its reviews unread.
+// An event's approval that a writers-only read answered without its reviewer, who cannot write to
+// the repository, counts for nothing and keeps no pull request retained (uncountedReview): the
+// list records the pull request again once GitHub counts that reviewer as a writer.
 // The list records only open pull requests that hold an approval, or whose further reviews
 // readPull reads: a retained one whose approval is gone, queued without one, whose reviews are
 // unread, or no longer open is read directly. Only a read that answers clears a pull request's
@@ -1123,10 +1128,13 @@ func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, see
 // windowRetainedHead and windowRetainedTail are readRetained's statement of the open pull requests
 // of $1 it reads ($2 is mergewindow.UnreadReviews), windowRetained, cut where check mode adds its
 // arms (windowRetainedCheckArms): UNION and EXCEPT group left to right, so each arm adds its rows
-// before the tail takes out every pull request that is not open and orders the rest.
+// before the tail takes out every pull request that is not open and orders the rest. The approvals'
+// arm also leaves out a pull request a read answered closed at its head (closed_head), whose
+// event approvals that read kept (writePull): with no closed head row, the tail would not.
 const (
 	windowRetainedHead = `
-		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
+		select r.number from pull_request_reviews r where r.repo = $1 and r.state = 'APPROVED' and not (` + uncountedReview + `)
+			and not exists (select from pull_request_window_facts f where f.repo = r.repo and f.number = r.number and f.closed_head = f.head_sha)
 		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread))`
 	windowRetainedTail = `
 		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'
@@ -1333,7 +1341,16 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 // writePull writes one pull request's reviews and facts in one transaction, unless an event
 // reached its facts row after started. It answers whether it wrote. Every review it writes is one
 // GitHub answered to a writers-only read (windowReviewArgs), so it carries write access, and the
-// opinions it replaces, an event's approval no read had answered among them, go with the rest.
+// opinions no event wrote that it replaces go with the rest.
+//
+// An opinion an authenticated review event wrote (head_from_event) holds the commit that event
+// carried, which no read has: GitHub's listing moves a review's commit to the pull request's
+// current head. So no read deletes such a row, of an open or a closed pull request, or changes its
+// commit, its reviewer's account type or its provenance. A read that reached the end of the
+// reviews (answerEventReviews) answers each such row's write access, true where it lists the
+// reviewer and false where it leaves them out, and dismisses one whose review it lists dismissed;
+// a later opinion of the same reviewer that it lists replaces the row as any listed opinion does
+// (writeWindowReview), since GitHub counts a reviewer's latest opinion.
 //
 // A read an event fenced off writes nothing, so an approval no writers-only read has answered
 // would count for nothing until the next complete pass. While the pull request holds such an
@@ -1414,17 +1431,25 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	reviewsRead := !open || !p.ReviewsUnread
 	if reviewsRead {
 		if _, err := tx.Exec(ctx, `
-			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
+			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED' and not head_from_event`,
+			repo.full, p.Number); err != nil {
+			return false, err
+		}
+	}
+	var fromEvents []int64
+	if !p.ReviewsUnread {
+		if fromEvents, err = answerEventReviews(ctx, tx, repo.full, p); err != nil {
 			return false, err
 		}
 	}
 	if open && reviewsRead {
 		for _, review := range p.Reviews.Nodes {
-			if !review.opinion() {
+			if !review.opinion() || slices.Contains(fromEvents, review.DatabaseID) {
 				continue
 			}
 			if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
-				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}, true); err != nil {
+				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt,
+				ReviewerType: review.Author.Typename}, true); err != nil {
 				return false, err
 			}
 		}
@@ -1505,6 +1530,46 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		}
 	}
 	return true, tx.Commit(ctx)
+}
+
+// answerEventReviews answers, from p's reviews read to their end by a writers-only read, each
+// opinion of p that an authenticated review event wrote (head_from_event), and answers their
+// review ids. Its update is keyed by review id and skips writeWindowReview's order of opinions:
+// it changes write_access, true where the read lists the reviewer (an opinion of an account that
+// can write) and false where it leaves them out, records that a writers-only read answered it
+// (write_access_read), and makes the state DISMISSED where the read lists that review dismissed.
+// The commit, the reviewer's account type and the provenance stay as the event wrote them.
+//
+// A reviewer is listed by login and account type: GraphQL spells an App reviewer[bot] `reviewer`,
+// as it spells a person `reviewer`, so a listed App confirms no person's approval, nor a listed
+// person an App's. Where the row or the read names no account type (an event from a listener
+// before author_type), the login alone decides, as it did before the type was kept.
+func answerEventReviews(ctx context.Context, tx pgx.Tx, repo string, p windowGitHubPull) ([]int64, error) {
+	logins := make([]string, 0, len(p.Reviews.Nodes))
+	types := make([]string, 0, len(p.Reviews.Nodes))
+	var dismissed []int64
+	for _, review := range p.Reviews.Nodes {
+		if review.Author == nil {
+			continue
+		}
+		logins = append(logins, windowReviewer(review.Author.Login))
+		types = append(types, review.Author.Typename)
+		if review.State == "DISMISSED" && review.DatabaseID != 0 {
+			dismissed = append(dismissed, review.DatabaseID)
+		}
+	}
+	rows, err := tx.Query(ctx, `
+		update pull_request_reviews r
+		set write_access = exists (select from unnest($3::text[], $4::text[]) w(login, kind)
+				where w.login = r.reviewer and (r.reviewer_type is null or w.kind = '' or w.kind = r.reviewer_type)),
+			write_access_read = true,
+			state = case when r.review_id = any($5::bigint[]) then 'DISMISSED' else r.state end
+		where r.repo = $1 and r.number = $2 and r.head_from_event
+		returning r.review_id`, repo, p.Number, logins, types, dismissed)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 // headRow writes the head row of an open pull request the read returned and no open head row

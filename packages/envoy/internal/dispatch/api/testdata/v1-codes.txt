@@ -322,6 +322,12 @@ FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
+HEAD_APPROVAL_BY_AUTHOR 403 # #10191, a session approves the head of a pull request it did not write
+HEAD_APPROVAL_INPUT 400 # #10191, a session approves the head of a pull request it did not write
+HEAD_APPROVAL_SESSION_ORIGIN 403 # #10191, a session approves the head of a pull request it did not write
+HEAD_APPROVAL_SESSION_REQUIRED 403 # #10191, a session approves the head of a pull request it did not write
+HEAD_AUTHOR_UNKNOWN 409 # #10191, a session approves the head of a pull request it did not write
+HEAD_NOT_CURRENT 409 # #10191, a session approves the head of a pull request it did not write
 INSERT_DOES_NOT_FIT 400 # #6307, a doc-edit insert lands inside its anchor's parent, and Markdown that parent cannot hold is refused
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_ATTRIBUTE_VALUE 400 # #4193, a node state or visibility value not admitted by its attribute

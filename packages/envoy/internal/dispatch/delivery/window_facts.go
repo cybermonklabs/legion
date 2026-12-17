@@ -38,7 +38,10 @@ const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 // APPROVED, CHANGES_REQUESTED or DISMISSED, at the commit it was given on. ReadWindow answers an
 // approval only where a writers-only read of GitHub returned it (write_access), the one evidence the
 // window takes that its reviewer can write to the repository; while the pull request holds an
-// approval no such read has returned, ReadWindow answers its reviews unread (readWindowPullRequests).
+// approval no such read has answered, ReadWindow answers its reviews unread (readWindowPullRequests).
+// ReviewerType is GitHub's account type of the reviewer (User or Bot), "" where the writer did not
+// learn it, and HeadFromEvent whether an authenticated review event wrote the opinion, so CommitSHA is
+// the commit that event carried (writeWindowReview); ReadWindow fills neither.
 type PullRequestReview struct {
 	Repo             string
 	Number           int
@@ -46,6 +49,8 @@ type PullRequestReview struct {
 	ReviewID         int64
 	State, CommitSHA string
 	SubmittedAt      time.Time
+	ReviewerType     string
+	HeadFromEvent    bool
 }
 
 // WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
@@ -442,7 +447,8 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 			fallthrough
 		default:
 			if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: e.repo, Number: number, Reviewer: e.p["author"],
-				ReviewID: id, State: state, CommitSHA: e.p["commit_id"], SubmittedAt: submitted}, false); err != nil {
+				ReviewID: id, State: state, CommitSHA: e.p["commit_id"], SubmittedAt: submitted,
+				ReviewerType: e.p["author_type"], HeadFromEvent: true}, false); err != nil {
 				return false, err
 			}
 		}
@@ -581,19 +587,47 @@ func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (
 // submission time, then review id, then a dismissal above the review it dismisses: GitHub may
 // deliver two reviews, or a review and its dismissal, in either order. Both writers store through
 // it, so one reviewer is one row whichever wrote it (windowReviewer). writeAccess is whether a
-// writers-only read of GitHub returned the opinion, stored with the opinion it keeps: a later
-// opinion an event delivers has none until such a read returns it, and the same opinion delivered
-// again leaves the row a read answered as it was.
+// writers-only read of GitHub returned the opinion, stored with the opinion it keeps as its
+// write_access and as the read that answered it (write_access_read): a later opinion an event
+// delivers has none until such a read answers it, and the same opinion delivered again leaves the
+// row a read answered as it was.
+//
+// r.HeadFromEvent says an authenticated review event delivers the opinion, so its CommitSHA is the
+// commit the review was given on; a listing's commit is the pull request's head when it was read,
+// which GitHub moves there. So an event that delivers the opinion a listing stored first (the same
+// time, id and state) gives the row its commit, its account type and its provenance, and leaves
+// its write access as the listing's read answered it. A later opinion replaces the row whole,
+// whoever delivers it, since GitHub counts a reviewer's latest opinion; the reviewer's account type
+// stays where the later writer learned none.
+//
+// The statement says, for its transaction, that it keeps the event's provenance itself
+// (dispatch.review_provenance, set as the row is made): the table's trigger takes the provenance
+// away from an update of an event's commit or review by any writer that does not say so, as the
+// release before this one writes them (migration 20261217164952).
 func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writeAccess bool) error {
 	_, err := tx.Exec(ctx, `
-		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at,
+			write_access, write_access_read, reviewer_type, head_from_event)
+		select $1::text, $2::integer, $3::text, $4::bigint, $5::text, $6::text, $7::timestamptz, $8::boolean, $8::boolean,
+			nullif($9::text, ''), $10::boolean
+		from (select set_config('dispatch.review_provenance', 'kept', true)) kept
 		on conflict (repo, number, reviewer) do update
 		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at,
-			write_access = excluded.write_access
+			reviewer_type = coalesce(excluded.reviewer_type, pull_request_reviews.reviewer_type),
+			head_from_event = excluded.head_from_event,
+			write_access = case when (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
+				> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')
+				then excluded.write_access else pull_request_reviews.write_access end,
+			write_access_read = case when (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
+				> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')
+				then excluded.write_access_read else pull_request_reviews.write_access_read end
 		where (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
-			> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`,
-		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, writeAccess)
+				> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')
+			or excluded.head_from_event and not pull_request_reviews.head_from_event
+				and (excluded.submitted_at, excluded.review_id, excluded.state)
+					= (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state)`,
+		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, writeAccess,
+		r.ReviewerType, r.HeadFromEvent)
 	return err
 }
 
@@ -828,15 +862,20 @@ func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergew
 }
 
 // unconfirmedReview is the SQL test that the review row r is an approval no writers-only read has
-// returned (pull_request_reviews.write_access): one a review event recorded, a writer's later
-// approval over the one a read returned or the approval of an account that cannot write, which
-// counts for nothing until a writers-only read returns it. A writers-only read the reconcile writes
-// ends it either way, since that write replaces every opinion of the pull request with those the
-// read returned (WindowReconcile.writePull): it returns the approval with write access, or leaves
-// it out, a non-writer's among them. Until then the pull request's reviews are unread, in what
-// ReadWindow answers (readWindowPullRequests) and in the mark a stopped refresh leaves
+// answered (pull_request_reviews.write_access and write_access_read): one a review event recorded,
+// or a writer's later approval over the one a read answered, which counts for nothing until a
+// writers-only read answers it. A writers-only read the reconcile writes ends it either way
+// (WindowReconcile.writePull): it lists the reviewer, so the approval has write access, or leaves
+// them out, a non-writer's among them, so write_access_read records that answer and the approval
+// stays, counting for nothing (uncountedReview). Until then the pull request's reviews are unread,
+// in what ReadWindow answers (readWindowPullRequests) and in the mark a stopped refresh leaves
 // (unconfirmedApproval), so the window judges it unknown rather than as one no writer approved.
-const unconfirmedReview = `r.state = 'APPROVED' and not r.write_access`
+const unconfirmedReview = `r.state = 'APPROVED' and not r.write_access and not r.write_access_read`
+
+// uncountedReview is the SQL test that the review row r is an approval a writers-only read
+// answered without its reviewer: an account that cannot write to the repository, whose approval
+// GitHub counts for nothing, and which ReadWindow leaves out.
+const uncountedReview = `r.state = 'APPROVED' and not r.write_access and r.write_access_read`
 
 // unconfirmedApproval is the SQL test that the pull request of the facts row f holds an approval
 // no writers-only read has returned (unconfirmedReview), which WindowReconcile.markApprovalsUnread
@@ -933,7 +972,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 	rows, err = q.Query(ctx, `
 		select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at, `+unconfirmedReview+`
 		from pull_request_reviews r join pull_request_heads h on lower(h.repo) = lower(r.repo) and h.number = r.number
-		where r.repo = $1 and h.state = 'open'
+		where r.repo = $1 and h.state = 'open' and not (`+uncountedReview+`)
 		order by r.number, r.reviewer`, repo)
 	if err != nil {
 		return nil, err

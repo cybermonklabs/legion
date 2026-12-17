@@ -762,20 +762,23 @@ func routeProbeQueries(owned crossProject) map[string]string {
 	now := time.Now().UTC()
 	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	return map[string]string{
-		"GET /api/v1/search-records":         searchedWindow,
-		"GET /api/v1/search":                 url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v1/search/results":         url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v1/references":             url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v1/references/questions":   url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/reference-reads":        referenceReads,
-		"GET /api/v1/reference-targets":      url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/block-links":            url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v1/lenses":                 url.Values{"on": {spec}}.Encode(),
-		"GET /api/v1/issues/resolve":         url.Values{"ref": {owned.issue}}.Encode(),
-		"GET /api/v1/asks/open":              url.Values{"project": {"TEST"}}.Encode(),
-		"GET /api/v1/credential-requests":    url.Values{"approver": {"me"}}.Encode(),
-		"GET /api/v1/near-copy-checks":       url.Values{"project": {"TEST"}}.Encode(),
-		"GET /api/v1/deploys":                url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v1/search-records":       searchedWindow,
+		"GET /api/v1/search":               url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v1/search/results":       url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v1/references":           url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v1/references/questions": url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
+		"GET /api/v1/reference-reads":      referenceReads,
+		"GET /api/v1/reference-targets":    url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
+		"GET /api/v1/block-links":          url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v1/lenses":               url.Values{"on": {spec}}.Encode(),
+		"GET /api/v1/issues/resolve":       url.Values{"ref": {owned.issue}}.Encode(),
+		"GET /api/v1/asks/open":            url.Values{"project": {"TEST"}}.Encode(),
+		"GET /api/v1/credential-requests":  url.Values{"approver": {"me"}}.Encode(),
+		"GET /api/v1/near-copy-checks":     url.Values{"project": {"TEST"}}.Encode(),
+		"GET /api/v1/deploys":              url.Values{"repo": {owned.deployRepo}}.Encode(),
+		// No seed writes an approval of acme/widgets#7: the read still reads both tables and
+		// answers their empty lists.
+		"GET /api/v1/head-approvals":         url.Values{"repo": {"acme/widgets"}, "number": {"7"}}.Encode(),
 		"GET /api/v1/artifacts/{id}/changes": url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
@@ -796,6 +799,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":        url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/agents/states":         url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/head-approvals":        url.Values{"repo": {"acme/widgets"}, "number": {"7"}}.Encode(),
 		"GET /api/v2/search-records":        searchedWindow,
 		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),

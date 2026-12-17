@@ -419,11 +419,35 @@ var ErrCommitPageUndecodable = errors.New("decode commits")
 // PullRequestCommitMessages reads messages in commit order. The request count
 // includes a page that failed to read, but not a token mint that failed before it.
 func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]string, int, error) {
+	var messages []string
+	read, err := c.walkPullRequestCommits(ctx, owner, repo, number, maxPages, limit, token, retry, func(_, message string) {
+		messages = append(messages, message)
+	})
+	return messages, read, err
+}
+
+// PullRequestCommit is one commit of a pull request's commit list: its SHA and its message.
+type PullRequestCommit struct {
+	SHA, Message string
+}
+
+// PullRequestCommits reads the commits in commit order, each with its SHA, so a caller can tell
+// which head the list it read ends at. The request count is PullRequestCommitMessages'.
+func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]PullRequestCommit, int, error) {
+	var commits []PullRequestCommit
+	read, err := c.walkPullRequestCommits(ctx, owner, repo, number, maxPages, limit, token, retry, func(sha, message string) {
+		commits = append(commits, PullRequestCommit{SHA: sha, Message: message})
+	})
+	return commits, read, err
+}
+
+// walkPullRequestCommits hands visit each commit of a pull request's commit list, in commit
+// order, and answers how many pages it asked for, the failed one included.
+func (c *Client) walkPullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry, visit func(sha, message string)) (int, error) {
 	if c == nil {
-		return nil, 0, ErrNoAppKey
+		return 0, ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
-	var messages []string
 	var read int
 	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
@@ -439,6 +463,7 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 			return nil, false, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
 		}
 		var commits []struct {
+			SHA    string `json:"sha"`
 			Commit struct {
 				Message string `json:"message"`
 			} `json:"commit"`
@@ -447,11 +472,11 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 			return nil, false, fmt.Errorf("%w of PR #%d page %d: %w", ErrCommitPageUndecodable, number, page, ShownErr(err))
 		}
 		for _, commit := range commits {
-			messages = append(messages, commit.Commit.Message)
+			visit(commit.SHA, commit.Commit.Message)
 		}
 		return response, false, nil
 	})
-	return messages, read, err
+	return read, err
 }
 
 // BranchRuleResult is a branch's required checks and its validator, if a single short

@@ -198,6 +198,36 @@
       ]
     },
     {
+      "tool": "dispatch_approve_head",
+      "call": "valid",
+      "args": {
+        "head": "1111111111111111111111111111111111111111",
+        "pr": 7,
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/head-approvals",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "head_sha": "1111111111111111111111111111111111111111",
+            "number": 7,
+            "repo": "acme/widgets"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Approved acme/widgets#7 at 1111111111111111111111111111111111111111 as session session-1 (head_approvals:01234567-0000-4000-8000-000000000007)."
+      ]
+    },
+    {
       "tool": "dispatch_architecture_source",
       "call": "valid",
       "args": {

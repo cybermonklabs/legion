@@ -58,6 +58,8 @@ import type {
   GraphReferences,
   Handoff,
   HandoffSummary,
+  HeadApproval,
+  HeadApprovalInput,
   InboxRow,
   Issue,
   IssueCheckResults,
@@ -3087,6 +3089,12 @@ export class DispatchClient {
   /** Each program's current deploy, including its source and the GitHub attempt when known. */
   async deploys(repo: string): Promise<DeploysResponse> {
     return this.#json("GET", ["api", "v1", "deploys"], undefined, { repo });
+  }
+
+  /** Record this session's approval of a pull request's current head (`POST
+   *  /api/v1/head-approvals`), the session Dispatch takes from the credential alone. */
+  async approveHead(input: HeadApprovalInput): Promise<WithWriteRecipients<HeadApproval>> {
+    return this.#write("POST", ["api", "v1", "head-approvals"], WRITE_ROWS.approveHead, input);
   }
 
   /** `GET /api/v2/merge-bot/shadow`: the merge bot's print-only day of `repo` (`owner/name`) on

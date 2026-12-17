@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch approve-head --repo <owner/name> --pr <number> --head <sha>` records this session's
+  approval of a pull request's current head through `POST /api/v1/head-approvals`, and prints the
+  approval Dispatch holds, or the whole answer under `--json`.
+time: 2026-12-17T17:39:02Z
+custom:
+  Issue: INFRA-4192
