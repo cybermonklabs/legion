@@ -17,12 +17,13 @@
 #                   both reads above answered: each plain ci-ok verdict at the current head of a run
 #                   in runs.json, the newest attempt's (one read, `filter=latest`), with its
 #                   conclusion; and each other run of runs.json at that head with its gate decision,
-#                   read from the gate.json of its ci-gate artifact where that names the run's
-#                   current attempt, else null; or {"unread": true, "why": ...}.
+#                   read from the gate.json of its current attempt's ci-gate-<attempt> artifact
+#                   (one artifact each attempt, so a re-run keeps attempt 1's record), else null;
+#                   or {"unread": true, "why": ...}.
 # Its API calls: two, and where it reads head-runs.json one more and, for each other run of the
-# head, its ci-gate artifact's download (one call where it has none, two where it has one). A gate
-# decision of a completed attempt does not change, so it is kept under <dir>/gate-cache and not
-# fetched again.
+# head, its current attempt's ci-gate-<attempt> download (one call where it has none, two where it
+# has one). A gate decision of a completed attempt does not change, so it is kept under
+# <dir>/gate-cache and not fetched again.
 #
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request or
 # pull_request_review event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read
@@ -129,16 +130,16 @@ verdicts=$(jq -c --argjson app "$ACTIONS_APP" --argjson runs "$runs" '[.check_ru
   | {run: (.details_url // "" | capture("/actions/runs/(?<run>[0-9]+)/")? | .run | tonumber), conclusion}
   | select(.run as $run | $runs | any(.id == $run))]' <<< "$checks")
 
-# decision <run> <attempt> <status>: the gate decision run's ci-gate artifact records for that
-# attempt, or null where it records none (no artifact: another label's run, or a gate job that has
-# not uploaded yet; or one of an earlier attempt).
+# decision <run> <attempt> <status>: the gate decision that attempt's ci-gate-<attempt> artifact
+# records, or null where it records none (no artifact: another label's run, or a gate job that has
+# not uploaded yet).
 decision() {
   local cache="$out/gate-cache/$1-$2.json" record='{}' dir
   if [ -f "$cache" ]; then
     record=$(< "$cache")
   else
     dir=$(mktemp -d "$out/gate-cache/download.XXXXXX")
-    if gh_wait_reset gh run download "$1" --repo "$GITHUB_REPOSITORY" --name ci-gate --dir "$dir" > /dev/null 2>&1 &&
+    if gh_wait_reset gh run download "$1" --repo "$GITHUB_REPOSITORY" --name "ci-gate-$2" --dir "$dir" > /dev/null 2>&1 &&
       [ -f "$dir/gate.json" ]; then
       record=$(jq -c '{run_id, run_attempt, decision}' "$dir/gate.json" 2> /dev/null || echo '{}')
     fi

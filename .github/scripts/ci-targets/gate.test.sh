@@ -24,7 +24,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 
 HERE = Path(sys.argv[1])
@@ -90,6 +89,8 @@ class Decide(unittest.TestCase):
         ("a hold over a head whose ci-ok passed", event(), state(labels=[HELD]), head_runs([(7, "success")]), "held",
          "ci-ok", 7),
         ("a hold whose head's verdicts could not be read", event(), state(labels=[HELD]), UNREAD, "held", "ci-ok", None),
+        ("a hold over a head whose test run has not ended", event("labeled", HELD), state(labels=[HELD]),
+         head_runs((), (8, "in_progress", "test")), "held", "ci-ok", 8),
         ("a hold the event's copy does not show", event(), state(labels=[HELD]), head_runs([(7, "success")]), "held",
          "ci-ok", 7),
         ("a hold that ended after the event", event(copied=[HELD]), state(), None, "test", "ci-ok", None),
@@ -185,9 +186,12 @@ class Decide(unittest.TestCase):
                 ("    if head != event_head:\n", "    if False:\n", "a push run of an older head"),
                 ('    if HELD_LABEL in state["labels"]:\n        passed', '    if False:\n        passed',
                  "a hold the event's copy does not show"),
-                ('        if passed or head_runs.get("unread"):\n', "        if True:\n", "a hold over a head with no pass"),
-                ('        if passed or head_runs.get("unread"):\n', "        if passed:\n",
+                ('        if passed or going or head_runs.get("unread"):\n', "        if True:\n",
+                 "a hold over a head with no pass"),
+                ('        if passed or going or head_runs.get("unread"):\n', "        if passed or going:\n",
                  "a hold whose head's verdicts could not be read"),
+                ('        going = [run["id"] for run in head_runs["runs"] if run["status"] != "completed"]\n',
+                 "        going = []\n", "a hold over a head whose test run has not ended"),
                 ('    if state["review_decision"] != APPROVED:\n        return ("unapproved"',
                  '    if False:\n        return ("unapproved"', "no approving review"),
                 # A push run reads no other run of its head and decides no hold's end: both guards at once.
@@ -266,66 +270,12 @@ class Approved(unittest.TestCase):
                 self.assertNotEqual(self.answers(planted(old, new))[row], want[row], row)
 
 
-FAKE_GH = textwrap.dedent(r'''
-    #!/usr/bin/env python3
-    """A stand-in gh for pr-state.sh, cancel-runs.sh and start-approved-tests.sh: it logs each call to
-    FAKE_CALLS and answers from the files under FAKE_DIR (state.json, runs.json, checks.json,
-    artifacts/<run>/gate.json, status-<run> for a run's status, post-<run>-<verb>.txt for a write
-    that fails, and fail-<name> for a read that fails)."""
-    import json, os, shutil, subprocess, sys
-    args = sys.argv[1:]
-    base = os.environ["FAKE_DIR"]
-    with open(os.environ["FAKE_CALLS"], "a") as log:
-        log.write(" ".join(args).replace("\n", " ") + "\n")
-    def answer(name, filter_=None):
-        failing = os.path.join(base, f"fail-{name}")
-        if os.path.exists(failing):
-            sys.stderr.write(open(failing).read())
-            sys.exit(1)
-        text = open(os.path.join(base, name)).read()
-        if filter_:
-            text = subprocess.run(["jq", "-r", filter_], input=text, capture_output=True, text=True, check=True).stdout
-        sys.stdout.write(text)
-        sys.exit(0)
-    jq = args[args.index("--jq") + 1] if "--jq" in args else None
-    if args[:2] == ["api", "rate_limit"]:
-        print(json.dumps({"resources": {"core": {"remaining": 5000, "reset": 0}, "graphql": {"remaining": 5000, "reset": 0}}}))
-    elif args[:2] == ["api", "graphql"]:
-        answer("state.json")
-    elif args[0] == "api" and "/actions/workflows/ci.yaml/runs?" in args[1]:
-        answer("runs.json", jq)
-    elif args[0] == "api" and "/check-runs?check_name=ci-ok" in args[1]:
-        answer("checks.json", jq)
-    elif args[0] == "api" and args[1].rsplit("/", 1)[-1].isdigit() and "/actions/runs/" in args[1]:
-        run = args[1].rsplit("/", 1)[-1]
-        path = os.path.join(base, f"status-{run}")
-        statuses = open(path).read().split() if os.path.exists(path) else ["completed"]
-        if len(statuses) > 1:
-            open(path, "w").write(" ".join(statuses[1:]))
-        print(json.dumps({"status": statuses[0]}) if not jq else statuses[0])
-    elif args[:2] == ["run", "download"]:
-        source = os.path.join(base, "artifacts", args[2])
-        if args[args.index("--name") + 1] != "ci-gate" or not os.path.isdir(source):
-            sys.stderr.write("no valid artifacts found to download\n")
-            sys.exit(1)
-        shutil.copytree(source, args[args.index("--dir") + 1], dirs_exist_ok=True)
-    elif args[:3] == ["api", "-X", "POST"]:
-        run, verb = args[3].split("/")[-2:]
-        failing = os.path.join(base, f"post-{run}-{verb}.txt")
-        if os.path.exists(failing):
-            sys.stderr.write(open(failing).read())
-            sys.exit(1)
-    else:
-        sys.exit(f"fake gh: unexpected call {args}")
-''').lstrip()
-
-
 class Scripts(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="gate-scripts-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         (self.dir / "bin").mkdir()
-        (self.dir / "bin/gh").write_text(FAKE_GH)
+        shutil.copy(HERE / "fake-gh.py", self.dir / "bin/gh")
         (self.dir / "bin/gh").chmod(0o755)
         self.fake = self.dir / "fake"
         (self.fake / "artifacts").mkdir(parents=True)
@@ -359,9 +309,10 @@ class Scripts(unittest.TestCase):
              "details_url": "https://github.com/o/r/actions/runs/8/job/81"}]}))
 
     def gate_artifact(self, run, attempt, decision):
-        (self.fake / "artifacts" / str(run)).mkdir(parents=True, exist_ok=True)
-        (self.fake / "artifacts" / str(run) / "gate.json").write_text(
-            json.dumps({"run_id": str(run), "run_attempt": str(attempt), "decision": decision}))
+        """The ci-gate-<attempt> artifact of a run's attempt, holding its gate.json."""
+        record = self.fake / "artifacts" / str(run) / f"ci-gate-{attempt}"
+        record.mkdir(parents=True, exist_ok=True)
+        (record / "gate.json").write_text(json.dumps({"run_id": str(run), "run_attempt": str(attempt), "decision": decision}))
 
     def env(self, payload=None, **extra):
         (self.dir / "event.json").write_text(json.dumps(payload or event()))
@@ -416,6 +367,26 @@ class Scripts(unittest.TestCase):
         # A completed run's decision is kept: a second read downloads only the running one's.
         self.script("pr-state.sh", "--head-runs", str(self.out))
         self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["8"])
+
+    def test_a_re_run_keeps_each_attempts_record_and_reads_its_current_one(self):
+        # The approval's re-run is a second attempt of the same run, with its own ci-gate-2 record
+        # beside attempt 1's ci-gate-1: the head's runs read the current attempt's alone.
+        for status, records, want in (("completed", [(1, "unapproved"), (2, "test")], "test"),
+                                      ("in_progress", [(1, "unapproved")], None)):
+            with self.subTest(status=status):
+                shutil.rmtree(self.out, ignore_errors=True)
+                shutil.rmtree(self.fake / "artifacts", ignore_errors=True)
+                self.answers(runs=[{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+                                   {"id": 7, "head_sha": EVENT_HEAD, "status": status, "run_attempt": 2}], checks=[])
+                for attempt, decision in records:
+                    self.gate_artifact(7, attempt, decision)
+                result = self.script("pr-state.sh", "--head-runs", str(self.out))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"],
+                                 [{"id": 7, "status": status, "decision": want}])
+                self.assertEqual([call.split()[call.split().index("--name") + 1] for call in self.made()
+                                  if call.startswith("run download")], ["ci-gate-2"])
+                self.assertTrue((self.fake / "artifacts/7/ci-gate-1/gate.json").exists())
 
     def test_a_read_that_fails_or_answers_less_is_unread(self):
         self.answers()
@@ -539,11 +510,12 @@ class Scripts(unittest.TestCase):
         runs = [(300, H1, "in_progress"), (301, H1, "in_progress"), (302, H2, "in_progress")]
         self.assertEqual(self.gate_step(301, H1, H2, runs, labels=[HELD], action="labeled", label=HELD)[::2],
                          ("stale", []))
-        # H2's push run under the hold: held, cancels H1's runs and H2's older one, never a newer run.
+        # H2's push run under the hold: held, cancels H1's runs and H2's older one, never a newer run;
+        # H2's older run 302 has not ended, so the plain ci-ok fails (its pass could still come).
         runs = [(300, H1, "in_progress"), (301, H1, "in_progress"), (302, H2, "in_progress"), (303, H2, "in_progress"),
                 (304, H2, "queued")]
         decision, record, cancelled = self.gate_step(303, H2, H2, runs, labels=[HELD])
-        self.assertEqual((decision, record["check"], cancelled), ("held", NOT_TESTED["held"], [300, 301, 302]))
+        self.assertEqual((decision, record["check"], record["run"], cancelled), ("held", "ci-ok", 302, [300, 301, 302]))
         # The hold's end at H2, whose ci-ok passed in run 305: the pass is re-posted, nothing cancelled.
         self.gate_artifact(305, 1, "test")
         runs = [(305, H2, "completed"), (306, H2, "in_progress")]
