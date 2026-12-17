@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Tests that check-ci-images.sh keeps its bearer token inside a TLS tunnel on every retry.
 # The proxy serves ghcr.io locally and forwards nothing.
+# CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
 # the case reports on whatever is there.
 shopt -s inherit_errexit
+# Every git variable the environment sets goes before any git runs, and every git runs with no
+# configuration file of the machine or of the user: GIT_DIR would point the sweep at another
+# repository, and a Legion pod sets configuration through GIT_CONFIG_COUNT.
+while read -r name; do
+  unset "$name"
+done < <(compgen -e GIT_)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-images.sh"
@@ -21,18 +29,39 @@ NATS=sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 BUN=sha256:1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
 BUN_SLIM=sha256:2c3d4e5f607182932c3d4e5f607182932c3d4e5f607182932c3d4e5f60718293
 GOLANG=sha256:3d4e5f60718293a43d4e5f60718293a43d4e5f60718293a43d4e5f60718293a4
+PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+BUILT_WORKFLOW=.github/workflows/ci-image-build.yaml
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
+# The same package as a job's services: and container: images name it (check-ci-images.sh's
+# RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
+RUNNER_REGISTRY=ghcr.io:443/cybermonklabs/legion/ci
 
-# fixture <name>: the package rows read through the TLS proxy below.
+
+# fixture <name>: a tree that passes — the rows, the pins, and every file of CI's reach, each
+# naming a digest the rows hold. Echoes the fixture root. Each case names its own tree: two
+# cases sharing a name would share a tree, so a repeated name is refused here rather than
+# surfacing as the `ln -s` below failing.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts"
+  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
+    "$root/.github/actions/pull-test-images" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/daemon/docker" \
+    "$root/packages/daemon/internal/ompsessions" \
+    "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
+    "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
+    "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
+    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
+    "$root/tools/quality/internal/tools" "$root/bazel/images"
+  git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -50,8 +79,208 @@ images:
     tag: golang-1.25.0-alpine-3d4e5f60
     digest: $GOLANG
 YAML
+  cat > "$root/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      nats:
+        image: $RUNNER_REGISTRY@$NATS
+    steps:
+      - uses: ./.github/actions/pull-test-images
+      - run: docker pull $REGISTRY@$NATS
+YAML
+  cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
+name: Pull the images tests start
+description: Pull the images the tests start.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
+        docker pull "$image"
+YAML
+  # A Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
+  # and the check fails on a reach file that is gone; the row itself is the business of the
+  # cases that call browser_row below.
+  cat > "$root/.github/docker/browser.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the browser host image
+YAML
+  # The workflow that builds that Dockerfile. Every fixture holds it too: its own text is half
+  # of the build recipe rule 10 holds a `built:` row's published image to, so a tree without it
+  # is a tree that rule cannot hash a row against.
+  cat > "$root/$BUILT_WORKFLOW" <<'YAML'
+name: Build CI Image
+on: [workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo the build no fixture runs
+YAML
+  cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the pgvector textsearch image
+YAML
+  cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the tar builder packages
+YAML
+  cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM build
+YAML
+  # The merge window worker's image: a Go build stage on the golang row and a runtime stage.
+  cat > "$root/packages/envoy/docker/merge-window.Dockerfile" <<YAML
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM $REGISTRY@$NATS
+YAML
+  cat > "$root/packages/envoy/infra/host/heldportwrapper/Dockerfile" <<'YAML'
+ARG BASE
+FROM ${BASE} AS base
+YAML
+  cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
+ARG GO_VERSION=1.25.0
+FROM $REGISTRY@$BUN_SLIM AS plugin
+RUN bun install
+YAML
+  local go_file
+  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
+    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+    packages/envoy/internal/tests3/seaweedfs.go \
+    tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
+    cat > "$root/$go_file" <<YAML
+package testimage
+
+const Image = "$REGISTRY@$NATS"
+YAML
+  done
+  cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
+const NATS_IMAGE = "$REGISTRY@$NATS";
+export { NATS_IMAGE };
+// The scanner also reads an image literal passed directly to a call.
+docker("run", "--rm", "$REGISTRY@$NATS", "-js");
+YAML
+  cat > "$root/packages/dispatch/e2e/visual-run.sh" <<YAML
+#!/bin/sh
+docker run --rm --network host --cpus 2 --memory 4g $REGISTRY@$NATS \\
+  node node_modules/@playwright/test/cli.js test --project=visual
+YAML
+  cat > "$root/.github/scripts/dispatch-browser-visual-suite.sh" <<YAML
+#!/usr/bin/env bash
+export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
+YAML
+  # The shape of the real dispatch-e2e-prepare.sh, which CI's reach names: the host legs'
+  # Postgres image, pulled by its literal reference.
+  cat > "$root/.github/scripts/dispatch-e2e-prepare.sh" <<YAML
+#!/usr/bin/env bash
+docker pull $REGISTRY@$NATS
+YAML
+  cat > "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh" <<YAML
+#!/usr/bin/env bash
+judge_image=$REGISTRY@$NATS
+docker run --rm --init "\$judge_image" bash -c 'echo judged'
+# The shape IMAGE_FROM covers in the real rig.sh: its NATS server's image, which
+# scripts/e2e/lib/nats-image.sh sets.
+docker run -d --name rig-nats "\$nats_image" -js >/dev/null
+YAML
+  cat > "$root/scripts/e2e/stage1-skeleton.sh" <<YAML
+#!/usr/bin/env bash
+docker run -d --name pg --cpus 2 --memory 2g \\
+  -e POSTGRES_DB=legion $REGISTRY@$NATS >/dev/null
+YAML
+  cat > "$root/packages/envoy/deploy/scripts/compose-2.12.2_test.sh" <<YAML
+# shellcheck shell=bash
+compose_2_12_image=$REGISTRY@$NATS
+container=\$(docker create "\$compose_2_12_image")
+YAML
+  # The real lib's kind_sandbox_on_kind runs the kind proofs' driver containers on kind_busybox,
+  # which the same file assigns.
+  cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
+# shellcheck shell=bash
+kind_busybox=$REGISTRY@$NATS
+docker run --rm --network kind "\$kind_busybox" true
+YAML
+  # The shape IMAGE_FROM covers in the real issue-pod-start-kind.sh: its volume removal's image,
+  # which scripts/e2e/lib/kind-sandbox.sh sets.
+  cat > "$root/scripts/e2e/issue-pod-start-kind.sh" <<YAML
+#!/usr/bin/env bash
+docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
+YAML
+  # The role proof starts its own Postgres and runs its driver on the lib's busybox image.
+  cat > "$root/scripts/e2e/role-profile-kind.sh" <<YAML
+#!/usr/bin/env bash
+pg_image=$REGISTRY@$NATS
+docker run -d "\$pg_image" postgres
+docker run --rm "\$kind_busybox" true
+YAML
+  # The upgrade proof starts its own Postgres, and pulls and runs the worker image of the commit
+  # under test, which IMAGE_FROM covers.
+  cat > "$root/scripts/e2e/automatic-upgrade-kind.sh" <<YAML
+#!/usr/bin/env bash
+pg_image=$REGISTRY@$NATS
+docker run -d "\$pg_image" postgres
+docker pull --quiet "\$image"
+docker run -d --entrypoint sleep "\$image" infinity
+YAML
+  # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
+  # a literal reference to.
+  cat > "$root/scripts/e2e/tar-pin.sh" <<YAML
+#!/usr/bin/env bash
+alpine_image=$REGISTRY@$NATS
+docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
+YAML
+  # The boot-recovery script pulls nginx_image from its literal default_image source.
+  # Like the other reached scripts, it uses a digest this fixture already holds.
+  cat > "$root/scripts/e2e/broker-boot-recovery.sh" <<YAML
+#!/usr/bin/env bash
+default_image=$REGISTRY@$NATS
+nginx_image=\$default_image
+docker pull -q "\$nginx_image" >/dev/null
+YAML
+  # The controller exchange proof starts its own Postgres, and runs the worker image of the
+  # commit under test, which IMAGE_FROM covers.
+  cat > "$root/scripts/e2e/controller-exchange.sh" <<YAML
+#!/usr/bin/env bash
+pg_image=$REGISTRY@$NATS
+docker run -d "\$pg_image" postgres
+docker run --rm --entrypoint /bin/sh "\$image" -c true
+YAML
+  # MODULE.bazel, which CI's reach names: one oci.pull, at a digest the rows hold, which the
+  # loader below loads.
+  cat > "$root/MODULE.bazel" <<YAML
+module(name = "fixture")
+
+bazel_dep(name = "rules_oci", version = "2.3.5")
+
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+
+oci.pull(
+    name = "ci_nats",
+    digest = "$NATS",
+    image = "$REGISTRY",
+    platforms = ["linux/amd64"],
+)
+use_repo(oci, "ci_nats_linux_amd64")
+YAML
+  # The tag that loader loads its image under: the tag of the row the oci.pull's digest names.
+  cat > "$root/bazel/images/tags.bzl" <<YAML
+IMAGE_TAGS = {
+    "//bazel/images:ci_nats": "$REGISTRY:nats-2.10-0a1b2c3d",
+}
+YAML
   echo "$root"
 }
+
+# stage <root>: adds every file of that tree to its index, which is what the tree mode's sweep
+# lists. --force, so that no ignore file of the machine can leave a fixture's file out.
+stage() { git -C "$1" add --all --force; }
 
 echo "case: rule 9 — every try of a read behind an HTTPS proxy goes through a TLS tunnel"
 # urllib's proxy handler rewrites the request object it is handed, so a try that reused the
@@ -171,6 +400,7 @@ done = subprocess.run([check, "package"], env=env, capture_output=True, text=Tru
 sys.stdout.write(done.stdout + done.stderr)
 sys.exit(done.returncode)
 PY
+stage "$root"
 proxy_log="$work/proxy.log"
 set +e
 out=$(python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \

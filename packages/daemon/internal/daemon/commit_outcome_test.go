@@ -141,7 +141,7 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 // boot, judging the summaries its keep keeps, here every one. The keys it refused, older than an
 // applied fact, are none here: the rig applies no fact.
 func (r *reconcileRig) reconcile(ctx context.Context) error {
-	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false)
+	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false, nil)
 	return err
 }
 

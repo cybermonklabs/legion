@@ -185,7 +185,12 @@ const (
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
 // exporting the component's internal representation.
 type DispatchSettings struct {
-	DatabaseVersion  string
+	DatabaseVersion string
+	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
+	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
+	DatabaseName     string
+	DatabaseUser     string
+	ExistingNetwork  string
 	AgentSecretsURL  string
 	AppClientID      string
 	AppID            string
@@ -216,6 +221,9 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	}
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
+		DatabaseName:           s.databaseName,
+		DatabaseUser:           s.databaseUser,
+		ExistingNetwork:        s.existingNetwork,
 		AgentSecretsURL:        s.agentSecretsURL,
 		AppClientID:            s.appClientID,
 		AppID:                  s.appID,

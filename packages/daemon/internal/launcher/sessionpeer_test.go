@@ -252,6 +252,7 @@ real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
 exec "$real" "$@"
 `
 
+//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing.T) {
 	r := newPeerRig(t)
 	entry := filepath.Join(t.TempDir(), "omp")

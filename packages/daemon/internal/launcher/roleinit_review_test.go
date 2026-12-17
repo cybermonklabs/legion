@@ -94,6 +94,7 @@ var customReviewStageRoles = []string{"security-reviewer", "critic"}
 // as the reviewer does: its role-init prepares the recorded commits it is told, whatever its slot's
 // name, and it reads the head through the issue workspace with the Git role-init tells it.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	plan := newReviewStagePlan(t)
 	encoded, err := json.Marshal(plan)
@@ -184,6 +185,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init,
 // then each custom review role's at the same head, then the reviewer's again with the branch moved,
 // then the tester's, and reports what it can see.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
@@ -444,6 +446,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 // in, the workspace it is told, the nearest project configuration directory (.omp) at or above
 // that start directory, the pinned file the reviewer reads through that workspace, how many
 // entries the reviews directory shows it, and whether it could write there.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewAgentHelper(t *testing.T) {
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
@@ -496,6 +499,7 @@ func nearestProjectConfig(dir string) string {
 // start the shim. Each row reads the role's processes before role-init exits, not after the
 // launcher's cleanup, and requires the setup error to remain the last stderr line.
 func TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns(t *testing.T) {
+	t.Parallel()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
