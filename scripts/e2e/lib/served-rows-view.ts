@@ -1,0 +1,266 @@
+// Dispatch's live view in Chromium, and Dispatch's own records, as the served rows read them. The
+// page is the person: every request carries X-Dispatch-User. A script the page runs before its
+// own records, at the animation frame after each change of the page, the first time each run
+// token shows in an assistant row and in a user row, so a row can read when the browser drew it.
+import { join } from "node:path";
+import type {
+  BrowserContext,
+  Page,
+} from "../../../packages/dispatch/node_modules/@playwright/test";
+import { field, PERSON, type RunRecord, type Stack, waitFor } from "./served-rows-stack";
+import { sendRowSelector } from "./session-recovery-host";
+
+/** A delivery attempt as Dispatch's message read gives it. */
+export interface Delivery {
+  attempt: number;
+  session_id: string;
+  state: string;
+  error?: string | null;
+  reply_id?: string | null;
+  accepted_as?: string | null;
+  accepted_at?: string | null;
+  write_receipt?: string | null;
+  written_at?: string | null;
+  write_receipt_expired_at?: string | null;
+  withdrawn_at?: string | null;
+  held_reason?: string | null;
+  held_at?: string | null;
+  handoff?: string | null;
+  handed_over_at?: string | null;
+  reply_reason?: string | null;
+  taken?: unknown;
+}
+
+/** A row of the live view that shows a person's Send, as the page draws it now. */
+export interface RowState {
+  testid: string | null;
+  messageId: string | null;
+  text: string;
+  notices: string[];
+  controls: string[];
+}
+
+const DRAWS = `(() => {
+  if ("__servedRowsDraws" in window) return;
+  const TOKEN = /SR[A-Z0-9]+-[0-9a-f]{10}/g;
+  const seen = { assistant: {}, user: {} };
+  Object.defineProperty(window, "__servedRowsDraws", { value: seen });
+  const users = '[data-testid="agent-message-user"],[data-testid="agent-message-other"],[data-testid="agent-send-held"]';
+  const scan = () => {
+    const now = Date.now();
+    for (const row of document.querySelectorAll('[data-testid="agent-message-assistant"]'))
+      for (const token of (row.textContent || "").match(TOKEN) || []) seen.assistant[token] ??= now;
+    for (const row of document.querySelectorAll(users))
+      for (const token of (row.textContent || "").match(TOKEN) || []) seen.user[token] ??= now;
+  };
+  let queued = false;
+  new MutationObserver(() => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; scan(); });
+  }).observe(document, { subtree: true, childList: true, characterData: true });
+})();`;
+
+const ROWS = (
+  token: string
+) => `[...document.querySelectorAll('[data-testid="agent-message-user"],[data-testid="agent-message-other"],[data-testid="agent-send-held"]')]
+  .filter((row) => (row.textContent ?? "").includes(${JSON.stringify(token)}))
+  .map((row) => ({
+    testid: row.getAttribute("data-testid"),
+    messageId: row.getAttribute("data-message-id") ?? row.getAttribute("data-dispatch-turn"),
+    text: row.innerText,
+    notices: [...row.querySelectorAll('[data-testid="agent-delivery-notice"]')].map((notice) => notice.textContent ?? ""),
+    controls: [...row.querySelectorAll('button,[role="button"],a')].map((control) => (control.getAttribute("aria-label") || control.textContent || "").trim()),
+  }))`;
+
+export class Dispatch {
+  constructor(private readonly stack: Stack) {}
+
+  private async read(path: string): Promise<unknown> {
+    const answer = await fetch(`${this.stack.dispatch}${path}`, {
+      headers: { "X-Dispatch-User": PERSON },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!answer.ok) throw new Error(`Dispatch answered ${answer.status} to ${path}`);
+    return answer.json();
+  }
+
+  /** The stored message `id` with its delivery attempts. */
+  async message(id: string): Promise<{ body: string; deliveries: Delivery[] }> {
+    const thread = await this.read(`/api/v1/messages/${id}`);
+    const message = field(thread, "message");
+    const deliveries = field(message, "deliveries");
+    return {
+      body: String(field(message, "body") ?? ""),
+      deliveries: Array.isArray(deliveries) ? deliveries : [],
+    };
+  }
+
+  /** The newest delivery attempt of message `id`. */
+  async latest(id: string): Promise<Delivery | undefined> {
+    return (await this.message(id)).deliveries.at(-1);
+  }
+
+  /** The session's held count and reason, as Dispatch's agent list stores them. */
+  async held(session: string): Promise<{ count: unknown; reason: unknown }> {
+    const body = await this.read("/api/v1/agents");
+    const listed = Array.isArray(body) ? body : field(body, "agents");
+    const agent = (Array.isArray(listed) ? listed : []).find(
+      (item) => field(item, "session_id") === session
+    );
+    return {
+      count: field(agent, "held_count") ?? null,
+      reason: field(agent, "held_reason") ?? null,
+    };
+  }
+
+  /** Whether Dispatch lists the session among its agents. */
+  async lists(session: string): Promise<boolean> {
+    const body = await this.read("/api/v1/agents");
+    const listed = Array.isArray(body) ? body : field(body, "agents");
+    return (Array.isArray(listed) ? listed : []).some(
+      (item) => field(item, "session_id") === session
+    );
+  }
+}
+
+export class LiveView {
+  page!: Page;
+  session = "";
+  private shots = 0;
+
+  constructor(
+    private readonly context: BrowserContext,
+    private readonly stack: Stack,
+    private readonly record: RunRecord,
+    private readonly dir: string
+  ) {}
+
+  async open(session: string): Promise<void> {
+    this.session = session;
+    this.page ??= await this.context.newPage();
+    await this.page.addInitScript(DRAWS);
+    await this.page.goto(`${this.stack.dispatch}/agents/${encodeURIComponent(session)}/live`, {
+      waitUntil: "domcontentloaded",
+    });
+    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await this.page.getByTestId("agent-composer").waitFor({ timeout: 60_000 });
+    this.record.emit({ kind: "view-open", session });
+  }
+
+  async close(): Promise<void> {
+    await this.page?.close();
+  }
+
+  /** Sends `body` from the composer, as the person does, and gives the stored message's id, the
+   *  time of the click and the time the POST's answer came. */
+  async send(body: string): Promise<{ id: string; clickedAt: number; answeredAt: number }> {
+    const composer = this.page.getByTestId("agent-composer");
+    const path = `/api/v1/agents/${this.session}/messages`;
+    await composer.locator("textarea").fill(body);
+    const answer = this.page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === path,
+      { timeout: 30_000 }
+    );
+    const clickedAt = Date.now();
+    await composer.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await answer;
+    const answeredAt = Date.now();
+    if (!response.ok()) throw new Error(`the browser Send got ${response.status()} from Dispatch`);
+    const id = String(field(await response.json(), "id"));
+    this.record.emit({ kind: "send", session: this.session, id, clickedAt, answeredAt });
+    return { id, clickedAt, answeredAt };
+  }
+
+  /** Whether the page offers Stop now. */
+  async stopOffered(): Promise<boolean> {
+    return (await this.page.getByRole("button", { exact: true, name: "Stop" }).count()) > 0;
+  }
+
+  /** Presses Stop and gives Dispatch's answer to it, with the time of the press and of the answer. */
+  async stop(): Promise<{ pressedAt: number; answeredAt: number; status: number; body: unknown }> {
+    const path = `/api/v1/agents/${this.session}/interrupts`;
+    const answer = this.page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === path,
+      { timeout: 90_000 }
+    );
+    const pressedAt = Date.now();
+    await this.page.getByRole("button", { exact: true, name: "Stop" }).click();
+    const response = await answer;
+    const answeredAt = Date.now();
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      body = await response.text();
+    }
+    const outcome = { pressedAt, answeredAt, status: response.status(), body };
+    this.record.emit({ kind: "stop", session: this.session, ...outcome });
+    return outcome;
+  }
+
+  /** What the page says of the last Stop press (agent-stop-outcome), or null. */
+  async stopOutcome(): Promise<string | null> {
+    const outcome = this.page.getByTestId("agent-stop-outcome");
+    return (await outcome.count()) > 0 ? await outcome.first().innerText() : null;
+  }
+
+  /** The rows of the person's Send whose text holds `token`. */
+  async rows(token: string): Promise<RowState[]> {
+    return (await this.page.evaluate(ROWS(token))) as RowState[];
+  }
+
+  /** The row of the stored message `id`, by the id the page names it with. */
+  async rowOf(id: string): Promise<RowState | undefined> {
+    const row = this.page.locator(sendRowSelector(id)).first();
+    if ((await row.count()) === 0) return undefined;
+    return {
+      testid: await row.getAttribute("data-testid"),
+      messageId: id,
+      text: await row.innerText(),
+      notices: await row.getByTestId("agent-delivery-notice").allInnerTexts(),
+      controls: (await row.locator('button,[role="button"],a').allInnerTexts()).map((text) =>
+        text.trim()
+      ),
+    };
+  }
+
+  /** The session line (data-testid session-held), or null while the page shows none. */
+  async sessionLine(): Promise<string | null> {
+    const line = this.page.getByTestId("session-held");
+    return (await line.count()) > 0 ? await line.first().innerText() : null;
+  }
+
+  /** When the page first drew `token` in an assistant row, or in a user row. */
+  async drawn(
+    token: string,
+    kind: "assistant" | "user" = "assistant"
+  ): Promise<number | undefined> {
+    const at = await this.page.evaluate(
+      ({ token, kind }) =>
+        Reflect.get(Reflect.get(Reflect.get(window, "__servedRowsDraws") ?? {}, kind) ?? {}, token),
+      { token, kind }
+    );
+    return typeof at === "number" ? at : undefined;
+  }
+
+  /** Waits until `probe` holds of the page, then gives its value. */
+  async until<T>(what: string, probe: () => Promise<T>, capMs: number): Promise<NonNullable<T>> {
+    return waitFor(what, probe, capMs, 200);
+  }
+
+  async shot(name: string): Promise<string> {
+    const path = join(this.dir, `${String(++this.shots).padStart(2, "0")}-${name}.png`);
+    await this.page.screenshot({ path, fullPage: false });
+    this.record.emit({ kind: "screenshot", session: this.session, name, path });
+    return path;
+  }
+
+  async reload(): Promise<void> {
+    await this.page.reload({ waitUntil: "domcontentloaded" });
+    await this.page.getByTestId("agent-thread").waitFor({ timeout: 60_000 });
+    this.record.emit({ kind: "view-reloaded", session: this.session });
+  }
+}

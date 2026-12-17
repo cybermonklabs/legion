@@ -1,0 +1,116 @@
+// What a served row runs with: the stack, the pin, the Messages stand-in, the store proxy,
+// Dispatch's records and the browser, and the sessions and live views it opens, which the run
+// ends and keeps the evidence of once the row is over.
+import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { BrowserContext } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { Provider } from "./served-rows-provider";
+import { Session, type SessionOptions } from "./served-rows-session";
+import { type RunRecord, type Stack, waitFor } from "./served-rows-stack";
+import type { StoreProxy } from "./served-rows-store";
+import { type Dispatch, LiveView } from "./served-rows-view";
+
+export class RowContext {
+  /** The values the row was judged on, which the report keeps beside its verdict. */
+  readonly facts: Record<string, unknown> = {};
+  private readonly sessions: Session[] = [];
+  private readonly views: LiveView[] = [];
+
+  constructor(
+    readonly stack: Stack,
+    readonly pin: string,
+    readonly row: string,
+    readonly dir: string,
+    readonly record: RunRecord,
+    readonly provider: Provider,
+    readonly store: StoreProxy,
+    readonly dispatch: Dispatch,
+    private readonly browser: BrowserContext
+  ) {}
+
+  /** A fresh session on the row's pin, launched, live at the listener and listed by Dispatch. */
+  async session(options: Omit<SessionOptions, "pin"> = {}): Promise<Session> {
+    const session = new Session(
+      this.stack,
+      this.store,
+      this.record,
+      { pin: this.pin, ...options },
+      this.dir
+    );
+    this.sessions.push(session);
+    session.prepare(this.provider.url);
+    session.launch();
+    await session.registered();
+    await waitFor(
+      `Dispatch to list session ${session.id}`,
+      () => this.dispatch.lists(session.id),
+      120_000,
+      500
+    );
+    this.record.emit({
+      kind: "session-ready",
+      row: this.row,
+      pin: this.pin,
+      session: session.id,
+      claude: session.claude(),
+      plugin: session.plugin(),
+    });
+    return session;
+  }
+
+  /** The live view of `session`, open in a page of its own. */
+  async view(session: Session): Promise<LiveView> {
+    const view = new LiveView(this.browser, this.stack, this.record, this.dir);
+    this.views.push(view);
+    await view.open(session.id);
+    return view;
+  }
+
+  /** Waits until the stand-in has answered the conversation request carrying `token` and the
+   *  view has drawn that answer, and gives both times. */
+  async answeredAndDrawn(
+    view: LiveView,
+    token: string,
+    capMs = 90_000
+  ): Promise<{ answeredAt: number; drawnAt: number }> {
+    return waitFor(
+      `the answer to ${token} to be drawn`,
+      async () => {
+        const answeredAt = this.provider
+          .carrying(token)
+          .find((request) => request.answeredAt !== undefined)?.answeredAt;
+        const drawnAt = await view.drawn(token);
+        return answeredAt !== undefined && drawnAt !== undefined
+          ? { answeredAt, drawnAt }
+          : undefined;
+      },
+      capMs,
+      100
+    );
+  }
+
+  /** Ends every view and session of the row and keeps their records: each session's journal (file
+   *  and store row), transcript, plugin data and the facts. */
+  async finish(): Promise<void> {
+    for (const view of this.views) await view.close().catch(() => {});
+    this.store.set("pass");
+    for (const session of this.sessions) {
+      await session.close().catch(() => {});
+      const keep = join(this.dir, `session-${session.id}`);
+      mkdirSync(keep, { recursive: true });
+      if (existsSync(session.journalPath)) {
+        cpSync(join(session.config, "legion-bridge"), join(keep, "journal"), { recursive: true });
+      }
+      writeFileSync(
+        join(keep, "journal-store.jsonl"),
+        (await session.journalStore()).map((row) => JSON.stringify(row)).join("\n"),
+        { flag: "w" }
+      );
+      const transcript = session.transcriptPath;
+      if (transcript) copyFileSync(transcript, join(keep, "transcript.jsonl"));
+      if (existsSync(session.pluginData))
+        cpSync(session.pluginData, join(keep, "plugin-data"), { recursive: true });
+    }
+    writeFileSync(join(this.dir, "facts.json"), `${JSON.stringify(this.facts, null, 2)}\n`);
+  }
+}

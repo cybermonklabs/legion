@@ -1,0 +1,143 @@
+// The served rows' run: the stack claude-served-rows.sh started, the run's record, and the waits
+// and checks every row shares. A row fails on a `RowFailure` naming the assertion it failed; any
+// other error is a step of the rig that failed, which fails the row too, with its own words.
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** The stack claude-served-rows.sh built and started, as its stack.json records it. */
+export interface Stack {
+  root: string;
+  work: string;
+  evidence: string;
+  head: string;
+  legion: string;
+  claude: Record<string, { path: string; version: string; sha256: string }>;
+  plugin: string;
+  pluginManifest: { name: string; version: string; daemonApiVersion: number };
+  bun: string;
+  nats: string;
+  envoy: string;
+  envoyTokenFile: string;
+  dispatch: string;
+  agentTokenFile: string;
+  storeDsn: string;
+  heartbeatMs: number;
+  liveWindow: string;
+  goneHorizon: string;
+  control: string;
+  chromium: string;
+}
+
+export function readStack(path: string): Stack {
+  return JSON.parse(readFileSync(path, "utf8")) as Stack;
+}
+
+/** The person every browser request and every Send of the run is. */
+export const PERSON = "served-rows";
+
+/** An assertion a row makes that the run found false. */
+export class RowFailure extends Error {
+  constructor(
+    readonly assertion: string,
+    readonly detail: unknown
+  ) {
+    super(`${assertion}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
+  }
+}
+
+/** Fails the row on `assertion` unless `condition` holds, keeping `detail` beside it. */
+export function check(condition: boolean, assertion: string, detail: unknown = {}): void {
+  if (!condition) throw new RowFailure(assertion, detail);
+}
+
+export function sleep(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
+/** The member `name` of `value` where `value` is an object that has it; undefined otherwise. */
+export function field(value: unknown, name: string): unknown {
+  return typeof value === "object" && value !== null && name in value
+    ? Reflect.get(value, name)
+    : undefined;
+}
+
+/** The run's record: one JSON line per event, in proof.jsonl and on stdout. */
+export class RunRecord {
+  constructor(readonly path: string) {}
+  emit(event: object): void {
+    const line = `${JSON.stringify({ at: Date.now(), ...event })}\n`;
+    appendFileSync(this.path, line);
+    process.stdout.write(line);
+  }
+}
+
+/** A row's own directory of evidence under the run's, which it makes. */
+export function rowDirectory(stack: Stack, pin: string, row: string): string {
+  const directory = join(stack.evidence, "rows", `${row}-${pin}`);
+  mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+/**
+ * Waits until `probe` gives a truthy value, asking every `paceMs`, and gives it back. Past `capMs`
+ * it asks once more and throws, naming `what` and the last value read; a probe that throws ends the
+ * wait with that error. The cap bounds a step of the rig, so a row whose fact never comes ends;
+ * a row that asserts a bound judges the times it recorded, not this cap.
+ */
+export async function waitFor<T>(
+  what: string,
+  probe: () => T | Promise<T>,
+  capMs: number,
+  paceMs = 50
+): Promise<NonNullable<T>> {
+  const until = Date.now() + capMs;
+  let last: unknown;
+  for (;;) {
+    const value = await probe();
+    if (value) return value as NonNullable<T>;
+    last = value;
+    if (Date.now() >= until) {
+      const again = await probe();
+      if (again) return again as NonNullable<T>;
+      throw new Error(
+        `${what} did not happen within ${capMs} ms; last read ${JSON.stringify(last)}`
+      );
+    }
+    await sleep(paceMs);
+  }
+}
+
+/** Every whole JSON line of `path`, skipping a partial last line; none where it does not exist. */
+export function jsonLines(path: string): Record<string, unknown>[] {
+  if (!existsSync(path)) return [];
+  const text = readFileSync(path, "utf8");
+  const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+  return complete.split("\n").flatMap((line) => {
+    if (line.trim() === "") return [];
+    try {
+      return [JSON.parse(line) as Record<string, unknown>];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The p-th percentile of `values` by the nearest-rank rule, undefined for none. */
+export function percentile(values: readonly number[], p: number): number | undefined {
+  if (values.length === 0) return undefined;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+}
+
+/** A token unique to the run, which a row puts in a Send's text to find it in every surface. */
+export function token(label: string): string {
+  const hex = [...crypto.getRandomValues(new Uint8Array(5))]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return `SR${label.toUpperCase().replace(/[^A-Z0-9]/g, "")}-${hex}`;
+}
+
+/** The tokens `token` makes, as a pattern over any text. */
+export const TOKEN = /SR[A-Z0-9]+-[0-9a-f]{10}/g;
