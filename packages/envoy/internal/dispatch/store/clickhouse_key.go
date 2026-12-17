@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // ClickHouseMigrationLockKey is the session-level advisory key Dispatch's ClickHouse migration
@@ -32,7 +34,7 @@ func (s *Store) WithClickHouseMigrationKey(ctx context.Context, fn func(context.
 	if err != nil {
 		return err
 	}
-	ctx, unmark := HoldsConnection(ctx)
+	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
 	if err := s.pollSessionKey(ctx, conn.Conn(), ClickHouseMigrationLockKey, clickHouseKeyName); err != nil {
 		s.closeAndDrop(ctx, conn)
