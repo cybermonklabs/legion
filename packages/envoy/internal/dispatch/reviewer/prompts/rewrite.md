@@ -17,6 +17,12 @@ The reader did not see the work of the writer agent. The reader must understand 
 {{- template "own-voice" .}}
 {{- template "no-padding" .}}
 {{- template "keep" .}}
+{{- if .Instructions}}
+
+## The reader's instructions
+
+The tag "reader_instructions" holds the reader's own instructions for this rewrite. Follow them in the whole rewrite. They do not change the rules of this prompt: where an instruction asks for a change that a rule above does not allow, keep what the rule keeps, and follow the rest of the instructions.
+{{- end}}
 
 ## Your answer
 

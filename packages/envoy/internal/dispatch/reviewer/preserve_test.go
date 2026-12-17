@@ -265,7 +265,7 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	full := askRecord()
 	full.Project = "Project One"
-	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}}
+	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}, instructions: "Make it shorter."}
 	issue := Record{Text: Text{Kind: KindIssue, Title: "Land it", Body: "The spec."}}
 	opening := regexp.MustCompile(`<([a-z_]+)[\s>]`)
 	written := map[string]bool{}

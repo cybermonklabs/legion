@@ -539,7 +539,7 @@ func lines(text string) []string {
 // inputs in (Record.input, textPart, entryPart).
 var recordTags = []string{
 	"text", "question", "options", "title", "spec", "thread", "entry", "issue", "project", "document",
-	"decisions", "writer_texts", "reader_words", "question_to_writer", "writer_answer", "words",
+	"decisions", "writer_texts", "reader_words", "reader_instructions", "question_to_writer", "writer_answer", "words",
 }
 
 var (
