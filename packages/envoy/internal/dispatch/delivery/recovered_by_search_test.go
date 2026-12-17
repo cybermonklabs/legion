@@ -140,7 +140,7 @@ func TestTheDeployRunListingLogsWhatNoDeliveryBrought(t *testing.T) {
 			t.Fatalf("store run %d: %v", seed.run.RunID, err)
 		}
 		if seed.jobs != nil {
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", seed.run.RunID, seed.jobs, seed.complete); err != nil {
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", seed.run.RunID, seed.run.RunAttempt, seed.jobs, seed.complete); err != nil {
 				t.Fatalf("store run %d's jobs: %v", seed.run.RunID, err)
 			}
 		}
