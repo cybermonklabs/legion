@@ -42,8 +42,8 @@ runs:
         dir=$RUNNER_TEMP/zsh-debs
         # A restore that fails part way reports a miss and can leave files that are no saved entry.
         if [[ $CACHE_HIT != true ]]; then rm -rf -- "$dir"; fi
-        packages=$(bash "$GITHUB_ACTION_PATH/install.sh" "$dir")
-        mapfile -t packages <<<"$packages"
+        output=$(bash "$GITHUB_ACTION_PATH/install.sh" "$dir")
+        mapfile -t packages <<<"$output"
         if ! sudo dpkg -i "${packages[@]}"; then
           printf '::error::Could not install the zsh packages: %s\n' "${packages[*]}" >&2
           exit 1

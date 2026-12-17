@@ -854,8 +854,6 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
-  # The two zsh packages .github/actions/install-zsh installs on ci.yaml's test-arm64 legs, keyed on
-  # their pins.
   # why: .github/ci-notes/ci-caches.md#the-zsh-packages
   zsh-debs:
     if: (inputs.only || 'all') == 'all'

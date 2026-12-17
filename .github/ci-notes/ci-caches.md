@@ -843,10 +843,11 @@ file to its pin as it holds a downloaded one, and refuses one with other bytes. 
 is read: a restore that fails part way reports a miss, and the action removes what it left.
 
 Where the entry is missing, as on a pull request that changes a pin, the leg downloads the
-packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-tools.sh`). Where
-ports.ubuntu.com does not serve a package, the leg reads it, and every package after it, from
-Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files.
-Bytes other than the pin are no outage, so no second source is read after them.
+packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-tools.sh`), with
+20 seconds an attempt. Where ports.ubuntu.com does not serve a package, the leg reads it from
+Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files,
+and asks Launchpad first for the packages after it, so an outage of either host costs one ladder.
+Bytes other than the pin are no outage, so no other source is read after them.
 
 Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no run has read for
 7 days.

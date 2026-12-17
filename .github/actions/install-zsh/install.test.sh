@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# Tests for install.sh: a restored file is held to its pin and read from no source; a missing one
-# comes from ports.ubuntu.com, or from Launchpad where ports does not serve it; other bytes from the
-# cache or either source fail the run and leave nothing behind; and --pins answers for packages.txt.
-#
 # No case reaches the network. Each case starts an HTTP origin of its own on 127.0.0.1 that serves
 # `ports/<file>`, and `launchpad/<file>` as a 303 to `librarian/<file>`, as Launchpad answers, and
 # writes every path it is asked for to a log.
 #
 # The curl first on the cases' PATH runs the real one with `--retry-max-time 1` after the
 # installer's arguments, which curl reads as the last word on that option, so a source that does not
-# serve costs a second rather than the pinned minute. It writes down the arguments of its last call.
+# serve costs a second rather than the pinned minute. It writes down each call's arguments first.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -29,11 +25,11 @@ digest_of() {
 }
 
 mkdir -p "$work/bin" "$work/payloads" "$work/dest"
-curl_arguments="$work/curl-arguments"
+curl_calls="$work/curl-calls"
 real_curl=$(command -v curl)
 cat > "$work/bin/curl" <<SH
 #!/usr/bin/env bash
-printf '%s\n' "\$@" > "$curl_arguments"
+printf '%s\n' "\$@" > "\$(mktemp "$curl_calls/call.XXXXXX")"
 exec "$real_curl" "\$@" --retry-max-time 1
 SH
 chmod 0755 "$work/bin/curl"
@@ -126,8 +122,8 @@ origin() {
 pins=$fixture_pins
 run() {
   tmp="$work/tmp"
-  rm -rf "$tmp"
-  mkdir -p "$tmp"
+  rm -rf "$tmp" "$curl_calls"
+  mkdir -p "$tmp" "$curl_calls"
   set +e
   out=$(env INSTALL_ZSH_PINS="$pins" INSTALL_ZSH_PORTS="$base/ports" \
     INSTALL_ZSH_LAUNCHPAD="$base/launchpad" PATH="$work/bin:$PATH" TMPDIR="$tmp" \
@@ -141,6 +137,18 @@ asked_for() { grep -qxF -- "$1" "$log" && echo true || echo false; }
 asked_nothing() { [ -s "$log" ] && echo false || echo true; }
 leftovers() { find "$tmp" -mindepth 1 | sort; }
 nothing_at() { [ -e "$1" ] && echo false || echo true; }
+# every_call <option> <value>: whether each fetch of the run handed curl that option with that
+# value, and the run made one.
+every_call() {
+  local call calls=0
+  for call in "$curl_calls"/call.*; do
+    [ -e "$call" ] || continue
+    calls=$((calls + 1))
+    grep -A1 -xF -- "$1" "$call" | tail -n +2 | grep -qxF -- "$2" || { echo false; return; }
+  done
+  [ "$calls" -gt 0 ] && echo true || echo false
+}
+calls() { find "$curl_calls" -name 'call.*' | wc -l; }
 
 echo "case: the cache restored both packages: they are kept and no source is read"
 origin cache-hit
@@ -151,7 +159,7 @@ run "$dest"
 check "exits 0" "$(is "$status" 0)"
 check "prints both paths in pin order" "$(is "$out" "$dest/$COMMON"$'\n'"$dest/$ZSH")"
 check "says it kept each restored file" \
-  "$(contains "$err" "^install-zsh: $ZSH: kept the restored file, sha256 $ZSH_DIGEST$")"
+  "$(is "$(grep -c "^install-zsh: .*: kept the restored file, sha256 " <<<"$err")" 2)"
 check "asked the origin nothing" "$(asked_nothing)"
 
 echo "case: the entry is missing: ports serves both packages"
@@ -166,10 +174,11 @@ check "names ports as the source" \
   "$(contains "$err" "^install-zsh: $COMMON: $base/ports served it, sha256 $COMMON_DIGEST$")"
 check "read both from ports" "$(is "$(asked_for "/ports/$COMMON")$(asked_for "/ports/$ZSH")" truetrue)"
 check "and read nothing from Launchpad" "$(is "$(contains "$(cat "$log")" '^/launchpad/')" false)"
-check "each fetch allows the source's own scheme alone, redirects included" \
-  "$(contains "$(cat "$curl_arguments")" '^--proto-redir$')"
-check "which for this origin is http" \
-  "$(is "$(grep -cx -- '=http' "$curl_arguments")" 2)"
+check "each fetch keeps the shared ladder, with 20 s an attempt" \
+  "$(is "$(every_call --retry 7)$(every_call --retry-max-time 60)$(every_call --max-time 20)" truetruetrue)"
+check "and allows the source's own scheme alone, redirects included" \
+  "$(is "$(every_call --proto =http)$(every_call --proto-redir =http)" truetrue)"
+check "in each of its 2 fetches" "$(is "$(calls)" 2)"
 check "and left no temporary file" "$(is "$(leftovers)" "")"
 
 echo "case: ports does not serve: Launchpad serves both packages through its redirect"
@@ -178,17 +187,35 @@ rm -- "$root/ports/$COMMON" "$root/ports/$ZSH"
 dest="$work/dest/ports-down"
 run "$dest"
 check "exits 0" "$(is "$status" 0)"
+check "prints both paths in pin order" "$(is "$out" "$dest/$COMMON"$'\n'"$dest/$ZSH")"
 check "zsh-common holds its pinned bytes" "$(is "$(digest_of "$dest/$COMMON")" "$COMMON_DIGEST")"
 check "zsh holds its pinned bytes" "$(is "$(digest_of "$dest/$ZSH")" "$ZSH_DIGEST")"
-check "says ports did not serve zsh-common and Launchpad is read from there on" \
-  "$(contains "$err" "^install-zsh: $COMMON: $base/ports did not serve it (curl exit 22); reading $base/launchpad from here on$")"
+check "says ports did not serve zsh-common" \
+  "$(contains "$err" "^install-zsh: $COMMON: $base/ports did not serve it (curl exit 22)$")"
 check "names Launchpad as the source of zsh" \
   "$(contains "$err" "^install-zsh: $ZSH: $base/launchpad served it, sha256 $ZSH_DIGEST$")"
 check "asked ports for zsh-common" "$(asked_for "/ports/$COMMON")"
-check "and not again for zsh" "$(is "$(asked_for "/ports/$ZSH")" false)"
+check "and did not ask ports for zsh" "$(is "$(asked_for "/ports/$ZSH")" false)"
 check "followed Launchpad's redirect for both" \
   "$(is "$(asked_for "/librarian/$COMMON")$(asked_for "/librarian/$ZSH")" truetrue)"
+check "each of its 3 fetches keeps the ladder and the scheme rule" \
+  "$(is "$(calls)$(every_call --max-time 20)$(every_call --proto =http)$(every_call --proto-redir =http)" 3truetruetrue)"
 check "and left no temporary file" "$(is "$(leftovers)" "")"
+
+echo "case: Launchpad served one package and does not serve the next: ports is read again"
+origin launchpad-down-later
+rm -- "$root/ports/$COMMON" "$root/librarian/$ZSH"
+dest="$work/dest/launchpad-down-later"
+run "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "zsh-common holds its pinned bytes" "$(is "$(digest_of "$dest/$COMMON")" "$COMMON_DIGEST")"
+check "zsh holds its pinned bytes" "$(is "$(digest_of "$dest/$ZSH")" "$ZSH_DIGEST")"
+check "says Launchpad did not serve zsh" \
+  "$(contains "$err" "^install-zsh: $ZSH: $base/launchpad did not serve it (curl exit 22)$")"
+check "names ports as the source of zsh" \
+  "$(contains "$err" "^install-zsh: $ZSH: $base/ports served it, sha256 $ZSH_DIGEST$")"
+check "asked Launchpad, then ports, for zsh" \
+  "$(is "$(grep -nxF -e "/launchpad/$ZSH" -e "/ports/$ZSH" "$log" | cut -d: -f2 | uniq | paste -sd' ')" "/launchpad/$ZSH /ports/$ZSH")"
 
 echo "case: ports serves other bytes: the run fails and Launchpad is not read"
 origin ports-other
@@ -200,7 +227,7 @@ check "names the source, what it served and the pin" \
   "$(contains "$err" "^::error::install-zsh: $COMMON: $base/ports served sha256 $OTHER_DIGEST, not the pinned $COMMON_DIGEST$")"
 check "read nothing from Launchpad" "$(is "$(contains "$(cat "$log")" '^/launchpad/')" false)"
 check "prints no path" "$(is "$out" "")"
-check "leaves nothing at the destination" "$(nothing_at "$dest/$COMMON")"
+check "leaves the destination empty" "$(is "$(ls -A "$dest")" "")"
 check "and left no temporary file" "$(is "$(leftovers)" "")"
 
 echo "case: ports does not serve and Launchpad serves other bytes: the run fails"
@@ -212,7 +239,8 @@ run "$dest"
 check "exits 1" "$(is "$status" 1)"
 check "names Launchpad, what it served and the pin" \
   "$(contains "$err" "^::error::install-zsh: $COMMON: $base/launchpad served sha256 $OTHER_DIGEST, not the pinned $COMMON_DIGEST$")"
-check "leaves nothing at the destination" "$(nothing_at "$dest/$COMMON")"
+check "prints no path" "$(is "$out" "")"
+check "leaves the destination empty" "$(is "$(ls -A "$dest")" "")"
 check "and left no temporary file" "$(is "$(leftovers)" "")"
 
 echo "case: the cache restored other bytes: the run fails and no source is read"
@@ -233,19 +261,32 @@ rm -- "$root/ports/$COMMON" "$root/librarian/$COMMON"
 dest="$work/dest/none-serves"
 run "$dest"
 check "exits 1" "$(is "$status" 1)"
-check "names both sources" \
-  "$(contains "$err" "^::error::install-zsh: $COMMON: no source served it: $base/ports did not, and $base/launchpad gave curl exit 22$")"
-check "leaves nothing at the destination" "$(nothing_at "$dest/$COMMON")"
+check "names both sources and what each did" \
+  "$(contains "$err" "^::error::install-zsh: $COMMON: no source served it; $base/ports: curl exit 22; $base/launchpad: curl exit 22$")"
+check "leaves the destination empty" "$(is "$(ls -A "$dest")" "")"
 check "and left no temporary file" "$(is "$(leftovers)" "")"
 
 echo "case: a pin row that is not <file> <sha256> is refused before any fetch"
 origin bad-row
 pins="$work/bad-row.txt"
-printf '../%s %s\n' "$COMMON" "$COMMON_DIGEST" > "$pins"
-run "$work/dest/bad-row"
+for row in "../$COMMON $COMMON_DIGEST" "$COMMON ${COMMON_DIGEST:0:63}" "$COMMON ${COMMON_DIGEST^^}" \
+  "$COMMON $COMMON_DIGEST extra" "$COMMON" "${COMMON%.deb}.tar $COMMON_DIGEST" "$COMMON $COMMON_DIGEST"$'\r'; do
+  printf '%s\n' "$row" > "$pins"
+  run "$work/dest/bad-row"
+  check "refuses '${row%$'\r'}', exiting 1" "$(is "$status" 1)"
+  check "naming the row" "$(contains "$err" "not a <file> <sha256> row: ")"
+done
+check "and asked the origin nothing" "$(asked_nothing)"
+
+echo "case: a malformed row after a good one is refused before any fetch"
+origin bad-later-row
+pins="$work/bad-later-row.txt"
+printf '%s %s\nnot a row\n' "$COMMON" "$COMMON_DIGEST" > "$pins"
+run "$work/dest/bad-later-row"
 check "exits 1" "$(is "$status" 1)"
-check "names the row" "$(contains "$err" "not a <file> <sha256> row: \.\./$COMMON $COMMON_DIGEST$")"
+check "names the row" "$(contains "$err" "^::error::install-zsh: $pins: not a <file> <sha256> row: not a row$")"
 check "asked the origin nothing" "$(asked_nothing)"
+check "and made no destination" "$(nothing_at "$work/dest/bad-later-row")"
 
 echo "case: a pins file that pins no package is refused"
 origin no-rows
@@ -264,7 +305,9 @@ fixture_key=$out
 pins="$work/dest/moved-pins.txt"
 printf '%s %s\n' "$COMMON" "$COMMON_DIGEST" > "$pins"
 run --pins
-check "another pins file gives another key" "$(is "$([ "$out" != "$fixture_key" ] && echo moved)" moved)"
+check "another pins file exits 0" "$(is "$status" 0)"
+check "and prints its own digest" "$(is "$out" "pins=$(digest_of "$pins")")"
+check "which is another key" "$(is "$(is "$out" "$fixture_key")" false)"
 
 echo "case: the repository's own packages.txt"
 set +e
@@ -273,21 +316,20 @@ status=$?
 set -e
 check "--pins exits 0" "$(is "$status" 0)"
 check "and prints that file's digest" "$(is "$out" "pins=$(digest_of "$script_dir/packages.txt")")"
-# Each source fails, so the run stops at the first row, having read it and asked for its file.
 origin repository-pins
 rm -- "$root/ports/"* "$root/librarian/"*
-set +e
-out=$(env -u INSTALL_ZSH_PINS INSTALL_ZSH_PORTS="$base/ports" INSTALL_ZSH_LAUNCHPAD="$base/launchpad" \
-  PATH="$work/bin:$PATH" bash "$installer" "$work/dest/repository-pins" 2>&1)
-status=$?
-set -e
-while read -r first _; do
-  [[ -z $first || $first == '#'* ]] || break
-done < "$script_dir/packages.txt"
-check "its first row names a .deb" "$(contains "$first" '\.deb$')"
-check "a fetch of it asks ports for that file" "$(asked_for "/ports/$first")"
-check "and then Launchpad" "$(asked_for "/launchpad/$first")"
-check "and fails naming no row as malformed" "$(is "$(contains "$out" 'not a <file> <sha256> row')" false)"
-check "exits 1, no source holding it" "$(is "$status" 1)"
+rows=0
+while read -r -u 3 name digest; do
+  [[ -n $name && $name != '#'* ]] || continue
+  rows=$((rows + 1))
+  pins="$work/repository-row-$rows.txt"
+  printf '%s %s\n' "$name" "$digest" > "$pins"
+  run "$work/dest/repository-row-$rows"
+  check "row $rows ($name) is a <file> <sha256> row" \
+    "$(is "$(contains "$err" 'not a <file> <sha256> row')" false)"
+  check "and a fetch of it asks ports, then Launchpad, for that file" \
+    "$(is "$(asked_for "/ports/$name")$(asked_for "/launchpad/$name")" truetrue)"
+done 3< "$script_dir/packages.txt"
+check "it pins two packages" "$(is "$rows" 2)"
 
 summary "install-zsh's install.sh"

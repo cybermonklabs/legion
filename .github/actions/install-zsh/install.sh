@@ -1,43 +1,53 @@
 #!/usr/bin/env bash
 # install.sh --pins | <directory>
 #
-# --pins prints `pins=<sha256 of packages.txt>`. The action's restore and ci-caches.yaml's zsh-debs
-# job both put it in the Actions cache key, so a new pin is a new entry.
-#
-# <directory> leaves each package packages.txt pins in that directory and prints its path. A file
-# already there, which the action restored from the cache, is held to its pin. A missing one comes
-# from ports.ubuntu.com, or from Launchpad, which serves the same files, where ports did not serve
-# it. Bytes other than the pin fail the run whichever source served them, and no other source is
-# read after them, since other bytes are no outage.
+# --pins prints the part of the Actions cache key that the action's restore and ci-caches.yaml's
+# zsh-debs job share. <directory> gets each package packages.txt pins, and its path is printed.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 pins=${INSTALL_ZSH_PINS:-$script_dir/packages.txt}
-primary=${INSTALL_ZSH_PORTS:-https://ports.ubuntu.com/ubuntu-ports/pool/main/z/zsh}
-second=${INSTALL_ZSH_LAUNCHPAD:-https://launchpad.net/ubuntu/+archive/primary/+files}
+# Launchpad serves the same files as the archive.
+sources=(
+  "${INSTALL_ZSH_PORTS:-https://ports.ubuntu.com/ubuntu-ports/pool/main/z/zsh}"
+  "${INSTALL_ZSH_LAUNCHPAD:-https://launchpad.net/ubuntu/+archive/primary/+files}"
+)
 
 fail() {
   printf '::error::install-zsh: %s\n' "$*" >&2
   exit 1
 }
 
-sha256() {
+hold() {
   local sum
-  sum=$(sha256sum < "$1") || return 1
-  printf '%s\n' "${sum%% *}"
+  sum=$(sha256sum < "$1") || fail "cannot read $1"
+  sum=${sum%% *}
+  [[ $sum == "$2" ]] || fail "$3 sha256 $sum, not the pinned $2"
 }
 
 if [[ $# == 1 && $1 == --pins ]]; then
-  digest=$(sha256 "$pins") || fail "cannot read $pins"
-  printf 'pins=%s\n' "$digest"
+  sum=$(sha256sum < "$pins") || fail "cannot read $pins"
+  printf 'pins=%s\n' "${sum%% *}"
   exit 0
 fi
 if [[ $# != 1 || -z $1 || $1 == -* ]]; then
   fail 'usage: install.sh --pins | <directory>'
 fi
 dir=$1
+names=()
+digests=()
 mapfile -t rows < "$pins"
+for row in "${rows[@]}"; do
+  [[ -n $row && $row != '#'* ]] || continue
+  read -r name digest rest <<<"$row"
+  if [[ ! $name =~ ^[A-Za-z0-9.+~_-]+\.deb$ || ! $digest =~ ^[0-9a-f]{64}$ || -n $rest ]]; then
+    fail "$pins: not a <file> <sha256> row: $row"
+  fi
+  names+=("$name")
+  digests+=("$digest")
+done
+((${#names[@]} > 0)) || fail "$pins pins no package"
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$script_dir/../../scripts/ci-tools.sh"
@@ -53,19 +63,12 @@ mkdir -p -- "$dir"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-count=0
-primary_down=false
-for row in "${rows[@]}"; do
-  [[ -n $row && $row != '#'* ]] || continue
-  read -r name digest rest <<<"$row"
-  if [[ ! $name =~ ^[A-Za-z0-9.+~_-]+\.deb$ || ! $digest =~ ^[0-9a-f]{64}$ || -n $rest ]]; then
-    fail "$pins: not a <file> <sha256> row: $row"
-  fi
-  count=$((count + 1))
+for i in "${!names[@]}"; do
+  name=${names[i]}
+  digest=${digests[i]}
   file=$dir/$name
   if [[ -e $file ]]; then
-    got=$(sha256 "$file") || fail "cannot read $file"
-    [[ $got == "$digest" ]] || fail "$file holds sha256 $got, not the pinned $digest"
+    hold "$file" "$digest" "$file holds"
     printf 'install-zsh: %s: kept the restored file, sha256 %s\n' "$name" "$digest" >&2
     printf '%s\n' "$file"
     continue
@@ -73,26 +76,23 @@ for row in "${rows[@]}"; do
 
   part=$work/$name
   from=''
-  if [[ $primary_down == false ]]; then
-    if fetch "$primary" "$name" "$part"; then
-      from=$primary
+  failures=''
+  for source in "${sources[@]}"; do
+    if fetch "$source" "$name" "$part"; then
+      from=$source
+      break
     else
       status=$?
-      # An outage outlasts one package, so the packages after this one skip that host's ladder.
-      primary_down=true
-      printf 'install-zsh: %s: %s did not serve it (curl exit %s); reading %s from here on\n' \
-        "$name" "$primary" "$status" "$second" >&2
     fi
-  fi
-  if [[ -z $from ]]; then
-    fetch "$second" "$name" "$part" ||
-      fail "$name: no source served it: $primary did not, and $second gave curl exit $?"
-    from=$second
-  fi
-  got=$(sha256 "$part") || fail "cannot read $part"
-  [[ $got == "$digest" ]] || fail "$name: $from served sha256 $got, not the pinned $digest"
+    failures+="; $source: curl exit $status"
+    printf 'install-zsh: %s: %s did not serve it (curl exit %s)\n' "$name" "$source" "$status" >&2
+  done
+  [[ -n $from ]] || fail "$name: no source served it$failures"
+  # An outage outlasts one package, so the source that served goes first for the packages after it.
+  if [[ $from != "${sources[0]}" ]]; then sources=("$from" "${sources[0]}"); fi
+  # Other bytes are no outage, so no other source is read after them.
+  hold "$part" "$digest" "$name: $from served"
   mv -- "$part" "$file"
   printf 'install-zsh: %s: %s served it, sha256 %s\n' "$name" "$from" "$digest" >&2
   printf '%s\n' "$file"
 done
-((count > 0)) || fail "$pins pins no package"
