@@ -2711,6 +2711,7 @@ its live socket, refused `INVALID_FRAME`, closes and reconnects with the backoff
 it offers a reload once every live process serves one build that is not the page's (`web/src/features/shell/DeploymentResilience.tsx`);
 it keeps each write it has not seen confirmed, and it leaves a draft or held write it cannot read untouched, so typing survives a change of version, but for a damaged entry and another person's entry (`web/src/features/writes/tab-storage.ts`, `judgeEntry`).
 A sign-out is the exception: it clears every draft and held write the tab keeps that names the person, readable or not, since the person leaving a shared browser chose to.
+It keeps the person's pending document edits (`packages/proof-editor/src/pending-edits.ts`), which are unsent typing that only their Discard, the server's acknowledgement or a restore removes; a row this build writes names the login that typed it and is restored and shown for that login alone.
 
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
 
