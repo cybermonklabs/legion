@@ -236,15 +236,21 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	return h.record("g", evidence)
 }
 
-// deadlockArm is case g's deadlock arm. A migration that starts while the rebuild waits for the
-// table's writers waits for the rebuild's table lock, and is among the transactions the rebuild's
-// later wait for old snapshots must outlast. The writer commits as soon as the migration waits, so
-// the rebuild of the small partial graph reaches that wait within deadlock_timeout, and PostgreSQL's
-// deadlock check ends the migration with SQLSTATE 40P01. The runner tries it again; the harness's
-// held snapshot keeps the rebuild at its wait, so the retry waits under the lock watch, whose
-// give-way then cancels the rebuild.
+// deadlockArm is case g's deadlock arm. The drop of an index that starts while the rebuild waits for
+// the table's writers waits for the rebuild's table lock, and is among the transactions the
+// rebuild's later wait for old snapshots must outlast. The writer commits as soon as the drop waits,
+// so the rebuild of the small partial graph reaches that wait within deadlock_timeout (1 s), and
+// PostgreSQL's deadlock check ends the drop with SQLSTATE 40P01 before its lock watch's first
+// reading, which for a concurrent build or drop comes one 25th of IndexBuildLockTimeout later (a
+// migration's watch reads every 200 ms, before the check runs). The runner tries the drop again; the
+// harness's held snapshot keeps the rebuild at its wait, so the retry waits under the lock watch,
+// whose give-way then cancels the rebuild.
 func (h Harness) deadlockArm(ctx context.Context, p Process, t table, evidence map[string]any) error {
 	name := qualified(t.name)
+	dropped := t.name + "_deadlock"
+	if err := h.exec(ctx, `create index `+dropped+` on `+name+` (id)`); err != nil {
+		return err
+	}
 	// The table grows under the pause, before the snapshot is held, as in case l.
 	if err := h.SetPaused(ctx, true); err != nil {
 		return err
@@ -286,19 +292,23 @@ func (h Harness) deadlockArm(ctx context.Context, p Process, t table, evidence m
 		took time.Duration
 		err  error
 	}
-	migrated := make(chan result, 1)
+	done := make(chan result, 1)
 	go func() {
-		took, err := h.migrate(armCtx, "g_alter_deadlock.up.sql", `alter table `+name+` add column g_deadlock integer`)
-		migrated <- result{took, err}
+		took, err := h.dropRetired(armCtx, dropped)
+		done <- result{took, err}
 	}()
-	waitErr := h.wait(armCtx, "the migration's wait for "+name, func() (bool, error) {
+	waitErr := h.wait(armCtx, "the drop's wait for "+name, func() (bool, error) {
 		var waiting bool
 		err := h.DB.Pool.QueryRow(armCtx, `select exists (select from pg_catalog.pg_locks
-			where relation = $1::regclass and not granted and mode = 'AccessExclusiveLock' and pid <> $2)`, name, pid).Scan(&waiting)
+			where relation = $1::regclass and not granted and mode = 'ShareUpdateExclusiveLock' and pid <> $2)`, name, pid).Scan(&waiting)
 		return waiting, err
 	})
 	commitErr := writer.Commit(armCtx)
-	r := <-migrated
+	r := <-done
+	if r.err != nil {
+		// A drop that failed leaves the rebuild at its wait; the snapshot goes so that it ends.
+		_ = release()
+	}
 	ended, endErr := h.endLine(armCtx, p, mark, name, index)
 	if err = judgeReleaseAfterDeadlock(errors.Join(r.err, waitErr, commitErr, endErr), ended, h.gaveWay(), pid); err != nil {
 		return err
@@ -313,7 +323,7 @@ func (h Harness) deadlockArm(ctx context.Context, p Process, t table, evidence m
 	if err = h.waitNoLeftover(ctx, p, mark, name, []string{unqualified(index)}, atEnd); err != nil {
 		return err
 	}
-	evidence["deadlock"] = map[string]any{"index": index, "migration_seconds": r.took.Seconds(), "ended": ended}
+	evidence["deadlock"] = map[string]any{"index": index, "drop_seconds": r.took.Seconds(), "ended": ended}
 	return nil
 }
 
