@@ -105,7 +105,7 @@ No type-check result or previous report is reused: both sides still run the stri
 
 The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
 Provenance identifies the run, attempt and pull-request head, distinct from the merge head the report compares.
-After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
+After a CI run that was not cancelled finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
 The report gives `GH_TOKEN` only to its queue read and removes it before starting tools, git or Docker.

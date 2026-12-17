@@ -18,9 +18,12 @@ permissions: {}
 jobs:
   post:
     # Only a pull request's run makes the report, and only a pull request of this repository got a
-    # check before the cut (the lint job's post was limited the same way).
+    # check before the cut (the lint job's post was limited the same way). A cancelled run's report
+    # is read by no one: a newer push replaced its head, its pull request closed, or a newer run of
+    # the same head posts its own.
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
