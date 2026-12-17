@@ -38,7 +38,10 @@
 // autovacuum worker is not one of them: it can connect even when table options disable
 // autovacuum, but VACUUM and ANALYZE move none of the counters the Meter reads
 // (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads). The lock also keeps maintenance off the
-// relation during the samples (otherBackends).
+// relation during the samples (otherBackends). Only the measured statement plans under the
+// transaction's planner settings: every statement measureOn sends, its counters and its
+// read of the relation's indexes among them, runs with max_parallel_workers_per_gather = 0, so a
+// test's parallel settings take workers from the server's pool for the measured statement alone.
 //
 // A statement that writes the relation is measured on a database of its own (WritesOn), a copy of
 // the seeded template, in a transaction that first replays the statements the store's transaction
@@ -111,6 +114,7 @@ type Statement struct {
 	Args     []any
 	Writes   bool
 	Measured []Measurement
+	replay   []sentStatement
 }
 
 // Option sets one of a Meter's choices.
@@ -199,6 +203,64 @@ func (m *Meter) MeasureWith(ctx context.Context, pool *pgxpool.Pool, statement *
 	}
 	defer conn.Release()
 	return m.measureOn(ctx, conn, false, statement.SQL, statement.Args, form, settings)
+}
+
+// WritePair holds two measurements of one write on the same PostgreSQL backend.
+type WritePair struct {
+	First, Second Measurement
+	BackendPID    uint32
+}
+
+// MeasureWriteTwice repeats the same write measurement on one fresh copy and backend. It replays
+// the statements that preceded the original write, and each measurement rolls its own write back.
+func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, form Form) (WritePair, error) {
+	var result WritePair
+	m.mu.Lock()
+	if m.measuring {
+		m.mu.Unlock()
+		return result, errors.New("pgplan: a measurement is already running")
+	}
+	if !statement.Writes || m.writesOn == nil {
+		m.mu.Unlock()
+		return result, errors.New("pgplan: a write and its copy factory are required")
+	}
+	m.measuring = true
+	replay := slices.Clone(statement.replay)
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.measuring = false
+		m.mu.Unlock()
+	}()
+	pool := m.writesOn(m.t)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return result, fmt.Errorf("acquire a connection for the write pair: %w", err)
+	}
+	defer conn.Release()
+	result.BackendPID = conn.Conn().PgConn().PID()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return result, fmt.Errorf("begin the write pair: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, sent := range replay {
+		if _, err := tx.Exec(ctx, sent.sql, sent.args...); err != nil {
+			return result, fmt.Errorf("replay %q before the write pair: %w", sent.sql, err)
+		}
+	}
+	result.First, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
+	if err != nil {
+		return result, fmt.Errorf("measure the first write: %w", err)
+	}
+	if conn.Conn().PgConn().PID() != result.BackendPID {
+		return result, errors.New("pgplan: the write pair changed PostgreSQL backends")
+	}
+	result.Second, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
+	if err != nil {
+		return result, fmt.Errorf("measure the second write: %w", err)
+	}
+	return result, nil
 }
 
 // Reset forgets the statements measured so far and the writes recorded, so the next store call
@@ -365,6 +427,7 @@ func (m *Meter) measureWrite(ctx context.Context, statement *Statement) {
 	}
 	m.mu.Lock()
 	replay := slices.Clone(m.forwarded)
+	statement.replay = replay
 	m.mu.Unlock()
 	for _, form := range []Form{Generic, Custom} {
 		measured, err := m.measureWriteForm(ctx, replay, statement, form)
@@ -532,6 +595,37 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 			return measured, fmt.Errorf("set local %s: %w", name, err)
 		}
 	}
+	// A test's planner settings reach every statement of its transaction, so under forced parallel
+	// plans each read of countersSQL would run two Gathers and indexesOf one, each with workers
+	// from the server's one pool, which the measured statement and every other client draw from
+	// too. So every statement but the measured statement's plan and run gets
+	// max_parallel_workers_per_gather = 0, and those two get the value the transaction held, each
+	// local to the measurement like every setting here. SHOW is a utility statement and set_config
+	// is parallel unsafe, so neither of the two statements that do this plans a worker of its own.
+	var perGather string
+	if err := q.QueryRow(ctx, "show max_parallel_workers_per_gather", simple).Scan(&perGather); err != nil {
+		return measured, fmt.Errorf("read max_parallel_workers_per_gather: %w", err)
+	}
+	workersPerGather := func(value string) error {
+		if _, err := q.Exec(ctx, "select set_config('max_parallel_workers_per_gather', $1, true)", value); err != nil {
+			return fmt.Errorf("set local max_parallel_workers_per_gather = %s: %w", value, err)
+		}
+		return nil
+	}
+	// asMeasured runs send, which plans or runs the measured statement, under the transaction's own
+	// max_parallel_workers_per_gather, and the Meter's statements after it serially again.
+	asMeasured := func(send func() error) error {
+		if err := workersPerGather(perGather); err != nil {
+			return err
+		}
+		if err := send(); err != nil {
+			return err
+		}
+		return workersPerGather("0")
+	}
+	if err := workersPerGather("0"); err != nil {
+		return measured, err
+	}
 	if _, err := q.Exec(ctx, "prepare "+name+" as "+sql, simple); err != nil {
 		return measured, fmt.Errorf("prepare: %w", err)
 	}
@@ -586,8 +680,13 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 		prepared = append(prepared, custom)
 		execute = "execute " + custom
 	}
-	if _, err := q.Exec(ctx, "explain (format json) "+execute, simple); err != nil {
-		return measured, fmt.Errorf("plan: %w", err)
+	if err := asMeasured(func() error {
+		if _, err := q.Exec(ctx, "explain (format json) "+execute, simple); err != nil {
+			return fmt.Errorf("plan: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return measured, err
 	}
 	if m.afterCacheFilled != nil {
 		m.afterCacheFilled(ctx, q)
@@ -600,8 +699,13 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 		m.betweenSamples(ctx)
 	}
 	var raw []byte
-	if err := q.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, simple).Scan(&raw); err != nil {
-		return measured, fmt.Errorf("explain analyze: %w", err)
+	if err := asMeasured(func() error {
+		if err := q.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, simple).Scan(&raw); err != nil {
+			return fmt.Errorf("explain analyze: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return measured, err
 	}
 	second, err := sample(ctx, q, m.relation)
 	if err != nil {

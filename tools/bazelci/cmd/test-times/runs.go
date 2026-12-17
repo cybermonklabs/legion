@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -75,32 +74,58 @@ func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads every build-event stream under a run and rejects incomplete streams.
-func readRun(artifacts, id, event string) (*runRead, error) {
+// readRun reads the build-event stream of each leg the run started (startedLegs) and rejects
+// incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation at
+// ordinary/bep.json, read by that exact path and never through a copy elsewhere in the artifact,
+// with a test result for each label of its part; where it ran no test, its empty-part record. Any
+// of these missing makes the samples partial, so the run is refused rather than measured, naming
+// what is missing. Where the run's manifest predates `started`, the reason it read it as it did
+// goes to warn.
+func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(artifacts, id)
-	var streams []string
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && entry.Name() == "bep.json" {
-			streams = append(streams, path)
-		}
-		return nil
-	})
+	legs, older, err := startedLegs(dir, id)
 	if err != nil {
-		return nil, fmt.Errorf("run %s: %w", id, err)
+		return nil, err
+	}
+	if older != "" {
+		fmt.Fprintf(warn, "test-times: %s\n", older)
+	}
+	type stream struct {
+		path string
+		leg  *leg
+	}
+	var streams []stream
+	for i := range legs {
+		leg := &legs[i]
+		if stat, err := os.Stat(filepath.Join(dir, leg.artifact)); err != nil || !stat.IsDir() {
+			return nil, fmt.Errorf("run %s: UNKNOWN: its selection says its route started %s, and the run holds no such artifact, so its samples would be partial", id, leg.artifact)
+		}
+		if len(leg.labels) == 0 {
+			if _, err := os.Stat(filepath.Join(dir, leg.artifact, "empty-part")); err != nil {
+				return nil, fmt.Errorf("run %s: UNKNOWN: %s ran no test and holds no empty-part record, so its samples would be partial", id, leg.artifact)
+			}
+			continue
+		}
+		ordinary := filepath.Join(dir, leg.artifact, "ordinary", "bep.json")
+		if _, err := os.Stat(ordinary); err != nil {
+			return nil, fmt.Errorf("run %s: UNKNOWN: %s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown and its samples would be partial", id, leg.artifact, len(leg.labels))
+		}
+		streams = append(streams, stream{path: ordinary, leg: leg})
+		fresh := filepath.Join(dir, leg.artifact, "fresh", "bep.json")
+		if _, err := os.Stat(fresh); err == nil {
+			streams = append(streams, stream{path: fresh})
+		}
 	}
 	if len(streams) == 0 {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
 	}
-	slices.Sort(streams)
 	r := &runRead{info: info, samples: map[string]*sample{}, reached: map[string]bool{}}
-	for _, path := range streams {
+	for _, entry := range streams {
+		path := entry.path
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return nil, err
@@ -114,9 +139,11 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 		if err != nil {
 			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
 		}
+		results := map[string]bool{}
 		shards := map[string]map[int32]float64{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
+			results[strings.TrimPrefix(t.ID.Label, "@@")] = true
 			if !executed(t) {
 				continue
 			}
@@ -124,6 +151,12 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 				shards[t.ID.Label] = map[int32]float64{}
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
+		}
+		if entry.leg != nil {
+			if missing := entry.leg.unreported(results); len(missing) > 0 {
+				return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
+					id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
+			}
 		}
 		for label, byShard := range shards {
 			var total float64
@@ -139,6 +172,115 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 		}
 	}
 	return r, nil
+}
+
+// leg is one leg the run started: the artifact it owes and the labels of its part.
+type leg struct {
+	artifact string
+	labels   []string
+}
+
+// unreported is the labels of the leg's part that results, the labels its ordinary build-event
+// file holds a test result of, does not hold, each read without the main repository's `@@`.
+func (l leg) unreported(results map[string]bool) []string {
+	var missing []string
+	for _, label := range l.labels {
+		if !results[strings.TrimPrefix(label, "@@")] {
+			missing = append(missing, label)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+// startedLegs is every leg the run started, and the one line to print where it had to read an
+// older manifest. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
+// in `started`: the targets job's manifest, which every leg validates before it runs and which
+// `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there. A route starts one test
+// job on a named dispatch and test-x86_64 alone on the release route, while every job keeps its
+// partition entry, so `started` is what says which legs owe evidence
+// (.github/scripts/ci-targets/targets.py, and .github/scripts/leg_selection.py, which holds this
+// contract for the two Python readers). A manifest from before `started` existed cannot say, so
+// the jobs that kept an artifact are read as the jobs that started and the reason is returned to
+// be printed. A manifest that is missing, is not that run's, does not say its selection is
+// complete, holds no legs.<job>.<leg> (or a job with none), or holds a started leg with no
+// labels is an error, as is an artifact under dir that no started leg owes: ci.yaml's one leg
+// upload names each artifact after a started leg, so such an artifact means the manifest and the
+// evidence disagree. These are leg_selection.py's rules.
+func startedLegs(dir, id string) ([]leg, string, error) {
+	type legEntry struct {
+		Labels *[]string `json:"labels"`
+	}
+	var selection struct {
+		RunID    json.Number                    `json:"run_id"`
+		Complete *bool                          `json:"complete"`
+		Started  []string                       `json:"started"`
+		Legs     map[string]map[string]legEntry `json:"legs"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "ci-targets", "selection.json"))
+	if err != nil {
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: %w, so which legs the run has is unknown; download it beside them: gh run download %s -p ci-targets -D %s", id, err, id, dir)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	switch err := decoder.Decode(&selection); {
+	case err != nil:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: %w", id, err)
+	case selection.RunID.String() != id:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json names run %s", id, selection.RunID)
+	case selection.Complete == nil || !*selection.Complete:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json does not say its selection is complete", id)
+	case len(selection.Legs) == 0:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
+	}
+	for _, byLeg := range selection.Legs {
+		if len(byLeg) == 0 {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
+		}
+	}
+	started, older := selection.Started, ""
+	if started == nil {
+		for job, byLeg := range selection.Legs {
+			for number := range byLeg {
+				if stat, err := os.Stat(filepath.Join(dir, "bazel-bep-"+job+"-"+number)); err == nil && stat.IsDir() {
+					started = append(started, job)
+					break
+				}
+			}
+		}
+		slices.Sort(started)
+		older = fmt.Sprintf("run %s's selection predates the `started` key, so the jobs that kept no artifact are read as jobs its route did not start: %s started",
+			id, strings.Join(started, ", "))
+	}
+	var legs []leg
+	for _, job := range started {
+		byLeg, named := selection.Legs[job]
+		if !named || len(byLeg) == 0 {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json says its route started %s, for which it holds no leg", id, job)
+		}
+		for number, entry := range byLeg {
+			if entry.Labels == nil {
+				return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: leg %s of %s holds no labels, so whether it ran a test is unknown", id, number, job)
+			}
+			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: *entry.Labels})
+		}
+	}
+	slices.SortFunc(legs, func(a, b leg) int { return strings.Compare(a.artifact, b.artifact) })
+	owed := map[string]bool{}
+	for _, l := range legs {
+		owed[l.artifact] = true
+	}
+	held, err := filepath.Glob(filepath.Join(dir, "bazel-bep-*"))
+	if err != nil {
+		return nil, "", err
+	}
+	slices.Sort(held)
+	for _, path := range held {
+		if stat, err := os.Stat(path); err == nil && stat.IsDir() && !owed[filepath.Base(path)] {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: %s is no leg the run's selection says its route started: the manifest and the evidence disagree", id, filepath.Base(path))
+		}
+	}
+	return legs, older, nil
 }
 
 // job is the part of the jobs API used to calculate leg limits.

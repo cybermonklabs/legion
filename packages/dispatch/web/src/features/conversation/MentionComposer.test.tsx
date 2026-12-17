@@ -40,6 +40,7 @@ import {
   ApiError,
   api,
   commentBodyRequest,
+  createApiClient,
   NetworkError,
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
@@ -1859,6 +1860,62 @@ test("a failed capability read keeps an immediately sent mention as a draft and 
   }
 });
 
+// A page of this build left open on a Dispatch from before the states route - a release rolling
+// out from it, or one rolled back to it - is answered no route for its states read on every
+// attempt, as that build answers every path under /api/v1 it does not serve. The send of a draft
+// naming a role then reads the full list, which that build serves, and sends in the mode the
+// role's holder advertises there. The client that answers is one of the row's own, whose no-route
+// waits end at once, so the page's own client keeps asking the states route in every other row.
+test("against a Dispatch with no states route, a role mention sent at once reads the full list and delivers in the mode its holder advertises", async () => {
+  const user = userEvent.setup();
+  const asked: string[] = [];
+  const previousBuild = createApiClient(
+    async (input) => {
+      const path = input.toString();
+      asked.push(path);
+      if (path === "/api/v1/agents") {
+        return Response.json([{ ...planner, capabilities: ["aside"] }, worker]);
+      }
+      const route = new URL(path, "http://dispatch.invalid").pathname;
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: `no route for GET ${route}`,
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    },
+    undefined,
+    async () => {}
+  );
+  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    previousBuild.listAgentStates(sessions, roles)
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+  const body = "[@legion-planner](dispatch://role/legion-planner) please look.";
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    expect(asked.some((path) => path.startsWith("/api/v1/agents/states"))).toBe(true);
+    expect(asked).toContain("/api/v1/agents");
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 test.each([0, 200])(
   "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
   async (draftWait) => {
@@ -2514,7 +2571,7 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
           { from: 0, id: "b1" },
           { from: 7, id: "b2" },
         ],
-        body: "Alpha\n\nBeta gamma  ",
+        body: "Alpha\n\nBeta gamma",
       },
       '"3"'
     ),
@@ -2525,9 +2582,92 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
 test("an edit's save carries no block ids while the comment is not indexed", async () => {
   // A comment not indexed is still read under an ETag, which the save is held to.
   expect(await saveEditOfAlphaBeta(bodyRead("Alpha\n\nBeta"))).toEqual([
-    commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma  " }, '"3"'),
+    commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma" }, '"3"'),
     keyedAttempt,
   ]);
+});
+
+/** The records of composer sends the tab keeps (`dispatch.write:`), each as its keep wrote it. */
+function keptComposerRecords(): { detail: { request: Record<string, unknown> } }[] {
+  const records: { detail: { request: Record<string, unknown> } }[] = [];
+  for (let at = 0; at < window.sessionStorage.length; at++) {
+    const name = window.sessionStorage.key(at);
+    if (name?.startsWith("dispatch.write:") !== true) continue;
+    const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as {
+      detail?: { request?: Record<string, unknown> };
+    };
+    if (kept.detail?.request !== undefined) {
+      records.push(kept as { detail: { request: Record<string, unknown> } });
+    }
+  }
+  return records;
+}
+
+// An edit with whitespace at its ends is saved trimmed, with each block's id at its start in the
+// trimmed text, as the build before this one saves it: that build takes the tab's record of the
+// save up after a reload in the same tab - a rollback, or a page of it served during the roll -
+// and makes the save again from the record, its text trimmed and the ids the record keeps. The
+// record therefore keeps no mark of a send that goes as written, and the save that build makes of
+// it is the request this page made.
+test("an edit with whitespace at its ends saves it trimmed with each block id at its start in the trimmed text, which the build before makes again from the record as the same request", async () => {
+  const user = userEvent.setup();
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(
+    bodyRead("Alpha\n\nBeta", ALPHA_BETA)
+  );
+  // Refused, so the tab keeps the save's record for its Retry.
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
+    new ApiError(422, { code: "INVALID", error: "no" })
+  );
+  // Signed in: the tab keeps a send's record under the reader's login.
+  const { view } = renderComposer({
+    edit: { body: "Alpha\n\nBeta", id: "comment-1" },
+    queryClient: signedInAsReader(newQueryClient()),
+  });
+  try {
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    // A word and two spaces typed at Beta's end, then three characters before Alpha: each change
+    // one stretch of the text, so the field follows each block through it.
+    const field = screen.getByLabelText("Edit comment");
+    fireEvent.change(field, { target: { value: "Alpha\n\nBeta gamma  " } });
+    fireEvent.change(field, { target: { value: "  \nAlpha\n\nBeta gamma  " } });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Retry" });
+    expect(saveCommentBody).toHaveBeenCalledTimes(1);
+    const sent = commentBodyRequest(
+      "comment-1",
+      {
+        blocks: [
+          { from: 0, id: "b1" },
+          { from: 7, id: "b2" },
+        ],
+        body: "Alpha\n\nBeta gamma",
+      },
+      '"3"'
+    );
+    expect(saveCommentBody.mock.calls[0]?.[0]).toEqual(sent);
+    const [record, ...others] = keptComposerRecords();
+    expect(others).toEqual([]);
+    const request = record?.detail.request as {
+      asWritten?: true;
+      draft: { body: string };
+      editSave: { blocks: { from: number; id: string }[]; ifMatch: string };
+    };
+    // What the build before sends from the record: the draft trimmed, with the ids the record
+    // keeps, held to its If-Match.
+    expect({
+      asWritten: request.asWritten,
+      madeAgain: commentBodyRequest(
+        "comment-1",
+        { blocks: request.editSave.blocks, body: request.draft.body.trim() },
+        request.editSave.ifMatch
+      ),
+    }).toEqual({ asWritten: undefined, madeAgain: sent });
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
 });
 
 // No save goes out without the ETag of the body its editor read. While the read fails - an older
@@ -2725,6 +2865,43 @@ test("an open edit holding a refusal the build before kept takes a comment that 
     unmountAfter();
     getCommentBody.mockRestore();
     saveCommentBody.mockRestore();
+  }
+});
+
+// This build saves an edit trimmed (`composeRequest`). While the editor holds the reader's text,
+// another writer saves the comment as that text trimmed - what a save of it would save: the field
+// takes the comment and offers nothing beside it. Saved as other words, the reader's text waits
+// beside the comment.
+test("an open edit takes a comment saved meanwhile as its text trimmed, and offers its text beside one of other words", async () => {
+  const user = userEvent.setup();
+  const written = "  T2 \n";
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("B"));
+  const options = { edit: { body: "B", id: "comment-1" } };
+  const shown = async (savedAs: string) => {
+    const queryClient = signedInAsReader(newQueryClient());
+    const { rerender, view } = renderComposer({ ...options, queryClient });
+    try {
+      await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
+      await act(async () => {});
+      await user.click(screen.getByLabelText("Edit comment"));
+      await user.keyboard("{Control>}a{/Control}");
+      await user.paste(written);
+      rerender({ ...options, edit: { body: savedAs, id: "comment-1" }, queryClient });
+      await waitFor(() =>
+        expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe(savedAs)
+      );
+      return screen.queryByRole("button", { name: "Use my edit" }) !== null;
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect({ otherWords: await shown("T3"), trimmed: await shown("T2") }).toEqual({
+      otherWords: true,
+      trimmed: false,
+    });
+  } finally {
+    getCommentBody.mockRestore();
   }
 });
 

@@ -59,8 +59,6 @@ func rowOnlyDispatch(t *testing.T, rows map[string]string) *rowOnlyServer {
 		}
 	}))
 	t.Cleanup(server.Close)
-	// The client sends on the server's own transport, whose connections no other test's server
-	// closes as it closes http.DefaultTransport's.
 	reads.client = dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
 	return reads
 }
