@@ -74,21 +74,39 @@ func configFilters(cfg nats.ConsumerConfig) []string {
 // later build adds) reaches the durable whichever build rolls out first. It adds and nothing else:
 // it removes no filter, and changes no other setting, since changing what a reader's durable reads
 // otherwise is an operator's step; each setting that still differs from the declaration is logged
-// at WARN by name and left. An added filter's subject is new to the stream, so no message it
-// stored before the addition is skipped. Two listeners that find it absent together each send the
-// create, and nats-server answers the second with the first's consumer when their configurations
-// agree. A failure is logged at WARN and returned, and the caller goes on: ClickHouse's reader is
-// no part of delivery, and the next start tries again. The listener that owns the stream and holds
-// the session consumers' calls (natsgrant.Listener) calls it once its start has ensured the
+// at WARN by name and left. Two listeners that find it absent together each send the create, and
+// nats-server answers the second with the first's consumer when their configurations agree.
+//
+// A lane message the stream stores before the durable gains the lane's filter is lost to
+// ClickHouse if ClickHouse pulls in between: nats-server moves a pull consumer past each message
+// its filters do not match and does not move it back when a filter is added (v2.15.1 consumer.go,
+// getNextMsg and updateConfig). A listener's start that reconciles the lane onto the stream calls
+// this a few milliseconds later, before it delivers anything, so in a rollout no such message
+// exists; and the keeper of a client WithClickHouseDurable names runs it again each period. So the
+// window is from the stream's gaining the lane with no ensure that succeeds right after it (an
+// ensure that failed, the start of a host's listener, which runs none, an operator's edit of the
+// stream) to the next ensure that succeeds: one keeper period (defaultKeepInterval, 30 s) at most
+// while a listener that ensures runs and its ensures succeed, longer only while none does.
+//
+// A failure is logged at WARN and returned, and the caller goes on: ClickHouse's reader is no
+// part of delivery, and the keeper's next pass tries again. The listener that owns the stream and
+// holds the session consumers' calls (natsgrant.Listener) calls it once its start has ensured the
 // stream; its grant holds the stream's info and the durable's info, create and update. Each
 // request is bounded by ctx and RequestTimeout.
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
+	return c.ensureClickHouseDurable(ctx, true)
+}
+
+// ensureClickHouseDurable is EnsureClickHouseDurable, logging the settings that differ from the
+// declaration only when reportDifferences is set: a start sets it, and the keeper's pass, which
+// would log the same line every period, does not.
+func (c *Client) ensureClickHouseDurable(ctx context.Context, reportDifferences bool) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	js, logger := c.JS(), c.log()
 	stream, err := js.StreamInfo(Stream, nats.Context(ctx))
 	if err != nil {
-		logger.Warn("ClickHouse's durable could not be ensured: the stream could not be read; the next start tries again", "stream", Stream, "durable", ClickHouseDurable, "error", err)
+		logger.Warn("ClickHouse's durable could not be ensured: the stream could not be read; the keeper's next pass tries again", "stream", Stream, "durable", ClickHouseDurable, "error", err)
 		return err
 	}
 	want := ClickHouseDurableConfig()
@@ -106,7 +124,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		}
 	}
 	if err != nil {
-		logger.Warn("ClickHouse's durable could not be read or created; the next start tries again", "stream", Stream, "durable", ClickHouseDurable, "error", err)
+		logger.Warn("ClickHouse's durable could not be read or created; the keeper's next pass tries again", "stream", Stream, "durable", ClickHouseDurable, "error", err)
 		return err
 	}
 	deployed := info.Config
@@ -122,13 +140,13 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		updated.FilterSubject, updated.FilterSubjects = "", slices.Concat(have, added)
 		changed, err := js.UpdateConsumer(Stream, &updated, nats.Context(ctx))
 		if err != nil {
-			logger.Warn("the filters the stream now carries could not be added to ClickHouse's durable; the next start tries again", "stream", Stream, "durable", ClickHouseDurable, "added", added, "error", err)
+			logger.Warn("the filters the stream now carries could not be added to ClickHouse's durable; the keeper's next pass tries again", "stream", Stream, "durable", ClickHouseDurable, "added", added, "error", err)
 			return err
 		}
 		logger.Info("added to ClickHouse's durable the filters the stream now carries", "stream", Stream, "durable", ClickHouseDurable, "added", added)
 		deployed = changed.Config
 	}
-	if differs := clickHouseDurableDifferences(deployed, want); len(differs) > 0 {
+	if differs := clickHouseDurableDifferences(deployed, want); reportDifferences && len(differs) > 0 {
 		logger.Warn("ClickHouse's durable differs from this build's declaration and is left as it is", "stream", Stream, "durable", ClickHouseDurable, "differs", differs)
 	}
 	return nil

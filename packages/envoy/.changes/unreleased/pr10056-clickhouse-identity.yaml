@@ -13,9 +13,16 @@ body: |-
   `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads ClickHouse's durables'
   infos and the two streams' stored messages. A listener that owns `ENVOY_NOTIFICATIONS`, other
   than a host's, creates `clickhouse-notifications` at start over the declared filters the stream
-  carries, and adds to an existing one each such filter it lacks, so a filter whose lane the stream
-  carries later reaches it; it removes and changes nothing else, and logs each other setting that
-  differs from its declaration.
+  carries, and adds to an existing one each such filter it lacks, at start and again at each pass of
+  its stream keeper (every 30 s), so a filter whose lane the stream carries later reaches it; it
+  removes and changes nothing else, and logs at start each other setting that differs from its
+  declaration. A lane message stored after the stream gains the lane and before the durable gains
+  its filter is never delivered to ClickHouse if ClickHouse pulls in between, since nats-server
+  moves a pull consumer past messages its filters do not match: the start adds the filter
+  milliseconds after its own reconcile adds the lane, so the window is open only when the stream
+  gains the lane with no ensure that succeeds right after it (a failed ensure, a host's listener's
+  start, an operator's edit), and closes at the next keeper pass whose ensure succeeds: within 30 s
+  while a listener that ensures is running and its ensures succeed.
 time: 2026-12-17T08:07:33Z
 custom:
     Issue: pr10056

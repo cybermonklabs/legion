@@ -130,8 +130,10 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 }
 
 // keepPass is one pass of the keeper, through the client's current JetStream context: the stream
-// (keepStream), then each of buckets (keepBuckets). Each pass reads the live connection's server
-// version for itself, once the connection reports one (connectedDefaultsAnUnsetCap), so a stream
+// (keepStream), then each of buckets (keepBuckets), then, on a client WithClickHouseDurable names,
+// ClickHouse's durable (ensureClickHouseDurable, which logs its own failure). Each pass reads the
+// live connection's server version for itself, once the connection reports one
+// (connectedDefaultsAnUnsetCap), so a stream
 // with no consumer cap, which an older server leaves unlimited and this binary therefore leaves
 // alone, is raised at the first pass after the server it is connected to has been upgraded to one
 // that caps such a stream at a default of its own. A pass whose connection reports no version
@@ -161,6 +163,9 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
 	}
 	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
+	if c.clickHouseDurable && !c.stopped() {
+		_ = c.ensureClickHouseDurable(ctx, false)
+	}
 }
 
 // keeperStep is one step of a keeper pass. Each step's first read of the stream or a bucket, and
