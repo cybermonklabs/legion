@@ -16,11 +16,13 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
@@ -46,16 +48,18 @@ type AccountSessionConfig struct {
 }
 
 // AccountSession is a session at the broker of a key of this process's own, registered with the
-// identity token of a Google service account this process may mint (at IAM Credentials), and the
-// requests and releases of grants on it. It registers on first use, renews once half a lease has
-// passed, and registers again where the broker says the session is not live. Its methods are safe
-// for concurrent use; they run one at a time.
+// identity token of a Google service account this process may mint (at IAM Credentials, with the
+// access token this machine's metadata server answers), and the requests and releases of grants
+// on it. It registers on first use, renews once half a lease has passed, and registers again
+// where the broker says the session is not live. Its methods are safe for concurrent use; they
+// run one at a time.
 type AccountSession struct {
 	cfg     AccountSessionConfig
 	http    *http.Client
 	log     *slog.Logger
 	runtime string
 	now     func() time.Time
+	access  oauth2.TokenSource
 
 	mu            sync.Mutex
 	current       *accountSession
@@ -108,7 +112,10 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &AccountSession{cfg: cfg, http: redirects.Refused(httpClient), log: log, runtime: runtime, now: time.Now}, nil
+	return &AccountSession{
+		cfg: cfg, http: redirects.Refused(httpClient), log: log, runtime: runtime, now: time.Now,
+		access: oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()),
+	}, nil
 }
 
 // AirlockGrant asks for name alone on the session and releases its grant in the airlock's form. A
@@ -178,16 +185,25 @@ func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, erro
 	return s.current, nil
 }
 
-// accountIdentity is an account's identity token as the trade presents it, minted anew once the
-// one minted last is older than the mint's cache, which is far shorter than the token lives.
+// accountIdentity is an account's Google identity token as the trade presents it: one IAM
+// Credentials generateIdToken for audience, with includeEmail set, that spends this machine's own
+// access token, which access reads from its metadata server and reuses until it expires.
 type accountIdentity struct {
-	account string
-	mint    *ciphertoken.GoogleAccount
+	account, audience, iamURL string
+	http                      *http.Client
+	access                    oauth2.TokenSource
 }
 
-func (a accountIdentity) Token(context.Context) (string, string, error) {
-	token, err := a.mint.Read()
-	return token, oauthwire.SubjectTokenTypeGoogle, err
+func (a accountIdentity) Token(ctx context.Context) (string, string, error) {
+	access, err := a.access.Token()
+	if err != nil {
+		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.account, err)
+	}
+	token, err := generateIDToken(ctx, a.http, a.iamURL, a.account, a.account, a.audience, access.AccessToken)
+	if err != nil {
+		return "", "", err
+	}
+	return token, oauthwire.SubjectTokenTypeGoogle, nil
 }
 
 func (a accountIdentity) Describe() string {
@@ -204,14 +220,13 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if err != nil {
 		return nil, err
 	}
-	mint := ciphertoken.NewGoogleAccount(audience)
-	mint.ServiceAccount, mint.IAMCredentialsURL, mint.HTTP = s.cfg.Account, s.cfg.IAMCredentialsURL, s.http
+	identity := accountIdentity{account: s.cfg.Account, audience: audience, iamURL: s.cfg.IAMCredentialsURL, http: s.http, access: s.access}
 	key, err := proof.NewKey()
 	if err != nil {
 		return nil, err
 	}
 	trader, err := New(Config{
-		BrokerURL: s.cfg.Broker, Key: key, Subject: accountIdentity{account: s.cfg.Account, mint: mint}, Session: s.cfg.Session, HTTP: s.http, Log: s.log,
+		BrokerURL: s.cfg.Broker, Key: key, Subject: identity, Session: s.cfg.Session, HTTP: s.http, Log: s.log,
 	})
 	if err != nil {
 		return nil, err
