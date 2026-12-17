@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/journal.go b/packages/daemon/internal/claudebridge/journal.go
+index 40942306bf..a7a28c2103 100644
+--- a/packages/daemon/internal/claudebridge/journal.go
++++ b/packages/daemon/internal/claudebridge/journal.go
+@@ -470,7 +470,7 @@ func (j *Journal) ResponseSince(captureID string, seq uint64) (forwarded, toolUs
+ 	j.mu.Lock()
+ 	defer j.mu.Unlock()
+ 	for _, entry := range j.entries[:j.durable] {
+-		if r := entry.record; r.Kind == JournalResponse && !r.Auxiliary && r.CaptureID == captureID && r.Seq > seq {
++		if r := entry.record; r.Kind == JournalResponse && r.CaptureID == captureID && r.Seq > seq {
+ 			forwarded, toolUse = true, toolUse || r.ToolUse
+ 		}
+ 	}

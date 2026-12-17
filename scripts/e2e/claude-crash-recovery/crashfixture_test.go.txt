@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -34,6 +35,9 @@ type crashFixture struct {
 	armed, entered bool
 	release        chan struct{}
 	fault          string
+	// answered is closed by release_response, which lets a held sync of a model answer's record go
+	// on to commit.
+	answered chan struct{}
 }
 
 func (c *crashFixture) event(kind string, fields map[string]any) {
@@ -49,9 +53,10 @@ func (c *crashFixture) event(kind string, fields map[string]any) {
 }
 
 // control serves one request of the fixture: arm_pipe holds the reader before its next syscall for
-// good; fail_evidence and hold_evidence set the journal fault; probe_pipe answers how many bytes
-// wait in Claude Code's stdout pipe, and snapshot_pipe also copies them with tee(2), which leaves
-// them in the pipe, once the armed reader waits.
+// good; fail_evidence, hold_evidence and hold_response set the journal fault, and release_response
+// lets the sync hold_response held commit; probe_pipe answers how many bytes wait in Claude Code's
+// stdout pipe, and snapshot_pipe also copies them with tee(2), which leaves them in the pipe, once
+// the armed reader waits.
 func (c *crashFixture) control(conn net.Conn) {
 	defer conn.Close()
 	var req struct {
@@ -73,6 +78,19 @@ func (c *crashFixture) control(conn net.Conn) {
 	case "fail_evidence", "hold_evidence":
 		c.mu.Lock()
 		c.fault = req.Op
+		c.mu.Unlock()
+	case "hold_response":
+		c.mu.Lock()
+		c.fault, c.answered = req.Op, make(chan struct{})
+		c.mu.Unlock()
+	case "release_response":
+		c.mu.Lock()
+		if c.fault == "hold_response" {
+			c.fault = ""
+			close(c.answered)
+		} else {
+			answer["error"] = "no model answer's record is held"
+		}
 		c.mu.Unlock()
 	case "probe_pipe", "snapshot_pipe":
 		c.mu.Lock()
@@ -183,9 +201,10 @@ func crashEvidence(kind JournalKind) bool {
 	return false
 }
 
-// Sync fails or holds an append that carries evidence while the fault says so, and otherwise syncs
-// and copies the file whole to durable-<dev>-<ino>.jsonl: the image a restore after a power loss or
-// a kill under fault keeps.
+// Sync fails or holds an append that carries evidence while the fault says so, holds an append that
+// carries a model answer's record until release_response while hold_response is set, and otherwise
+// syncs and copies the file whole to durable-<dev>-<ino>.jsonl: the image a restore after a power
+// loss or a kill under fault keeps.
 func (f *crashFile) Sync() error {
 	info, err := f.Stat()
 	if err != nil {
@@ -198,21 +217,22 @@ func (f *crashFile) Sync() error {
 		}
 	}
 	var added []JournalRecord
-	hasEvidence := false
+	hasEvidence, hasAnswer := false, false
 	for _, line := range bytes.Split(data[min(f.synced, int64(len(data))):], []byte("\n")) {
 		var record JournalRecord
 		if json.Unmarshal(line, &record) == nil {
 			added = append(added, record)
 			hasEvidence = hasEvidence || crashEvidence(record.Kind)
+			hasAnswer = hasAnswer || record.Kind == JournalResponse && !record.Auxiliary
 		}
 	}
 	c := f.owner
 	c.mu.Lock()
-	fault := c.fault
+	fault, answered := c.fault, c.answered
 	c.mu.Unlock()
 	phase := "append"
 	if f.rewrite {
-		phase, hasEvidence = "rewrite", false
+		phase, hasEvidence, hasAnswer = "rewrite", false, false
 	}
 	stat := info.Sys().(*syscall.Stat_t)
 	fields := map[string]any{
@@ -234,6 +254,11 @@ func (f *crashFile) Sync() error {
 		}
 		c.event("sync_held", fields)
 		select {}
+	}
+	if hasAnswer && fault == "hold_response" {
+		c.event("sync_held", fields)
+		<-answered
+		c.event("sync_released", fields)
 	}
 	if err := f.File.Sync(); err != nil {
 		return err
@@ -268,7 +293,9 @@ func crashWriteImage(path string, data []byte) error {
 
 // TestCrashFixtureBridge runs the bridge as `legion claude-bridge` does, over the claude command
 // line CF_ARGV names, with the seams above; the fixture starts this test binary as its bridge and
-// kills it with SIGKILL. Run by hand, it skips.
+// kills it with SIGKILL. CF_MANAGED_DIR, where set, is where the bridge reads managed settings,
+// since the account that runs the fixture cannot write /etc/claude-code; CF_REWRITE_EVERY, where
+// set, is how many appends the journal makes between its own rewrites. Run by hand, it skips.
 func TestCrashFixtureBridge(t *testing.T) {
 	if os.Getenv("CF_ROLE") != "bridge" {
 		t.Skip("runs only as the crash fixture's bridge process")
@@ -278,9 +305,17 @@ func TestCrashFixtureBridge(t *testing.T) {
 	if err := json.Unmarshal([]byte(os.Getenv("CF_ARGV")), &argv); err != nil {
 		t.Fatal(err)
 	}
+	if managed := os.Getenv("CF_MANAGED_DIR"); managed != "" {
+		managedSettingsDir = managed
+	}
 	cfg, err := Configure(argv, os.Environ())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if every := os.Getenv("CF_REWRITE_EVERY"); every != "" {
+		if cfg.rewriteEvery, err = strconv.Atoi(every); err != nil {
+			t.Fatal(err)
+		}
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "seams.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {

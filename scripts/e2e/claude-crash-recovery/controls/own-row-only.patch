@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 7c5fa2f89e..a148cbd8e8 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -248,8 +248,7 @@ func (r recoveryRead) holds(uuid string) bool {
+ // parent chain reaches it. A chain that reaches it holds a row whose own parent it is, so a row
+ // naming it as its parent answers that without a walk of any chain.
+ func (r recoveryRead) descends(uuid string) bool {
+-	_, parented := r.parented[uuid]
+-	return parented || r.holds(uuid)
++	return r.holds(uuid)
+ }
+ 
+ // sidechainBetween answers whether a sidechain file holds a row written at or after from and
