@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -177,6 +179,20 @@ type bootConfig struct {
 	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.
 	HNSWFreezeThreshold int64
 	HNSWFreezeInterval  time.Duration
+	// IndexUpkeep is the index upkeep's configuration (indexupkeep.Config): the
+	// DISPATCH_INDEX_UPKEEP_* settings and DISPATCH_DATABASE_GAUGE_FAILING_AGE, the freeze's threshold
+	// override, which its freezing guard reads too, and the DISPATCH_TEST_INDEX_UPKEEP_* test hooks.
+	IndexUpkeep indexupkeep.Config
+	// DatabaseGauge is the gauge the index upkeep's rebuild guards read: the Cloud SQL gauge
+	// DISPATCH_DATABASE_GAUGE names, the fixed gauge DISPATCH_TEST_DATABASE_GAUGE_FILE names under
+	// the test hooks, or nil for none, with which the server starts no rebuild and says so once.
+	// DatabaseGaugeConfig names it as the upkeep's record keeps it: "cloudsql:<connection name>",
+	// "fixed:<path>" or "".
+	DatabaseGauge       dbgauge.Gauge
+	DatabaseGaugeConfig string
+	// DatabaseGaugeFile is DISPATCH_TEST_DATABASE_GAUGE_FILE as the test hooks read it, which
+	// resolveBootFeatures makes DatabaseGauge.
+	DatabaseGaugeFile string
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow

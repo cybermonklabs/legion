@@ -26,7 +26,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 	for _, name := range []string{
 		"sharedPoolSize", "RoomsPoolSize", "roomAppendsPoolSize", "healthPoolSize", "LeasePoolSize",
 		"outboxPoolSize", "compactionPoolSize", "textTreePoolSize", "registryPoolSize", "horizonPoolSize",
-		"listenerConnections", "HNSWFreezeConnections",
+		"listenerConnections", "HNSWFreezeConnections", "IndexUpkeepConnections",
 	} {
 		sum += readCount(name)
 	}
@@ -50,6 +50,7 @@ func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 		"horizonPoolSize":           horizonPoolSize,
 		"listenerConnections":       listenerConnections,
 		"HNSWFreezeConnections":     HNSWFreezeConnections,
+		"IndexUpkeepConnections":    IndexUpkeepConnections,
 		"ConnectionsPerProcess":     ConnectionsPerProcess,
 		"2 * ConnectionsPerProcess": 2 * ConnectionsPerProcess,
 		"listenerConnections - 1":   listenerConnections - 1,

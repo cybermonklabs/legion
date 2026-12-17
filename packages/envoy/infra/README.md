@@ -1803,7 +1803,7 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
 (`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
-`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
+`LISTEN` connections and the direct HNSW freeze and index upkeep connections); the listener's and the front door's pods open none. During a roll, every
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.

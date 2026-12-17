@@ -48,7 +48,8 @@ Size the PostgreSQL sidecar's data disk for the copy, its graphs rebuilt beside 
 
 - `cycle.py`, with `mkplans.py`, `sampler.py`, `hnswparse.py`, `instrument.py` and `run.sh`: the measurement runner, with which a reviewer reruns runs f-a to f-p4-44.
 
-`uvx --with numpy pytest scripts/e2e/index-upkeep-copy` runs `test_ported.py`: the generator at seed 8789 reproduces the committed statistics, a copy that differs fails the comparison, the writer's classes sum to its offered rate and its scheduler offers each statement at its rate, and the rate check fails a shortfall or a failed statement.
+`bazel test //scripts:index_upkeep_copy_ported_test` runs `test_ported.py` on the Python and numpy of the copy's builds Jobs, which the declared uv fetches: the generator at seed 8789 reproduces the committed statistics, a copy that differs fails the comparison, the writer's classes sum to its offered rate and its scheduler offers each statement at its rate, and the rate check fails a shortfall or a failed statement.
+In the directory, a `python3` that imports numpy runs it with `python3 -m unittest -v test_ported`.
 `summary.py expect` reads the very draws `load.py` writes (`load.owner_rows`, `load.reembed_picks`), so the comparison checks a copy against the draws that built it.
 
 ## Rerunning a measurement run

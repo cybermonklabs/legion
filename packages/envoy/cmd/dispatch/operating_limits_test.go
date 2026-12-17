@@ -50,7 +50,7 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		{"internal/dispatch/store", false, []string{
 			"sharedPoolSize", "RoomsPoolSize", "roomAppendsPoolSize", "healthPoolSize", "LeasePoolSize",
 			"outboxPoolSize", "compactionPoolSize", "textTreePoolSize", "registryPoolSize", "horizonPoolSize",
-			"listenerConnections", "HNSWFreezeConnections", "ConnectionsPerProcess", "2 * ConnectionsPerProcess", "listenerConnections - 1",
+			"listenerConnections", "HNSWFreezeConnections", "IndexUpkeepConnections", "ConnectionsPerProcess", "2 * ConnectionsPerProcess", "listenerConnections - 1",
 		}},
 		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
 		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},

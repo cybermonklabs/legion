@@ -605,7 +605,7 @@ func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[stri
 			statementCores += float64(u.config.BuildWorkers)
 		}
 		input.OldestAge, input.OldestName, input.FreezeThreshold = r.oldest.Age, r.oldest.Name, r.threshold
-		input.OtherBuilds, input.Reading, input.GaugeErr, input.Now = len(builds), r.reading, r.gaugeErr, time.Now()
+		input.OtherBuilds, input.Reading, input.GaugeErr, input.Now = len(builds), r.reading, r.gaugeErr, u.now()
 		input.CPUBar, input.StatementCores, input.IndexBytes, input.DiskFactor = u.config.CPUBar, statementCores, graph.size, u.config.DiskFactor
 	}
 	admission := Admit(input)

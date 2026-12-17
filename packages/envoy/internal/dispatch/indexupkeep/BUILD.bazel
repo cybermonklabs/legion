@@ -43,6 +43,7 @@ go_test(
         "cycle_test.go",
         "due_test.go",
         "giveway_test.go",
+        "guards_capture_test.go",
         "guards_test.go",
         "harness_test.go",
         "key_test.go",
@@ -64,6 +65,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/dbgauge",
+        "//packages/envoy/internal/dispatch/dbgauge/dbgaugetest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
         "//packages/envoy/internal/dispatch/store",
