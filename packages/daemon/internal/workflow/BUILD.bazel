@@ -149,6 +149,7 @@ go_test(
         "accepted_parent_test.go",
         "accepting_test.go",
         "adopt_member_test.go",
+        "after_starts_tx_test.go",
         "agent_wait_stale_mark_test.go",
         "agent_wait_test.go",
         "any_order_test.go",
