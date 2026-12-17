@@ -4,21 +4,23 @@ Each patch here is one unit mutant of pull request #8632's R5 (a held stale-plug
 its owner past `worker_background_hours`): the smallest change of production code under
 `packages/daemon/` that gives the defect one Verification v8 control names, marked with a comment
 that opens `// Mutant <id>:`. Each applies alone to the pull request's head
-(`dbb0b742fbeec7f730a041d615ce3d818c186d52`) with `git apply`,
+(`03a43e7aeee3e4b5967c123c773e65d70de4a4aa`) with `git apply`,
 and turns its named test red at its named assertion. The assertion column gives the first failure
 each test prints with the patch applied; a table-driven test prints the same line in each failing
 subtest, which the column names.
 No row is a GAP.
 
-All 36 rows were seen red at `55c42009`, the merge of `main` `6d159545` under that head, each at
+All 36 rows were seen red at `07a18184`, the merge of `main` `f70e6663` under that head, each at
 every `file:line` its assertion column names, after every named test passed unpatched there:
-remote run `20261217T025640Z-de77c69e997e-db19`, of branch `legion/BET-2550.mutant-run-55c4`
-(`de77c69e`), whose code is `55c42009`'s with a `mutants/` directory added. The head's one commit
-over `55c42009` changes a document, a contract entry's comment, an `api` test and a comment of an
-`e2e`-tagged file, none of which these `internal/daemon` tests compile.
-`l4i-message-refused.patch` is remade for the merge of `main` `0096ac27`: the patch drops the same
-lines, and only a context line moved, as that merge renamed `finishRefused`'s `noReader` to
-`follow`. The earlier runs below are where each row was first seen red.
+remote run `20261217T134100Z-86a8efcbf050-8ca5`, of branch `legion/BET-2550.mutant-run-07a1`
+(`86a8efcb`), whose code is `07a18184`'s with a `mutants/` directory added. The head's one commit
+over `07a18184` changes a test of `internal/workflow`, which these `internal/daemon` tests do not
+compile.
+Two patches are remade for merges of `main`, each dropping the same lines with only a context line
+moved: `l4i-message-refused.patch` for the merge of `main` `0096ac27`, which renamed
+`finishRefused`'s `noReader` to `follow`, and `l4l-repeat-alert.patch` for the merge of `main`
+`f70e6663`, whose #9158 moved `store.OnCommit` to `pg.OnCommit`. The earlier runs below are where
+each row was first seen red.
 
 Where each row was first seen red, and why it carried to f27333cd:
 - The 14 rows marked **e2a5aba2** were run at `e2a5aba2c4b19dfd13c522b7187e0ab650900816`.

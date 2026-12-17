@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 8a05bef4ed..b157c305a7 100644
+index 61181a7fe7..03b913f67c 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3798,10 +3798,8 @@ func (r *outbox) alertHeldCopy(ctx context.Context, row record.OutboxRow, copied
+@@ -3929,10 +3929,8 @@ func (r *outbox) alertHeldCopy(ctx context.Context, row record.OutboxRow, copied
  	}
  	key := record.OutboxKey(row.ID)
  	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -12,6 +12,6 @@ index 8a05bef4ed..b157c305a7 100644
 -		}
 +		// Mutant l4l-repeat-alert: the alert has no once-only mark, so each run of the copy that is not
 +		// published queues one more alert.
- 		store.OnCommit(ctx, func() {
+ 		pg.OnCommit(ctx, func() {
  			r.log.Info("outbox alert queued: the controller's copy of a refresh-held telling is not published",
  				"row", row.ID, "issue", row.Issue, "role", copied.Role, "key", key)
