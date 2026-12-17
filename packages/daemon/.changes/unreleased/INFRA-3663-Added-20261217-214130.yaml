@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  A role's `legion gh` calls can reach GitHub through the secrets broker's airlock with the role's
+  own broker grant, so repeat reads across pods share the broker's scope token and its
+  revalidated 304s. The daemon key `runtime.kubernetes.agent_secrets.github_airlock` (members
+  `implement`, `review`, which needs `github_apps.one_app_for_both_roles`, and `targets`,
+  `repositories` or `owner`) marks each mapped role's `hosts.yml` with `legion_airlock` beside
+  its token and tells an enrolled launch `LEGION_GH_AIRLOCK_DIR`. The worker shim then runs
+  `legion gh-airlock keep`, which keeps one grant per marked owner in that directory, and the gh
+  relay sends each request that carries the directory's own token to github.com,
+  api.github.com or uploads.github.com through the grant, skipping its own cache for it. When the
+  airlock fails, or the keeper has no grant, the relay sends the request direct with the real
+  token, as before. gh, its git, its extensions and `gh auth token` are unchanged, and every pod
+  keeps its token. `legion_gh_calls` gains `route`, `fallback_requests`, `marked` and `armed`.
+  Removing the key removes the marker at the next refresh, and the relay goes direct.
+time: 2026-12-17T21:41:30Z
+custom:
+  Issue: INFRA-3663
