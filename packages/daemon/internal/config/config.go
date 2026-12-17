@@ -240,12 +240,6 @@ type Config struct {
 	// DispatchTokenFile, the bearer every pane presents (resolveDispatchTokenBroker). The loader
 	// reads no environment, so it decides nothing about that trade: boot makes it.
 	DispatchTokenBroker bool
-	// ControllerOnlyExchange is `controller_only_exchange` in effect: only the daemon-launched
-	// controller's pod carries the exchange identity and trades it for its own Dispatch credential,
-	// while issue pods and the daemon keep their existing credentials. It is false beside
-	// DispatchTokenBroker, under which every role trades its own already
-	// (resolveControllerOnlyExchange).
-	ControllerOnlyExchange bool
 	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
 	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
 	// token a launch into a pod built before DispatchTokenBroker was on gets. The daemon never
@@ -553,7 +547,6 @@ type fileConfig struct {
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
 	DispatchTokenTransitionFile *string
-	ControllerOnlyExchange      *bool
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
@@ -1664,9 +1657,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.AdvertiseHost = *file.AdvertiseHost
 	}
 	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
-		return Config{}, err
-	}
-	if err := resolveControllerOnlyExchange(file, &cfg); err != nil {
 		return Config{}, err
 	}
 

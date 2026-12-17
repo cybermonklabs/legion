@@ -17,8 +17,18 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
+
+// launchCredential is the Dispatch credential the boot hands the Sandbox runtime for cfg
+// (readBoot): every launch's role trades its own under dispatch_token_broker, which every daemon
+// that configures dispatch_url is on. A rig that builds its runtime from sandboxOptions hands it
+// this, as the daemon's boot does.
+func launchCredential(cfg config.Config) sandbox.DispatchCredential {
+	return sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
+}
 
 // scratchBrokerAccount is the bearer a Dispatch presents at the test broker's introspection
 // (DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE), and scratchBrokerOperator the person every token the

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
@@ -416,7 +415,7 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 			}
 			// The runtime is built from the same configuration: it hands no launch the bearer, and
 			// holds a launch into a kept pod that carries no exchange identity to that pod's round.
-			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup, quietLogger())
+			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", launchCredential(cfg), lookup, quietLogger())
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
 			}
