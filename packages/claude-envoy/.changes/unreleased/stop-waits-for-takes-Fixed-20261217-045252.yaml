@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stop of the Claude Code channel server waits for every record of a message it took, so a message taken just before the stop is recorded as taken. Before, the take record was a write nothing waited for, and the process could end before it landed.
+time: 2026-12-17T04:52:52Z
+custom:
+    Issue: stop-waits-for-takes

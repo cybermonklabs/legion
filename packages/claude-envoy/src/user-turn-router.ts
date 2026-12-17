@@ -300,8 +300,9 @@ export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
   readonly sessionId: () => string
-  /** Records a confirmed take under its original recipient, even after a /clear. */
-  readonly taken: (take: TakenMessage) => void
+  /** Records a confirmed take under its original recipient, even after a /clear. The router
+   *  keeps the write it returns until it lands (`idle`). */
+  readonly taken: (take: TakenMessage) => Promise<void>
   readonly state: UserTurnState
   readonly session: ModSession
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
@@ -368,6 +369,50 @@ export interface UserTurnRouter {
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
+  /** Resolves once every write this router started has landed: each recognised row's record, and
+   *  each take it recorded, then the state's own writes. A stop awaits it, so a message taken
+   *  just before the stop is on disk when the process goes. */
+  idle(): Promise<void>
+}
+
+/** The writes a router starts that nothing else waits for, each kept until it settles, and the
+ *  router's `idle` over them. Every host's router records its takes through `take`, which says a
+ *  write that failed on stderr (`warn`) and never rejects. */
+export function routerWrites(
+  taken: UserTurnRouterOptions["taken"],
+  state: UserTurnState,
+  warn: (text: string) => void,
+): {
+  readonly track: (write: Promise<void>) => Promise<void>
+  readonly take: (take: TakenMessage) => Promise<void>
+  readonly idle: () => Promise<void>
+} {
+  const writing = new Set<Promise<void>>()
+  const track = (write: Promise<void>): Promise<void> => {
+    writing.add(write)
+    const settle = (): void => {
+      writing.delete(write)
+    }
+    write.then(settle, settle)
+    return write
+  }
+  return {
+    track,
+    take: (take) =>
+      track(
+        taken(take).catch((error: unknown) => {
+          warn(
+            `could not record the take of Dispatch message ${take.messageId} — ${messageFor(error)}`,
+          )
+        }),
+      ),
+    async idle() {
+      // A write that settles can start another (a row's record starts its take), so this waits
+      // until none is left.
+      while (writing.size > 0) await Promise.allSettled(writing)
+      await state.idle()
+    },
+  }
 }
 
 /** The text a row's content holds, so a row can be recognised by the message it carries: its text
@@ -431,13 +476,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (index >= 0) awaited.splice(index, 1)
   }
 
+  const writes = routerWrites(options.taken, state, warn)
   const record = (row: string, messageId: string): void => {
-    void state.delivered(row, messageId).then(
-      () => options.taken({ sessionId: rowRecipient, messageId }),
-      (error: unknown) =>
-        warn(
-          `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
-        ),
+    void writes.track(
+      state.delivered(row, messageId).then(
+        () => writes.take({ sessionId: rowRecipient, messageId }),
+        (error: unknown) =>
+          warn(
+            `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
+          ),
+      ),
     )
   }
 
@@ -517,7 +565,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             recordRecovered: async (uuid) => {
               forgetRow(expected)
               await state.delivered(uuid, turn.messageId)
-              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+              void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
             },
             failed: (error) => {
               forgetRow(expected)
@@ -547,7 +595,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(expected)
           return outcome
         }
-        options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+        void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
       }
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
@@ -606,7 +654,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       await (final === undefined
         ? posting()
         : postThenRecordTake(posting, () =>
-            options.taken({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
+            writes.take({ sessionId: final.acceptingSessionId, messageId: delivery.id }),
           ))
     } catch (error) {
       warn(replyWarning(delivery.id, error))
@@ -747,7 +795,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       },
       (target, result) => reply(target, result, acceptingSessionId),
       warn,
-      () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+      () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
     )
   }
 
@@ -795,6 +843,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           ),
       }
     },
+    idle: writes.idle,
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
