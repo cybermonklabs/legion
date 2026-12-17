@@ -168,9 +168,13 @@ export async function loadStream(ctx: RowContext): Promise<void> {
     ctx.facts.samples = samples;
     ctx.facts.restoredReadSucceeded = decidedF;
     check(owed !== undefined, "the restart keeps F owed", { owed });
-    check(decidedF.length === 0, "F stays owed for the whole run: no read of the restored transcript succeeds", {
-      decidedF,
-    });
+    check(
+      decidedF.length === 0,
+      "F stays owed for the whole run: no read of the restored transcript succeeds",
+      {
+        decidedF,
+      }
+    );
     check(sent === 200, "200 Sends go through, each taken", { sent });
     check(rewrites.length >= 4, "the stream crosses the 256-append rewrite points", {
       rewrites: rewrites.length,
@@ -292,13 +296,8 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   const after = sampler(session, (record) => record.id === id);
   let sentAfter = 0;
   try {
-    sentAfter = await stream(
-      ctx,
-      session,
-      view,
-      "nwafter",
-      60,
-      () => after.rewrites.some((at) => at > openRewriteDone)
+    sentAfter = await stream(ctx, session, view, "nwafter", 60, () =>
+      after.rewrites.some((at) => at > openRewriteDone)
     );
     await sleep(1500);
     await atRewrite("after restart");

@@ -15,8 +15,8 @@ export type Plan =
   // Nothing until the row releases the token, then the plan `after` (a text answer by default).
   | { kind: "hold"; after?: Plan }
   // A tool call: Bash running `command`, with `description`; the request that carries its result
-  // gets `then` where given, else "OK <token>".
-  | { kind: "tool"; command: string; background?: boolean; description?: string; then?: Plan }
+  // gets `next` where given, else "OK <token>".
+  | { kind: "tool"; command: string; background?: boolean; description?: string; next?: Plan }
   // A text answer of `bytes` bytes, in deltas of 64 KiB.
   | { kind: "large"; bytes: number }
   // A text answer whose first bytes go at once and whose end waits until the row releases the
@@ -62,7 +62,7 @@ export class Provider {
   private readonly plans = new Map<string, Plan>();
   private readonly used = new Set<string>();
   // The plan of the answer to a tool call's result, by the tool call's token, until it is used.
-  private readonly thens = new Map<string, Plan>();
+  private readonly nexts = new Map<string, Plan>();
   private readonly holds = new Map<string, { promise: Promise<void>; resolve: () => void }>();
   private readonly held = new Set<string>();
   private server: Bun.Server<undefined> | undefined;
@@ -176,15 +176,15 @@ export class Provider {
     if (planned !== undefined) {
       this.used.add(planned);
       plan = this.plans.get(planned) as Plan;
-      if (plan.kind === "tool" && plan.then) this.thens.set(planned, plan.then);
+      if (plan.kind === "tool" && plan.next) this.nexts.set(planned, plan.next);
     }
-    const then =
+    const next =
       record.main && toolResult
-        ? [...this.thens.keys()].find((t) => (record.context[t] ?? 0) > 0)
+        ? [...this.nexts.keys()].find((t) => (record.context[t] ?? 0) > 0)
         : undefined;
-    if (then !== undefined) {
-      plan = this.thens.get(then) as Plan;
-      this.thens.delete(then);
+    if (next !== undefined) {
+      plan = this.nexts.get(next) as Plan;
+      this.nexts.delete(next);
     }
     record.plan = plan.kind;
     if (plan.kind === "hold" && planned !== undefined) {

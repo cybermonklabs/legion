@@ -20,7 +20,9 @@ function unsaved(text: string): boolean {
 async function agentsCards(view: LiveView, t: string): Promise<string[]> {
   const page = await view.page.context().newPage();
   try {
-    await page.goto(new URL("/agents", view.page.url()).toString(), { waitUntil: "domcontentloaded" });
+    await page.goto(new URL("/agents", view.page.url()).toString(), {
+      waitUntil: "domcontentloaded",
+    });
     await page.waitForTimeout(5000);
     return await page.evaluate(
       (t) =>
@@ -74,13 +76,27 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
   const sent = await view.send(`Transcript-sync row F: reply with ${f}.`);
   await ctx.answeredAndDrawn(view, f);
   const receipts = new Set<string>();
-  const before = await watchUnsaved(ctx, view, sent.id, receipts, 90_000, "F's row to read taken, its record not saved");
+  const before = await watchUnsaved(
+    ctx,
+    view,
+    sent.id,
+    receipts,
+    90_000,
+    "F's row to read taken, its record not saved"
+  );
   const cardsBefore = await agentsCards(view, f);
   await view.shot("taken-unsaved");
   await session.relaunch("crash");
   await view.reload();
   await sleep(5000);
-  const after = await watchUnsaved(ctx, view, sent.id, receipts, 90_000, "F's row to read taken after the restart");
+  const after = await watchUnsaved(
+    ctx,
+    view,
+    sent.id,
+    receipts,
+    90_000,
+    "F's row to read taken after the restart"
+  );
   const cardsAfter = await agentsCards(view, f);
   await sleep(10_000);
   receipts.add(String((await ctx.dispatch.latest(sent.id))?.write_receipt ?? "none"));
@@ -92,16 +108,22 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
   ctx.facts.receipts = [...receipts];
   ctx.facts.requests = requests;
   ctx.facts.userRows = session.userRows(f).length;
-  check(before !== undefined, "F's live row reads taken, its transcript record not saved", { before });
+  check(before !== undefined, "F's live row reads taken, its transcript record not saved", {
+    before,
+  });
   check(
     cardsBefore.some(unsaved),
     "F's card on the Agents page reads taken, its transcript record not saved",
     cardsBefore
   );
-  check(after !== undefined && cardsAfter.some(unsaved), "after the restart F's row and card still read so", {
-    after,
-    cardsAfter,
-  });
+  check(
+    after !== undefined && cardsAfter.some(unsaved),
+    "after the restart F's row and card still read so",
+    {
+      after,
+      cardsAfter,
+    }
+  );
   check(!receipts.has("written"), "F never reads Delivered: Dispatch holds no written receipt", {
     receipts: [...receipts],
   });
@@ -131,10 +153,19 @@ export async function rewriteSyncDisplay(ctx: RowContext): Promise<void> {
   const sent = await view.send(`Rewrite-sync row F: reply with ${f}.`);
   await ctx.answeredAndDrawn(view, f);
   const receipts = new Set<string>();
-  const shown = await watchUnsaved(ctx, view, sent.id, receipts, 90_000, "F's row to read taken, its record not saved");
+  const shown = await watchUnsaved(
+    ctx,
+    view,
+    sent.id,
+    receipts,
+    90_000,
+    "F's row to read taken, its record not saved"
+  );
   const takeOfF = () => {
     const journal = session.journalFile();
-    const handover = journal.find((record) => record.kind === "handover" && record.message === sent.id);
+    const handover = journal.find(
+      (record) => record.kind === "handover" && record.message === sent.id
+    );
     return journal.some((record) => record.kind === "take" && record.uuid === handover?.uuid);
   };
   // Each rewrite replaces the journal's local file, so its inode changes.
@@ -155,7 +186,14 @@ export async function rewriteSyncDisplay(ctx: RowContext): Promise<void> {
   await session.relaunch("crash");
   await view.reload();
   await sleep(5000);
-  const restarted = await watchUnsaved(ctx, view, sent.id, receipts, 90_000, "F's row to read taken after the restart");
+  const restarted = await watchUnsaved(
+    ctx,
+    view,
+    sent.id,
+    receipts,
+    90_000,
+    "F's row to read taken after the restart"
+  );
   const takeAfter = takeOfF();
   receipts.add(String((await ctx.dispatch.latest(sent.id))?.write_receipt ?? "none"));
   await view.shot("rewrite-sync-restarted");

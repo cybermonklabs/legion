@@ -290,8 +290,10 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
   const seen: Record<string, number | undefined> = {};
   while (Date.now() < sent.answeredAt + 45_000 && !(seen.row && seen.line)) {
     const row = await view.rowOf(sent.id);
-    if (seen.row === undefined && row?.notices.some((n) => n.includes(RECORD_LINE))) seen.row = Date.now();
-    if (seen.line === undefined && (await view.sessionLine()) === recordUnsavedLine(1)) seen.line = Date.now();
+    if (seen.row === undefined && row?.notices.some((n) => n.includes(RECORD_LINE)))
+      seen.row = Date.now();
+    if (seen.line === undefined && (await view.sessionLine()) === recordUnsavedLine(1))
+      seen.line = Date.now();
     await sleep(500);
   }
   await view.shot("held-a");
@@ -637,7 +639,8 @@ export async function heldTakenNoLine(ctx: RowContext): Promise<void> {
   const sentG = await view.send(`Held taken-in-time G: reply with ${g}.`);
   const takenAt = await waitFor(
     "F's take",
-    () => session.lines(/Envoy delivery \S+ is taken: its (echo|row|result)/, sentF.clickedAt)[0]?.at,
+    () =>
+      session.lines(/Envoy delivery \S+ is taken: its (echo|row|result)/, sentF.clickedAt)[0]?.at,
     20_000,
     100
   ).catch(() => undefined);

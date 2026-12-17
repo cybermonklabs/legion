@@ -76,7 +76,8 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   if (variant === "restart") {
     await waitFor(
       "the bridge's cancel of F",
-      () => session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0],
+      () =>
+        session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0],
       10_000,
       20
     );
@@ -86,15 +87,18 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   const outcomeText = await view
     .until(
       'the view to show "The turn stopped."',
-      async () => ((await view.stopOutcome())?.includes("The turn stopped.") ? Date.now() : undefined),
+      async () =>
+        (await view.stopOutcome())?.includes("The turn stopped.") ? Date.now() : undefined,
       10_000
     )
     .catch(() => undefined);
   const turnEnded = turns.find((report) => !report.running && report.at >= pressedAt)?.at;
   const log = {
     durable: session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
-    pending: session.lines(/stop \S+ presses with the records of its turn pending/, pressedAt)[0]?.at,
-    cancel: session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0]?.at,
+    pending: session.lines(/stop \S+ presses with the records of its turn pending/, pressedAt)[0]
+      ?.at,
+    cancel: session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0]
+      ?.at,
     answer: session.lines(/stop \S+ of turn \S+: \w+ in \d+ ms, withdrew/, pressedAt)[0]?.line,
   };
   if (variant === "stall") ctx.store.set("pass");
@@ -176,8 +180,7 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   });
   check(ran.requests === 0 && ran.userRows === 0, "F never runs", ran);
   check(
-    next !== undefined &&
-      (variant === "restart" || claudeAfter?.pid === claudeBefore?.pid),
+    next !== undefined && (variant === "restart" || claudeAfter?.pid === claudeBefore?.pid),
     "the next message works in the same session",
     { next, before: claudeBefore, after: claudeAfter }
   );
@@ -218,10 +221,18 @@ async function frozenStop(session: Session, view: LiveView, name: string): Promi
     const answer = await waitFor(
       "the bridge's answer to the Stop",
       () => {
-        const found = session.lines(/stop \S+ of turn \S+: \S+ in \d+ ms, withdrew /, stop.pressedAt)[0];
+        const found = session.lines(
+          /stop \S+ of turn \S+: \S+ in \d+ ms, withdrew /,
+          stop.pressedAt
+        )[0];
         const parts = found?.line.match(/: (\S+) in (\d+) ms, withdrew (.*)$/);
         return found && parts
-          ? { at: found.at, outcome: parts[1] as string, ms: Number(parts[2]), withdrew: parts[3] as string }
+          ? {
+              at: found.at,
+              outcome: parts[1] as string,
+              ms: Number(parts[2]),
+              withdrew: parts[3] as string,
+            }
           : undefined;
       },
       30_000,
@@ -230,8 +241,10 @@ async function frozenStop(session: Session, view: LiveView, name: string): Promi
     await sleep(4000);
     const outcome = await view.stopOutcome();
     await view.shot(name);
-    const gaveBack = session.lines(/stop \S+ did not take: it gives back the \d+ lines/, stop.pressedAt)[0]
-      ?.line;
+    const gaveBack = session.lines(
+      /stop \S+ did not take: it gives back the \d+ lines/,
+      stop.pressedAt
+    )[0]?.line;
     return { stop, answer, gaveBack, outcome };
   } finally {
     session.thaw(claude);
@@ -315,9 +328,13 @@ export async function stopFrozen(ctx: RowContext): Promise<void> {
     "G and H are never withdrawn",
     { heldAttempts, ranAttempts }
   );
-  check(rows.every((count) => count === 1), "once Claude Code runs again, G and H run once each", {
-    rows,
-  });
+  check(
+    rows.every((count) => count === 1),
+    "once Claude Code runs again, G and H run once each",
+    {
+      rows,
+    }
+  );
   check(
     (order[0] as number) >= 0 && (order[0] as number) < (order[1] as number),
     "G and H run in their order",

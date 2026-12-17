@@ -486,8 +486,11 @@ export async function clock(ctx: RowContext): Promise<void> {
 function syncTimes(seams: Record<string, unknown>[]): Record<string, number[]> {
   const bySeam: Record<string, number[]> = {};
   for (const event of seams)
-    if (event.event === "synced" && event.failed !== true)
-      (bySeam[String(event.seam)] ??= []).push(Number(event.us));
+    if (event.event === "synced" && event.failed !== true) {
+      const times = bySeam[String(event.seam)] ?? [];
+      times.push(Number(event.us));
+      bySeam[String(event.seam)] = times;
+    }
   return bySeam;
 }
 
@@ -555,8 +558,7 @@ export function capturedAnswer(
   if (!carrying) return { records: 0, bytes: 0, sha256: "" };
   const parts = responses
     .filter(
-      (record) =>
-        record.request === carrying.request && record.capture_id === carrying.capture_id
+      (record) => record.request === carrying.request && record.capture_id === carrying.capture_id
     )
     .sort((a, b) => Number(a.seq) - Number(b.seq))
     .map(data);
@@ -611,7 +613,8 @@ async function holdBeforeHandoff(
   const lapses: { at: number; line: string | null }[] = [];
   while (Date.now() < answeredF + 12_000) {
     const line = await view.sessionLine();
-    if (heldLineAt !== undefined && !line?.includes(OUTPUT_HELD)) lapses.push({ at: Date.now(), line });
+    if (heldLineAt !== undefined && !line?.includes(OUTPUT_HELD))
+      lapses.push({ at: Date.now(), line });
     await sleep(1000);
   }
   const during = {
@@ -749,7 +752,9 @@ export async function holdsLocal(ctx: RowContext): Promise<void> {
 /** Holds with the journal's local sync failing and the session store stopped at once. */
 export async function holdsLocalStore(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({
-    seam: { name: "journal: each sync of the journal's local file fails, beside the store stopped" },
+    seam: {
+      name: "journal: each sync of the journal's local file fails, beside the store stopped",
+    },
   });
   await holdBeforeHandoff(ctx, session, view, "local-and-store");
 }
@@ -827,10 +832,17 @@ async function fileMatchesStore(
       ...(firstDiff >= 0 ? { firstDiff } : {}),
     };
   };
-  return (await waitFor("the store row to match the local file", async () => {
-    const read = await compare();
-    return read.same ? read : undefined;
-  }, 60_000, 1000).catch(() => undefined)) ?? compare();
+  return (
+    (await waitFor(
+      "the store row to match the local file",
+      async () => {
+        const read = await compare();
+        return read.same ? read : undefined;
+      },
+      60_000,
+      1000
+    ).catch(() => undefined)) ?? compare()
+  );
 }
 
 /** Records of `id`'s attempt that would claim a take, settlement or recovery from no evidence. */
@@ -860,7 +872,7 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
   ctx.provider.plan(g, {
     kind: "tool",
     command: `sleep 8 # ${g}`,
-    then: { kind: "large", bytes: NINE_MIB },
+    next: { kind: "large", bytes: NINE_MIB },
   });
   const sentG = await view.send(`8 MiB row G: reply with ${g}.`);
   await waitFor(
@@ -886,7 +898,9 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
   ctx.store.set("pass");
   const returnedAt = Date.now();
   await waitFor("G's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
-  const drawn = await view.until("G's answer to be drawn", () => view.drawn(g), 60_000).catch(() => undefined);
+  const drawn = await view
+    .until("G's answer to be drawn", () => view.drawn(g), 60_000)
+    .catch(() => undefined);
   const matched = await fileMatchesStore(session);
   const journal = session.journalFile();
   ctx.facts.output = {
@@ -902,8 +916,16 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
     unproved: unprovedTakes(journal, sentG.id),
   };
   const facts = ctx.facts.output as Record<string, unknown>;
-  check(capped !== undefined, "8 MiB: the bridge's reader stops at its cap while the store is stopped", facts);
-  check(matched.same, "8 MiB: no line is lost: the local file and the store row hold the same records once the store returns", matched);
+  check(
+    capped !== undefined,
+    "8 MiB: the bridge's reader stops at its cap while the store is stopped",
+    facts
+  );
+  check(
+    matched.same,
+    "8 MiB: no line is lost: the local file and the store row hold the same records once the store returns",
+    matched
+  );
   check(
     Number(facts.answerChars) >= NINE_MIB && drawn !== undefined,
     "8 MiB: the answer over 8 MiB reaches Claude Code whole and is drawn",
@@ -939,7 +961,8 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
   ctx.provider.release(f);
   const holding = await waitFor(
     "the capture to hold F's answer",
-    () => session.lines(/holding the answer, since the journal did not record its batch/, downAt)[0],
+    () =>
+      session.lines(/holding the answer, since the journal did not record its batch/, downAt)[0],
     60_000,
     200
   ).catch(() => undefined);
@@ -953,7 +976,9 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
   await view.shot("8mib-capture-held");
   ctx.store.set("pass");
   await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
-  const drawn = await view.until("F's answer to be drawn", () => view.drawn(f), 60_000).catch(() => undefined);
+  const drawn = await view
+    .until("F's answer to be drawn", () => view.drawn(f), 60_000)
+    .catch(() => undefined);
   const journal = session.journalFile();
   const captured = capturedAnswer(journal, f);
   ctx.facts.capture = {
@@ -980,7 +1005,9 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
     facts
   );
   check(
-    sent?.bodyBytes !== undefined && captured.bytes === sent.bodyBytes && captured.sha256 === sent.bodySha256,
+    sent?.bodyBytes !== undefined &&
+      captured.bytes === sent.bodyBytes &&
+      captured.sha256 === sent.bodySha256,
     "8 MiB at the capture: the bytes the stand-in sent equal the capture's records of them",
     { provider: facts.provider, captured }
   );
@@ -1021,12 +1048,19 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
     await ctx.answeredAndDrawn(view, v);
     await waitFor("V's turn to end", () => session.turnsEnded() >= 2, 60_000, 100).catch(() => {});
     await sleep(3000);
-    const before = { userRows: session.userRows(v).length, answer: assistantCarries(session.transcript(), v) };
+    const before = {
+      userRows: session.userRows(v).length,
+      answer: assistantCarries(session.transcript(), v),
+    };
     ctx.facts.before = before;
     await session.crash();
     kept();
     restored = true;
-    check(before.userRows === 0 && !before.answer, "V's turn reached no transcript row before the kill", before);
+    check(
+      before.userRows === 0 && !before.answer,
+      "V's turn reached no transcript row before the kill",
+      before
+    );
   } finally {
     if (!restored) kept();
   }
@@ -1041,7 +1075,8 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
   ).catch(() => undefined);
   const histories: string[] = [];
   const keep = async (response: { url(): string; text(): Promise<string> }) => {
-    if (response.url().includes("/stream/history")) histories.push(await response.text().catch(() => ""));
+    if (response.url().includes("/stream/history"))
+      histories.push(await response.text().catch(() => ""));
   };
   view.page.on("response", keep);
   await view.reload();
@@ -1058,7 +1093,11 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
     requests: ctx.provider.carrying(v).filter((r) => !r.toolResult).length,
   };
   const after = ctx.facts.after as Record<string, unknown>;
-  check(after.requests === 1, "nothing is replayed: the stand-in gets one request that carries V", after);
+  check(
+    after.requests === 1,
+    "nothing is replayed: the stand-in gets one request that carries V",
+    after
+  );
   check(
     repaired !== undefined && rows.length > 0 && rows.every((row) => row.legion !== undefined),
     "the next start's repair writes V's rows back, labelled as Legion's",
@@ -1109,7 +1148,9 @@ export async function transcriptSurvives(ctx: RowContext): Promise<void> {
     const taken = await waitFor(
       "the restart to take T from its row",
       () =>
-        session.lines(/the restart takes attempt \S+/, restartedAt).find((l) => l.line.includes("restored transcript holds it")) ??
+        session
+          .lines(/the restart takes attempt \S+/, restartedAt)
+          .find((l) => l.line.includes("restored transcript holds it")) ??
         session.lines(/Envoy delivery \S+ is taken/, restartedAt)[0],
       90_000,
       250
@@ -1121,11 +1162,16 @@ export async function transcriptSurvives(ctx: RowContext): Promise<void> {
       taken: taken?.line,
       userRows: session.userRows(t).length,
       requests: ctx.provider.carrying(t).filter((r) => !r.toolResult).length,
-      handovers: session.journalFile().filter((r) => r.kind === "handover" && r.message === sent.id).length,
+      handovers: session.journalFile().filter((r) => r.kind === "handover" && r.message === sent.id)
+        .length,
       attempt: await ctx.dispatch.latest(sent.id),
     };
     const facts = ctx.facts[part] as Record<string, unknown>;
-    check(facts.userRows === 1, `${part}: the transcript the view drew from still holds T's row`, facts);
+    check(
+      facts.userRows === 1,
+      `${part}: the transcript the view drew from still holds T's row`,
+      facts
+    );
     check(taken !== undefined, `${part}: the restart takes T from its row`, facts);
     check(
       facts.requests === 1 && facts.handovers === 1,

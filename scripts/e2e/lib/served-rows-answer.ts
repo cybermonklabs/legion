@@ -354,7 +354,9 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     ),
   };
   await view.shot("r-live");
-  const lostRowsBefore = session.transcript().filter((row) => JSON.stringify(row).includes(lost)).length;
+  const lostRowsBefore = session
+    .transcript()
+    .filter((row) => JSON.stringify(row).includes(lost)).length;
   await session.relaunch("crash");
   const repaired = await waitFor(
     "the start's repair of LOST's rows",
@@ -391,7 +393,9 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   const rows = session.transcript();
   const journal = session.journalFile();
   const observed = new Set(
-    journal.filter((record) => record.kind === "observed_row").map((record) => String(record.row_uuid))
+    journal
+      .filter((record) => record.kind === "observed_row")
+      .map((record) => String(record.row_uuid))
   );
   const laterRow = rows.find(
     (row) => row.type === "user" && !row.isMeta && JSON.stringify(row).includes(later)
@@ -415,7 +419,11 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   ctx.facts.reloaded = reloaded;
   ctx.facts.history = history;
   ctx.facts.walk = walk;
-  ctx.facts.lostRows = lostRows.map((row) => ({ type: row.type, uuid: row.uuid, legion: row.legion ?? null }));
+  ctx.facts.lostRows = lostRows.map((row) => ({
+    type: row.type,
+    uuid: row.uuid,
+    legion: row.legion ?? null,
+  }));
   ctx.facts.lostAnswerId = lostAnswerId;
   ctx.facts.standInIds = standInIds;
   ctx.facts.historyHolds = tokens.map((t) => histories.some((body) => body.includes(t)));

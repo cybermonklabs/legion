@@ -140,14 +140,16 @@ const ROWS: Row[] = [
   {
     name: "held-chain",
     check: "c-held-status-view",
-    procedure: "L0 to L4's chain: three frozen lines ahead; the fourth Send's held line within 30 s, kept until it goes",
+    procedure:
+      "L0 to L4's chain: three frozen lines ahead; the fourth Send's held line within 30 s, kept until it goes",
     hooks: "no: Claude Code is frozen through every held claim",
     run: heldChain,
   },
   {
     name: "held-taken-no-line",
     check: "c-held-status-view",
-    procedure: "L0 to L4's companion: a Send behind an earlier line taken within 20 s shows no held line",
+    procedure:
+      "L0 to L4's companion: a Send behind an earlier line taken within 20 s shows no held line",
     hooks: "no: F's answer is stalled at the stand-in while G waits",
     run: heldTakenNoLine,
   },
@@ -243,7 +245,8 @@ const ROWS: Row[] = [
   {
     name: "load-never-written",
     check: "c-output-durability",
-    procedure: "Load (b), never-written variant: a take whose row is never written, across rewrites and a restart",
+    procedure:
+      "Load (b), never-written variant: a take whose row is never written, across rewrites and a restart",
     hooks: "no: the records are the journal's, read at each rewrite",
     run: loadNeverWritten,
   },
@@ -307,7 +310,8 @@ const ROWS: Row[] = [
   {
     name: "stop-rewrite",
     check: "c-output-durability",
-    procedure: "Stop: the rewrite variant, a journal rewrite in progress at the press (seam bridge, rewrite seam)",
+    procedure:
+      "Stop: the rewrite variant, a journal rewrite in progress at the press (seam bridge, rewrite seam)",
     hooks: "yes, by design: as stop-writable",
     run: stopRewrite,
   },
@@ -328,14 +332,16 @@ const ROWS: Row[] = [
   {
     name: "transcript-survives",
     check: "c-output-durability",
-    procedure: "Transcript: a loss while the store is down, and a bridge restart whose journal has a store",
+    procedure:
+      "Transcript: a loss while the store is down, and a bridge restart whose journal has a store",
     hooks: "no: the claims are of the transcript and the restart's decision",
     run: transcriptSurvives,
   },
   {
     name: "rewrite-sync-display",
     check: "c-output-durability",
-    procedure: "Rewrite-sync: what the Send shows when every transcript sync fails across rewrites (seam bridge)",
+    procedure:
+      "Rewrite-sync: what the Send shows when every transcript sync fails across rewrites (seam bridge)",
     hooks: "no: as transcript-sync-display",
     run: rewriteSyncDisplay,
   },
@@ -426,7 +432,13 @@ const CONTROLS: Record<string, string[]> = {
   "idle-stop-offered": ["idle-controls", "idle-undecided"],
   "ended-turn-press-stops": ["idle-controls", "idle-undecided"],
   "capture-delay": ["clock"],
-  "capture-never-holds": ["holds", "holds-stall", "holds-local", "holds-local-store", "bound-8mib-capture"],
+  "capture-never-holds": [
+    "holds",
+    "holds-stall",
+    "holds-local",
+    "holds-local-store",
+    "bound-8mib-capture",
+  ],
   "capture-holds-later": ["holds", "bound-8mib-output"],
   "sync-error-ignored": ["transcript-sync-display", "rewrite-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
