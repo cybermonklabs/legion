@@ -296,14 +296,13 @@ func githubTrouble(err error) bool {
 const etagBytes = 16 << 20
 
 // implementClient is the client for repository's REST API on the implement App's installation
-// token for that repository's owner account: the App every read of an issue's own repository is
-// made as, the per-issue reads' and the outbox rows' alike. The token names no repository, so one
-// mint serves every repository of the owner the App is installed on. The mint failure is returned
-// bare, so each caller says in its own words what it was minting the token for. Its Scope
-// (implementScope) names that App, its write permissions and the owner, which the conditional
-// reads key what they keep by (githubrest.Client.Scope).
+// token naming that repository alone: the App every read of an issue's own repository is made as,
+// the per-issue reads' and the outbox rows' alike. The mint failure is returned bare, so each
+// caller says in its own words what it was minting the token for. Its Scope (implementScope)
+// names that App, its write permissions and the owner, which the conditional reads key what they
+// keep by (githubrest.Client.Scope), each beside the repository's own path.
 func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI string, repository ghrepo.Repository) (githubrest.Client, error) {
-	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner())
+	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
 	if err != nil {
 		return githubrest.Client{}, err
 	}
