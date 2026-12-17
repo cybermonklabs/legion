@@ -1,6 +1,6 @@
 import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { type FileHandle, mkdir, open, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
@@ -36,7 +36,7 @@ import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod
 import pkg from "../package.json" with { type: "json" }
 import type { ChannelTopicSubscription } from "../src/channel-topics"
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
   type ChannelNotifier,
@@ -353,6 +353,13 @@ async function paneSendHarness(
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
     readonly nats?: FakeNats
+    /** Given the channel's start as it begins, answers the started session: a row that holds the
+     *  start part way acts in between, on the relay and the registrations as they are then.
+     *  Omitted, the start is awaited at once. */
+    readonly held?: (
+      starting: Promise<ChannelSession>,
+      seen: { readonly nats: FakeNats; readonly registrations: readonly string[] },
+    ) => Promise<ChannelSession>
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
@@ -437,7 +444,7 @@ async function paneSendHarness(
       },
       warn: () => undefined,
     })
-    const channel = await startChannelSession(
+    const starting = startChannelSession(
       sessionOptions(identity, stateDirectory, {
         client: recordingClient(registrations),
         configFile,
@@ -479,6 +486,7 @@ async function paneSendHarness(
         },
       }),
     )
+    const channel = await (options.held?.(starting, { nats, registrations }) ?? starting)
     const move = async (id: string): Promise<void> => {
       const registration = `subscribe ${id} [aside,steer]`
       const before = registrations.filter((line) => line === registration).length
@@ -1050,6 +1058,90 @@ for (const host of ["Claude Code", "Codex"] as const) {
     })
   }
 }
+
+// At startup the turn routing comes before the relay (INFRA-9094). A frame the relay took before
+// the routing was restored found none and became a card: a person's slash command to a Codex
+// session then got no accept and no refusal, and codex-real.test.ts:909 waited out its row for
+// the refusal. The row holds the start's read of the session's turn record on a named pipe it
+// owns, asserts that the relay has taken no subscription while the read waits, and releases the
+// read itself; it delivers the command the moment the relay subscribes.
+test("a starting Codex session restores its turn routing before its relay subscribes, so a slash command relayed at once is refused on Dispatch and is no card", async () => {
+  const recipient = "ses_claude"
+  const stateDirectory = scratchState()
+  const record = userTurnStateFile(stateDirectory, recipient)
+  await mkdir(dirname(record), { recursive: true })
+  // The start's read of a named pipe waits until a writer writes and closes it: the row's latch.
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const relay = deliverSubject(recipient)
+  const command = listenerSend("command-first", {
+    messageId: FIRST_SEND,
+    recipient,
+    body: "/usage",
+  })
+  const { accepts, nats, replies, stop, writes } = await paneSendHarness({
+    host: "Codex",
+    acceptedBody: "/usage",
+    stateDirectory,
+    held: async (starting, seen) => {
+      let writer: FileHandle | undefined
+      const release = async (): Promise<void> => {
+        const opened = writer
+        writer = undefined
+        await opened?.writeFile(`${JSON.stringify({ handled: [], commands: [], rows: [] })}\n`)
+        await opened?.close()
+      }
+      try {
+        // A non-blocking open for writing succeeds only once a reader holds the pipe open.
+        await waitFor(async () => {
+          try {
+            writer = await open(record, constants.O_WRONLY | constants.O_NONBLOCK)
+            return true
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
+            throw error
+          }
+        }, "the start to begin reading the session's turn record")
+        expect(
+          seen.nats.subscriptions.has(relay),
+          "the relay subscribed while the turn record's read waits",
+        ).toBe(false)
+        expect(seen.registrations).toEqual([])
+        await release()
+        await waitFor(async () => seen.nats.subscriptions.has(relay), "the relay to subscribe")
+        relayed(seen.nats, 1, command)
+        return await starting
+      } catch (error) {
+        // No start is left waiting on the read: it is released, and the start that ends is stopped.
+        await release()
+        await starting.then(
+          (session) => session.shutdown(),
+          () => undefined,
+        )
+        throw error
+      }
+    },
+  })
+  try {
+    await waitFor(async () => replies.length === 1, "the command's refusal at Dispatch")
+    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+    expect(replies).toEqual([
+      {
+        messageId: FIRST_SEND,
+        query: "",
+        request: {
+          actor: { kind: "session", id: recipient },
+          attempt: 1,
+          body: `/usage was not run: ${CODEX_COMMAND_REFUSAL}`,
+          command_outcome: "refused",
+        },
+      },
+    ])
+    expect(await nats.settled("_INBOX.1")).toBe("done")
+    expect(writes).toEqual([])
+  } finally {
+    await stop()
+  }
+})
 
 test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
   const recipient = "ses_claude"
