@@ -117,7 +117,8 @@ def images_targets():
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow.
+    # tar-build image, .github/host-leg for the host-leg image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -130,6 +131,7 @@ def images_targets():
             "//:github_docker",
             "//:github_pgvector_textsearch",
             "//:github_tar_build",
+            "//:github_host_leg",
         ],
         tools = _PYYAML,
     )
@@ -149,6 +151,7 @@ def images_targets():
             "//:github_docker",
             "//:github_pgvector_textsearch",
             "//:github_tar_build",
+            "//:github_host_leg",
         ],
     )
 
@@ -325,9 +328,9 @@ def images_targets():
     # with the crane on PATH (.github/actions/install-crane), and holds each built row to the recipe
     # ci_images.recipe_sha256 hashes: every file of that row's Dockerfile directory (.github/docker
     # for the browser image, .github/pgvector-textsearch for the pgvector-textsearch image,
-    # .github/tar-build for the tar-build image) and .github/workflows/ci-image-build.yaml, the
-    # build workflow. The copies into the package run outside Bazel, in
-    # .github/workflows/image-publish.yaml.
+    # .github/tar-build for the tar-build image, .github/host-leg for the host-leg image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow. The copies into the package run
+    # outside Bazel, in .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
@@ -339,6 +342,7 @@ def images_targets():
             "//:github_docker",
             "//:github_pgvector_textsearch",
             "//:github_tar_build",
+            "//:github_host_leg",
         ],
         tags = ["requires-network"],
     )

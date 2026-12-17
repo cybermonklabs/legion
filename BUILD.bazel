@@ -492,15 +492,25 @@ filegroup(
     ],
 )
 
+# The host-leg image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_host_leg",
+    srcs = glob([".github/host-leg/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job, and the
-# worker image's tar stage, runs the image at the digest its row pins, and
-# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
-# a tree whose recipe hash differs from the label of the image at that digest. A build here would
-# download from apt, PGDG, Alpine and GitHub on every merge group, and no job would run what it
-# built.
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile,
+# .github/tar-build/tar-build.Dockerfile and .github/host-leg/host-leg.Dockerfile).
+# .github/workflows/ci-image-build.yaml, which .github/workflows/image-publish.yaml calls, builds
+# each one and pushes it. Every job, and the worker image's tar stage, runs the image at the digest
+# its row pins, and //.github/scripts:check_ci_images_package (rule 10 of
+# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of the
+# image at that digest. A build here would download from apt, PGDG, Alpine, Docker and GitHub on
+# every merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
