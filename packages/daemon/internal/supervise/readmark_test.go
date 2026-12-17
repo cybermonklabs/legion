@@ -463,7 +463,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 }
 
-// A re-send can start and never be acknowledged: its read of the issue's mark fails, the transport loses it, or
+// A re-send can start and never be acknowledged: the transport loses it, or
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still
 // standing is the one the given-up prompt's acknowledgement set — and that prompt's refusal,

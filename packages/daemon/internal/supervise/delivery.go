@@ -233,9 +233,9 @@ type Delivery struct {
 	// the task lives, and persisted, because it is what tells a task nobody has read from one the
 	// daemon has not sent at all: a claim that has served no run is working the task it holds
 	// unless a prompt of that task has already come to nothing (Claim.ServingRun). Since it is set
-	// before the send reads the issue's mark of its start at the branch, a send that failed there
-	// sets it with no prompt sent, so it is not what says a prompt reached the agent: for
-	// news of the approved design, the copy an acknowledged prompt carried says that
+	// before the send writes its prompt, a send that an answer of the task made moot first
+	// (answeredBeforePrompt) sets it with no prompt sent, so it is not what says a prompt reached
+	// the agent: for news of the approved design, the copy an acknowledged prompt carried says that
 	// (Delivery.Carried, unsentNews).
 	Prompted bool
 	// OutOfMemory says the end that cut a turn of this task off was its pod running out of memory
@@ -379,12 +379,12 @@ type Delivery struct {
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
 	// StartAt is where the role this task goes to starts its own working copy of the issue's branch,
-	// before it changes a file: a task of a next change written before the generation's start at
-	// the branch ran, whose start row names the issue's branch and the base the branch moved to
-	// (RequestDeliver.StartAt). Every send carries the command the role runs for it
-	// (workingCopyLine), and changes no working copy itself. The zero value is a task that starts
-	// nothing: every other task. It is the delivery's own column (pending_task_deliveries.start_at), so a restart
-	// between the queue and the send still carries the command.
+	// before it changes a file: a task of a next change on the issue's own branch, whose start row
+	// names the issue's branch and the base the branch moved to (RequestDeliver.StartAt). Every send
+	// carries the command the role runs for it (workingCopyLine), and changes no working copy
+	// itself. The zero value is a task that starts nothing: every other task. It is the delivery's
+	// own column (pending_task_deliveries.start_at), so a restart between the queue and the send
+	// still carries the command.
 	StartAt StartAt
 }
 
@@ -2432,11 +2432,10 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // confirmCarrying states. The send changes no working copy: the role makes or starts its own with
 // the command its prompt opens with (workingCopyLine).
 //
-// A task of a next change written before the generation's start at the branch ran
-// (Delivery.StartAt) carries the command that starts the role's own working copy of the issue's
-// branch at the branch, at every send: each agent session works in a copy of its own, so each
-// session's copy is started by its own task, and a copy already at the branch is not moved
-// (workspace.StartAtBranch).
+// A task of a next change on the issue's own branch (Delivery.StartAt) carries the command that
+// starts the role's own working copy of the issue's branch at the branch, at every send: each
+// agent session works in a copy of its own, so each session's copy is started by its own task, and
+// a copy already at the branch is not moved (workspace.StartAtBranch).
 //
 // An answer of an earlier send can make this send moot before its prompt is written
 // (sending.resulted). The send checks before writing its prompt (answeredBeforePrompt); its unsent
@@ -2467,19 +2466,22 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
 	}
+	held := m.sendHeld
 	m.goroutines++
 	go func() {
-		// The send runs on a goroutine of its own, so its read of the issue's mark, its prompt and
-		// its outcome's decision share one fresh context, one after another.
+		// The send runs on a goroutine of its own, so its prompt and its outcome's decision share
+		// one fresh context, one after another.
 		working := m.worker()
-		var err error
 		if d.StartAt.Set() {
 			prompt = workingCopyLine(d, issue, true) + prompt
 		}
-		if err == nil && m.answeredBeforePrompt(send) {
-			err = errSendAnswered
+		if held != nil {
+			held(working, d.ID)
 		}
-		if err == nil {
+		var err error
+		if m.answeredBeforePrompt(send) {
+			err = errSendAnswered
+		} else {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
@@ -2688,8 +2690,8 @@ const (
 //     (sendUnanswered), the turn is that send's (turnBySend; the INFRA-264 race, where the
 //     prompt's own turn starts before its acknowledgement), and its confirmation credits what that
 //     send carried to the agent, the copy of the shim's record of the pending id (promptCopy). A
-//     turn of another input's that starts while the send still reads the issue's mark of its
-//     start at the branch is taken the same way, and the send's own outcome takes it back with
+//     turn of another input's that starts before the send writes its prompt is taken the same
+//     way, and the send's own outcome takes it back with
 //     its credit wherever the prompt does not then run: a refused or lost send, a busy answer or a
 //     result that ran no turn, a let-go while the send or its prompt is outstanding
 //     (untellInFlight), and, after a build from the store forgot the send, the bound that ends the

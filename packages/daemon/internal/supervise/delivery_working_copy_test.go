@@ -16,8 +16,8 @@ var nextChangeAt = runtime.StartAt{Bookmark: "legion/LEGION-209", Base: "main", 
 // startCommand is the command a task of the next change at nextChangeAt opens with.
 var startCommand = "`legion working-copy --branch legion/LEGION-209 --base main --merged-head " + nextChangeAt.MergedHead + "`"
 
-// nextChangeTask is a task of a next change written before the generation's start at the branch
-// ran, carrying that start.
+// nextChangeTask is a task of a next change on the issue's own branch, carrying the start at the
+// branch.
 func nextChangeTask() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		StartAt: nextChangeAt}

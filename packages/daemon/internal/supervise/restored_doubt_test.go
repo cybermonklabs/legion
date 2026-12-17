@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests of a confirmation in doubt after a build from the store: after the daemon builds a
@@ -263,6 +264,52 @@ func wantRetiredOnce(h *harness, id string, prompts int) {
 	wantNoLine(h, ResentInDoubtLine)
 }
 
+// firstSendGate holds the first send of a task before its prompt (Machine.sendHeld) until the test
+// releases it, and lets every later one through: the send a rebuild forgets waits there, and the
+// send after the bound goes at once. What the held send's prompt then meets is the harness's
+// connection's to say (fake.Conn.FailPrompt).
+type firstSendGate struct {
+	entered chan string
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (g *firstSendGate) hold(ctx context.Context, id string) {
+	if g.calls.Add(1) != 1 {
+		return
+	}
+	g.entered <- id
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+	}
+}
+
+// heldInDoubt is a phase task whose send is held before its prompt (firstSendGate) when a turn
+// starts: the turn is taken for the task's and confirms it with the send in flight, and then a
+// claim write of another decision is refused (refuseAReady), so the machine is built again over the
+// stored row, which holds the confirmation, with the send forgotten (giveBackHeld). The send is
+// still held. It answers the delivery in doubt.
+func heldInDoubt(t *testing.T) (*harness, *firstSendGate, string) {
+	t.Helper()
+	gate := &firstSendGate{entered: make(chan string, 1), release: make(chan struct{}, 1)}
+	h, s := refusingHarness(t, queuedClaim())
+	h.m.sendHeld = gate.hold
+	h.reach(StateReady)
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 7}); err != nil {
+		t.Fatalf("queue the phase task: %v", err)
+	}
+	waitFor(t, "the task's send held before its prompt", gate.entered)
+	doubt := h.pending().ID
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+		t.Fatalf("the turn's start: %v", err)
+	}
+	wantStoredConfirmed(h, doubt)
+	refuseAReady(h, s)
+	wantStoredConfirmed(h, doubt)
+	return h, gate, doubt
+}
+
 // restartedInDoubt is workingInDoubt whose turn then ends with no result behind it: the daemon
 // restarted while the turn that confirmed deliver's task ran, and the task is not retired at that
 // turn's end, since it waits for its own result. It answers the delivery in doubt.
@@ -290,11 +337,12 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 //   - restart after the turn: the turn ends before its prompt's result, so the row is idle and
 //     confirmed at the restart; nothing is sent before the hello, and the bound runs from the
 //     hello.
-//   - refused write while the send adopts: a turn starts while a phase task's send adopts the
-//     working copy, and an unrelated claim write is refused, so the send is forgotten; the turn
-//     ends and the adoption stays held past the bound.
+//   - refused write while the send is held: a turn starts while a phase task's send is held before
+//     its prompt (heldInDoubt), and an unrelated claim write is refused, so the send is forgotten;
+//     the turn ends, and the forgotten send's prompt fails only past the bound.
 //   - the forgotten send lands inside the bound, the control of the row above: the forgotten
-//     send's acknowledgement adds a real wait, and its result retires the task, one prompt in all.
+//     send's prompt goes out and is acknowledged inside the bound, and the task's own result
+//     retires it there, one prompt in all.
 //
 // Each row where the task goes out again asserts the resend line once, naming the delivery in
 // doubt, the id the take-back gave the task (the stored pending id, the prompt's) and the event,
@@ -385,6 +433,62 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		h.advance(pastARestartsBound)
 
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
+	})
+
+	t.Run("refused write while the send is held", func(t *testing.T) {
+		h, gate, doubt := heldInDoubt(t)
+		before := len(h.prompts())
+
+		// The forgotten send is still held, so no decision here waits for it.
+		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		wantStillInDoubt(h, doubt, "the turn's end")
+		h.clock.Advance(pastTheWindowsBound)
+		// The bound sends the task again while the forgotten send is held: the resend is the one
+		// send that can finish, and its outcome is handled once only the held send is left.
+		testwait.Eventually(t, "the resend's outcome beside the held send", func() bool {
+			h.m.mu.Lock()
+			left := h.m.goroutines
+			h.m.mu.Unlock()
+			return left == 1 && len(h.prompts()) == before+1
+		})
+		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
+
+		// The forgotten send's prompt then fails: its outcome is fenced out, and the resend stands
+		// as it was, uncharged.
+		h.conn.FailPrompt(errBoom)
+		gate.release <- struct{}{}
+		h.settle(h.m)
+		h.conn.FailPrompt(nil)
+		if sent := h.prompts()[before:]; len(sent) != 2 || sent[1].DeliveryID != doubt {
+			t.Fatalf("fixture: the prompts past the bound are %+v, want the resend and then the forgotten send's, each of %s", sent, doubt)
+		}
+		stored, ok := h.store.delivery(h.token)
+		if !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() || stored.SendFailures != 0 {
+			t.Fatalf("after the forgotten send's refusal the store holds the delivery %+v (held %t), want the resend's %s, unconfirmed and charged nothing", stored, ok, doubt)
+		}
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRefusedWrite)
+		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRefusedWrite)
+	})
+
+	t.Run("the forgotten send lands inside the bound", func(t *testing.T) {
+		h, gate, doubt := heldInDoubt(t)
+
+		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
+		wantStillInDoubt(h, doubt, "the turn's end")
+		gate.release <- struct{}{} // the forgotten send's prompt goes out, and is acknowledged
+		h.settle(h.m)
+		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != doubt {
+			t.Fatalf("fixture: the forgotten send went out as %+v, want under the delivery in doubt %s", sent, doubt)
+		}
+		wantStillInDoubt(h, doubt, "the forgotten send's acknowledgement")
+		wantWindowAnswer(t, "the task's result", h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true}))
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("after the task's own result the claim holds %+v, want %s retired at it", p, doubt)
+		}
+		h.advance(pastTheWindowsBound)
+
+		wantRetiredOnce(h, doubt, 1)
+		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRefusedWrite)
 	})
 
 	t.Run("neither line where no confirmation is in doubt", func(t *testing.T) {

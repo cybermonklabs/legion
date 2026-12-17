@@ -2542,6 +2542,12 @@ type Machine struct {
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
+	// sendHeld, where a test sets it, is called on each send's goroutine (startSend) with the
+	// send's context and delivery id, before the send reads whether an answer of the task made it
+	// moot (answeredBeforePrompt): a case holds the send there, between its start and its prompt,
+	// which no connection reaches, since a connection holds a send only inside its Prompt, after
+	// that read. Nil outside tests.
+	sendHeld func(ctx context.Context, id string)
 	// registrationEvents counts Taken callbacks before they post their event. The keeper cannot
 	// take mu: a decision may hold it while waiting for the keeper's write to finish.
 	registrationEvents atomic.Int64
