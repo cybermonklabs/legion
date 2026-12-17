@@ -3281,15 +3281,17 @@ func r4NativeMovedRoleCutLanded(landing r4NativeNATSCutLanding, isClaim func(sub
 //     :152-163 at H) with noSourceSessionSendNotKept (confirmed.go:367-369).
 //   - r4NativeMissClaimReadLost: the listener read the role's claim again after the cut, and the
 //     drop took that read: a claim read's "read role %s's claim: %w" (internal/store/roles.go:1139,
-//     :1161 and :1203 at W, :1142, :1164, :1181 and :1223 at B and H) of the lost request.
+//     :1161 and :1203 at W, :1142, :1164, :1181 and :1223 at B and H) of the lost request, or, on
+//     B's and H's claim read from the stream's leader (roles.go:1164, which W lacks), of
+//     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of it.
 //   - r4NativeMissTargetOvertook: the cut overtook a target read already started, which BoundedOn
 //     waits for until its context ends (internal/bus/kv.go:690-692 at H): the holder's read
 //     (internal/roles/roles.go:167) of RefreshFromLeader's "read session %s from the bucket: %w"
 //     (internal/session/registry.go:1516 and :1519 at W, :1614 and :1617 at B, :1615 and :1618 at H)
 //     with the context's deadline.
-//   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of
-//     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of the lost
-//     request.
+//   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of the lost
+//     request, as BoundedOn answers it where the connection's loss ended the call it bounds, or of
+//     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of it.
 //
 // The last three are 503s of writeBusUnavailable, the bus-unanswered prefix
 // (contracts.BusUnansweredPrefix, generated.go:903 at W, :958 at B and H) and the error
@@ -3306,11 +3308,13 @@ func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText strin
 		return r4NativeMissHolderLapsed, true
 	case status != http.StatusServiceUnavailable:
 		return "", false
-	case errText == unanswered+"read role "+role+"'s claim: "+lost:
+	case errText == unanswered+"read role "+role+"'s claim: "+lost,
+		errText == unanswered+"read role "+role+"'s claim: "+fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", role, "envoy_roles", lost):
 		return r4NativeMissClaimReadLost, true
 	case errText == target+"context deadline exceeded":
 		return r4NativeMissTargetOvertook, true
-	case errText == target+"read key "+holder+" of KV bucket envoy_sessions from its stream's leader: "+lost:
+	case errText == target+lost,
+		errText == target+fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", holder, "envoy_sessions", lost):
 		return r4NativeMissTargetLost, true
 	}
 	return "", false
@@ -3407,8 +3411,9 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 }
 
 // TestR4NativeMovedRoleMissNamesEachMissByItsText holds the miss classes to each build's whole
-// text: each of the four misses is named, with the holder whole as W and B show it or by its
-// words as H shows a lone-CR one, and the target read's reconnect wait, another role, another
+// text: each of the four misses is named, the lost claim and target reads by their leader read's
+// text and by BoundedOn's alike, with the holder whole as W and B show it or by its words as H
+// shows a lone-CR one, and the target read's reconnect wait, another role, another bucket, another
 // status, a lapsed holder with a last-seen time, another holder and a cut text name none.
 func TestR4NativeMovedRoleMissNamesEachMissByItsText(t *testing.T) {
 	t.Parallel()
@@ -3429,6 +3434,11 @@ func TestR4NativeMovedRoleMissNamesEachMissByItsText(t *testing.T) {
 		{"a lost claim read", holder, http.StatusServiceUnavailable, unanswered + "read role " + role + "'s claim: " + lost, r4NativeMissClaimReadLost},
 		{"an overtaken target read", holder, http.StatusServiceUnavailable, unanswered + "read role holder session: read session " + holder + " from the bucket: context deadline exceeded", r4NativeMissTargetOvertook},
 		{"a lost target read", holder, http.StatusServiceUnavailable, unanswered + "read role holder session: read session " + holder + " from the bucket: read key " + holder + " of KV bucket envoy_sessions from its stream's leader: " + lost, r4NativeMissTargetLost},
+		{"a lost leader read of the claim", holder, http.StatusServiceUnavailable, unanswered + "read role " + role + "'s claim: read key " + role + " of KV bucket envoy_roles from its stream's leader: " + lost, r4NativeMissClaimReadLost},
+		{"a target read BoundedOn lost", r4NativeLoneCRWords, http.StatusServiceUnavailable, unanswered + "read role holder session: read session " + r4NativeLoneCRWords + " from the bucket: " + lost, r4NativeMissTargetLost},
+		{"another role's leader claim read", holder, http.StatusServiceUnavailable, unanswered + "read role " + role + "'s claim: read key other of KV bucket envoy_roles from its stream's leader: " + lost, ""},
+		{"a leader claim read of another bucket", holder, http.StatusServiceUnavailable, unanswered + "read role " + role + "'s claim: read key " + role + " of KV bucket envoy_sessions from its stream's leader: " + lost, ""},
+		{"H's lost target read of W's shown holder", r4NativeLoneCRWords, http.StatusServiceUnavailable, unanswered + "read role holder session: read session " + holder + " from the bucket: " + lost, ""},
 		{"the reconnect wait", holder, http.StatusServiceUnavailable, unanswered + "read role holder session: read session " + holder + " from the bucket: bus: NATS is reconnecting: context deadline exceeded", ""},
 		{"another role's claim", holder, http.StatusServiceUnavailable, unanswered + "read role other's claim: " + lost, ""},
 		{"a lost claim read in a 404", holder, http.StatusNotFound, unanswered + "read role " + role + "'s claim: " + lost, ""},
@@ -3478,6 +3488,11 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			return form.shown()
 		}
 		return holderID
+	}
+	// unnamed is the text of an answer no miss names, with the form's side tokens written as <L> and
+	// <R> and quoted, so the line names the text in full but holds neither token nor a raw CR.
+	unnamed := func(text string) string {
+		return strconv.Quote(strings.NewReplacer(leftTok, "<L>", rightTok, "<R>").Replace(text))
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) (httpAnswer, r4Observation, r4NativeLogs) {
@@ -3551,8 +3566,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			}
 			class, missed := r4NativeMovedRoleMiss(roleName, holderID, shownBy(role), lastAns.status, lastErr)
 			if !missed {
-				t.Fatalf("%s target-read/moved-role-send try %d: the answer is neither the target read's reconnect wait nor a named miss (status=%d error_sha=%s)",
-					role, try, lastAns.status, sha256HexString(lastErr)[:12])
+				t.Fatalf("%s target-read/moved-role-send try %d: the answer is neither the target read's reconnect wait nor a named miss (status=%d error_sha=%s text=%s)",
+					role, try, lastAns.status, sha256HexString(lastErr)[:12], unnamed(lastErr))
 			}
 			r4NativeLogCutMiss(t, role, "native", eph.Stack, try, class, landing)
 		}
@@ -3717,8 +3732,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				status, answer, sent := r4NativeSendAnswer(t, eph.ListenerProxy)
 				class, missed := r4NativeMovedRoleMiss(roleName, holderID, shownBy(role), status, answer)
 				if !sent || !missed {
-					t.Fatalf("%s D06 dispatch message try %d: the listener's answer to the send is neither the target read's reconnect wait nor a named miss (sent=%t status=%d error_sha=%s)",
-						role, try, sent, status, sha256HexString(answer)[:12])
+					t.Fatalf("%s D06 dispatch message try %d: the listener's answer to the send is neither the target read's reconnect wait nor a named miss (sent=%t status=%d error_sha=%s text=%s)",
+						role, try, sent, status, sha256HexString(answer)[:12], unnamed(answer))
 				}
 				r4NativeLogCutMiss(t, role, "dispatch", eph.Stack, try, class, landing)
 				eph.stop(t)
