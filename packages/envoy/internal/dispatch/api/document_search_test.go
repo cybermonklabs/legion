@@ -349,8 +349,10 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 				requireBM25ReadThroughItsIndexes(t, statement.name,
 					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"),
 					statement.present.kinds.candidateKinds())
-				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
-					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
+				requireCountReadsTheGINIndex(t, statement.name,
+					countPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"))
+				if requireSearchItemsReadByKeyOrWord(t, statement.name, plan) == 0 {
+					t.Errorf("%s reads search_items nowhere, so its totals test no fused hit:\n%s", statement.name, explaintest.Outline(t, plan))
 				}
 			} else {
 				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
