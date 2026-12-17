@@ -1,0 +1,26 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts	2026-12-17 17:01:01.444577691 +0000
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts	2026-12-17 17:01:01.446577690 +0000
+@@ -4103,6 +4103,23 @@
+       release();
+       await expect(placedDecision(pane, "far-order", seeded.far)).toBeVisible();
+       await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
++      for (const wait of [0, 300, 1500]) {
++        await pause(wait);
++        const info = await paneScroller(page).evaluate((scroller) => {
++          const block = scroller.querySelector('[data-dispatch-ask-block="far-order"]');
++          const header = block?.querySelector("[data-dispatch-ask-header]");
++          const p = block?.querySelector(":scope > [data-proof-block-content] > p");
++          const top = scroller.getBoundingClientRect().top;
++          return {
++            anchor: getComputedStyle(scroller).overflowAnchor,
++            blockTop: (block?.getBoundingClientRect().top ?? 0) - top,
++            header: header?.getBoundingClientRect().height,
++            pTop: (p?.getBoundingClientRect().top ?? 0) - top,
++            scrollTop: scroller.scrollTop,
++          };
++        });
++        console.log("W24DIAG", wait, before, JSON.stringify(info), JSON.stringify(await scrolls()));
++      }
+       await expect
+         .poll(async () => Math.abs((await farQuestionOffset(page)) - before))
+         .toBeLessThan(1);

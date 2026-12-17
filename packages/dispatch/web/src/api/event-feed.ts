@@ -15,7 +15,13 @@ import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./eve
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
-import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
+import {
+  hearRefresh,
+  type RefreshTarget,
+  refreshQueries,
+  settleHeardRefreshes,
+  trackQueryFetches,
+} from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -183,6 +189,7 @@ export function useEventFeed({
         pendingAll = false;
         pending = [];
         refreshQueries(queryClient, targets);
+        settleHeardRefreshes(queryClient);
       }, BATCH_WINDOW_MS);
     };
 
@@ -212,6 +219,9 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+      // The batch's debt holds from the event's arrival, so an answer composed before the event
+      // and landing inside the window reads as owed its refresh (`owesRefresh` with `heard`).
+      hearRefresh(queryClient, targets);
       // A latched whole-cache refresh subsumes every target, so there is nothing to record.
       if (!pendingAll) {
         pending.push(...targets);
@@ -317,6 +327,7 @@ export function useEventFeed({
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
+      settleHeardRefreshes(queryClient);
     };
   }, [queryClient, wholeCacheRefreshMs]);
 }
