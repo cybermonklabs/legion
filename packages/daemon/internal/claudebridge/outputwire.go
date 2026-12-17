@@ -51,21 +51,29 @@ type heldOutput struct {
 	head            *lineHead
 }
 
-// lineHead is what a pending stop reads of a held line (heldEnd, heldInterruptAnswer): its type, a
-// result's terminal reason and the inputs it names, and a control response's request id.
+// lineHead is what a stop reads of a held line (heldEnd, heldInterruptAnswer, heldCancelAnswer): its
+// type and subtype, a result's terminal reason and the inputs it names, a lifecycle row's command
+// and state, and a control response's request id, subtype and answer. The subtypes, the command, the
+// state and the answer are read raw and decoded where they are used (decoded), so a value of an
+// unexpected type costs that field alone, not the type and result fields every held line is read for.
 type lineHead struct {
 	Type             string          `json:"type"`
+	Subtype          json.RawMessage `json:"subtype"`
 	TerminalReason   string          `json:"terminal_reason"`
 	UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
 	UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
+	CommandUUID      json.RawMessage `json:"command_uuid"`
+	State            json.RawMessage `json:"state"`
 	Response         struct {
-		RequestID string `json:"request_id"`
+		RequestID string          `json:"request_id"`
+		Subtype   json.RawMessage `json:"subtype"`
+		Body      json.RawMessage `json:"response"`
 	} `json:"response"`
 }
 
 // readClaude takes a line read from Claude Code's stdout: acted on at once where no line is held
 // before it, no handover record is being made durable and it needs no record, and otherwise held.
-// A held line that shows the pending stop's interrupt ended the turn settles that stop at once
+// Held lines that show the pending stop's step ended with its interrupt settle that stop at once
 // (heldEnd).
 func (b *bridge) readClaude(line *nativeLine) {
 	if line.partial {
@@ -87,6 +95,7 @@ func (b *bridge) readClaude(line *nativeLine) {
 	b.backlogBytes += line.size
 	b.planBacklog()
 	b.heldInterruptAnswer(l)
+	b.heldCancelAnswer(l)
 	if b.heldEnd(l) {
 		b.settleHeld(b.pendingStop)
 	}
@@ -104,33 +113,93 @@ func (b *bridge) heldInterruptAnswer(l *heldOutput) {
 	}
 }
 
-// heldEnd is whether l, just held, is the result that ends the pending stop's step with its
-// interrupt (resultLine.interrupted), so that the stop is settled from it before the loop acts on
-// it (settleHeld): the interrupt is sent, the turn is the stop's, no frame is being recorded or
-// taken, l is no other turn's result (anotherTurns), and no held line before l is a result, a
-// command's lifecycle or a line it cannot read, any of which could make l another step's result
-// or a command's.
+// heldCancelAnswer marks Claude Code's answer to a cancel a stop wrote heard where l, held, is that
+// answer (cancelRequest) and the stop pressed with its records pending (pressedPending): Claude Code
+// read the cancel, though the bridge has not acted on its answer, so the stop waits for it no longer
+// (awaitsTarget), and cancelled true is Claude Code's word that it removed the frame from its queue
+// unrun, which ends the frame's part in the stop's step (heldEnd). Acting on the answer later still
+// withdraws the frame (cancelAnswered). A stop whose records were durable at its press reads the
+// answer only when the loop acts on it, so a withdrawal that becomes durable meanwhile is named.
+func (b *bridge) heldCancelAnswer(l *heldOutput) {
+	if len(b.cancelling) == 0 || l.line.file != nil && l.line.size > nativeReadBuffer {
+		return
+	}
+	head := l.readHead()
+	id := head.Response.RequestID
+	c, ok := b.cancelling[id]
+	if head.Type != "control_response" || !ok || c.heard || !c.p.pressedPending {
+		return
+	}
+	var answer struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	c.heard = true
+	c.removed = decoded[string](head.Response.Subtype) == "success" && json.Unmarshal(head.Response.Body, &answer) == nil && answer.Cancelled
+	b.cancelling[id] = c
+	b.resumeStop(c.p)
+}
+
+// heldEnd is whether the held lines, l just held among them, end the pending stop's step with its
+// interrupt (resultLine.interrupted), so that the stop is settled from them before the loop acts on
+// them (settleHeld); only a held result or a heard answer to a cancel (heldCancelAnswer) can make
+// them do so. The interrupt is sent, the turn is the stop's, no frame is being recorded, and each
+// frame the step is taking, if any, Claude Code's heard answer says its cancel removed. Where none is
+// taking, the end is a held result that is no other turn's (anotherTurns), as at the step's own
+// result. Where the step's frames were all removed so, its input has ended (inputEnded), and the step
+// ends with the first result after it, held already for the step (nativeStep.deferred) or held
+// among the lines, whatever it names; where no turn ran on the step, none held either, and no result
+// is held, it ends at the drop itself (endUnrunStep), since none will come. No held line before that
+// result may be a command's lifecycle or a line it cannot read, either of which could make it a
+// command's result or another step's; a queued or cancelled row of a frame the stop cancelled is
+// neither where the stop pressed with its records pending (pressedPending). For any other stop, no
+// held line before l may be a result or a lifecycle row at all, and l must be the result.
 func (b *bridge) heldEnd(l *heldOutput) bool {
 	p := b.pendingStop
-	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || len(b.taking) > 0 || b.seeding || b.commandResult {
+	if p == nil || p.deferred || p.held || b.turn == "" || b.recording || b.seeding || b.commandResult {
 		return false
 	}
 	if l.line.file != nil && l.line.size > nativeReadBuffer {
 		return false
 	}
-	head := l.readHead()
-	if head.Type != "result" || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+	if head := l.readHead(); head.Type != "result" && (head.Type != "control_response" || !b.cancelling[head.Response.RequestID].heard) {
 		return false
 	}
-	if b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs))) {
-		return false
-	}
-	for _, earlier := range b.backlog[:len(b.backlog)-1] {
-		if kind := earlier.readHead().Type; kind == "" || kind == "result" || kind == "command_lifecycle" {
+	dropped := len(b.taking) > 0
+	for _, d := range b.taking {
+		if !b.heldRemoved(p, d.uuid) {
 			return false
 		}
 	}
-	return true
+	if dropped && !slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == b.input.uuid }) {
+		return false
+	}
+	if dropped && b.input.hasDeferred {
+		return b.input.deferred.interrupted()
+	}
+	ran := b.input.initialized || b.foreignTurn
+	for _, held := range b.backlog {
+		head := held.readHead()
+		switch head.Type {
+		case "":
+			return false
+		case "command_lifecycle":
+			if !p.pressedPending {
+				return false
+			}
+			state := decoded[string](head.State)
+			if h := b.handed[b.lineUUID(decoded[string](head.CommandUUID))]; h == nil || h.stop != p || state != "queued" && state != "cancelled" {
+				return false
+			}
+		case "system":
+			ran = ran || decoded[string](head.Subtype) == "init"
+		case "result":
+			if held != l && !p.pressedPending || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
+				return false
+			}
+			return dropped || !b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
+		}
+	}
+	return dropped && !ran
 }
 
 // readHead reads l's lineHead once, its Type empty where l is no JSON object it can read. A line

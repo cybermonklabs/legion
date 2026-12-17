@@ -56,8 +56,13 @@ func (req stopRequest) bound() time.Duration {
 // captured delivery the transcript's read shows written leaves the queue, and the capture with it
 // (reconciled); a delivery queued after the press is never captured. It also withdraws each
 // person's Send it cancelled that Claude Code drops unrun (turnRecords). targetRecords counts the
-// records of its turn that are not durable yet, and pressed is whether it has sent its cancels and
-// interrupt (pressStop).
+// records of its turn that are not durable yet, pressed is whether it has sent its cancels and
+// interrupt (pressStop), and pressedPending whether it sent them with those records pending. Only
+// such a stop reads Claude Code's held answers to its cancels and settles from held lines without
+// its records (heldCancelAnswer, heldEnd, settleHeld): a store that missed the press's wait is the
+// outage that may hold those lines past the stop's bound. Any other stop settles from held lines
+// only at a held result of its own step that takes no frame, and otherwise once the lines are acted
+// on, so it names a withdrawal that became durable meanwhile.
 //
 // interruptAnswered is whether Claude Code answered the interrupt the stop sent (interruptFrom).
 // cancelBy is when the stop gives up waiting for Claude Code's answers to the cancels it sent
@@ -71,9 +76,9 @@ func (req stopRequest) bound() time.Duration {
 // deliveries it has withdrawn, which its one answer names: those it captured, withdrawn at once
 // where a read that failed reached it (withdrawCaptured), and those it withdraws as it settles.
 //
-// held is a stop settled from its result while that result is read and held, not acted on
-// (settleHeld). It stays the pending stop until the loop acts on that result, which only ends the
-// turn (result). answer is the answer it gave, which a later request of its turn gets too.
+// held is a stop settled from lines read and held, not acted on, that end its step (settleHeld). It
+// stays the pending stop until the loop acts on those lines, which only end the turn (result,
+// endUnrunStep). answer is the answer it gave, which a later request of its turn gets too.
 // outcome is the answer of a stop settled while a withdrawal of it waits for its record
 // (pendingWithdrawal), which it gives once none waits or its bound passes.
 type turnStop struct {
@@ -88,6 +93,7 @@ type turnStop struct {
 	started         time.Time
 
 	pressed           bool
+	pressedPending    bool
 	pressBy           <-chan time.Time
 	cancels           []string
 	cancelBy          <-chan time.Time
@@ -379,7 +385,8 @@ const cancelAnswerBound = time.Second
 // stopped while a crash before the records would leave that frame free to run (pressStop). The log
 // gives that wait. A wait past pressBound, and a journal that does not record, have p press with
 // its records pending (expirePress); p still answers within its bound, and waits for the records
-// within that bound too (awaitsTarget, awaitsWithdrawal).
+// within that bound too (awaitsTarget, awaitsWithdrawal), but where it settles from lines held, not
+// acted on (settleHeld), which waits only for the withdrawals among them.
 func (b *bridge) recordAndPress(p *turnStop, records []JournalRecord, cancels []string, w *pendingWithdrawal) {
 	if w != nil {
 		records = append(records, b.withdrawalRecords(w)...)
@@ -471,12 +478,12 @@ func (b *bridge) owedSends() []JournalAttempt {
 // unstarted, its interrupt having no step to stop. p's interrupt is sent again at its step's init
 // where the step had none yet (retry); interruptFrom is the first interrupt p sent, whose answer,
 // or its retry's, tells that Claude Code read it. p waits for its cancels' answers only until
-// cancelBy (cancelAnswerBound).
+// cancelBy (cancelAnswerBound). It keeps whether its records were still pending (pressedPending).
 func (b *bridge) pressStop(p *turnStop, cancels []string) {
 	if p.pressed || p.answer != nil || b.claudeExited || b.toClaude.closed {
 		return
 	}
-	p.pressed = true
+	p.pressed, p.pressedPending = true, p.targetRecords > 0
 	for _, uuid := range cancels {
 		if h := b.handed[uuid]; h != nil && h.stop == nil && b.unstarted(h) {
 			h.stop = p
@@ -494,10 +501,12 @@ func (b *bridge) pressStop(p *turnStop, cancels []string) {
 }
 
 // cancelRequest is a cancel_async_message a stop wrote (writeCancel): the stop, and the frame it
-// names.
+// names. heard is Claude Code's answer to it being read and held, not acted on yet, where the stop
+// pressed with its records pending (heldCancelAnswer), and removed that answer being cancelled true.
 type cancelRequest struct {
-	p    *turnStop
-	uuid string
+	p              *turnStop
+	uuid           string
+	heard, removed bool
 }
 
 // turnRecords is the record of p's turn, a JournalStopTarget for each frame the bridge handed over
@@ -679,9 +688,12 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 // turn ran on the step (no init since the step's frame was written): no result will end it, so p
 // settles now, as at a result its interrupt aborted, and the turn ends. Where a turn of Claude
 // Code's own ran on the step, its result, which already showed its end, ends the step as at the
-// input's final row (inputEnded).
+// input's final row (inputEnded). A stop that pressed with its records pending and settled from
+// those drops while they were held (settleHeld) has its answer already: the step and the turn end,
+// and it is not settled again. Any other held stop leaves the step to its result or to its input's
+// final row.
 func (b *bridge) endUnrunStep(p *turnStop) {
-	if b.pendingStop != p || p.held || !b.stepping() || b.input.initialized || len(b.taking) > 0 {
+	if b.pendingStop != p || p.held && !p.pressedPending || !b.stepping() || b.input.initialized || len(b.taking) > 0 {
 		return
 	}
 	if b.foreignTurn || b.input.hasDeferred {
@@ -691,20 +703,46 @@ func (b *bridge) endUnrunStep(p *turnStop) {
 	b.log.Printf("stop %s ends its step: Claude Code dropped its frames unrun, and ran no turn on it", p.requests[0].id)
 	b.pendingStop = nil
 	b.input, b.foreignTurn = nativeStep{}, false
-	p.aborted, p.stepped, p.ended = true, true, b.arrivals
+	settle := p
+	if p.held {
+		settle = nil
+	} else {
+		p.aborted, p.stepped, p.ended = true, true, b.arrivals
+	}
 	b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 		"role": "assistant", "stopReason": "aborted"}})
-	b.endTurn(p, true)
+	b.endTurn(settle, true)
 }
 
 // awaitsTarget is whether p waits on what it targeted (recordAndPress): its records not durable
 // yet, or a cancel of p's that Claude Code has not answered while p still waits for those answers
-// (cancelsLapsed).
+// (cancelsLapsed). A stop that pressed with its records pending and settled from lines held
+// (settleHeld) waits on neither.
 func (b *bridge) awaitsTarget(p *turnStop) bool {
-	return p.targetRecords > 0 || !p.cancelsLapsed && slices.ContainsFunc(b.handedUUIDs(), func(uuid string) bool {
-		h := b.handed[uuid]
-		return h.stop == p && h.cancel != ""
-	})
+	return !(p.held && p.pressedPending) && (p.targetRecords > 0 || !p.cancelsLapsed && b.awaitsCancel(p))
+}
+
+// awaitsCancel is whether a cancel of p's, whose frame still waits on it, has no answer from Claude
+// Code in any line read, acted on or held (heldCancelAnswer).
+func (b *bridge) awaitsCancel(p *turnStop) bool {
+	for id, c := range b.cancelling {
+		if h := b.handed[c.uuid]; c.p == p && !c.heard && h != nil && h.stop == p && h.cancel == id {
+			return true
+		}
+	}
+	return false
+}
+
+// heldRemoved is whether Claude Code's answer to p's cancel of the frame uuid, read and held, says
+// it removed that frame from its queue unrun (heldCancelAnswer), which only a stop that pressed with
+// its records pending reads.
+func (b *bridge) heldRemoved(p *turnStop, uuid string) bool {
+	h := b.handed[uuid]
+	if h == nil || h.stop != p || h.cancel == "" {
+		return false
+	}
+	c := b.cancelling[h.cancel]
+	return c.heard && c.removed
 }
 
 // cancelBound is when the stop that waits for its cancels' answers stops waiting (cancelBy), or nil
@@ -826,20 +864,25 @@ func (b *bridge) settleStoppedAnotherTurn(p *turnStop) {
 // stoppedAnotherTurn is whether p, past its bound, stopped a turn ahead of its step's frame while
 // that frame waits only on p's cancel: Claude Code answered p's interrupt, the open step holds the
 // interrupted result of that turn (anotherTurnsResult), and the step's frame, unstarted, waits on
-// p's cancel. The step ends at that frame's own final row, where its cancel withdraws it
-// (withdrawCancelled), which may come after p's bound; p need not wait for it, since its interrupt
-// stopped the turn that ran.
+// p's cancel, which Claude Code has not answered, or has answered only in a held line that says it
+// removed the frame (heldCancelAnswer). The step ends at that frame's own final row, where its
+// cancel withdraws it (withdrawCancelled), which may come after p's bound; p need not wait for it,
+// since its interrupt stopped the turn that ran.
 func (b *bridge) stoppedAnotherTurn(p *turnStop) bool {
 	if p == nil || p.held || !p.interruptAnswered || b.claudeExited || !b.stepping() || b.input.started ||
 		!b.input.hasDeferred || !b.input.deferred.interrupted() {
 		return false
 	}
 	h := b.handed[b.input.uuid]
-	return h != nil && h.stop == p && h.cancel != ""
+	if h == nil || h.stop != p || h.cancel == "" {
+		return false
+	}
+	c := b.cancelling[h.cancel]
+	return !c.heard || c.removed
 }
 
 // dropStop answers the pending stop, if one is, with outcome or err, withdrawing nothing. A stop
-// settled from its held result has its answer already, or waits for it in settling.
+// settled from lines held (settleHeld) has its answer already, or waits for it in settling.
 func (b *bridge) dropStop(outcome string, err error) {
 	if p := b.pendingStop; p != nil {
 		b.pendingStop = nil
@@ -849,13 +892,20 @@ func (b *bridge) dropStop(outcome string, err error) {
 	}
 }
 
-// settleHeld settles p from the result that ends its step with its interrupt, which is read and
-// held, not acted on yet (heldEnd), as settleStop settles it at that result: p stopped the turn,
-// and withdraws the person's deliveries it captured, none of which was handed over, whatever keeps
-// the loop from acting on the result, such as a journal that cannot record the output before it.
-// Where what it withdraws waits for the transcript's first read (awaitsTranscript), it waits in
-// settling, as at its result. Its step's taking deliveries are none (heldEnd), and no step can
-// start before the loop acts on the result, which then ends the turn (result).
+// settleHeld settles p from lines read and held, not acted on yet, that end its step with its
+// interrupt (heldEnd), as settleStop settles it at that end: p stopped the turn, and withdraws the
+// person's deliveries it captured, none of which was handed over, whatever keeps the loop from
+// acting on those lines, such as a journal that cannot record the output before them. Where p
+// pressed with its records pending (pressedPending), it waits neither for those records nor for its
+// cancels' answers (awaitsTarget): the store that holds those lines back may stall past p's bound,
+// and p stopped its turn. Where what it withdraws waits for the transcript's first read
+// (awaitsTranscript), it waits in settling, and where a withdrawal of it waits for its record, it
+// answers once that record is durable or at its bound, as at its result (settleStop). Its step's
+// taking deliveries are none, or, where it pressed with its records pending, each one whose cancel
+// Claude Code's held answer says removed it, which acting on that answer withdraws, named only where
+// that withdrawal is durable before p answers (withdrawCancelled). No step can start before the loop
+// acts on the held lines, whose result, or the frames' drop where no turn ran on the step
+// (endUnrunStep), then ends the turn.
 func (b *bridge) settleHeld(p *turnStop) {
 	p.held, p.retry = true, false
 	p.aborted, p.stepped, p.ended = true, b.stepping(), b.arrivals
