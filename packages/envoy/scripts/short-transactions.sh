@@ -1074,7 +1074,6 @@ st_timer_mark() {
 # them. Dispatch's own connection string is read for startup options of either. The counted base
 # makes none (st_counted_base).
 st_timer_setup() {
-  ! st_counted_base || return 0
   bun "$st_ts" timer-inventory --repo "${server_repo:-$baseline_workspace}" --commit "$commit" \
     --out "$st_out/timer-inventory.json" >"$st_out/logs/timer-inventory.log" 2>&1 ||
     st_log "the inventory of $commit's timers could not be read (logs/timer-inventory.log): the analysis fails the run on it"
