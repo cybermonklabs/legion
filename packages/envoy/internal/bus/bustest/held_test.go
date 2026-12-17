@@ -26,7 +26,7 @@ const natsGosDefaultTimeout = 5 * time.Second
 // made; a client made with no option of the test's (Client) keeps its own request wait
 // (bus.RequestTimeout), as every deployed client does. Under -timeout 0 the held client keeps that
 // wait too. The row reads the bound off each handle's jetstream context, so it waits out neither.
-func TestAHeldClientsHandlesWaitToTheGiveUpAndAPlainClientsNatsGos(t *testing.T) {
+func TestAHeldClientsHandlesWaitToTheGiveUpAndAPlainClientsItsRequestWait(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	end, bounded := testwait.GiveUpAt(t)

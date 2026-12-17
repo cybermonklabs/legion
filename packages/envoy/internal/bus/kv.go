@@ -109,7 +109,8 @@ type KeyValue struct {
 	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
 	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
 	// other constructor, whose handle waits the owning client's default timeout
-	// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none. A reopen of
+	// (WithJetStreamDefaultTimeout), or that client's request wait where it sets none
+	// (jetStreamOptions). A reopen of
 	// the bucket reads it (DefaultWait).
 	defaultWait time.Duration
 }
@@ -179,12 +180,21 @@ func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 // RequestTimeout for a zero-value Client and for a connection no client owns) where it set none or
 // one of zero or less. So a call through the handle under a context with no deadline waits the
 // 10 s every store's legacy handle waits in production, where the jetstream package would bound it
-// by 5 s of its own.
+// by 5 s of its own. A request wait of zero or less, which only a test's option makes, sets no
+// option at all: the jetstream package refuses a default timeout of zero or less, and every bucket
+// open on the client would fail with it.
 func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
-	if c == nil || c.jetStreamDefaultTimeout <= 0 {
-		return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(c.jetStreamWait())}
+	var wait time.Duration
+	if c != nil {
+		wait = c.jetStreamDefaultTimeout
 	}
-	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(c.jetStreamDefaultTimeout)}
+	if wait <= 0 {
+		wait = c.jetStreamWait()
+	}
+	if wait <= 0 {
+		return nil
+	}
+	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
 }
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
@@ -212,7 +222,7 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // its caller's context goes through (CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and
 // GetWithin's read) is made with wait as its default timeout (jetstream.WithDefaultTimeout), where
 // a request through it would otherwise wait the owning client's default timeout
-// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none; wait wins over
+// (WithJetStreamDefaultTimeout), or that client's request wait where it sets none; wait wins over
 // the client's default. A watcher's create, which goes through a push context of nats.go's own that
 // the default does not reach, is held to wait where no request wait of the owning client holds it
 // (watchWithin); the legacy handle waits js's MaxWait, which its caller sets. A write or a read
@@ -258,8 +268,9 @@ const (
 // handle's open as well as RequestTimeout does, and the options its jetstream handle is made with
 // (OpenKeyValueWaiting's wait). Its lines, the WARNs of a wait on the member and of an open sent
 // again, go where the client owning conn writes (loggerOwning). The jetstream handle it opens takes
-// the owning client's default timeout (WithJetStreamDefaultTimeout), and nats.go's own on a
-// connection no client owns; a wait among opts, set after it, wins.
+// the owning client's default timeout (WithJetStreamDefaultTimeout), and that client's request
+// wait where it sets none, which a connection no client owns waits too (jetStreamOptions); a wait
+// among opts, set after it, wins.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
