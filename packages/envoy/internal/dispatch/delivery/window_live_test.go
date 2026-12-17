@@ -185,6 +185,12 @@ func TestWindowReconcileLive(t *testing.T) {
 		}
 		t.Logf("%s complete Pass: %s", repo, elapsed)
 	}
+	// The pass writes a missing head row through REST reads of each pull request, which the proxy
+	// does not pass on, so the window would read no pull request: the head rows of the open pull
+	// requests GitHub's search answers approved, read through gh, stand in for them.
+	for _, repo := range repos {
+		seedLiveHeads(t, ctx, pool, repo)
+	}
 	for _, repo := range repos {
 		run(repo)
 	}
@@ -244,6 +250,32 @@ func liveReviewRules(t *testing.T, ctx context.Context, pool *store.Pool, repo s
 	var path, unread string
 	if err := pool.QueryRow(ctx, `select path, unread from merge_window_code_owners where repo = $1`, repo).Scan(&path, &unread); err != nil || unread != "" {
 		t.Errorf("%s requires a code owner's review, and its CODEOWNERS read is %q, unread %q (%v); want a read", repo, path, unread, err)
+	}
+}
+
+// seedLiveHeads writes the head rows of the five open pull requests of repo that GitHub's search
+// answers approved, as gh reads them, so the window reads them and the pass reads their files.
+func seedLiveHeads(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+	t.Helper()
+	body, err := exec.CommandContext(ctx, "gh", "pr", "list", "-R", repo, "--search", "review:approved", "--limit", "5",
+		"--json", "number,headRefOid,headRefName,baseRefName").Output()
+	if err != nil {
+		t.Fatalf("list %s's approved pull requests: %v", repo, err)
+	}
+	var pulls []struct {
+		Number  int    `json:"number"`
+		Head    string `json:"headRefOid"`
+		HeadRef string `json:"headRefName"`
+		BaseRef string `json:"baseRefName"`
+	}
+	if err := json.Unmarshal(body, &pulls); err != nil {
+		t.Fatalf("%s's approved pull requests: %s, %v", repo, body, err)
+	}
+	for _, p := range pulls {
+		head := PullRequestHead{Repo: repo, Number: p.Number, HeadSHA: p.Head, HeadRef: p.HeadRef, BaseRef: p.BaseRef, State: "open"}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("seed the head row of %s#%d: %v", repo, p.Number, err)
+		}
 	}
 }
 
