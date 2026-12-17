@@ -1,0 +1,245 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/upkeeptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// upkeepGiveWays is every give-way the lock watch of an upkeep harness's own store made, in order.
+// The watch tells it on its own goroutine while the case reads it.
+type upkeepGiveWays struct {
+	mu   sync.Mutex
+	gave []pgmigrate.GaveWay
+}
+
+func (g *upkeepGiveWays) add(w pgmigrate.GaveWay) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.gave = append(g.gave, w)
+}
+
+func (g *upkeepGiveWays) all() []pgmigrate.GaveWay {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]pgmigrate.GaveWay(nil), g.gave...)
+}
+
+// upkeepHarness is an upkeeptest.Harness over a fresh storetest database and actual envoy-dispatch
+// processes of this tree; processes is how many of them the case runs at once. Its store is a
+// second one on that database, opened with the give-way as a server opens its own
+// (startupState.openStore), since storetest.Open takes no store option: a migration or a retired
+// index's drop the case runs through it then cancels a maintenance backend as a release does, and
+// GaveWays reads what that watch cancelled. RestartPostgres stays nil: a test shares its server.
+func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
+	t.Helper()
+	database := storetest.Open(t)
+	dsn := database.Pool.Config().ConnString()
+	gave := &upkeepGiveWays{}
+	db, err := store.Open(context.Background(), dsn, store.WithGiveWay(pgmigrate.GiveWay{Namespace: indexupkeep.KeyNamespace, Key: 0,
+		ApplicationPrefix: store.MaintenanceApplicationPrefix, Gave: gave.add}))
+	if err != nil {
+		t.Fatalf("open the upkeep harness's store with the give-way: %v", err)
+	}
+	// Registered after storetest.Open's drop, so it runs before it.
+	t.Cleanup(db.Pool.Close)
+	db.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	binary := cmdtest.Build(t, "envoy-dispatch")
+	if processes > 1 {
+		dispatchSlots.reserve(t, processes)
+	}
+	return upkeeptest.Harness{DB: db, GaveWays: gave.all, GaugeFile: filepath.Join(t.TempDir(), "gauge.json"),
+		Start: func(label string, env map[string]string) (upkeeptest.Process, error) {
+			process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary, Env: env})
+			// The case's verdict names a predicate; the server's own lines say why it held.
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("server %s's output:\n%s", label, process.Output.String())
+				}
+			})
+			process.waitHealthy(t)
+			var once sync.Once
+			var stopped error
+			// One end for Stop and Kill alike, so a case's deferred Stop after its Kill is a no-op.
+			end := func(signal syscall.Signal) error {
+				once.Do(func() {
+					select {
+					case <-process.Exited:
+					default:
+						if err := process.Cmd.Process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) {
+							stopped = fmt.Errorf("send %s to server %s: %w", signal, label, err)
+							return
+						}
+						process.WaitExit(t, fmt.Sprintf("the upkeep proof sent server %s %s", label, signal))
+						if signal == syscall.SIGKILL {
+							return
+						}
+					}
+					if state := process.Cmd.ProcessState; !state.Success() {
+						stopped = fmt.Errorf("server %s exited %s", label, state)
+					}
+				})
+				return stopped
+			}
+			return upkeeptest.Process{Logs: process.Output.String, URL: process.url(""),
+				Stop: func() error { return end(syscall.SIGTERM) },
+				Kill: func() error { return end(syscall.SIGKILL) }}, nil
+		},
+		Wait: func(wait context.Context, what string, ready func() (bool, error)) error {
+			var found error
+			testwait.Until(t, what, func() (string, bool) {
+				ok, err := ready()
+				if err != nil {
+					found = err
+					return err.Error(), true
+				}
+				if wait.Err() != nil {
+					found = wait.Err()
+					return found.Error(), true
+				}
+				return fmt.Sprintf("ready=%t", ok), ok
+			})
+			return found
+		},
+		Record: func(name string, value any) error {
+			t.Logf("case %s: %+v", name, value)
+			return nil
+		},
+	}
+}
+
+// upkeepProcesses is how many servers case which runs at once (upkeeptest's cases*.go): case g's
+// search-index arm boots a second server beside the one that rebuilds, and case k runs two servers
+// with due cycles and a third that freezes. Every other case stops or kills each server before it
+// starts the next.
+func upkeepProcesses(which string) int {
+	switch which {
+	case "g":
+		return 2
+	case "k":
+		return 3
+	}
+	return 1
+}
+
+// upkeepScenario drives case which of cf-rebuild (upkeeptest.Harness.Rebuild) and fails the test on
+// its error, which names the predicate that failed.
+func upkeepScenario(t *testing.T, which string) {
+	t.Helper()
+	h := upkeepHarness(t, upkeepProcesses(which))
+	if which == "o" {
+		requirePosixSharedMemory(t, h.DB)
+	}
+	if err := h.Rebuild(testwait.Context(t), which); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requirePosixSharedMemory skips t, and fails it on GitHub Actions (testdb.SkipOutsideCI), where
+// the server keeps its dynamic shared memory anywhere but /dev/shm: a parallel build's segment is
+// refused only by the size of a /dev/shm, and dispatch_posix_dsm_test's server keeps it there.
+func requirePosixSharedMemory(t *testing.T, database *store.Store) {
+	t.Helper()
+	var kind string
+	if err := database.Pool.QueryRow(context.Background(), `select current_setting('dynamic_shared_memory_type')`).Scan(&kind); err != nil {
+		t.Fatalf("read dynamic_shared_memory_type: %v", err)
+	}
+	if kind != "posix" {
+		testdb.SkipOutsideCI(t, "dynamic_shared_memory_type is %q, not posix: a build's segment goes where no size of /dev/shm refuses it", kind)
+	}
+}
+
+// One test for each case of cf-rebuild but (i), which restarts PostgreSQL and so runs only in the
+// builds Job (scripts/e2e/index-upkeep-rebuild.sh), never on a server tests share. (h) runs in
+// dispatch_alone_test and (o) in dispatch_posix_dsm_test (BUILD.bazel); every other case makes its
+// tables in a database of its own and runs beside the other tests.
+
+func TestIndexUpkeepCutsOverEachNamedTableAndLeavesAnUnnamedOneAlone(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "a")
+}
+
+func TestIndexUpkeepSizesAnIndexByThePopulationOfItsPredicate(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "b")
+}
+
+func TestIndexUpkeepRebuildsOnlyThePartitionWhoseRowsChanged(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "c")
+}
+
+func TestIndexUpkeepRefusesARebuildOnEachGuardAndHoldsAnOwedCleanupOnlyForThePause(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "d")
+}
+
+func TestIndexUpkeepRunsTheCleanupVacuumWithNoParallelWorker(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "e")
+}
+
+func TestIndexUpkeepSuccessorFindsTheEndOfAKilledServersStatement(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "f")
+}
+
+func TestIndexUpkeepGivesWayToAReleaseAndTheServersOwnIndexBuilds(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "g")
+}
+
+func TestIndexUpkeepCancelsARebuildNearTheFreezeLimit(t *testing.T) {
+	// Not parallel: the fixture advances the server-wide transaction-ID counter.
+	upkeepScenario(t, "h")
+}
+
+func TestIndexUpkeepEndsARebuildPastItsWaitAsAFailureAndTriesAgain(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "j")
+}
+
+func TestIndexUpkeepRunsOneStatementAtATimeAcrossServersBesideAFreeze(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "k")
+}
+
+func TestIndexUpkeepCycleRebuildsEachGraphSmallestFirstThenCleansUp(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "l")
+}
+
+func TestIndexUpkeepNeverRebuildsARetiredIndexOrAnythingWithoutAGauge(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "m")
+}
+
+func TestIndexUpkeepWarningsKeepTheirAgesAndReasonAcrossRestarts(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "n")
+}
+
+func TestIndexUpkeepRetriesARebuildWhoseSharedMemoryIsRefused(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "o")
+}
+
+func TestIndexUpkeepLetsARebuildRunPastTheCycleDeadline(t *testing.T) {
+	t.Parallel()
+	upkeepScenario(t, "p")
+}
