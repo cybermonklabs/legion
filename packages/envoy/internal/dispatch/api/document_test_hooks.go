@@ -218,7 +218,7 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 // readTaskProgressWorker answers what this process's task progress worker has done since the
 // service started (docs.Service.ReadTaskProgressWorker): {"boot_done": bool, "pause":
 // "running"|"pausing"|"paused", "rounds": n, "last_round": {"number": n, "cause":
-// "boot"|"maintenance", "drift_left": bool} or null, "maintenance": "<Go duration>"}.
+// "boot"|"owed", "drift_left": bool} or null}.
 func (s *server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
