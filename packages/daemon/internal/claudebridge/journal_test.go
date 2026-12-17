@@ -251,6 +251,43 @@ func TestJournalHeldRecordSavedAfterANotTakenDecisionStays(t *testing.T) {
 	}
 }
 
+// A rewrite keeps, while a take is unsettled, the output records of its turn with the tool names
+// they carry, which a restart's report of that take reads (incompleteTake), and drops them once the
+// take settles.
+func TestJournalRewriteKeepsTheToolNamesOfAnUnsettledTake(t *testing.T) {
+	t.Parallel()
+	settled := false
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return settled, nil }}
+	j := journalOpen(t, opts)
+	attempt := JournalAttempt{ID: "send", UUID: "attempt-send"}
+	journalAppend(t, j,
+		JournalRecord{Kind: JournalHandover, ID: attempt.ID, UUID: attempt.UUID, DispatchMessageID: "message-send", Line: []byte("stdin send\n"), ReceiptRequired: true},
+		JournalRecord{Kind: JournalTake, ID: attempt.ID, UUID: attempt.UUID, Evidence: JournalEvidenceEcho},
+		JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{attempt}, MessageID: "assistant", ToolUseIDs: []string{"toolu_1"}, ToolNames: []string{"Bash"}})
+	names := func() []string {
+		t.Helper()
+		if err := j.Rewrite(opts.Holds); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, r := range j.Records() {
+			if r.Kind == JournalOutput {
+				names = append(names, r.ToolNames...)
+			}
+		}
+		return names
+	}
+	if got := names(); !slices.Equal(got, []string{"Bash"}) {
+		t.Fatalf("the rewrite kept the tool names %q of the unsettled take, want [Bash]", got)
+	}
+	// The take settles once its client acknowledges its settled line.
+	journalAppend(t, j, JournalRecord{Kind: JournalAck, ID: attempt.ID, UUID: attempt.UUID, Of: JournalAckSettled})
+	settled = true
+	if got := names(); len(got) != 0 {
+		t.Fatalf("the rewrite kept the tool names %q of a settled take, want none", got)
+	}
+}
+
 func TestJournalFailingPredicateDropsNothing(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
