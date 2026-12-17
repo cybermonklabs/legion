@@ -681,7 +681,8 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
             report(
               "capped-column",
               child,
-              `${Math.round(edges.width)}px wide in ${Math.round(room)}px of room in ${label(box)}`
+              `${Math.round(edges.width)}px wide in ${Math.round(room)}px of room in ${label(box)}: ` +
+                "remove the fixed maximum width from this container"
             );
             continue;
           }
@@ -718,7 +719,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
           "capped-column",
           content,
           `${Math.round(own.width)}px wide in the ${Math.round(space)}px its parent leaves ` +
-            "beside navigation and open panels"
+            "beside navigation and open panels: remove the fixed maximum width from this container"
         );
       } else {
         readColumns(content);

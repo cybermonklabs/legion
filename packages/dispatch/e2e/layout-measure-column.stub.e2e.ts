@@ -173,6 +173,10 @@ test("the layout measure holds each column to the room it is laid out in, the pa
     'capped-column main[data-testid="main-content"] > section',
     'capped-column main[data-testid="main-content"] > div',
   ]);
+  // Each breach tells the person who trips it the one fix.
+  for (const breach of unnamed.breaches) {
+    expect(breach.detail).toMatch(/: remove the fixed maximum width from this container$/);
+  }
 
   // The rule is read only where a row asks for it.
   const unasked = await measure(page, cappedSection);
@@ -193,6 +197,9 @@ test("the layout measure holds each column to the room it is laid out in, the pa
   expect(
     judgeReading({ route: "settings", width: 360 }, capped).map((failure) => failure.type)
   ).toEqual(["breach"]);
+  expect(judgeReading({ route: "settings", width: 360 }, capped)[0]?.message).toContain(
+    "beside navigation and open panels: remove the fixed maximum width from this container"
+  );
 
   // Navigation beside the region takes its room; navigation above it takes none.
   const beside = await measureBody(
