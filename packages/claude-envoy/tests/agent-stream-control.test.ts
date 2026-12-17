@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -1330,6 +1330,223 @@ test("Claude projects public attachment text once in live and replay order", asy
     live.mod.close()
   }
 })
+
+/** Words a mod's copy of an engine delivery holds that the transcript's projection of its row
+ *  leaves out: an attachment's raw content, a task notification's local output path. */
+const PRIVATE_WORDS = "private-mod-delivery-sentinel"
+
+/** An engine delivery as the mod reports it, its row as Claude Code writes it, and what the
+ *  transcript's projection of that row shows. */
+interface EngineDelivery {
+  readonly report: Extract<ModEvent, { kind: "append" }>
+  readonly line: string
+  readonly shown: readonly unknown[]
+}
+
+const ENGINE_DELIVERIES: Readonly<
+  Record<"attachment" | "task notification", (id: string, at: number) => EngineDelivery>
+> = {
+  attachment: (id, at) => ({
+    report: {
+      ...prompt(id, PRIVATE_WORDS),
+      at,
+      door: "delivery",
+      message: {
+        content: [{ text: PRIVATE_WORDS, type: "text" }],
+        name: "mcp_resource",
+        type: "attachment",
+      },
+      origin: { kind: "engine" },
+    },
+    line: journalLine(SESSION, id, at, {
+      attachment: { content: { contents: [{ blob: PRIVATE_WORDS }] }, type: "mcp_resource" },
+      rendered: [{ content: [{ text: `The public words of ${id}.`, type: "text" }] }],
+      renderedRole: "system",
+      type: "attachment",
+    }),
+    shown: [`e:${id}`, "Claude Code mcp_resource:", `The public words of ${id}.`],
+  }),
+  "task notification": (id, at) => {
+    // Claude Code puts some notices' words after the wrapper, as a stalled shell's "Last output:"
+    // (2.1.311's task notification builder). A bare wrapper's mod copy is not drawn at all.
+    const text = [
+      "<task-notification>",
+      `<task-id>${id}</task-id>`,
+      `<output-file>${PRIVATE_WORDS}</output-file>`,
+      `<summary>The summary of ${id}.</summary>`,
+      "</task-notification>",
+      `Last output:\n${PRIVATE_WORDS}`,
+    ].join("\n")
+    return {
+      report: { ...prompt(id, text), at, door: "delivery", origin: { kind: "engine" } },
+      line: journalLine(SESSION, id, at, {
+        message: { content: text, role: "user" },
+        origin: { kind: "task-notification" },
+        promptSource: "system",
+        turnOrigin: "task_notification",
+        type: "user",
+      }),
+      shown: [`e:${id}`, "Claude Code task notification:", `The summary of ${id}.`],
+    }
+  },
+}
+
+/** The latest frame of the message `id` in `frames`, as its id and the text of each part. */
+function lastShown(frames: readonly AgentStreamFrame[], id: string): unknown[] | undefined {
+  const message = conversation(frames).findLast((row) => row.id === id)
+  return message === undefined
+    ? undefined
+    : [message.id, ...message.parts.map((part) => part.type === "text" && part.text)]
+}
+
+// The mod can report an engine delivery before Claude Code writes its row. The row waits for the
+// follower, and on every path that sends it no frame holds a word the transcript's projection of
+// the row leaves out.
+for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
+  describe(`an engine ${kind} reported before its row is written`, () => {
+    test("goes out as the transcript's projection, as the follower catches up and once it is live", async () => {
+      const configDir = await transcriptState()
+      const path = transcriptPath(configDir, SESSION)
+      await mkdir(dirname(path), { recursive: true })
+      const discovered = Promise.withResolvers<string>()
+      const live = running(undefined, SESSION, {
+        now: () => 9_000,
+        transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
+      })
+      const early = delivery("before-discovery", 1_001)
+      const late = delivery("after-discovery", 1_003)
+      try {
+        await live.control(SESSION, watchRequest)
+        await replayOf(live, "_INBOX.restored")
+        live.mod.push(early.report)
+        await settle()
+        await writeFile(path, early.line)
+        discovered.resolve(path)
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("e:before-discovery"),
+          "the row the follower caught up on",
+        )
+        // The step goes out once the read-through the delivery asks for has ended, and the
+        // delivery's row is not written yet.
+        live.mod.push(late.report, stepAt("turn", "A step.", 1_004, true))
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("a:turn:0"),
+          "the read-through",
+        )
+        await appendFile(path, late.line)
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("e:after-discovery"),
+          "the live row",
+        )
+        const replay = (await replayOf(live, "_INBOX.after")).frames
+        for (const frames of [live.frames(SESSION), replay]) {
+          expect(lastShown(frames, "e:before-discovery")).toEqual([...early.shown])
+          expect(lastShown(frames, "e:after-discovery")).toEqual([...late.shown])
+          expect(JSON.stringify(frames)).not.toContain(PRIVATE_WORDS)
+        }
+      } finally {
+        live.runner.stop()
+        live.mod.close()
+      }
+    })
+
+    test("waits for its row when Claude Code writes a row reported after it first", async () => {
+      const configDir = await transcriptState()
+      const path = transcriptPath(configDir, SESSION)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, "")
+      const live = running(undefined, SESSION, {
+        now: () => 90_000,
+        transcript: { configDir, sessionId: SESSION },
+      })
+      const held = delivery("held", 1_001)
+      try {
+        await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+        live.mod.push(
+          held.report,
+          reportedPrompt("later", 1_002),
+          stepAt("turn", "A step.", 1_003, true),
+        )
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("a:turn:0"),
+          "the read-through",
+        )
+        await appendFile(
+          path,
+          journalLine(SESSION, "later", 1_002, {
+            message: { content: "The prompt later.", role: "user" },
+            type: "user",
+          }),
+        )
+        await waitFor(async () => placesById(live.frames(SESSION)).has("u:later"), "the later row")
+        await appendFile(path, held.line + contextLine("after", null, 1_005))
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("e:after"),
+          "the row after the delivery",
+        )
+        expect(lastShown(live.frames(SESSION), "e:held")).toEqual([...held.shown])
+        expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+      } finally {
+        live.runner.stop()
+        live.mod.close()
+      }
+    })
+
+    test("goes out without the mod's words when more rows wait than the bound", async () => {
+      const configDir = await transcriptState()
+      const path = transcriptPath(configDir, SESSION)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, "")
+      const live = running(undefined, SESSION, {
+        now: () => 90_000,
+        transcript: { configDir, sessionId: SESSION },
+      })
+      const oldest = delivery("oldest", 1_001)
+      try {
+        await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+        live.mod.push(
+          oldest.report,
+          ...Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX }, (_, index) =>
+            reportedPrompt(`waiting-${index}`, 60_000 + index),
+          ),
+        )
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("e:oldest"),
+          "the oldest held row",
+        )
+        expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+      } finally {
+        live.runner.stop()
+        live.mod.close()
+      }
+    })
+
+    test("goes out without the mod's words when the session moves before its row is written", async () => {
+      const configDir = await transcriptState()
+      const path = transcriptPath(configDir, SESSION)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, "")
+      const live = running(undefined, SESSION, {
+        now: () => 90_000,
+        transcript: { configDir, sessionId: SESSION },
+      })
+      try {
+        await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+        live.mod.push(delivery("moved", 1_001).report)
+        await settle()
+        live.mod.moveSession(CLEARED)
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("e:moved"),
+          "the held row the move sends",
+        )
+        expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+      } finally {
+        live.runner.stop()
+        live.mod.close()
+      }
+    })
+  })
+}
 
 test("Claude projects native mention content once in live and JSON replay order", async () => {
   const configDir = await transcriptState()

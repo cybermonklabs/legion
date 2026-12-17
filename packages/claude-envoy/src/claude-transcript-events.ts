@@ -752,13 +752,15 @@ export interface ClaudeTranscriptFollowing {
   /** Settles once the follower may read its first line: the identities of earlier processes'
    *  rows are read, so `place` answers for those rows as the transcript reader does. */
   readonly ready: Promise<void>
-  /** Takes each row of the timeline, in file order, and whether it takes a place by itself
-   *  (`ClaudeTimelineRow`'s `takesPlace`), and answers its place, or undefined for a row that
-   *  takes none and once the follower's reader is gone. */
+  /** Takes each row of the timeline, in file order, whether it takes a place by itself
+   *  (`ClaudeTimelineRow`'s `takesPlace`) and whether the follower publishes an event of the row's
+   *  own (`record` or `backfill`), and answers its place, or undefined for a row that takes none
+   *  and once the follower's reader is gone. */
   readonly place: (
     uuid: string,
     time: number | undefined,
     takesPlace: boolean,
+    ownEvent: boolean,
   ) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
@@ -823,7 +825,12 @@ export function followClaudeTranscriptEvents({
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
-          const position = place(id, time, timeline.takesPlace)
+          // A compaction's summary row publishes no event of its own: its words finish the
+          // boundary's event, which takes the boundary's id.
+          const ownEvent =
+            timeline.compaction === "boundary" ||
+            (timeline.compaction === undefined && event !== undefined)
+          const position = place(id, time, timeline.takesPlace, ownEvent)
           if (timeline.compaction === "summary") {
             if (
               position !== undefined &&
