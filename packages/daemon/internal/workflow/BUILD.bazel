@@ -370,7 +370,6 @@ go_test(
         "restart_task_test.go",
         "resting_roots_test.go",
         "resume_pull_request_test.go",
-        "resume_test.go",
         "retro_after_close_rule_test.go",
         "retro_after_close_test.go",
         "retro_agent_by_task_test.go",
