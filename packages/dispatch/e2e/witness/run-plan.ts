@@ -64,7 +64,7 @@ export interface PreparedRun {
 
 /** The placements a two-process run puts a case's writers in. Each page is this release's: in a
  *  cross-build run, where b serves the previous release's server, a page may only reach b's
- *  server, and only the last two placements run.
+ *  server, so only `api-b`, `typist-on-b`, `replacer-on-b` and the rollback rows' `all-on-a` run.
  *
  *  - `default`: page A on a, page B on b, the API on a (one process holds them all);
  *  - `replacer-b`: the page whose held step is the structural edit (the case's first held step: a
@@ -76,6 +76,8 @@ export interface PreparedRun {
  *    `both-local`;
  *  - `typist-on-b`: every page's assets from a; each typist's socket and API requests on b, the
  *    replacing page's and the API's on a, so b's server applies and relays the carry's frames;
+ *  - `replacer-on-b`: every page's assets from a; the replacing page's socket and API requests on
+ *    b, every other page's and the API's on a, so b's server applies the structural edit;
  *  - `all-on-a`: every page and the API on a, the placement of a rollback row, which runs the case
  *    on this release alone before the previous release's server reads what it stored
  *    (`run.ts`, `rollBack`). */
@@ -85,6 +87,7 @@ export const topologyNames = [
   "api-b",
   "old-page-new-server",
   "typist-on-b",
+  "replacer-on-b",
   "all-on-a",
 ] as const;
 export type TopologyName = (typeof topologyNames)[number];
@@ -134,32 +137,48 @@ export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
   return more.length === 0 ? only : undefined;
 }
 
+/** The API writes whose result on a process of the previous release the spec reads from that
+ *  release's code rather than from a row: a list-type replace, which mints the new items fresh
+ *  block IDs there, and a move, which that process rewrites in place. */
+const previousReleaseApiLimits: Readonly<Partial<Record<WitnessStep["edit"]["kind"], true>>> = {
+  "document-replaced": true,
+  "item-moved": true,
+  "list-moved": true,
+  "list-retyped-in-turn": true,
+  "paragraph-moved": true,
+};
+
 /** The topologies `witnessCase` runs in on `processes` processes: `default` always; on two, for a
  *  case that names where its text stands (`placement`, a case of the structural edits or one of
  *  their variants), `replacer-b` and `old-page-new-server` where a page makes the structural edit
- *  and `api-b` where the API writes. Where b serves the previous release (`crossBuild`), only
- *  `typist-on-b`, for such a case with a page that types beside the structural edit. */
+ *  and `api-b` where the API writes. Where b serves the previous release (`crossBuild`), such a
+ *  case runs only where a page of this release meets b's server: `typist-on-b` where a page types
+ *  beside the structural edit, `replacer-on-b` where a page makes it, and `api-b` where the API
+ *  writes, unless an API write is one of `previousReleaseApiLimits`. */
 export function topologiesOf(
   witnessCase: WitnessCase,
   processes: 1 | 2,
   crossBuild = false
 ): TopologyName[] {
-  if (crossBuild) {
-    return processes === 2 &&
-      witnessCase.placement !== undefined &&
-      typistsOf(witnessCase).length > 0
-      ? ["typist-on-b"]
-      : [];
+  if (processes === 1 || witnessCase.placement === undefined) {
+    return crossBuild ? [] : ["default"];
   }
-  if (processes === 1 || witnessCase.placement === undefined) return ["default"];
   const replacer = replacingPageOf(witnessCase);
-  const api = witnessCase.steps.some((step) => step.writer === "api");
+  const page = replacer === "A" || replacer === "B";
+  const apiSteps = witnessCase.steps.filter((step) => step.writer === "api");
+  if (crossBuild) {
+    const apiOnB =
+      apiSteps.length > 0 && !apiSteps.some(({ edit }) => previousReleaseApiLimits[edit.kind]);
+    return [
+      ...(typistsOf(witnessCase).length > 0 ? (["typist-on-b"] as const) : []),
+      ...(page ? (["replacer-on-b"] as const) : []),
+      ...(apiOnB ? (["api-b"] as const) : []),
+    ];
+  }
   return [
     "default",
-    ...(replacer === "A" || replacer === "B"
-      ? (["replacer-b", "old-page-new-server"] as const)
-      : []),
-    ...(api ? (["api-b"] as const) : []),
+    ...(page ? (["replacer-b", "old-page-new-server"] as const) : []),
+    ...(apiSteps.length > 0 ? (["api-b"] as const) : []),
   ];
 }
 
@@ -205,6 +224,12 @@ function placedWriters(
   }
   if (replacer !== "A" && replacer !== "B") {
     throw new Error(`no page makes ${witnessCase.id}'s structural edit, so it runs in no ${name}`);
+  }
+  if (name === "replacer-on-b") {
+    return {
+      pages: { A: "a", B: "a" },
+      writers: { A: replacer === "A" ? "b" : "a", B: replacer === "B" ? "b" : "a", api: "a" },
+    };
   }
   const pages = { A: replacer === "A" ? "b" : "a", B: replacer === "B" ? "b" : "a" } as const;
   return {

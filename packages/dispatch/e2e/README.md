@@ -922,7 +922,7 @@ A later check uses it in one of three ways:
   Set `DISPATCH_E2E_BINARY_B=<previous>/envoy-dispatch` and
   `DISPATCH_E2E_WEB_DIST_B=<previous>/web`, both absolute paths, with
   `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1`.
-  Only `@typist-on-b` and the rollback rows run (below): every page is this release's, loaded from Dispatch A.
+  Only `@typist-on-b`, `@replacer-on-b`, `@api-b` and the rollback rows run (below): every page is this release's, loaded from Dispatch A.
   Each record names the commits, web dists and dashboard entries the two processes serve, and
   separately records each page's assets process and socket/API process.
 
@@ -1078,21 +1078,22 @@ In witness mode, the two-process file also runs each structural case and each or
 | Suffix | Page assets | Socket/API process |
 | --- | --- | --- |
 | `@replacer-b` | Replacing page b, other page a | Replacing page b, other page a; API a |
-| `@api-b` | Pages a | API b, pages a; only cases with an API structural edit or delete |
+| `@api-b` | Pages a | API b, pages a; only cases with an API structural edit or delete, and in a cross-build run only those whose API write is neither a list-type replace nor a move |
 | `@old-page-new-server` | Replacing page b, typist a | Replacing page a, typist b; API a |
 | `@typist-on-b` | Pages a | Each page that types, deletes or toggles beside the structural edit b; replacing page and API a; cross-build only |
+| `@replacer-on-b` | Pages a | Replacing page b; every other page and API a; cross-build only, for a case whose structural edit a page makes |
 
-`@old-page-new-server` and `@typist-on-b` split `pagePinCookie` from `apiPinCookie`, including in producer trials.
+`@old-page-new-server`, `@typist-on-b` and `@replacer-on-b` split `pagePinCookie` from `apiPinCookie`, including in producer trials.
 The raw observer used to prove a writer's release follows its socket, not its assets.
 Keeping those sockets on different processes lets `both-local` prove the same two-room schedule.
 The replacing writer normally makes the first held step: its delete, move, retype or promotion.
-For API-plus-page header promotions, page variants place the page promoter; `api-b` places the API promoter, and `@typist-on-b` puts the page promoter on b.
+For API-plus-page header promotions, page variants place the page promoter; `api-b` places the API promoter, and `@typist-on-b` and `@replacer-on-b` put the page promoter on b.
 Either page promoter can remove duplicates.
 Single-writer controls keep their default placement and run on one process and on two.
 
-With `DISPATCH_E2E_BINARY_B` set, b serves the previous release's server, and the file registers only `@typist-on-b` and `@rollback` rows.
-Every page is this release's, loaded from a, and no API write goes to b: no requirement covers what a page of the previous release shows or does, and the previous server's limits for the API's writes are read from that release's code, not asserted by a row.
-A `@typist-on-b` row asserts the result its case asserts on one build, while b's server applies and relays the typing page's frames, the carry's among them.
+With `DISPATCH_E2E_BINARY_B` set, b serves the previous release's server, and the file registers only `@typist-on-b`, `@replacer-on-b`, `@api-b` and `@rollback` rows.
+Every page is this release's, loaded from a, and no list-type replace or move by the API goes to b: no requirement covers what a page of the previous release shows or does, and the previous server's results for those two API writes are read from that release's code, not asserted by a row.
+Each of the first three asserts the result its case asserts on one build, while b's server applies and relays the frames of the page or the API it serves, the carry's among them.
 
 `mainResults` in `witness/expectations.ts` keeps the words `main` lost in each case, order and process count that the witness's recorded runs at `main` hold, with each source record.
 A merge-base row with such a record asserts exactly those losses on every judged surface, and the placement measured at the merge base.
@@ -1162,7 +1163,7 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 276 across builds: 154 rows of `@typist-on-b` and 122 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
+The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 392 across builds: 154 rows of `@typist-on-b`, 104 of `@replacer-on-b`, 12 of `@api-b` and 122 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
 Two-process variants add 262 rows to the 643 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines fourteen reporter rows in witness mode, described below.

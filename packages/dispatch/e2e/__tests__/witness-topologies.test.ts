@@ -132,9 +132,26 @@ test("default and each variant place page assets, sockets and API writes on thei
   }
 });
 
-test("a cross-build run puts each typing page's socket on b, every page's assets and the rest on a, and holds the row to its this-release result", () => {
+test("a cross-build run puts a page's socket or the API on b only where it meets b's server, every page's assets on a, and holds the row to its this-release result", () => {
   const tab = named("K-tab");
-  expect(topologiesOf(tab, 2, true)).toEqual(["typist-on-b"]);
+  expect(topologiesOf(tab, 2, true)).toEqual(["typist-on-b", "replacer-on-b"]);
+  expect(topologyOf(tab, 2, "replacer-on-b")).toMatchObject({
+    pages: { A: "a", B: "a" },
+    writers: { A: "b", B: "a" },
+  });
+  expect(topologyOf(named("T-two-header-deletes"), 2, "replacer-on-b")).toMatchObject({
+    pages: { A: "a", B: "a" },
+    writers: { A: "b", B: "a" },
+  });
+  // The API goes to b except for the writes whose result there the spec reads from that
+  // release's code: a list-type replace and a move.
+  expect(topologiesOf(named("T-api-delete-row"), 2, true)).toContain("api-b");
+  expect(topologiesOf(named("K-api-move-list"), 2, true)).toEqual(["typist-on-b"]);
+  expect(topologiesOf(named("K-markdown-replace"), 2, true)).toEqual(["typist-on-b"]);
+  expect(topologiesOf(named("K-api-move"), 2, true)).toEqual(["typist-on-b"]);
+  expect(rowExpectation(plan("T-api-delete-row", "api-while-held", "api-b")).class).toBe(
+    "preserved"
+  );
   expect(topologyOf(tab, 2, "typist-on-b")).toMatchObject({
     pages: { A: "a", B: "a" },
     writers: { A: "a", B: "b" },
@@ -154,8 +171,9 @@ test("a cross-build run puts each typing page's socket on b, every page's assets
     writers: { api: "a", B: "b" },
   });
   expect(rowExpectation(plan("K-tab", "a-first", "typist-on-b")).class).toBe("preserved");
+  expect(rowExpectation(plan("K-tab", "a-first", "replacer-on-b")).class).toBe("preserved");
   const alone = { ...tab, after: [], before: [], steps: tab.steps.filter((s) => s.writer === "A") };
-  expect(topologiesOf(alone, 2, true)).toEqual([]);
+  expect(topologiesOf(alone, 2, true)).toEqual(["replacer-on-b"]);
   expect(() => topologyOf(alone, 2, "typist-on-b")).toThrow("types beside its edit");
   expect(topologiesOf(tab, 1, true)).toEqual([]);
 });
@@ -552,28 +570,23 @@ test("the witness inventory runs every structural order in its applicable topolo
     (sum, entry) => sum + ordersOf(entry, 2).length * (topologiesOf(entry, 2).length - 1),
     0
   );
-  const typistOnB = witnessCases.reduce(
-    (sum, entry) => sum + ordersOf(entry, 2).length * topologiesOf(entry, 2, true).length,
-    0
-  );
+  const crossBuild: Record<string, number> = {};
+  for (const entry of witnessCases) {
+    for (const topology of topologiesOf(entry, 2, true)) {
+      crossBuild[topology] = (crossBuild[topology] ?? 0) + ordersOf(entry, 2).length;
+    }
+  }
   const rollback = witnessCases.reduce(
     (sum, entry) => sum + ordersOf(entry, 2).filter((order) => rollsBack(entry, order)).length,
     0
   );
-  expect({
-    controls: witnessControls.length,
-    one,
-    two,
-    variants,
-    typistOnB,
-    rollback,
-  }).toEqual({
+  expect({ controls: witnessControls.length, crossBuild, one, rollback, two, variants }).toEqual({
     controls: 299,
+    crossBuild: { "api-b": 12, "replacer-on-b": 104, "typist-on-b": 154 },
     one: 257,
+    rollback: 122,
     two: 344,
     variants: 262,
-    typistOnB: 154,
-    rollback: 122,
   });
 });
 
