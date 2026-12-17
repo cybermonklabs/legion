@@ -35,8 +35,9 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).
-The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
+The client stops polling after the first read of the Job that starts at or after the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds from the create, so queue time counts.
 The slack defaults to 3600 seconds.
+Pauses between reads, calls in flight and their retries can take the client past that cutoff, and collecting a completed Job's results takes longer still.
 `--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
@@ -57,6 +58,24 @@ The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
 A nonzero test-container exit that is not a disruption fails the Job without retry.
 The client prints the failed Job's reason and message and exits 3.
+A client-side `gcloud` or `kubectl` call can fail for a moment on a loaded host.
+Where gcloud is a snap, snapd can stop a call before gcloud runs, with an error that holds `transient scope`; kubectl runs gcloud as its credential plugin.
+So the client makes every `gcloud` and `kubectl` call but the create at most five times, 15 seconds apart.
+It makes a call again after any failure for the server dry run, for the generation read of each uploaded input, for the list of the run's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the bucket's copy.
+It makes a call again only after snapd's failure for each input upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for the delete, and for each copy of an object that may not exist yet: the verdict while the Job runs, `bootstrap.log`, and the step logs copied at exit.
+When a call fails five times, the client prints `giving up after 5 tries:` and the call.
+A call of the second kind stops at its first other failure, with only that failure's own error.
+The client discards this output for the verdict copies made while the Job runs and for the step logs copied at exit.
+The client makes the create once and never again, so it never makes a second Job.
+The API server names the Job (`generateName`), and a create whose answer is lost may still have made it.
+So after a failed create the client lists the Jobs that carry this run's label, which no other run's Job carries, and uses the one Job there is.
+When it finds none or more than one, or cannot list them, it exits 3 and says which.
+The client keeps a Job whose `Complete` or `Failed` condition is true, or that Kubernetes has marked `SuccessCriteriaMet` or `FailureTarget`, also when it exits 3 or a signal stops it, because the Job holds the run's result.
+Kubernetes deletes a finished Job one day after it finishes (`ttlSecondsAfterFinished`).
+When the client exits 3 or a signal stops it, it deletes the Job only while a read shows it unfinished: the delete names that read's uid and resourceVersion, so the API server refuses it once the Job has changed.
+When the client cannot confirm the Job unfinished, it leaves the Job and prints the command that deletes it.
+When the client started the create and holds no Job at exit, it looks for one by the run's label, because a create whose answer was lost, or that a signal ended, can still have made one.
+It deletes or keeps the one Job it finds, as above; it prints the command that deletes the run's Jobs by label when it finds none or cannot list them, and names the Jobs when it finds more than one.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.

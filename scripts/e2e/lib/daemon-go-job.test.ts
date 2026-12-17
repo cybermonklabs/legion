@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 const scratch = temporaryDirectories("daemon-go-job");
 const root = join(import.meta.dir, "../../..");
@@ -486,7 +487,7 @@ test("the client retries a Job read and reports missing evidence", () => {
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "kubectl"),
-    '#!/bin/bash\ncase "$*" in *--dry-run=server*) printf kueue.x-k8s.io/multikueue;; *"get job"*) if [ ! -f "$JOB_EVENTS" ]; then echo first > "$JOB_EVENTS"; echo temporary >&2; exit 1; fi; printf \'{"status":{"conditions":[{"type":"Complete","status":"True"}]}}\';; *"delete job"*) echo deleted >> "$JOB_EVENTS";; *) printf job;; esac\n',
+    '#!/bin/bash\ncase "$*" in *--dry-run=server*) printf kueue.x-k8s.io/multikueue;; *"get jobs -l"*) printf \'{"items":[]}\';; *"get job"*) if [ ! -f "$JOB_EVENTS" ]; then echo first > "$JOB_EVENTS"; echo temporary >&2; exit 1; fi; printf \'{"status":{"conditions":[{"type":"Complete","status":"True"}]}}\';; *" delete "*) echo deleted >> "$JOB_EVENTS";; *) printf job;; esac\n',
     { mode: 0o755 }
   );
   writeFileSync(
@@ -517,13 +518,684 @@ test("the client retries a Job read and reports missing evidence", () => {
     }
   );
   expect(result.exitCode).toBe(3);
-  expect(result.stderr.toString()).toContain("before verdict");
+  expect(result.stderr.toString()).toContain("cannot read verdict.tsv of the completed Job");
   expect(result.stderr.toString()).toContain("no cc for --race");
   expect(readFileSync(join(out, "step-1.log"), "utf8")).toBe("partial log\n");
-  expect(readFileSync(join(dir, "job-events"), "utf8")).toBe("first\ndeleted\n");
-  expect(readFileSync(join(dir, "job-copies"), "utf8")).toBe("attempted\nattempted\n");
+  // The Job completed, so the client keeps it; it reads the verdict once while it polls and five
+  // times after the Job completed.
+  expect(readFileSync(join(dir, "job-events"), "utf8")).toBe("first\n");
+  expect(result.stderr.toString()).toContain("daemon-go-job: kept finished Job job");
+  expect(readFileSync(join(dir, "job-copies"), "utf8")).toBe("attempted\n".repeat(6));
   expect(result.stdout.toString()).toContain("Job admission: suspended=false start=not-started");
   expect(result.stdout.toString()).not.toContain("VERDICT");
+});
+
+// The bucket's output of a completed one-step run whose TestExample passed.
+function completedRun(dir: string): string {
+  const fixture = join(dir, "remote");
+  mkdirSync(join(fixture, "artifacts"), { recursive: true });
+  writeFileSync(join(fixture, "artifacts/evidence.txt"), "step evidence\n");
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestExample\tPASS\t./internal/intake\n");
+  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
+  writeFileSync(join(fixture, "step-1.log"), "completed\n");
+  writeFileSync(join(fixture, "step-1.stderr.log"), "");
+  const packed = Bun.spawnSync(
+    ["tar", "-C", fixture, "-cf", join(fixture, "artifacts.tar"), "artifacts"],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  expect(packed.exitCode).toBe(0);
+  return fixture;
+}
+
+test("a Job that completes as the polling ends still gives its verdict", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  const fixture = completedRun(dir);
+  mkdirSync(bin);
+  // The Job completes during a pause of the client that runs past the polling bound of one
+  // second: its sleep between reads, a verdict read that the gcloud snap holds and then fails, or
+  // a Job read that took its unfinished answer before the Job completed and returns it after the
+  // bound. The read that shows the Job complete comes after the bound.
+  writeFileSync(
+    join(bin, "sleep"),
+    '#!/bin/sh\n[ "$PAUSE_IN" = sleep ] || exit 0\ntouch "$SLEPT"\nexec /bin/sleep 2.1\n',
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *" delete "*) echo deleted >> "$JOB_EVENTS";;
+  *"get jobs -l"*) printf '{"items":[]}';;
+  *"get job"*)
+    if [ "$PAUSE_IN" = kubectl ] && [ ! -e "$SLEPT" ]; then
+      touch "$SLEPT"; /bin/sleep 2.1; printf '{"status":{"startTime":"2026-12-16T00:00:00Z"}}'; exit 0
+    fi
+    if [ ! -e "$SLEPT" ]; then printf '{"status":{"startTime":"2026-12-16T00:00:00Z"}}'; exit 0; fi
+    printf '{"status":{"failed":0,"conditions":[{"type":"Complete","status":"True"}]}}';;
+  *) printf job;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+for arg; do last=$arg; done
+if [[ "$last" == gs://* ]]; then exit 0; fi
+for arg; do case "$arg" in gs://*) source=$arg; break;; esac; done
+case "$source" in */out/builds/*) ;; *) echo 1; exit 0;; esac
+if [ "$PAUSE_IN" = gcloud ] && [ ! -e "$SLEPT" ]; then touch "$SLEPT"; /bin/sleep 2.1; echo snap >&2; exit 46; fi
+case "$*" in *"objects describe"*) echo 1;; *) cp "$FIXTURE/\${source##*/}" "$last";; esac
+`,
+    { mode: 0o755 }
+  );
+  for (const pause of ["sleep", "gcloud", "kubectl"]) {
+    const events = join(dir, `${pause}-events`);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--deadline",
+        "1",
+        "--out",
+        join(dir, `${pause}-out`),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        LEGION_DAEMON_GO_JOB_WAIT_SLACK: "0",
+        FIXTURE: fixture,
+        PAUSE_IN: pause,
+        SLEPT: join(dir, `${pause}-slept`),
+        JOB_EVENTS: events,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    const stdout = result.stdout.toString();
+    expect({
+      pause,
+      exit: result.exitCode,
+      job: existsSync(events) ? readFileSync(events, "utf8").trim() : "kept",
+      lines: stdout.split("\n").filter((line) => /^(RESULT|VERDICT)/.test(line)),
+      stderr: result.stderr
+        .toString()
+        .split("\n")
+        .filter((line) => /verdict|Job/.test(line)),
+    }).toEqual({
+      pause,
+      exit: 0,
+      job: "kept",
+      lines: ["RESULT TestExample pass packages=./internal/intake", "VERDICT pass"],
+      stderr: [],
+    });
+  }
+});
+
+// On a loaded host the gcloud snap fails before gcloud runs; kubectl's auth plugin runs it too.
+const snapFailure =
+  'internal error, please report: running "google-cloud-cli.gcloud" failed: transient scope not created in 10s';
+
+test("a short gcloud or kubectl failure after the Job finished keeps its verdict and its Job", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  const fixture = completedRun(dir);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // The Job's second read, after the downloads, fails once.
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *" delete "*) echo deleted >> "$JOB_EVENTS";;
+  *"get jobs -l"*) printf '{"items":[]}';;
+  *"get job"*)
+    n=$(( $(cat "$COUNTS/get-job" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNTS/get-job"
+    if [ "$n" = 2 ]; then echo '${snapFailure}' >&2; exit 1; fi
+    printf '{"status":{"failed":0,"conditions":[{"type":"Complete","status":"True"}]}}';;
+  *) printf job;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  // Each read of the run's output fails once, and the verdict's first VERDICT_FAILS reads fail;
+  // the inputs and the write-back of run.json succeed.
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+for arg; do last=$arg; done
+if [[ "$last" == gs://* ]]; then exit 0; fi
+for arg; do case "$arg" in gs://*) source=$arg; break;; esac; done
+case "$source" in */out/builds/*) ;; *) echo 1; exit 0;; esac
+name=\${source##*/}
+key=$name
+case "$*" in *"objects describe"*) key=describe-$name;; esac
+n=$(( $(cat "$COUNTS/$key" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNTS/$key"
+limit=1
+if [ "$key" = verdict.tsv ]; then limit=$VERDICT_FAILS; fi
+if [ "$n" -le "$limit" ]; then echo '${snapFailure}' >&2; exit 46; fi
+case "$key" in describe-*) echo 1;; *) cp "$FIXTURE/$name" "$last";; esac
+`,
+    { mode: 0o755 }
+  );
+  const settings = validSettings(dir);
+  // The Job reads as complete at once, so the verdict's copy in that pass is the one that counts;
+  // it fails VERDICT_FAILS times and is made again each time, in silence, as polls are.
+  for (const verdictFails of ["2", "1"]) {
+    const out = join(dir, `out-${verdictFails}`);
+    const counts = join(dir, `counts-${verdictFails}`);
+    const events = join(dir, `events-${verdictFails}`);
+    mkdirSync(counts);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        out,
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: settings,
+        FIXTURE: fixture,
+        COUNTS: counts,
+        JOB_EVENTS: events,
+        VERDICT_FAILS: verdictFails,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    const stdout = result.stdout.toString();
+    const stderr = result.stderr.toString();
+    expect({
+      verdictFails,
+      exit: result.exitCode,
+      job: existsSync(events) ? readFileSync(events, "utf8").trim() : "kept",
+      lines: [...stdout.split("\n"), ...stderr.split("\n")].filter((line) =>
+        /^(RESULT|VERDICT|Job failed pods|Job ended|daemon-go-job: )/.test(line)
+      ),
+    }).toEqual({
+      verdictFails,
+      exit: 0,
+      job: "kept",
+      // One retry each for run.json, the two step logs, the archive's size and copy and the
+      // Job's read; the verdict's retries are silent.
+      lines: [
+        "Job failed pods: 0",
+        "RESULT TestExample pass packages=./internal/intake",
+        "VERDICT pass",
+        ...Array(6).fill(expect.stringContaining("daemon-go-job: try 1 of 5 failed")),
+      ],
+    });
+    expect(stderr).toContain(snapFailure);
+    expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).job_failed_pods).toBe(0);
+    expect(readFileSync(join(out, "step-1.log"), "utf8")).toBe("completed\n");
+    expect(readFileSync(join(out, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
+  }
+});
+
+// snapd's three errors for a scope it could not set up, each printed before gcloud runs
+// (canonical/snapd sandbox/cgroup/tracking.go).
+const snapdFailures = [
+  snapFailure,
+  'internal error, please report: running "google-cloud-cli.gcloud" failed: transient scope could not be started, job /org/freedesktop/systemd1/job/4242 finished with result failed',
+  'internal error, please report: running "google-cloud-cli.gcloud" failed: cannot create transient scope: DBus error "org.freedesktop.DBus.Error.NoReply"',
+];
+
+// Stand-ins for every gcloud and kubectl call of the client. Each call is named by a key, counted
+// in $CALLS, and the calls of $FAIL_KEY numbered $FAIL_FROM to $FAIL_FROM + $FAIL_COUNT - 1 fail
+// with $FAIL_TEXT. $SCENARIO picks the run: pass (the Job completes with a passing verdict); failed
+// (the Job fails); noverdict (the Job completes and its verdict is missing); cancel (the Job is
+// still running when the wait ends); interim-failure and interim-success (as cancel, with the Job
+// marked FailureTarget or SuccessCriteriaMet when cleanup reads it); lostcreate (the create makes
+// the Job and prints no name while the Job runs); lostanswer (the create makes the Job and its
+// answer is lost); foreign (as lostanswer, with an older Job of another run that the list also
+// returns); several (as lostanswer, with two Jobs of this run made); unreached (the create never
+// reaches the server); late (the create's Job lands only after the client's first list).
+function retryRig(dir: string) {
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const fixture = join(dir, "remote");
+  mkdirSync(join(fixture, "artifacts"), { recursive: true });
+  writeFileSync(join(fixture, "artifacts/evidence.txt"), "evidence\n");
+  // An unpushed commit and a patch, so the client uploads its bundle, its patch and its tools.
+  const ahead = Bun.spawnSync(
+    [
+      "git",
+      "-c",
+      "user.name=F",
+      "-c",
+      "user.email=f@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "ahead",
+    ],
+    {
+      cwd: repo,
+      env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(join(dir, "home")) },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(ahead.exitCode).toBe(0);
+  const patch = join(dir, "change.patch");
+  writeFileSync(
+    patch,
+    "diff --git a/added b/added\nnew file mode 100644\n--- /dev/null\n+++ b/added\n@@ -0,0 +1 @@\n+added\n"
+  );
+  writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const fail = `echo "$key" >> "$CALLS"
+n=$(grep -cxF -- "$key" "$CALLS")
+if [ "$key" = "$FAIL_KEY" ] && [ "$n" -ge "$FAIL_FROM" ] && [ "$n" -lt $((FAIL_FROM + FAIL_COUNT)) ]; then
+  echo "$FAIL_TEXT" >&2
+  exit 46
+fi`;
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) key=dry-run;;
+  *" create "*) key=create;;
+  *"get jobs -l"*) key=label-lookup;;
+  *"get job"*--ignore-not-found*) key=cleanup-read;;
+  *"get job"*) key=job-read;;
+  *" delete "*) key=delete;;
+  *) key=other;;
+esac
+${fail}
+# The Jobs the server holds, one line each: name, run label, creation time. foreign: another run's
+# Job, older than any of this run's, is there from the start.
+jobs="$EVENTS.jobs"
+if [ "$SCENARIO" = foreign ] && [ ! -e "$jobs" ]; then echo 'job-foreign daemon-go-another-run 2026-12-16T00:00:00Z' > "$jobs"; fi
+meta='"metadata":{"name":"job","uid":"u","resourceVersion":"1"}'
+timeout='Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded while awaiting headers)'
+case "$key" in
+  dry-run) printf kueue.x-k8s.io/multikueue;;
+  create)
+    prev=''; for a; do [ "$prev" = -f ] && file=$a; prev=$a; done
+    run=$(sed -n 's/^ *example\\.org\\/run: "\\(.*\\)"$/\\1/p' "$file" | head -n 1)
+    case "$SCENARIO" in
+      lostanswer | foreign | several)
+        # The server makes the Job, and its answer is lost on the way back.
+        echo "job $run 2026-12-16T00:00:02Z" >> "$jobs"; echo created >> "$EVENTS"
+        if [ "$SCENARIO" = several ]; then echo "job-twin $run 2026-12-16T00:00:03Z" >> "$jobs"; echo created >> "$EVENTS"; fi
+        echo "$timeout" >&2; exit 1;;
+      unreached)
+        # The create never reaches the server.
+        echo "$timeout" >&2; exit 1;;
+      late)
+        # The create's answer is lost before the server makes its Job, which lands after the
+        # client's first list of this run's Jobs.
+        echo "job-late $run 2026-12-16T00:00:02Z" > "$EVENTS.landing"
+        echo "$timeout" >&2; exit 1;;
+    esac
+    echo "job $run 2026-12-16T00:00:02Z" >> "$jobs"; echo created >> "$EVENTS"
+    [ "$SCENARIO" = lostcreate ] || printf job;;
+  label-lookup)
+    # Every Job, whatever its label: the client must pick this run's by the label itself.
+    printf '{"items":['; sep=''
+    while read -r name run created; do
+      printf '%s{"metadata":{"name":"%s","uid":"uid-%s","creationTimestamp":"%s","labels":{"example.org/run":"%s"}}}' "$sep" "$name" "$name" "$created" "$run"; sep=,
+    done < <(cat "$jobs" 2>/dev/null)
+    printf ']}'
+    if [ -e "$EVENTS.landing" ]; then cat "$EVENTS.landing" >> "$jobs"; rm "$EVENTS.landing"; echo created >> "$EVENTS"; fi;;
+  job-read|cleanup-read) case "$SCENARIO:$key" in
+    failed:*) printf '{%s,"status":{"conditions":[{"type":"Failed","status":"True"}]}}' "$meta";;
+    interim-failure:cleanup-read) printf '{%s,"status":{"conditions":[{"type":"FailureTarget","status":"True"}]}}' "$meta";;
+    interim-success:cleanup-read) printf '{%s,"status":{"conditions":[{"type":"SuccessCriteriaMet","status":"True"}]}}' "$meta";;
+    cancel:* | interim-*:* | lostcreate:* | late:*) printf '{%s,"status":{"startTime":"2026-12-16T00:00:00Z"}}' "$meta";;
+    *) printf '{%s,"status":{"failed":0,"conditions":[{"type":"Complete","status":"True"}]}}' "$meta";;
+  esac;;
+  delete)
+    prev=''; for a; do [ "$prev" = --raw ] && path=$a; prev=$a; done
+    echo "deleted \${path##*/}" >> "$EVENTS";;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+for arg; do last=$arg; done
+src=''; for arg; do case "$arg" in gs://*) src=$arg; break;; esac; done
+case "$*" in
+  *"objects describe"*) key=describe:\${src##*/};;
+  *) if [[ "$last" == gs://* ]]; then key=upload:\${last##*/}; else key=download:\${src##*/}; fi;;
+esac
+${fail}
+case "$key" in
+  upload:*) ;;
+  describe:*) echo 1;;
+  download:verdict.tsv)
+    case "$SCENARIO" in pass | lostanswer | foreign) ;; *) echo 'ERROR: (gcloud.storage.cp) URL matched no objects' >&2; exit 1;; esac
+    printf '1\\tTestExample\\tPASS\\t./internal/intake\\n' > "$last";;
+  download:bootstrap.log) echo 'BOOTSTRAP LOG' > "$last";;
+  download:artifacts.tar) tar -C "$FIXTURE" -cf "$last" artifacts;;
+  download:run.json) echo '{"step_exit_codes":[0]}' > "$last";;
+  download:*) echo "\${src##*/}" > "$last";;
+esac
+`,
+    { mode: 0o755 }
+  );
+  let runs = 0;
+  return async (scenario: string, key: string, from: number, count: number, text = snapFailure) => {
+    runs += 1;
+    const run = join(dir, `run-${runs}`);
+    mkdirSync(run);
+    const out = join(run, "out");
+    const proc = Bun.spawn(
+      clientArgs(repo, [
+        "--ref",
+        "HEAD",
+        "--patch",
+        patch,
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--deadline",
+        scenario === "cancel" || scenario.startsWith("interim-") ? "1" : "30",
+        "--out",
+        out,
+      ]),
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          LEGION_BUILD_JOB_SETTINGS: validSettings(run),
+          LEGION_DAEMON_GO_JOB_WAIT_SLACK: "0",
+          FIXTURE: fixture,
+          SCENARIO: scenario,
+          FAIL_KEY: key,
+          FAIL_FROM: String(from),
+          FAIL_COUNT: String(count),
+          FAIL_TEXT: text,
+          CALLS: join(run, "calls"),
+          EVENTS: join(run, "events"),
+          PATH: `${bin}:${process.env.PATH}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    const eventsFile = join(run, "events");
+    const events = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8").split("\n") : [];
+    return {
+      exit,
+      verdict: /^VERDICT (\w+)$/m.exec(stdout)?.[1] ?? "none",
+      creates: events.filter((event) => event === "created").length,
+      deleted: events.some((event) => event.startsWith("deleted ")),
+      deletions: events
+        .filter((event) => event.startsWith("deleted "))
+        .map((event) => event.slice(8)),
+      used: /^Job (\S+): /m.exec(stdout)?.[1] ?? "none",
+      bootstrap: stderr.includes("BOOTSTRAP LOG"),
+      steplog: existsSync(join(out, "step-1.log")),
+      gaveUp: stderr.split("\n").filter((line) => line.includes("giving up after 5 tries:")),
+      tries: readFileSync(join(run, "calls"), "utf8")
+        .split("\n")
+        .filter((call) => call === key).length,
+      createCalls: readFileSync(join(run, "calls"), "utf8")
+        .split("\n")
+        .filter((call) => call === "create").length,
+      cleanupReads: readFileSync(join(run, "calls"), "utf8")
+        .split("\n")
+        .filter((call) => call === "cleanup-read").length,
+      stderr,
+    };
+  };
+}
+
+// Each gcloud and kubectl call of a run, by the key the stand-ins give it, the scenario that makes
+// it, which of its calls fails, how many calls of that key a run makes without a failure, what of
+// the run shows the call's outcome, the text that names the call when the client gives up, and
+// whether the client discards the call's output, as it does for the step logs copied at exit.
+const retryCalls: {
+  key: string;
+  scenario: string;
+  from?: number;
+  calls?: number;
+  shows: "verdict" | "bootstrap" | "steplog" | "deleted";
+  names: string;
+  quiet?: true;
+}[] = [
+  { key: "upload:legion.bundle", scenario: "pass", shows: "verdict", names: "/legion.bundle" },
+  { key: "describe:legion.bundle", scenario: "pass", shows: "verdict", names: "describe gs://" },
+  { key: "upload:change.patch", scenario: "pass", shows: "verdict", names: "/change.patch" },
+  { key: "describe:change.patch", scenario: "pass", shows: "verdict", names: "describe gs://" },
+  { key: "upload:tools.tar", scenario: "pass", shows: "verdict", names: "/tools.tar" },
+  { key: "describe:tools.tar", scenario: "pass", shows: "verdict", names: "describe gs://" },
+  { key: "dry-run", scenario: "pass", shows: "verdict", names: "--dry-run=server" },
+  { key: "job-read", scenario: "pass", calls: 2, shows: "verdict", names: "get job job -o json" },
+  { key: "download:verdict.tsv", scenario: "pass", shows: "verdict", names: "/verdict.tsv" },
+  { key: "download:run.json", scenario: "pass", shows: "verdict", names: "/run.json" },
+  { key: "download:step-1.log", scenario: "pass", shows: "verdict", names: "/step-1.log" },
+  { key: "download:step-1.stderr.log", scenario: "pass", shows: "verdict", names: "stderr.log" },
+  { key: "describe:artifacts.tar", scenario: "pass", shows: "verdict", names: "artifacts.tar" },
+  { key: "download:artifacts.tar", scenario: "pass", shows: "verdict", names: "artifacts.tar" },
+  {
+    key: "job-read",
+    scenario: "pass",
+    from: 2,
+    calls: 2,
+    shows: "verdict",
+    names: "get job job -o json",
+  },
+  { key: "upload:run.json", scenario: "pass", shows: "verdict", names: "/run.json" },
+  { key: "download:bootstrap.log", scenario: "failed", shows: "bootstrap", names: "bootstrap.log" },
+  {
+    key: "download:bootstrap.log",
+    scenario: "noverdict",
+    shows: "bootstrap",
+    names: "bootstrap.log",
+  },
+  {
+    key: "download:step-1.log",
+    scenario: "noverdict",
+    shows: "steplog",
+    names: "/step-1.log",
+    quiet: true,
+  },
+  { key: "label-lookup", scenario: "lostcreate", shows: "deleted", names: "get jobs -l" },
+  { key: "cleanup-read", scenario: "cancel", shows: "deleted", names: "--ignore-not-found" },
+  { key: "delete", scenario: "cancel", shows: "deleted", names: "delete --raw" },
+];
+
+function retryLabel(call: (typeof retryCalls)[number]): string {
+  return `${call.key}${call.from ? `#${call.from}` : ""} (${call.scenario})`;
+}
+
+test("every gcloud and kubectl call that fails once with snapd's error is made again", async () => {
+  const rig = retryRig(scratch());
+  const runs = await Promise.all(
+    retryCalls.map((call) => rig(call.scenario, call.key, call.from ?? 1, 1))
+  );
+  const outcome: Record<string, string> = {};
+  const expected: Record<string, string> = {};
+  retryCalls.forEach((call, index) => {
+    const run = runs[index];
+    if (!run) throw new Error(`no run for ${retryLabel(call)}`);
+    const shown = {
+      verdict: `exit=${run.exit} verdict=${run.verdict} creates=${run.creates}`,
+      bootstrap: `exit=${run.exit} bootstrap=${run.bootstrap}`,
+      steplog: `exit=${run.exit} steplog=${run.steplog}`,
+      deleted: `exit=${run.exit} deleted=${run.deleted}`,
+    }[call.shows];
+    const named = run.gaveUp.some((line) => line.includes(call.names));
+    outcome[retryLabel(call)] = `${shown} tries=${run.tries} gaveUp=${named}`;
+    expected[retryLabel(call)] = `${
+      {
+        verdict: "exit=0 verdict=pass creates=1",
+        bootstrap: "exit=3 bootstrap=true",
+        steplog: "exit=3 steplog=true",
+        deleted: "exit=3 deleted=true",
+      }[call.shows]
+    } tries=${(call.calls ?? 1) + 1} gaveUp=false`;
+  });
+  expect(outcome).toEqual(expected);
+});
+
+test("every gcloud and kubectl call that keeps failing gives up after 5 tries, naming the call", async () => {
+  const rig = retryRig(scratch());
+  const [lost, ...runs] = await Promise.all([
+    rig("lostcreate", "label-lookup", 1, 99),
+    ...retryCalls.map((call) => rig(call.scenario, call.key, call.from ?? 1, 99)),
+  ]);
+  const outcome: Record<string, string> = {};
+  const expected: Record<string, string> = {};
+  retryCalls.forEach((call, index) => {
+    const run = runs[index];
+    if (!run) throw new Error(`no run for ${retryLabel(call)}`);
+    const shown = {
+      verdict: `exit=${run.exit} verdict=${run.verdict}`,
+      bootstrap: `exit=${run.exit} bootstrap=${run.bootstrap}`,
+      steplog: `exit=${run.exit} steplog=${run.steplog}`,
+      deleted: `exit=${run.exit} deleted=${run.deleted}`,
+    }[call.shows];
+    const named = run.gaveUp.some((line) => line.includes(call.names));
+    outcome[retryLabel(call)] = `${shown} named=${named}`;
+    expected[retryLabel(call)] = `${
+      {
+        verdict: "exit=3 verdict=none",
+        bootstrap: "exit=3 bootstrap=false",
+        steplog: "exit=3 steplog=false",
+        // Without a read, the wait's last read stands in for one conditional delete; a delete that
+        // keeps failing leaves the Job.
+        deleted: `exit=3 deleted=${call.key === "cleanup-read"}`,
+      }[call.shows]
+    } named=${!call.quiet}`;
+  });
+  expect(outcome).toEqual(expected);
+  // A lookup that keeps failing prints the command that deletes the Job by its run label.
+  expect(lost?.stderr).toMatch(/delete job -l example\.org\/run=daemon-go-/);
+});
+
+test("each of snapd's three scope errors makes a call again, and another error does not", async () => {
+  const rig = retryRig(scratch());
+  const cases = snapdFailures.flatMap((text) => [
+    { key: "upload:tools.tar", scenario: "pass", text },
+    { key: "delete", scenario: "cancel", text },
+  ]);
+  const [plain, ...runs] = await Promise.all([
+    rig("pass", "upload:tools.tar", 1, 1, "ERROR: 503 Service Unavailable"),
+    ...cases.map(({ key, scenario, text }) => rig(scenario, key, 1, 1, text)),
+  ]);
+  expect(
+    runs.map((run) => ({
+      exit: run.exit,
+      tries: run.tries,
+      cleanupReads: run.cleanupReads,
+      verdict: run.verdict,
+      deleted: run.deleted,
+    }))
+  ).toEqual(
+    // A delete that retry makes again follows one cleanup read; a delete that retry gave up on would
+    // be made again only after cancel_job's second read.
+    snapdFailures.flatMap(() => [
+      { exit: 0, tries: 2, cleanupReads: 0, verdict: "pass", deleted: false },
+      { exit: 3, tries: 2, cleanupReads: 1, verdict: "none", deleted: true },
+    ])
+  );
+  // An upload that fails another way is made once: its repeat after a success would fail.
+  expect({ exit: plain?.exit, tries: plain?.tries, creates: plain?.creates }).toEqual({
+    exit: 3,
+    tries: 1,
+    creates: 0,
+  });
+});
+
+test("the client makes the create once, uses the Job of a lost answer, and never makes a second Job", async () => {
+  const rig = retryRig(scratch());
+  // The scenarios are the rig's. The create also fails once with snapd's error in a run that would
+  // pass, and the run-label list fails every time in a lostanswer run.
+  const scenarios: [string, string, number][] = [
+    ["lostanswer", "none", 0],
+    ["foreign", "none", 0],
+    ["unreached", "none", 0],
+    ["late", "none", 0],
+    ["lostanswer", "label-lookup", 99],
+    ["pass", "create", 1],
+    ["several", "none", 0],
+  ];
+  const runs = await Promise.all(
+    scenarios.map(([scenario, key, count]) => rig(scenario, key, 1, count))
+  );
+  expect(
+    runs.map((run) => ({
+      exit: run.exit,
+      verdict: run.verdict,
+      used: run.used,
+      createCalls: run.createCalls,
+      jobs: run.creates,
+      deletions: run.deletions,
+    }))
+  ).toEqual([
+    { exit: 0, verdict: "pass", used: "job", createCalls: 1, jobs: 1, deletions: [] },
+    { exit: 0, verdict: "pass", used: "job", createCalls: 1, jobs: 1, deletions: [] },
+    { exit: 3, verdict: "none", used: "none", createCalls: 1, jobs: 0, deletions: [] },
+    { exit: 3, verdict: "none", used: "none", createCalls: 1, jobs: 1, deletions: ["job-late"] },
+    { exit: 3, verdict: "none", used: "none", createCalls: 1, jobs: 1, deletions: [] },
+    { exit: 3, verdict: "none", used: "none", createCalls: 1, jobs: 0, deletions: [] },
+    { exit: 3, verdict: "none", used: "none", createCalls: 1, jobs: 2, deletions: [] },
+  ]);
+  const byLabel = /delete job -l example\.org\/run=daemon-go-/;
+  expect(runs[0]?.stderr).toContain("the answer of the create was lost; the create made Job job");
+  for (const run of [runs[2], runs[5]]) {
+    expect(run?.stderr).toContain("the create failed, and no Job of run daemon-go-");
+    expect(run?.stderr).toContain("job.yaml stays, so a new run needs a new --out");
+    expect(run?.stderr).toMatch(byLabel);
+  }
+  expect(runs[3]?.stderr).toContain("deleted unfinished Job job-late");
+  expect(runs[4]?.stderr).toContain("cannot be listed");
+  expect(runs[4]?.stderr).toMatch(byLabel);
+  expect(runs[6]?.stderr).toContain("has more than one Job: job job-twin");
+  // A delete by label would take a finished Job too, so with several Jobs cleanup names each delete.
+  expect(runs[6]?.stderr).toContain(
+    "(job job-twin), so cleanup touched none; delete each that still runs: kubectl"
+  );
+  expect(runs[6]?.stderr).not.toMatch(byLabel);
+});
+
+test("cleanup keeps a Job marked FailureTarget or SuccessCriteriaMet and deletes a running one", async () => {
+  const rig = retryRig(scratch());
+  const runs = await Promise.all(
+    ["cancel", "interim-failure", "interim-success"].map((scenario) => rig(scenario, "none", 1, 0))
+  );
+  expect(
+    runs.map((run) => ({
+      exit: run.exit,
+      deleted: run.deleted,
+      kept: run.stderr.includes("kept finished Job job"),
+    }))
+  ).toEqual([
+    { exit: 3, deleted: true, kept: false },
+    { exit: 3, deleted: false, kept: true },
+    { exit: 3, deleted: false, kept: true },
+  ]);
 });
 
 test("the client refuses noncanonical wait slack before creating a Job", () => {
@@ -562,19 +1234,39 @@ test("the client refuses noncanonical wait slack before creating a Job", () => {
   }
 });
 
-test("bounds the wait for suspended and unreadable Jobs", () => {
+test("bounds the wait, and deletes a Job only while a read shows it unfinished", () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // unreadable-later: only the wait's first read succeeds. completed-unseen: the Job completes
+  // after the wait's last read. finishes-at-delete: the Job completes before the delete arrives,
+  // so the API server refuses the delete's precondition.
   writeFileSync(
     join(bin, "kubectl"),
     `#!/bin/bash
+running='{"metadata":{"uid":"u","resourceVersion":"1"},"spec":{"suspend":true},"status":{}}'
+complete='{"metadata":{"uid":"u","resourceVersion":"2"},"status":{"conditions":[{"type":"Complete","status":"True"}]}}'
 case "$*" in
   *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
-  *"get job"*) if [ "$JOB_MODE" = unreadable ]; then exit 1; else printf '{"spec":{"suspend":true},"status":{}}'; fi;;
-  *"delete job"*) exit 0;;
+  *"get jobs -l"*) printf '{"items":[]}';;
+  *"get job"*)
+    n=$(( $(cat "$JOB_EVENTS.reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$JOB_EVENTS.reads"
+    case "$JOB_MODE" in
+      unreadable) exit 1;;
+      unreadable-later) [ "$n" = 1 ] || exit 1; printf '%s' "$running";;
+      completed-unseen) case "$*" in *--ignore-not-found*) printf '%s' "$complete";; *) printf '%s' "$running";; esac;;
+      finishes-at-delete) if [ -e "$JOB_EVENTS.finished" ]; then printf '%s' "$complete"; else printf '%s' "$running"; fi;;
+      *) printf '%s' "$running";;
+    esac;;
+  *" delete "*)
+    cp "\${@: -1}" "$JOB_EVENTS.body"
+    if [ "$JOB_MODE" = finishes-at-delete ]; then
+      touch "$JOB_EVENTS.finished"; echo refused >> "$JOB_EVENTS"
+      echo 'Error from server (Conflict): the object has been modified' >&2; exit 1
+    fi
+    echo deleted >> "$JOB_EVENTS";;
   *) printf job;;
 esac
 `,
@@ -586,10 +1278,14 @@ esac
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
-  for (const [mode, message] of [
-    ["suspended", "no completed verdict"],
-    ["unreadable", "cannot read Job state"],
+  for (const [mode, message, job, said] of [
+    ["suspended", "no completed verdict", "deleted", "Job admission"],
+    ["unreadable", "cannot read Job state", "kept", "Job job stays: no read of it succeeded"],
+    ["unreadable-later", "cannot read Job state", "deleted", "Job admission"],
+    ["completed-unseen", "no completed verdict", "kept", "kept finished Job job"],
+    ["finishes-at-delete", "no completed verdict", "refused", "kept finished Job job"],
   ]) {
+    const events = join(dir, `${mode}-events`);
     const result = client(
       repo,
       [
@@ -602,7 +1298,7 @@ esac
         "--session-title",
         "fixture",
         "--deadline",
-        mode === "suspended" ? "1" : "30",
+        mode.startsWith("unreadable") ? "30" : "1",
         "--out",
         join(dir, mode),
       ],
@@ -610,16 +1306,30 @@ esac
         LEGION_BUILD_JOB_SETTINGS: settings,
         LEGION_DAEMON_GO_JOB_WAIT_SLACK: "0",
         JOB_MODE: mode,
+        JOB_EVENTS: events,
         PATH: `${bin}:${process.env.PATH}`,
       }
     );
     expect(result.exitCode).toBe(3);
     expect(result.stderr.toString()).toContain(message);
     expect(result.stdout.toString()).not.toContain("VERDICT");
+    expect(existsSync(events) ? readFileSync(events, "utf8").trim() : "kept").toBe(job);
+    expect(`${result.stdout.toString()}${result.stderr.toString()}`).toContain(said);
+    if (job !== "kept") {
+      // The delete is conditional on the uid and version of the read that showed it unfinished.
+      expect(JSON.parse(readFileSync(`${events}.body`, "utf8"))).toEqual({
+        apiVersion: "v1",
+        kind: "DeleteOptions",
+        propagationPolicy: "Background",
+        preconditions: { uid: "u", resourceVersion: "1" },
+      });
+    }
   }
 });
 
 test("interrupting a create deletes the Job after its name arrives", async () => {
+  // This create stand-in, a bash script, keeps the ignore of TERM that it inherits, so the create
+  // finishes and names its Job. Real kubectl does not keep it; the next test covers that create.
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
@@ -632,7 +1342,8 @@ test("interrupting a create deletes the Job after its name arrives", async () =>
     `#!/bin/bash
 case "$*" in
   *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
-  *"delete job"*) echo deleted > "$DELETED";;
+  *" delete "*) echo deleted > "$DELETED";;
+  *"get job"*) printf '{"metadata":{"uid":"u","resourceVersion":"1"},"status":{}}';;
   *create*) echo "CREATE_STARTED $$" >&2; read -r _ < "$RELEASE"; printf job;;
 esac
 `,
@@ -691,7 +1402,83 @@ esac
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
 });
 
-test("interrupting after the verdict still deletes the Job", async () => {
+test("a signal that ends the create after the server made the Job leaves no Job running", async () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const made = join(dir, "made");
+  const deleted = join(dir, "deleted");
+  // As kubectl does, the create resets the inherited ignore of TERM, so the signal ends it after the
+  // server made the Job and before its name reaches the client. It announces itself only after the
+  // reset, and otherwise sleeps past the row's guard, so a TERM that did not end it fails the row.
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *" delete "*) echo deleted > "$DELETED";;
+  *"get jobs -l"*)
+    if [ -s "$MADE" ]; then printf '{"items":[{"metadata":{"name":"job","labels":{"example.org/run":"%s"}}}]}' "$(cat "$MADE")"; else printf '{"items":[]}'; fi;;
+  *"get job"*) printf '{"metadata":{"uid":"u","resourceVersion":"1"},"status":{}}';;
+  *create*)
+    prev=''; for a; do [ "$prev" = -f ] && file=$a; prev=$a; done
+    sed -n 's/^ *example\\.org\\/run: "\\(.*\\)"$/\\1/p' "$file" | head -n 1 > "$MADE"
+    exec python3 -c 'import os, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_DFL); print("CREATE_STARTED", os.getpid(), file=sys.stderr, flush=True); time.sleep(600)';;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\ncase "$*" in *"objects describe"*) echo 1;; esac\n',
+    { mode: 0o755 }
+  );
+  const proc = Bun.spawn(
+    clientArgs(repo, [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ]),
+    {
+      cwd: repo,
+      env: {
+        ...process.env,
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        MADE: made,
+        DELETED: deleted,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    }
+  );
+  const reader = proc.stderr.getReader();
+  let observed = "";
+  while (!/CREATE_STARTED \d+/.test(observed)) {
+    const chunk = await reader.read();
+    if (chunk.done) throw new Error(`client exited before create: ${observed}`);
+    observed += new TextDecoder().decode(chunk.value);
+  }
+  const child = Number(observed.match(/CREATE_STARTED (\d+)/)?.[1]);
+  proc.kill("SIGTERM");
+  process.kill(child, "SIGTERM");
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    observed += new TextDecoder().decode(chunk.value);
+  }
+  expect(await proc.exited).toBe(143);
+  expect(existsSync(deleted) ? readFileSync(deleted, "utf8") : "kept").toBe("deleted\n");
+  expect(observed).toContain("daemon-go-job: deleted unfinished Job job");
+});
+
+test("interrupting after the verdict keeps the completed Job", async () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
@@ -704,7 +1491,7 @@ test("interrupting after the verdict still deletes the Job", async () => {
     `#!/bin/bash
 case "$*" in
   *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
-  *"delete job"*) echo deleted > "$DELETED";;
+  *" delete "*) echo deleted > "$DELETED";;
   *"get job"*) printf '{"status":{"conditions":[{"type":"Complete","status":"True"}]}}';;
   *create*) printf job;;
 esac
@@ -766,7 +1553,11 @@ esac
   });
   expect(await unblock.exited).toBe(0);
   expect(await proc.exited).toBe(143);
-  expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    observed += new TextDecoder().decode(chunk.value);
+  }
+  expect(observed).toContain("daemon-go-job: kept finished Job job");
+  expect(existsSync(deleted)).toBe(false);
 });
 
 test("the client downloads the step's artifacts to its output directory", () => {
