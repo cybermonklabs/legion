@@ -641,9 +641,16 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
+		// A root that still carries its author's dismissal mark is out of their Inbox, as a Reply
+		// row with a mark is above: the session's reply deleted every mark but a mute's in its own
+		// transaction (migration 20261216230251), so what stands is a mute, or a dismissal since.
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+` and root.target = 'session:' || $2
+			  and not exists (
+				select 1 from user_agent_thread_dismissed d
+				where d.message_id = root.id and d.login = lower(root.author->>'id')
+			  )
 		`, id, event.Actor.ID)
 		if err != nil {
 			return err

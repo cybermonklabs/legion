@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `POST /api/v1/me/inbox/mute` mutes the Inbox threads it names, with `threads` and `seen_replies` as `POST /api/v1/me/inbox/dismiss` takes them: a muted thread leaves the Inbox as a dismissed one does, and a later write by somebody else in it leaves it there and marks that write read, so it counts as unread nowhere, until Move to Inbox puts it back and ends the mute.
+  The person's own reply, answer or decline leaves a muted thread muted, and a mute of a thread already dismissed mutes it where it stands in the Dismissed view.
+  It takes no narrowing: without `threads` it is 400 `INVALID_QUERY`.
+  `GET /api/v1/me/replies` and `GET /api/v2/me/threads` answer `muted` on every row, and `GET /api/v2/me/marks` answers it on thread and message marks; a dismissal through `POST /api/v1/me/inbox/dismiss` or `PATCH /api/v2/me/marks` leaves a mute standing, and a restore through either ends it.
+  A write in a thread its person muted names no Inbox of theirs among its write recipients.
+  In the Inbox each Reply and Agent row has a Mute control beside Dismiss, and `m` mutes the selected thread.
+  In the Dismissed view a muted row is marked Muted; a row that is not muted has a Mute control, and `m` mutes it there without taking it out of the view.
+time: 2026-12-16T23:21:56Z
+custom:
+    Issue: INFRA-9222

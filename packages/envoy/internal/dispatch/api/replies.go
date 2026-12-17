@@ -129,8 +129,9 @@ var (
 // or its root's author, as stored), where it lives (the row's own owner columns, its issue's own
 // priority and the one it resolves to, and its project), how far the caller has read it, whether
 // it is still unread, how many writes in it they have not read, the document mark its root is
-// anchored to, and the version a dismissal of the row is held to (user_threads.version, migration
-// 20261105093500). Its ref always names the thread's root, never the reply: a reply carries no
+// anchored to, the version a dismissal of the row is held to (user_threads.version, migration
+// 20261105093500), and whether its dismissal is a mute (user_threads.muted, migration
+// 20261216230250). Its ref always names the thread's root, never the reply: a reply carries no
 // anchor, so a link to it would skip the document redirect an anchored root takes.
 //
 // $4 is the number of rows to read, null for every row; a Dismissed page resumes from $5 and $6
@@ -170,11 +171,11 @@ const myRepliesPageRows = `
 	page as (
 		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
-		       kept.version
+		       kept.version, kept.muted
 		from picked p
 		join lateral (
 			select u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key,
-			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version
+			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version, u.muted
 			from user_threads u
 			where u.login = $1 and u.thread_id = p.thread_id
 			offset 0
@@ -246,7 +247,7 @@ var myRepliesPageRest = `
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type
+	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type, p.muted
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -931,7 +932,7 @@ func (s *server) readMyReplyRows(
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-			&row.DismissedAt, &version, &rootAuthor, &askType,
+			&row.DismissedAt, &version, &rootAuthor, &askType, &row.Muted,
 		); err != nil {
 			return nil, fmt.Errorf("scan my reply: %w", err)
 		}

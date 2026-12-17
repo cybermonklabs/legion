@@ -55,11 +55,17 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => 
 const DECISIONS = decisionsBody as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;
-// Captured from a server of the release before `resolved_priority` and `priority_from`; each row
-// reads as an issue that inherits none, which no row of this file reads.
+// Captured from a server of the release before `resolved_priority`, `priority_from` and `muted`;
+// each row reads as an issue that inherits none and a thread not muted, which no row of this file
+// reads.
 const REPLIES: MyRepliesResponse = {
   ...myRepliesBody,
-  rows: myRepliesBody.rows.map((row) => ({ ...row, priority_from: null, resolved_priority: null })),
+  rows: myRepliesBody.rows.map((row) => ({
+    ...row,
+    muted: false,
+    priority_from: null,
+    resolved_priority: null,
+  })),
 };
 
 function askOf(question: string): IssueAskRow {

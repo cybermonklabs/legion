@@ -44,7 +44,9 @@ export interface MyReplyAgentRow extends MyReplyRow {
  *  default and the Inbox count's own read, which answers the rows somebody else has written in
  *  since they read them; `inbox`, every row in their Inbox, read or not, less what they have
  *  dismissed; and `dismissed`, what they dismissed out of it, newest dismissal first. A thread
- *  stays in the Inbox, read or not, until it is dismissed (`InboxDismissRequest`). */
+ *  stays in the Inbox, read or not, until it is dismissed (`InboxDismissRequest`), and comes back
+ *  at the next write by somebody else unless its dismissal is a mute (`MyReplyRow.muted`), which
+ *  only a restore ends. */
 export const INBOX_LIST_STATES = ["unread", "inbox", "dismissed"] as const;
 export type InboxListState = (typeof INBOX_LIST_STATES)[number];
 

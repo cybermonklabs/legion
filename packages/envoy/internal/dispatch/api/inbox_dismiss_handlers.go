@@ -11,14 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The HTTP side of the dismiss routes, POST /api/v1/me/inbox/dismiss and POST
-// /api/v1/me/inbox/dismiss-by-type: their bodies, what each reads and refuses in one, and the two
-// handlers. The work both hand their request to - the plan, the reads, the locks and the writes -
-// is api/inbox_dismiss.go's, from dismissInboxUnder down.
+// The HTTP side of the dismiss routes, POST /api/v1/me/inbox/dismiss, POST
+// /api/v1/me/inbox/dismiss-by-type and POST /api/v1/me/inbox/mute: their bodies, what each reads
+// and refuses in one, and the three handlers. The work all hand their request to - the plan, the
+// reads, the locks and the writes - is api/inbox_dismiss.go's, from dismissInboxUnder down.
 
 // inboxDismissRequest is the body: either the row ids to change, with what the page drew in each
 // of them (seen_replies), or the list's own narrowing (inboxThreadFilters, api/inbox_scope.go,
-// which the mark-all takes too) with the mark to change through, never both, and restore, which
+// which the mark-all takes too) with the mark to change through, never both; and restore, which
 // puts the threads back in the Inbox instead of taking them out.
 type inboxDismissRequest struct {
 	Threads []string `json:"threads"`
@@ -32,6 +32,20 @@ type inboxDismissRequest struct {
 	DismissThrough *string                    `json:"dismiss_through"`
 	Restore        bool                       `json:"restore"`
 	inboxThreadFilters
+}
+
+// inboxMuteRequest is the body of POST /api/v1/me/inbox/mute: the row ids to mute and what the
+// page drew in each, as a dismissal that names its rows carries them. A mute is a route of its
+// own rather than a member of the dismissal's body because a build that does not know the member
+// ignores it (cmd/dispatch/README.md, "Two builds at once", Request bodies), and would answer a
+// mute pressed while a release rolls with a plain dismissal that the next write ends. It takes
+// no narrowing: a mute outlasts every later write in the thread, so it is written only on a row
+// the page drew and the person pressed on. Restore is read only to be refused by name (muteInbox):
+// a caller that sent it meant to end a mute, and a body that ignored it would write one.
+type inboxMuteRequest struct {
+	Threads     []string                   `json:"threads"`
+	SeenReplies map[string]json.RawMessage `json:"seen_replies"`
+	Restore     bool                       `json:"restore"`
 }
 
 // inboxTypedDismissRequest is the body of POST /api/v1/me/inbox/dismiss-by-type: the list's
@@ -133,7 +147,9 @@ const (
 // the page drew of its thread; and an id that is not a uuid. The other two - seen_replies on a
 // restore, and with the filtered form - belong to the handler, which knows the direction and the
 // form (dismissInbox). The POST /api/v1/me/inbox/dismiss route description lists all seven.
-func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage) error {
+// press is what the route calls the write, "a dismissal" or "a mute", in the words a row left out
+// is refused in.
+func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage, press string) error {
 	drawn, err := inboxDismissSeenByRow(rows, seen)
 	if err != nil {
 		return err
@@ -142,7 +158,7 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 	for _, thread := range rows.threads {
 		row := inboxDismissReplyPrefix + thread
 		entry := inboxDismissSeenReply{}
-		if err := readInboxDismissSeenEntry(drawn, row, inboxDismissSeenTakesReply, &entry); err != nil {
+		if err := readInboxDismissSeenEntry(drawn, row, press, inboxDismissSeenTakesReply, &entry); err != nil {
 			return err
 		}
 		if entry.Version == nil || *entry.Version < 0 {
@@ -154,7 +170,7 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 	for _, root := range rows.roots {
 		row := inboxDismissAgentPrefix + root
 		entry := inboxDismissSeenAgent{}
-		if err := readInboxDismissSeenEntry(drawn, row, inboxDismissSeenTakesAgent, &entry); err != nil {
+		if err := readInboxDismissSeenEntry(drawn, row, press, inboxDismissSeenTakesAgent, &entry); err != nil {
 			return err
 		}
 		if entry.NewestReply == nil || entry.UnreadReplies == nil {
@@ -217,15 +233,16 @@ func inboxDismissSeenByRow(
 // shape took: a Reply row's entry is refused where it carries no version, and an Agent row's
 // where it carries no newest_reply or no unread_replies (readInboxDismissSeen), and an entry of
 // the other kind carries none of them, whatever else it holds. takes is what this kind carries,
-// and the words a row left out or an entry of another shape is refused in.
+// and the words a row left out or an entry of another shape is refused in; press is what the
+// route calls the write (readInboxDismissSeen).
 func readInboxDismissSeenEntry(
-	drawn map[string]json.RawMessage, row, takes string, entry any,
+	drawn map[string]json.RawMessage, row, press, takes string, entry any,
 ) error {
 	value, carried := drawn[row]
 	if !carried {
 		return errorf(apicode.InvalidQuery,
-			"seen_replies leaves %s out: a dismissal carries what the page drew in every row"+
-				" threads names", row)
+			"seen_replies leaves %s out: %s carries what the page drew in every row"+
+				" threads names", row, press)
 	}
 	if err := json.Unmarshal(value, entry); err != nil {
 		return inboxDismissSeenRefused(row, takes)
@@ -285,7 +302,7 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if named && !input.Restore {
-		if err := readInboxDismissSeen(&rows, input.SeenReplies); err != nil {
+		if err := readInboxDismissSeen(&rows, input.SeenReplies, "a dismissal"); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -305,7 +322,47 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(input), rows, scope)
+	move := inboxMoveDismiss
+	if input.Restore {
+		move = inboxMoveRestore
+	}
+	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(move, input.DismissThrough), rows, scope)
+}
+
+// muteInbox answers POST /api/v1/me/inbox/mute: the named dismissal, each row written as a mute.
+// Its rows and what the page drew in them are read and refused as the dismissal's own named form
+// reads them, and the same plan writes them, with the mute's statements (inboxMoveMute).
+func (s *server) muteInbox(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	var input inboxMuteRequest
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.Restore {
+		writeError(w, r, apicode.InvalidQuery,
+			"a mute takes no restore: Move to Inbox, which ends a mute with its dismissal, is POST"+
+				" /api/v1/me/inbox/dismiss with restore")
+		return
+	}
+	rows, err := parseInboxDismissRows(input.Threads)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !rows.named() {
+		writeError(w, r, apicode.InvalidQuery,
+			"threads is required: a mute names each row it mutes, with what the page drew in it")
+		return
+	}
+	if err := readInboxDismissSeen(&rows, input.SeenReplies, "a mute"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(inboxMoveMute, nil), rows, namedRowsScope)
 }
 
 // dismissInboxByType answers POST /api/v1/me/inbox/dismiss-by-type: the dismissal, or the restore,
@@ -328,8 +385,11 @@ func (s *server) dismissInboxByType(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	plan := inboxDismissPlanOf(inboxDismissRequest{DismissThrough: input.DismissThrough, Restore: input.Restore})
-	s.dismissInboxUnder(w, r, actor, plan, inboxDismissRows{}, scope)
+	move := inboxMoveDismiss
+	if input.Restore {
+		move = inboxMoveRestore
+	}
+	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(move, input.DismissThrough), inboxDismissRows{}, scope)
 }
 
 // inboxDismissMark checks the mark a dismissal by the list's narrowing matches its rows against,

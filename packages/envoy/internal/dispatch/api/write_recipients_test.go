@@ -706,6 +706,114 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 	}
 }
 
+// namesInbox says whether a write's answer names login's Inbox.
+func namesInbox(answer model.WriteRecipients, login string) bool {
+	return slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == login })
+}
+
+// agentReply is the session's reply under alice's one-off message, with the answer's audience.
+func (f *recipientFixture) agentReply(t *testing.T, body string) (string, model.WriteRecipients) {
+	t.Helper()
+	response := f.request(t, http.MethodPost, "/api/v1/messages/"+f.direct+"/reply?follow_up=true", map[string]any{
+		"body": body, "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"},
+	}, true, uuid.NewString(), false)
+	var written struct {
+		ID string `json:"id"`
+	}
+	answer := audienceOf(t, response)
+	if err := json.Unmarshal(response.Body.Bytes(), &written); err != nil || written.ID == "" {
+		t.Fatalf("the reply's answer names no message: %v %s", err, response.Body.String())
+	}
+	return written.ID, answer
+}
+
+// bobReply is bob's reply in one of alice's Reply threads - under the comment, or in the ask's
+// thread - with the answer's audience.
+func (f *recipientFixture) bobReply(t *testing.T, member, thread, body string) model.WriteRecipients {
+	t.Helper()
+	return audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+		map[string]any{"body": body, member: thread}, false, uuid.NewString(), false, "bob"))
+}
+
+// takeOut is alice's Dismiss (route /api/v1/me/inbox/dismiss) or Mute (/api/v1/me/inbox/mute)
+// of one row, holding it to seen, what her page drew in it, and requiring it changed that row.
+func (f *recipientFixture) takeOut(t *testing.T, route, row string, seen map[string]any) {
+	t.Helper()
+	response := f.request(t, http.MethodPost, route, map[string]any{
+		"threads": []string{row}, "seen_replies": map[string]any{row: seen},
+	}, false, uuid.NewString(), false)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"dismissed":1`) {
+		t.Fatalf("alice's %s of %s: %d %s, want the thread taken out", route, row, response.Code, response.Body.String())
+	}
+}
+
+// replyVersion is the version of alice's row of a Reply thread, which a page holds a press to.
+func (f *recipientFixture) replyVersion(t *testing.T, thread string) map[string]any {
+	t.Helper()
+	var version int64
+	if err := f.db.Pool.QueryRow(t.Context(), `select version from user_threads where login = 'alice' and thread_id = $1`,
+		thread).Scan(&version); err != nil {
+		t.Fatalf("read alice's version of %s: %v", thread, err)
+	}
+	return map[string]any{"version": version}
+}
+
+// A write in a thread names a person's Inbox while the thread is in it, and after a plain Dismiss
+// of it too, since that write brings the thread back; after a Mute it names them no more, since
+// the write lands in no Inbox of theirs. Each kind of thread: the session's reply under alice's
+// one-off message (an Agent row), and bob's reply under her comment and in the thread of her ask
+// that waits on him (Reply rows).
+func TestWriteRecipientsNameAPersonWhoDismissedTheThreadAndLeaveOutOneWhoMutedIt(t *testing.T) {
+	t.Parallel()
+	const dismiss, mute = "/api/v1/me/inbox/dismiss", "/api/v1/me/inbox/mute"
+	t.Run("agent", func(t *testing.T) {
+		t.Parallel()
+		f := newRecipientFixture(t)
+		row := "agent:" + f.direct
+		drawn := func(newest string) map[string]any {
+			return map[string]any{"newest_reply": newest, "unread_replies": []string{newest}}
+		}
+		first, answer := f.agentReply(t, "Direct answer.")
+		if !namesInbox(answer, "alice") {
+			t.Fatalf("the first reply did not name alice's Inbox: %#v", answer)
+		}
+		f.takeOut(t, dismiss, row, drawn(first))
+		second, answer := f.agentReply(t, "Back again.")
+		if !namesInbox(answer, "alice") {
+			t.Fatalf("the reply after alice's plain dismissal did not name her Inbox, which it brings the thread back to: %#v", answer)
+		}
+		f.takeOut(t, mute, row, drawn(second))
+		if _, answer := f.agentReply(t, "More on that."); namesInbox(answer, "alice") {
+			t.Fatalf("a reply in the thread alice muted named her Inbox: %#v", answer)
+		}
+	})
+	for _, thread := range []struct{ name, member string }{{"comment", "reply_to"}, {"ask", "ask_id"}} {
+		t.Run(thread.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecipientFixture(t)
+			// The issue is bob's, so alice's open ask waits on him and its thread is a Reply row
+			// of hers: on her own issue it would wait on her, which every write names her for.
+			if response := f.request(t, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{"assignee": "bob"},
+				false, "", false); response.Code != http.StatusOK {
+				t.Fatalf("assign the issue to bob: %d %s", response.Code, response.Body.String())
+			}
+			root := map[string]string{"reply_to": f.comment, "ask_id": f.ask}[thread.member]
+			row := "reply:" + root
+			if answer := f.bobReply(t, thread.member, root, "First."); !namesInbox(answer, "alice") {
+				t.Fatalf("bob's first reply did not name alice's Inbox: %#v", answer)
+			}
+			f.takeOut(t, dismiss, row, f.replyVersion(t, root))
+			if answer := f.bobReply(t, thread.member, root, "Back again."); !namesInbox(answer, "alice") {
+				t.Fatalf("bob's reply after alice's plain dismissal did not name her Inbox, which it brings the thread back to: %#v", answer)
+			}
+			f.takeOut(t, mute, row, f.replyVersion(t, root))
+			if answer := f.bobReply(t, thread.member, root, "More on that."); namesInbox(answer, "alice") {
+				t.Fatalf("bob's reply in the thread alice muted named her Inbox: %#v", answer)
+			}
+		})
+	}
+}
+
 func TestWriteRecipientsDeduplicateMentionedRoleHolderAndSession(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)

@@ -101,7 +101,9 @@ const markWriteText = "issue: each field replaces the stored " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
 	"message: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
-	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
+	"dismissed false puts it back. A thread or message muted by POST /api/v1/me/inbox/mute stays muted under " +
+	"dismissed true, and dismissed false ends the mute with the dismissal. ask snoozed_until: an RFC3339 " +
+	"time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
@@ -288,9 +290,11 @@ type markV2 struct {
 	ReadVersion *int    `json:"read_version,omitempty"`
 	ReadAt      *string `json:"read_at,omitempty"`
 	// Dismissed and DismissedAt are a thread mark's or a message mark's dismissal from the Inbox,
-	// and Version the thread's version, which a thread's dismissal names.
+	// Muted whether that dismissal is a mute (displaymodel.MyReplyRow.Muted), and Version the
+	// thread's version, which a thread's dismissal names.
 	Dismissed   *bool   `json:"dismissed,omitempty"`
 	DismissedAt *string `json:"dismissed_at,omitempty"`
+	Muted       *bool   `json:"muted,omitempty"`
 	Version     *int64  `json:"version,omitempty"`
 	// SnoozedUntil is an ask mark's snooze.
 	SnoozedUntil *string `json:"snoozed_until,omitempty"`
@@ -502,7 +506,7 @@ func defaultMark(kind, id string) markV2 {
 	case "agent":
 		return agentMark(id, userAgentState{})
 	case "thread", "message":
-		return markV2{Kind: kind, ID: id, Dismissed: new(false)}
+		return markV2{Kind: kind, ID: id, Dismissed: new(false), Muted: new(false)}
 	}
 	return markV2{Kind: kind, ID: id}
 }
@@ -519,9 +523,9 @@ const (
 		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
 		order by r.artifact_id`
-	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
+	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, muted, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
+	messageMarksQuery = `select message_id::text, dismissed_at, muted from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
 		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
@@ -594,18 +598,20 @@ func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
 	case "thread":
 		var readThrough time.Time
 		var dismissedAt *time.Time
+		var muted bool
 		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &muted, &version); err != nil {
 			return markV2{}, err
 		}
 		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(timestampValue(readThrough)), new(dismissedAt != nil), timestampPtr(dismissedAt)
-		mark.Version = &version
+		mark.Muted, mark.Version = &muted, &version
 	case "message":
 		var dismissedAt time.Time
-		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {
+		var muted bool
+		if err := row.Scan(&mark.ID, &dismissedAt, &muted); err != nil {
 			return markV2{}, err
 		}
-		mark.Dismissed, mark.DismissedAt = new(true), new(timestampValue(dismissedAt))
+		mark.Dismissed, mark.DismissedAt, mark.Muted = new(true), new(timestampValue(dismissedAt)), &muted
 	case "ask":
 		var snoozedUntil time.Time
 		if err := row.Scan(&mark.ID, &snoozedUntil); err != nil {
@@ -791,7 +797,9 @@ func markEvents(event *model.Event) (int, []model.Event) {
 // /api/v1/me/inbox/dismiss writes the rows it names (dismissInboxThreadsIn); the threads whose
 // read mark it moves (moveThreadReadIn), whose owners and rows are taken with the dismissals'
 // (lockMarkThreads); and the issues and asks whose marks it writes, whose projects are taken with
-// the threads' (lockMarkProjects).
+// the threads' (lockMarkProjects). A mute is POST /api/v1/me/inbox/mute's alone: a member here
+// that wrote one would be ignored by a build that does not know it, which would write a plain
+// dismissal instead (cmd/dispatch/README.md, "Two builds at once", Request bodies).
 type markDismissals struct {
 	dismiss, restore inboxDismissRows
 	read             []string
@@ -946,16 +954,24 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if err := lockPersonMarks(ctx, tx, login, marksAlone); err != nil {
 		return 0, nil, err
 	}
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
-		slices.Sort(rows.threads)
-		slices.Sort(rows.roots)
-		slices.Sort(rows.seenUnread)
-		rows.seenUnread = slices.Compact(rows.seenUnread)
+	passes := []struct {
+		rows *inboxDismissRows
+		plan inboxDismissPlan
+	}{
+		{&dismissals.dismiss, inboxDismissPlanOf(inboxMoveDismiss, nil)},
+		{&dismissals.restore, inboxDismissPlanOf(inboxMoveRestore, nil)},
 	}
-	// Whether the request asked to dismiss or restore, read off the rows it named before step 2
-	// drops those it did not take: a request that asked and found nothing to write still names
-	// its count, 0.
-	asked := dismissals.dismiss.named() || dismissals.restore.named()
+	asked := false
+	for _, pass := range passes {
+		slices.Sort(pass.rows.threads)
+		slices.Sort(pass.rows.roots)
+		slices.Sort(pass.rows.seenUnread)
+		pass.rows.seenUnread = slices.Compact(pass.rows.seenUnread)
+		// Whether the request asked to dismiss or restore, read off the rows it named before
+		// step 2 drops those it did not take: a request that asked and found nothing to write still
+		// names its count, 0.
+		asked = asked || pass.rows.named()
+	}
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -974,8 +990,8 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	// step 2 read them, or a root back in the Inbox since, is one this transaction does not hold,
 	// which it would take after those it holds
 	// (TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing).
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
-		rows.threads = slices.DeleteFunc(rows.threads, func(thread string) bool {
+	for _, pass := range passes {
+		pass.rows.threads = slices.DeleteFunc(pass.rows.threads, func(thread string) bool {
 			_, taken := held[thread]
 			return !taken
 		})
@@ -984,15 +1000,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	updated := 0
 	dismissed := 0
 	var events []model.Event
-	for _, pass := range []struct {
-		rows    inboxDismissRows
-		restore bool
-	}{{dismissals.dismiss, false}, {dismissals.restore, true}} {
+	for _, pass := range passes {
 		if !pass.rows.named() {
 			continue
 		}
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
-			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
+			pass.plan, *pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -1340,7 +1353,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			return 0, false
 		}
 		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
-			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
+			inboxDismissPlanOf(inboxMoveDismiss, set.DismissedThrough), inboxDismissRows{}, scope)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
 		if set.DismissedThrough != nil {
@@ -1350,7 +1363,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			through = *set.DismissedThrough
 		}
 		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
-			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
+			inboxDismissPlanOf(inboxMoveRestore, &through), inboxDismissRows{}, scope)
 	default:
 		writeError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
 			"(with dismissed_through to bound the restore), one of the three")

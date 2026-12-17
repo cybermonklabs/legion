@@ -130,6 +130,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/me/agent-tokens",
 	"POST /api/v1/me/inbox/dismiss",
 	"POST /api/v1/me/inbox/dismiss-by-type",
+	"POST /api/v1/me/inbox/mute",
 	"POST /api/v1/me/inbox/read",
 	"POST /api/v1/me/inbox/read-by-type",
 	"POST /api/v1/messages/{id}/deliveries",

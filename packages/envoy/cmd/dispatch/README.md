@@ -5849,6 +5849,17 @@ With it, "dismissed" is what it is on the other half
 `create function` takes no table lock and `create trigger ... after insert on messages` takes `SHARE ROW EXCLUSIVE` on `messages` for the one catalogue write, blocking that table's writers and no reader; neither reads or rewrites a row.
 None of the run refuses or rewrites a stored row, and each up-file names the lock it takes and the row count its window was judged against.
 
+Migrations `20261216230250_user_threads_muted` and `20261216230251_user_agent_thread_dismissed_muted` are the Inbox's mute: a dismissal that the next write by somebody else leaves standing.
+`20261216230250` adds `user_threads.muted`, `not null` with the constant default `false`, a catalogue write that reads and rewrites no row, so every dismissal stored before it reads as no mute.
+In the same transaction it replaces `user_threads_record`, so a write by somebody else keeps a muted row's `dismissed_at` and moves its `read_through` to the write, and creates the trigger `user_threads_unmute`, which ends a row's mute whenever its `dismissed_at` ends.
+So a restore by the release before, which names no mute while both releases serve the database, ends the mute with the mark, and a row in the Inbox never carries one.
+A mute is written by `POST /api/v1/me/inbox/mute` alone, a route of its own rather than a member of the dismissal's body ("Two builds at once", Request bodies).
+The release before would ignore such a member and dismiss the thread plainly; it answers the route 404 instead, and the page sends the press again after 1, 2 and 4 seconds, jittered (`retryNoRoute`), about 7 seconds in all; a press no attempt of which reached this release is refused with the message that a new release is in progress, and is never written as a plain dismissal.
+While the release rolls, the release before still names a muted Agent thread's author as an Inbox recipient of a session reply in its write-recipient read (`write_recipients`); the Inbox, its counts and the Dismissed view are correct on both releases.
+`20261216230251` adds `user_agent_thread_dismissed.muted` the same way and replaces `user_agent_thread_dismissed_clear`, so a session's reply deletes only the marks that are no mute and marks itself read, by its id in `user_agent_reply_read`, for each person whose mark is one.
+Each takes `ACCESS EXCLUSIVE` on its one table for the catalogue writes and holds it to its commit, so every write whose trigger touches that table waits that long and no longer; `create or replace function` locks no table.
+Neither refuses or rewrites a stored row.
+
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
 A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
 A read of the thread head follows `reply_to`.
@@ -7837,12 +7848,13 @@ Each item below names a field of the line, then what it holds.
 
   How many Inbox threads the request dismissed, on a signed-in person's successful (`2xx`) request whose handler set it.
   The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
-  `POST /api/v1/me/inbox/dismiss` and `POST /api/v1/me/inbox/dismiss-by-type` carry it, and so do `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
+  `POST /api/v1/me/inbox/dismiss`, `POST /api/v1/me/inbox/dismiss-by-type` and `POST /api/v1/me/inbox/mute` carry it, and so do `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
   So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, and a decline of an ask; no comment or message write does, since a person's own reply dismisses nothing.
   One of those own writes that dismissed none names `0`: its thread was not in the Inbox, the writer had already dismissed it (as an answer sent from the Dismissed view has), or somebody else wrote in the thread later than both the write's own time and the writer's read mark, which keeps the thread in the Inbox.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
   A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by another dismissal of it that committed first, names `0`, though its answer counts that thread as changed.
+  So does a mute of a thread already dismissed, which it mutes and does not take out of the Inbox again.
   A keyed replay names none: it runs no handler.
 
 - `inbox_state`
