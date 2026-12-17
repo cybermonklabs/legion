@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -213,11 +216,15 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 		state      record.PullRequestState
 		otherHead  bool
 		lacksInput bool
+		readBefore bool
 	}{
 		{name: "merged head contains the input", state: record.PullRequestMerged},
 		{name: "merged head lacks the input", state: record.PullRequestMerged, lacksInput: true},
 		{name: "open at the joined head", state: record.PullRequestOpen},
 		{name: "merged at another head", state: record.PullRequestMerged, otherHead: true},
+		// The release before read this same head and applied the answer under its key, and the
+		// upgrade dropped the head:c marker that answer wrote, as the carried inputs here hold none.
+		{name: "merged head read by the release before", state: record.PullRequestMerged, readBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -292,6 +299,20 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				t.Fatal(err)
 			}
 			row.ID = 9003
+			if tc.readBefore {
+				snapshot, err := json.Marshal(map[string]string{"a": a})
+				if err != nil {
+					t.Fatal(err)
+				}
+				processed := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%d:%s:%x", taskBranchIssue.Key, 1, "c", before.JoinAttempt,
+					place.Position, run.Entry.Entry, run.Ref.Starts(), head, sha256.Sum256(snapshot))
+				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := r.records.MarkProcessed(ctx, tx, "outbox", processed)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			git.Run(r.github.Dir(), "git", "update-ref", "-d", "refs/heads/"+branch, head)
 			if got := r.github.Head(t, branch); got != "" {
 				t.Fatalf("the merged branch still exists at %s", got)
