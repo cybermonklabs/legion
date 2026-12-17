@@ -1226,7 +1226,7 @@ step_test(
         "--",
         "bash",
         "-c",
-        "DISPATCH_E2E_WEB_DIST_B=\"$DISPATCH_E2E_SECOND_WEB_DIST\" " +
+        "DISPATCH_E2E_WEB_DIST_B=\"$$DISPATCH_E2E_SECOND_WEB_DIST\" " +
         "DISPATCH_TEST_BUILD_RETIRED_AFTER=20s " +
         "bun run e2e:multiprocess:run -- --output e2e/test-results/e2e_tab_updates tab-updates.multiprocess",
     ],
