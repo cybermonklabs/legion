@@ -1866,7 +1866,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row)
+			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other != nil)
 			if err != nil || !ready {
 				return false, err
 			}

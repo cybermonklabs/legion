@@ -10,9 +10,10 @@
 -- answer alone. A done task's row is read no more and keeps its key, and every other key stays. A
 -- store that has no joined_inputs yet (20261206214137_task_attestations adds it) holds no marker,
 -- and the migration changes nothing there. It also forgets every read fact this release applied
--- (processed_events of source outbox whose key begins task-head-read:): a marker it drops was
--- written by such a read, and the same read asked again would carry the same key and be dropped as
--- its duplicate, so the head would never be read. On a first upgrade there are none.
+-- (processed_events of source outbox whose key begins task-head-read:): on a roll forward after its
+-- way back, a marker it drops may have been written by such a read, and the same read asked again
+-- would carry the same key and be dropped as its duplicate, so the head would never be read. On a
+-- first upgrade there are none, and every marker it drops is the release before's.
 --
 -- The way back, the paragraph below, run with the daemon stopped, drops the key read:<task> from
 -- every task's joined inputs and deletes this migration's version row. This release writes that

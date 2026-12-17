@@ -1801,6 +1801,57 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 			if merged && (returned || told != 1) {
 				t.Fatalf("C, its own pull request merged, after its own review's rejection = %+v, told %d times; want it not sent back, told once", c, told)
 			}
+			if merged {
+				report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
+				if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
+					t.Fatalf("C's own reviewer's report of the failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
+				}
+			}
+		})
+	}
+}
+
+// C implements, its own reviewer reviews it, and C's own pull request merged. A rejection of a pull
+// request the issue links is of work that is not C's own, so C's merge says nothing of it: it is
+// applied as before, and C's reviewer is told nothing of main. A rejection of C's own pull request
+// is the failure of main: it is not applied, and the reviewer is told once.
+//
+// The fault it catches is a linked pull request's rejection judged by the task's own merged pull
+// request, under which unmerged linked work is called the failure of main.
+func TestALinkedPullRequestsRejectionIsNotJudgedByTheOwnMerge(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{true, false} {
+		name := "a rejection of the task's own pull request"
+		if linked {
+			name = "a rejection of a linked pull request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			pr := f.pulls["c"]
+			pr.State = record.PullRequestMerged
+			seedPR(t, f.pool, pr)
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+			row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
+			row.Decision = &record.ReviewDecision{State: "changes_requested", Head: pr.HeadSHA}
+			var applied bool
+			onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
+				applied, err = f.engine.rejectedAttestation(ctx, tx, s, row, linked)
+				return err
+			})
+			told := 0
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if strings.Contains(message.Body, "failure is main's") {
+					told++
+				}
+			}
+			if linked && (!applied || told != 0) {
+				t.Fatalf("the linked rejection: applied %t, told %d times; want it applied, told nothing", applied, told)
+			}
+			if !linked && (applied || told != 1) {
+				t.Fatalf("the rejection of C's own merged pull request: applied %t, told %d times; want it not applied, told once", applied, told)
+			}
 		})
 	}
 }

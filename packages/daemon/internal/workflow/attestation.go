@@ -887,13 +887,16 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied. A task that implements is failed by its own review: the rejection is applied unless its
-// own pull request merged (rejectionReturnsWork). A task that implements nothing fails the inputs
-// its evidence or the review names.
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
+// applied. A rejection of a pull request the issue links (linked) is of work that is not the task's
+// own, so whether the task's own pull request merged says nothing of it: it is applied as it was,
+// and only a rejection of the task's own pull request can be the failure of main. A task that
+// implements is failed by its own review: the rejection is applied unless its own pull request
+// merged (rejectionReturnsWork). A task that implements nothing fails the inputs its evidence or
+// the review names.
+func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, linked bool) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	if s.plan.Implements(task.Task) {
-		if row.Decision == nil {
+		if linked {
 			return true, nil
 		}
 		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -927,6 +930,9 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 				return false, nil
 			}
 		}
+		if linked {
+			return true, nil
+		}
 		return e.rejectionReturnsWork(ctx, tx, s, row, run, failed)
 	}
 	if len(inputs) != 1 || row.Decision == nil {
@@ -942,9 +948,11 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
 		return false, nil
 	}
-	ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task})
-	if err != nil || !ready {
-		return false, err
+	if !linked {
+		ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task})
+		if err != nil || !ready {
+			return false, err
+		}
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
