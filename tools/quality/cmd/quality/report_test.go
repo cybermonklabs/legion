@@ -881,20 +881,20 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 	}
 }
 
-// TestReportWithNoJobStartSkipsTheWholeTreeTools: with neither the job's record nor its
-// Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools are
-// skipped and the others run.
-func TestReportWithNoJobStartSkipsTheWholeTreeTools(t *testing.T) {
+// TestReportWithNoJobStartFailsTheWholeTreeTools: with neither the job's record nor its
+// Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools do
+// not run, their rows are FAILED and fail the report, and the others run.
+func TestReportWithNoJobStartFailsTheWholeTreeTools(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
 	stubWorker(t, time.Time{}, errors.New("no Runner.Worker process is among this process's parents"))
 	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{jobTimeout: 30 * time.Minute}, getenv, client)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
+	if err != nil || !failedRow || report.Conclusion(r) != report.ConclusionFailure {
+		t.Fatalf("failed %v, conclusion %q, err %v: a tool that could not run fails the report", failedRow, report.Conclusion(r), err)
 	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || !strings.Contains(row.Reason, "start is unknown") {
-		t.Fatalf("golangci-lint row %+v, want skipped naming the unknown start", row)
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusFailed || row.Reason != "could not run: the job's start is unknown, so the time its limit leaves is too" {
+		t.Fatalf("golangci-lint row %+v, want FAILED: could not run, naming the unknown start", row)
 	}
 	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
 		t.Fatalf("ryl row %+v, want ran", row)
@@ -977,16 +977,16 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 	return func(k string) string { return env[k] }, srv.Client()
 }
 
-func TestBusyLimitSkipsTheWholeTreeToolsOnly(t *testing.T) {
+func TestBusyLimitFailsTheWholeTreeToolsOnly(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
 	getenv, client := waitAPI(t, 7*time.Minute+12*time.Second, http.StatusOK)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, getenv, client)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
+	if err != nil || !failedRow || report.Conclusion(r) != report.ConclusionFailure {
+		t.Fatalf("failed %v, conclusion %q, err %v: a tool that could not run fails the report", failedRow, report.Conclusion(r), err)
 	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || row.Reason != "lint waited 7m12s for a runner, above the 5m limit" {
-		t.Fatalf("golangci-lint row %+v, want skipped naming the wait", row)
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusFailed || row.Reason != "could not run: the job waited 7m12s for a runner, above the 5m limit" {
+		t.Fatalf("golangci-lint row %+v, want FAILED: could not run, naming the wait", row)
 	}
 	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
 		t.Fatalf("ryl row %+v, want ran: the busy limit sheds only the whole-tree tools", row)

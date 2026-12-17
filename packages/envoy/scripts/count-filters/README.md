@@ -8,25 +8,22 @@ They run on each caller's actual HTTP rows, not copied rules or fixtures.
 
 ## Isolated runner and CI
 
-From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary):
+From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary, or `LEGION_ENVOY_STACK_BIN` names a directory holding `dispatch` built from this checkout):
 
 ```bash
 DISPATCH_TEST_DATABASE_URL=<test Postgres URL> bun packages/envoy/scripts/count-filters/run.ts
 ```
 
 `run.ts` starts `startDispatchStack` from `packages/envoy-client/test/dispatch-stack.ts` with cookie identity and loopback-only dev sign-in.
-The shared launcher builds this checkout's real Dispatch, owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
+The shared launcher starts this checkout's real Dispatch (the one in `LEGION_ENVOY_STACK_BIN`, else one it builds), owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
 The shared launcher gives out no database URL, so the runner reads its database's name through the stack's `readDatabase` and gives the driver that database on the `DISPATCH_TEST_DATABASE_URL` server, which is where the launcher made it.
 The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
-For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of building this checkout.
+For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of this checkout's Dispatch, whether that one would come from `LEGION_ENVOY_STACK_BIN` or from a build.
 
-The existing `envoy-session-stall` job runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in its step **Run the reached session-stall suites with Bazel**: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts`.
-The step fails when one fails and prints the log of each target that failed; the job keeps each target's `test.log`.
-Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects the same job.
-The `envoy-go-checks` unit excludes `count_filters` because it has no test Postgres.
-It excludes `count_filters_typecheck` because `envoy-session-stall` already runs that check.
+CI runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in the test-arm64 legs: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts` against the Dispatch server of `//packages/envoy:envoy_stack_binaries`, which the leg names in `LEGION_ENVOY_STACK_BIN`.
+Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects both.
 
 ## Seed, reads and verdict
 
