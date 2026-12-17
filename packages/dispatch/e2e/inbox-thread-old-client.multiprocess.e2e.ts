@@ -13,6 +13,7 @@ import type {
   Route,
   TestInfo,
 } from "@playwright/test";
+import { DISPATCH_TURN_PREFIX } from "../web/src/lib/dispatch-turn-id";
 import {
   aliasConversationDrawn,
   type CalibrationPair,
@@ -1212,7 +1213,8 @@ function unrelatedRootFailures(
 /** Opens the session's live view from the selected conversation's name in the pane, in the app,
  *  with the session's window read held unanswered, so the view draws the app's own list of the
  *  session's conversations. Answers the roots of `known` it draws, once they are `expected` or the
- *  wait ends, and how many documents the page loaded on the way. */
+ *  wait ends, and how many documents the page loaded on the way. Returns once each held read's
+ *  answer has reached the page. */
 async function liveViewRoots(
   page: Page,
   aliases: Record<string, string>,
@@ -1222,7 +1224,9 @@ async function liveViewRoots(
   const windowPath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
   const released = Promise.withResolvers<void>();
   const isWindow = (url: URL) => url.pathname === windowPath && url.search === "";
+  const held: Request[] = [];
   const hold = async (route: Route) => {
+    held.push(route.request());
     await released.promise;
     await route.fallback();
   };
@@ -1233,6 +1237,7 @@ async function liveViewRoots(
   };
   page.on("domcontentloaded", loaded);
   let roots: string[] = [];
+  let drawn: string[] = [];
   try {
     await inboxPane(page)
       .locator(conversationNameSelector(THREAD_SESSION.session_id))
@@ -1241,7 +1246,7 @@ async function liveViewRoots(
     await expect(page).toHaveURL(new RegExp(`/agents/${THREAD_SESSION.session_id}/live`));
     await expect
       .poll(async () => {
-        const ids = await page.evaluate(() =>
+        drawn = await page.evaluate(() =>
           [...document.querySelectorAll("[data-message-id], [data-dispatch-turn]")].flatMap(
             (node) =>
               [
@@ -1250,6 +1255,10 @@ async function liveViewRoots(
               ].filter((id): id is string => id !== null)
           )
         );
+        // A stored message's turn carries its id under the live view's key prefix.
+        const ids = drawn.map((id) =>
+          id.startsWith(DISPATCH_TURN_PREFIX) ? id.slice(DISPATCH_TURN_PREFIX.length) : id
+        );
         roots = [...new Set(ids.map((id) => aliases[id] ?? id))]
           .filter((id) => known.includes(id))
           .sort();
@@ -1257,12 +1266,16 @@ async function liveViewRoots(
       })
       .toEqual([...expected].sort())
       .catch(() => undefined);
-    return { roots, documents };
   } finally {
     page.off("domcontentloaded", loaded);
     released.resolve();
     await page.unroute(isWindow, hold);
   }
+  console.log(
+    `DIAG liveViewRoots: drawn=${drawn.length} sample=${JSON.stringify(drawn.slice(0, 8))} roots=${roots.length} expected=${expected.length} missing=${JSON.stringify(expected.filter((id) => !roots.includes(id)))} held=${held.length}`
+  );
+  for (const request of held) await (await request.response())?.finished();
+  return { roots, documents };
 }
 
 // SLOW(>=2s): the candidate retains an evicted root while a frozen base page supplies a nonempty, same-reader live-update control, or two pages of one build take the same updates.
@@ -1804,6 +1817,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         row.checks.push(
           `row: the page loaded ${live.documents} documents on its way to the live view`
         );
+      // The live view marks the session's replies read, which takes an unread root past the
+      // newest 50 out of the window its own read is answered with.
+      windows.push(await frozenConversationWindow(context, seed.aliases));
       // The other reader opens the conversation the selected page shows, on the selected page's
       // build, so each pairing's other-reader stage is read on its own builds.
       const bob = await browser.newContext();
