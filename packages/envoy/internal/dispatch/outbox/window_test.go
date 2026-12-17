@@ -24,40 +24,92 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// heldPublisher answers no publish until the test answers it, as NATS answers a publish a round
-// trip after it was sent.
+// heldPublisher answers no publish of the outbox's batch until the test answers it, as NATS
+// answers a publish a round trip after it was sent. The batch is the first window that sends: a
+// window opened only to probe the connection (Outbox.answering) sends nothing. The rows that use
+// it hold, order and count that batch's sends (sent, accept, answeredBefore, taken). A window that
+// sends after it is the outbox reading again the events whose outcome the batch could not record:
+// that write has its own bound (recordTimeout), past which it is left undone and the events are
+// read again, which a loaded database reaches. No row answers such a batch, so its publishes are
+// answered at once and kept apart (sentAgain), rather than held for an answer that never comes: in
+// RunnerMemory's run 50114608865 the batch's record timed out, the batch read again sent event 1 a
+// sixth time, and TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch waited 57
+// minutes on it.
 type heldPublisher struct {
 	publishOnly
 	mu       sync.Mutex
+	windows  int
+	batch    int
 	topics   []string
 	answers  []chan error
 	answered int
 	after    []int
+	again    []string
 }
 
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	return deadlineWindow{Sender: p, deadline: deadline}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.windows++
+	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.windows}, deadline: deadline}
 }
 
+// PublishAsync holds a publish sent outside a window as the batch's.
 func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {
+	return p.send(0, item)
+}
+
+// Request holds a role forward as PublishAsync holds a publish, by its envelope's topic, the role's.
+func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return p.send(0, item)
+}
+
+// send holds item when window is the batch's, or no window (0), and answers it at once otherwise.
+func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer := make(chan error, 1)
+	if p.batch == 0 {
+		p.batch = window
+	}
+	if window != 0 && window != p.batch {
+		p.again = append(p.again, item.Topic)
+		answer <- nil
+		return answer
+	}
 	p.topics = append(p.topics, item.Topic)
 	p.answers = append(p.answers, answer)
 	p.after = append(p.after, p.answered)
 	return answer
 }
 
-// Request holds a role forward as PublishAsync holds a publish, by its envelope's topic, the role's.
-func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return p.PublishAsync(item)
+// heldWindow is one window onto heldPublisher.
+type heldWindow struct {
+	publishOnly
+	publisher *heldPublisher
+	window    int
 }
 
+func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+// sent is the batch's publishes, in send order.
 func (p *heldPublisher) sent() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.topics)
+}
+
+// sentAgain is the publishes of every window that sent after the batch, in send order.
+func (p *heldPublisher) sentAgain() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.again)
 }
 
 // answeredBefore records how many answers had been given when each send was made.
@@ -152,7 +204,10 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
 	if got := publisher.sent(); len(got) != 7 {
-		t.Fatalf("sent %v, want the two events' seven destinations once each", got)
+		t.Fatalf("the batch sent %v, want the two events' seven destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
 	}
 }
 

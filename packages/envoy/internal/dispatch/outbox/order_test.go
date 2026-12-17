@@ -838,7 +838,10 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
 	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("sent %v, want the five destinations once each", got)
+		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
 	}
 }
 
