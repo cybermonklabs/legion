@@ -145,6 +145,41 @@ On every exit the command dequeues its own entries still queued, including after
 partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
 requests as evidence and does not alter a repository's rulesets.
 
+## Measure a stack on a scratch merge queue
+
+`github-stack` writes too. It needs a scratch repository set up as for `github-groups`: the same
+queue settings, `pr-title` and `merge-bot` required, and an installation token of App 5341240.
+
+```sh
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --last-group-differs --record different.json
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --no-wait --record no-wait.json
+go run ./cmd/merge-bot-check github-stack --from-file no-wait.json --no-wait
+```
+
+The command refuses `cybermonklabs/legion`. It opens a GitHub stack of `--layers` one-file pull
+requests on `main` (3 through 49) and one plain pull request, and reads each layer's stack object
+back before any entry: a layer without one gives UNKNOWN. It posts `merge-bot` success at each
+head with the token that enters the queue, and waits for the other required checks as
+`github-groups` does. It enters the stack with one call,
+`PUT /repos/<repo>/pulls/<top layer>/merge-async` with `merge_action` `merge_queue` and `sha` at
+the top layer's head. It enters the plain pull request with `enqueuePullRequest` only after a
+queue read shows every layer queued in stack order, within 5 minutes of the call's answer. It
+posts `merge-bot` on each merge group by its tree, as `github-groups` does, and records the call's
+answer and result, every queue read, each merge group, the queue timeline, the merge times and the
+squash commits' parents. It passes when all of them merge after the last merge group passed, the
+layers as squash commits on `main` in stack order and then the plain pull request, within 5
+minutes of the last entry. A recording with no merge-async call gives UNKNOWN.
+
+A second stack then gets a commit on its layer 2 after its required checks passed, and is entered
+at its top layer's tested head: no layer of it may merge. A request still pending at the end, or a
+layer still queued, gives UNKNOWN.
+
+`--last-group-differs` passes only when nothing merged, as for `github-groups`. `--no-wait` enters
+the plain pull request right after the call's answer; it fails for that entry, and where GitHub
+queued the plain pull request ahead of a layer. On every exit the command dequeues its own entries
+still queued, top layer first, and keeps the pull requests and refs as evidence.
+
 ## Local tests
 
 ```sh
