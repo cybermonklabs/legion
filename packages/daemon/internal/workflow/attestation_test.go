@@ -1406,11 +1406,14 @@ func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
 }
 
 // C passed, but the record holds no run of its place (a plan carried into a generation that ran
-// none of it). Its head cannot be read on a run's entry, so C waits unread, and the settle, and so
-// the fact that ran it, goes on.
+// none of it). No read of its head can be fenced on a run's entry, so no read can ever finish it:
+// C goes back to its implementation step through the ordinary start, as a task whose read lacks an
+// input does, and the implementer's next run gives it a head and a read. The settle, and so the
+// fact that ran it, goes on.
 //
-// The fault it catches is the missing run failing the settle, which refuses every fact of the issue.
-func TestAPassedTaskWithNoStoredRunWaitsUnreadWithoutFailingTheSettle(t *testing.T) {
+// The faults it catches are the missing run failing the settle, which refuses every fact of the
+// issue, and C waiting passed for a read nothing can ask.
+func TestAPassedTaskWithNoStoredRunReturnsToItsImplementation(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
@@ -1422,11 +1425,15 @@ func TestAPassedTaskWithNoStoredRunWaitsUnreadWithoutFailingTheSettle(t *testing
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
 	})
-	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskPassed {
-		t.Fatalf("C with no stored run = %+v, want it passed", c)
-	}
 	if _, queued := f.queuedRead("c"); queued {
 		t.Fatal("a read of C's head was queued with no run to fence it")
+	}
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 {
+		t.Fatalf("C with no stored run = %+v, want it running at its implementation step, one pass counted", c)
+	}
+	if starts := taskStarts(t, f.pool, f.issue.Key, "c"); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+		!strings.Contains(starts[0].Task, "head-c") || !strings.Contains(starts[0].Task, "no run") {
+		t.Fatalf("C's starts after its return = %+v, want one implementer start naming head-c and its missing run", starts)
 	}
 }
 
