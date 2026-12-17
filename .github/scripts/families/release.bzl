@@ -182,7 +182,8 @@ def release_targets():
     # Job test-arm64: the legion release path check and the legion build it asks, its second
     # harness. Its build cases run the declared go's go build for linux/amd64 and darwin/arm64 over
     # a scratch module of its own, with a build cache of this test's own, in the sandbox, as
-    # check_legion_release_paths_test above.
+    # check_legion_release_paths_test above, and pack and list each target's archive with the
+    # declared tar.
     tool_harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
@@ -191,7 +192,10 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
         ],
-        tools = ["go"],
+        tools = [
+            "go",
+            "tar",
+        ],
     )
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages

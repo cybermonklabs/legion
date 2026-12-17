@@ -486,12 +486,14 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
     under a deadline wrapper of the part's own with the part's args (_shared_part), and under
-    with-tools.sh where the part names tools. That wrapper loads no images, so a part of a
-    requires-docker test is refused shared."""
+    with-tools.sh where the part names tools. That wrapper loads no images and runs no check, so a
+    part of a requires-docker test, and a part with check, is refused shared."""
     public, build = _of(name, of)
     if shared:
         if images or _image_inheritance(public):
             fail("%s: shared runs the binary of %s, a requires-docker test, under a deadline wrapper of its own, which loads no images: give it a part of its own (not shared), which takes them or images = []" % (name, of))
+        if check != None:
+            fail("%s: shared runs %s's binary under a deadline wrapper of its own, which runs no check: give it a part of its own (not shared) for check" % (name, of))
         _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, tools, kwargs)
         return
     of_services, of_job_services = _service_inheritance(public)
