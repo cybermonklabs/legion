@@ -42,10 +42,12 @@ declare global {
 }
 
 // The description's card stands above the work table, and its editor is built only once the
-// editor's library has loaded, which can be after the table's first rows are drawn. The library is
-// held here until the first row is on the page, so the editor is built after it, and the row's top,
-// read in every frame from the first that draws it, must not change until the editor holds the
-// description.
+// editor's library has loaded, which can be after the table's first rows are drawn. The table
+// draws its first page of rows before its whole read answers, and what waits for that read - the
+// links out of the scope above the table, its status bar - can come after the rows too. Both the
+// library and the whole read are held here until the first row is on the page, so each lands
+// after it, and the row's top, read in every frame from the first that draws it, must not change
+// until the editor holds the description.
 test("the priority page's first row stays where it first stood while the description's editor is built @pr", async ({
   page,
   scene,
@@ -57,6 +59,19 @@ test("the priority page's first row stays where it first stood while the descrip
     await library.promise;
     await route.fallback();
   });
+  const wholeRead = Promise.withResolvers<void>();
+  const wholeHeld: string[] = [];
+  await page.route(
+    (url) =>
+      url.pathname === "/api/v1/issues" &&
+      url.searchParams.has("advances") &&
+      !url.searchParams.has("limit"),
+    async (route) => {
+      wholeHeld.push(new URL(route.request().url()).search);
+      await wholeRead.promise;
+      await route.fallback();
+    }
+  );
   // Read before each frame is painted, so a row that moves for one frame and back is read too.
   await page.addInitScript(() => {
     const tops: number[] = [];
@@ -80,8 +95,14 @@ test("the priority page's first row stays where it first stood while the descrip
   await expect(firstRow).toContainText("work item");
   const editor = main.getByRole("textbox", { exact: true, name: "Description" });
   expect(held, "the page asked for the editor's library, and the row holds it").toHaveLength(1);
+  expect(wholeHeld, "the page asked for its work's whole read, and the row holds it").toHaveLength(
+    1
+  );
   await expect(editor).toHaveCount(0);
 
+  wholeRead.resolve();
+  await expect(main.getByRole("group", { name: "Issues by status" })).toBeVisible();
+  await expect(main.getByRole("link", { name: "Open in CORE" })).toBeVisible();
   library.resolve();
   await expect(editor).toBeVisible();
   await expect(editor).toContainText("loose two");
