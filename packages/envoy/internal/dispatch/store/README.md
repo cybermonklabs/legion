@@ -298,7 +298,7 @@ The fill (`Store.FillSearchItems`) walks the five kinds in key order in committe
 The migration records the fill done itself on a database that holds no searchable item.
 The refresh (`Store.RefreshSearchItemsWhen`) is the same walk over its own record, `search_items_refresh`, made after a change to what a row holds, so that the rows written before it take the new form; the upsert leaves a row already in that form as it is.
 It gates no search: a row it has not reached yet answers in the form it was written in.
-Like the BM25 counts fill, it pauses while the answers reads are slow and rests after each batch as long as the batch took, since each row it rewrites is an entry in every index on the table and, for a long text, a tokenization by the counts trigger; the server runs it after that fill, under the same lease.
+It pauses while the answers reads are slow and rests after each batch as long as the batch took, since each row it rewrites is an entry in every index on the table; the server runs it after the fill, under the same lease.
 `20261217015906` records it done on a database that holds no search item and open on one that does; a later change to what a row holds reopens it with `update search_items_refresh set kind = '', id = '', done = false, completed_at = null` in its own migration.
 The rows it rewrites leave the `bm25` indexes' statistics stale: pg_textsearch 1.5.1 still counts each old row version after `VACUUM` in an index built over the filled table, as production's are (an index over 20,000 rows, 2,000 of them rewritten, read `total_docs` 22,000 after `VACUUM (ANALYZE)` and 20,000 after `REINDEX`, and a document's score moved from -1.9815 to -2.0386).
 They stay stale until a `pg_repack` of `search_items` copies the rows to a new heap and builds every index there.
@@ -355,22 +355,10 @@ For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the tabl
 Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
 The local database script refuses a server with `pg_textsearch.compress_segments` on.
 
-**BM25 word counts.**
-`search_items_bm25_counts` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): one vector and one length per chunk of the text, cut as pg_textsearch 1.5.1 cuts it (`search_items_bm25_chunks`), and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).
-The counts live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read that scores from text.
-A check (`search_items_bm25_counts_elements`) refuses a NULL vector or length and a row with fewer lengths than vectors or more.
-Two AFTER triggers on `search_items` write the table: an insert of a long text writes its counts, and an update that changes the text replaces them, or deletes them where the new text is at or below the threshold.
-An upsert that leaves the row as it was fires neither, so a text is tokenized once when it is written and once each time it changes, and never by an unchanged write.
-Any other writer of `search_items`, an older binary's worker included, fires them the same way.
-The fill (`FillBM25CountsWhen`) writes the counts of each long text that has none or whose stamp is not the current fingerprint, every long text when its record says `force`, and deletes those of each text at or below the threshold.
-It walks `search_items` in key order from the cursor in `search_items_bm25_fill`, under the worker's lock, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, rests as long as it took, and waits while answers reads are slow.
-It reads each item it writes `FOR SHARE`, so a writer that holds no search items lock and changes the text meanwhile either commits first, and its text is the one the fill tokenizes, or waits for the fill's commit, and its trigger then replaces the fill's counts.
-A fill already finished costs one read of its record, takes no lease and writes no line.
-The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale.
-Search still scores candidates from their original text.
+**The bm25 indexes' configuration.**
 The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
-After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
+Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
 ## Meaning vectors
 

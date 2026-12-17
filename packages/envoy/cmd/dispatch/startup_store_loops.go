@@ -67,11 +67,10 @@ func (startup *startupState) startStoreLoops() {
 	// the other skips, since two of them would each pay the same hours for one result. The process
 	// that skipped tries again every five minutes until the labelling is over, so a holder killed
 	// mid-pass costs the fill that wait rather than lasting until something next boots
-	// (runLeasedFill in api/leased_fill.go, the loop this fill and the search items and BM25 counts
-	// fills below make their passes through, says why the retry is written there and not taken from
-	// duty's loops). The fills stop of their own accord, the search items fill's goroutine once the
-	// BM25 counts fill's pass it makes after it is over, so each one's goroutine and lease
-	// connection go back for good once its passes are over.
+	// (runLeasedFill in api/leased_fill.go, the loop this fill and the search items fill below
+	// make their passes through, says why the retry is written there and not taken from duty's
+	// loops). Each fill stops of its own accord, so its goroutine and lease connection go back
+	// for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
@@ -98,16 +97,13 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	//
-	// Once that fill's pass returns, the same goroutine makes the BM25 counts fill's pass, the
-	// counts of each long search item, and then the search items refresh's, which writes every row
-	// again after a change to what a row holds, under the same lease and the same reservation, so
-	// at most one process makes any of the three passes at a time (api.RunBM25CountsFill,
-	// api.RunSearchItemsRefresh). Those two wait for serving first, as the keyword fill does, since
-	// their pause reads the answers reads this process serves. The refresh comes last: the count
-	// triggers keep the counts of every row it rewrites, and a search never waits for it.
+	// Once that fill's pass returns, the same goroutine makes the search items refresh's pass, which
+	// writes every row again after a change to what a row holds, under the same lease and the same
+	// reservation, so at most one process makes either pass at a time (api.RunSearchItemsRefresh).
+	// The refresh waits for serving first, as the keyword fill does, since its pause reads the
+	// answers reads this process serves, and a search never waits for it.
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 		api.RunSearchItemsRefresh(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 	}()
 	// The search indexes, where the boot did not build them before serving

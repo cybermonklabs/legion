@@ -12,7 +12,7 @@ body: |-
   of one token's words only where it writes eight stop words or more in a row there. A trigger on
   the search table adds the words to every row written, so the rows the release before writes
   during a roll or after a rollback hold them too, with the same name as this release writes. A
-  background refresh writes the rows stored before this release again, after the BM25 counts fill,
+  background refresh writes the rows stored before this release again, after the search items fill,
   pausing while answers reads are slow; search answers throughout, from each row in the form it
   holds. The rows it rewrites stay counted twice in the BM25 indexes' statistics until
   `search_items` is repacked: once `search_items_refresh` reads done, the deployment's repack of

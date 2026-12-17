@@ -401,9 +401,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the search items fill, then the BM25 counts fill, then the search items
-//     refresh, sequentially under one reservation and lease (api.RunSearchItemsFill,
-//     api.RunBM25CountsFill, api.RunSearchItemsRefresh).
+//   - search-items-fill: the search items fill, then the search items refresh, sequentially under
+//     one reservation and lease (api.RunSearchItemsFill, api.RunSearchItemsRefresh).
 //   - parent-status-fix: the boot's one-time fix of parents' statuses
 //     (api.RunParentStatusFixAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
