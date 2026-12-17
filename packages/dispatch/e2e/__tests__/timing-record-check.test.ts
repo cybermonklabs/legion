@@ -3,10 +3,10 @@
  *  whose pod's CPU request was 2.75 CPU (2750m), two whose Jobs held one node in overlapping
  *  windows, one whose pod carried no timing label, one whose pod carried another issue's, and an
  *  untimed record: only the good one passes, and the untimed one is never of record. The rows
- *  beside them hold the commit each side builds, the node of a neighbour that carried no label,
- *  another label value, no end at all or only the manager's end, a node a Job used again after the
- *  other Job ended, two records of one run, the posted start, and untimed records beside timed
- *  ones. */
+ *  beside them hold the commit each side builds, the machine type and processor model of a timed
+ *  record, the node of a neighbour that carried no label, another label value, no end at all or
+ *  only the manager's end, a node a Job used again after the other Job ended, two records of one
+ *  run, the posted start, and untimed records beside timed ones. */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import {
   type Placement,
   type RunTerms,
   type StoredRecord,
+  TIMING_INSTANCE_TYPE,
 } from "../acceptance/timing-record-check";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { dispatchPackage, printed, said } from "./production-look-fixture";
@@ -148,6 +149,52 @@ test("each side holds the commit it builds: the head or a posted control, or the
   });
   expect(problemsOf(records.slice(3), { ...terms, base: undefined })).toEqual({
     "base.json": ["a base Job ran, and no frozen base was posted"],
+  });
+});
+
+test("a timed record holds the pinned machine type and one processor model with every other timed record; an untimed one takes neither rule", () => {
+  const records = [
+    stored("good.json"),
+    variant("n4d.json", { runId: "r-1", node: "node-1", instanceType: "n4d-standard-48" }),
+    variant("no-type.json", { runId: "r-2", node: "node-2", instanceType: null }),
+    variant("no-model.json", { runId: "r-3", node: "node-3", cpuModel: null }),
+  ];
+  expect(problemsOf(records)).toEqual({
+    "good.json": [],
+    "n4d.json": [`it ran on n4d-standard-48, not ${TIMING_INSTANCE_TYPE}`],
+    "no-type.json": [
+      `it names no machine type, so its Job was not pinned to ${TIMING_INSTANCE_TYPE}`,
+    ],
+    "no-model.json": ["it names no CPU model"],
+  });
+  const intel = variant("intel.json", {
+    runId: "r-4",
+    node: "node-4",
+    cpuModel: "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+  });
+  expect(problemsOf([stored("good.json"), intel])).toEqual({
+    "good.json": [
+      "its CPU model AMD EPYC 9B45 is not INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz, which intel.json (Job legion-rt-good) ran on",
+    ],
+    "intel.json": [
+      "its CPU model INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz is not AMD EPYC 9B45, which good.json (Job legion-rt-good) ran on",
+    ],
+  });
+  const untimedIntel = {
+    ...intel,
+    name: "untimed-intel.json",
+    record: {
+      placement: {
+        ...(intel.record as { placement: Placement }).placement,
+        timed: false,
+        instanceType: null,
+        cpuRequestMillis: 2000,
+      },
+    },
+  };
+  expect(problemsOf([stored("good.json"), untimedIntel])).toEqual({
+    "good.json": [],
+    "untimed-intel.json": [],
   });
 });
 

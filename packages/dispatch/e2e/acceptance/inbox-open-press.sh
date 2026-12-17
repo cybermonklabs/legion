@@ -22,10 +22,10 @@
 # $OUT/report.md and $OUT/report.json, which name beside the verdict the node the run ran on and
 # the node's and the run's own disk and processor pressure over the timed presses. In a Job that
 # timing-job-launch.sh launched, run.json and report.md's first line also hold the Job's placement
-# (timing-placement.sh): its node, CPU request, timing label, side and built commit. Exit 0 when
-# every gate passed, 1 when a gate or the spec failed, 2 when the build failed, 3 when no gate
-# failed but a percentile gate was not decided (the small seed, or fewer presses than the check
-# counts), which is never a pass. PG_DIAG=1 also keeps
+# (timing-placement.sh): its node, CPU request, machine type, processor model, timing label, side
+# and built commit. Exit 0 when every gate passed, 1 when a gate or the spec failed, 2 when the
+# build failed, 3 when no gate failed but a percentile gate was not decided (the small seed, or
+# fewer presses than the check counts), which is never a pass. PG_DIAG=1 also keeps
 # the stack's Postgres log, with its lock waits, its statements of 100 ms or more, its autovacuums
 # and its checkpoints, and its activity sampled every 20 ms, in $OUT/postgres
 # (DISPATCH_E2E_PG_DIAG, e2e/harness-postgres.ts), whatever the run's outcome; no gate reads them.

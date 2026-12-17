@@ -10,6 +10,8 @@
 #   {"job": <the Job's name>, "runId": <the legion-remote-test run>,
 #    "label": {"key": <the timing label's key>, "value": <the pod's value of it>},
 #    "node": <spec.nodeName>, "cpuRequestMillis": <requests.cpu in 1m, a number>,
+#    "instanceType": <the machine type the Job's node selector names, null for an untimed Job>,
+#    "cpuModel": <the "model name" of /proc/cpuinfo's first processor, or null>,
 #    "builtCommit": <the checkout's HEAD>, "side": "candidate" | "base",
 #    "timed": <whether the Job was launched timed>,
 #    "startedAt": <RFC 3339>, "endedAt": <RFC 3339, or null until the command ends>,
@@ -19,8 +21,8 @@
 #
 # timing-job-launch.sh makes every Job of the issue run its command through `run`, with the values
 # the downward API and the launch give the pod exported (NODE_NAME, TIMING_CPU_REQUEST_MILLIS,
-# TIMING_LABEL_KEY, TIMING_LABEL_VALUE, TIMING_SIDE, TIMING_TIMED, TIMING_RUN_ID,
-# TIMING_PLACEMENT_FILE) beside the runner's PROOF_JOB_NAME and RT_ROOT. `run` starts the
+# TIMING_LABEL_KEY, TIMING_LABEL_VALUE, TIMING_SIDE, TIMING_TIMED, TIMING_INSTANCE_TYPE,
+# TIMING_RUN_ID, TIMING_PLACEMENT_FILE) beside the runner's PROOF_JOB_NAME and RT_ROOT. `run` starts the
 # placement, writes {"placement": <the started object>} to TIMING_PLACEMENT_FILE and prints
 # `placement-start: <object>` before the command, so a Job killed before its end still records its
 # node and its start. It then runs the command with bash, ends the placement unless the command
@@ -33,7 +35,8 @@
 # `end` writes nothing: a record with no placement was not launched through the launch path.
 set -uo pipefail
 
-# The stall files are read under TIMING_PRESSURE_ROOT, unset in a Job, so a test can hand it files.
+# The stall files and /proc/cpuinfo are read under TIMING_PRESSURE_ROOT, unset in a Job, so a test
+# can hand it files.
 root=${TIMING_PRESSURE_ROOT:-}
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -78,13 +81,17 @@ case ${1:-} in
     TIMING_PLACEMENT_STATE=$(mktemp "${TMPDIR:-/tmp}/timing-placement.XXXXXX") || exit 3
     export TIMING_PLACEMENT_STATE
     commit=$(git -C "${RT_ROOT:-.}" rev-parse HEAD 2>/dev/null)
+    model=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' "$root/proc/cpuinfo" 2>/dev/null | head -n 1)
     jq -cn --arg job "${PROOF_JOB_NAME:-}" --arg run "${TIMING_RUN_ID:-}" \
       --arg key "${TIMING_LABEL_KEY:-}" --arg value "${TIMING_LABEL_VALUE:-}" \
       --arg node "${NODE_NAME:-}" --arg cpu "${TIMING_CPU_REQUEST_MILLIS:-}" \
+      --arg type "${TIMING_INSTANCE_TYPE:-}" --arg model "$model" \
       --arg commit "$commit" --arg side "${TIMING_SIDE:-}" --arg timed "${TIMING_TIMED:-}" \
       --arg at "$(now)" --argjson start "$(reading)" '
+      def text_or_null: if . == "" then null else . end;
       {job: $job, runId: $run, label: {key: $key, value: $value}, node: $node,
-        cpuRequestMillis: ($cpu | tonumber? // null), builtCommit: $commit, side: $side,
+        cpuRequestMillis: ($cpu | tonumber? // null), instanceType: ($type | text_or_null),
+        cpuModel: ($model | text_or_null), builtCommit: $commit, side: $side,
         timed: ({"1": true, "0": false}[$timed]), startedAt: $at, endedAt: null,
         pressure: {start: $start, end: null}}' \
       >"$TIMING_PLACEMENT_STATE" || exit 3

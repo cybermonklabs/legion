@@ -4,15 +4,18 @@
  * writes it: `run.json` of a c-open Job, `builds.json` of a two-build Job, `placement.json` of any
  * Job, the one a partial launch keeps among them.
  * A timed record passes when its placement names the issue's timing label (the value committed in
- * `timing-label`), a CPU request of 6 CPU (6000m), a start after the posted moment, a command that
- * ended, the commit its side builds (the posted head or a posted control on the candidate side,
- * the frozen base on the base side) and a node that no other Job of the record set held in an
- * overlapping window. Every pair of records with a node and a start is compared, whatever label
- * each carries. A partial launch's placement whose command never ended ends where the manager's
- * record of the Job ended it (its `endedFrom` names which time); one with no end at all, a Job the
- * manager never showed, holds its node from its start on. An untimed record is never of record: it
- * is held to the label and the commit, and shares no node with a timed one, but takes no CPU or
- * start rule. Two records of one run must hold one placement.
+ * `timing-label`), a CPU request of 6 CPU (6000m), the machine type committed in
+ * `timing-instance-type`, a processor model that every other timed record names too (the pod
+ * cannot read its node's type, so the model is what it observed of the machine), a start after the
+ * posted moment, a command that ended, the commit its side builds (the posted head or a posted
+ * control on the candidate side, the frozen base on the base side) and a node that no other Job of
+ * the record set held in an overlapping window. Every pair of records with a node and a start is
+ * compared, whatever label each carries. A partial launch's placement whose command never ended
+ * ends where the manager's record of the Job ended it (its `endedFrom` names which time); one with
+ * no end at all, a Job the manager never showed, holds its node from its start on. An untimed
+ * record is never of record: it is held to the label and the commit, and shares no node with a
+ * timed one, but takes no CPU, machine or start rule. Two records of one run must hold one
+ * placement.
  *
  *   bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] \
  *     [--control <40-hex>]... [--after <RFC 3339>] <record.json>...
@@ -35,6 +38,11 @@ export const TIMING_LABEL_VALUE = readFileSync(
 ).trim();
 /** The CPU request, in thousandths of a CPU, that a timed Job's record must show. */
 const TIMING_CPU_REQUEST_MILLIS = 6000;
+/** The one machine type a timed Job runs on, committed beside the launch script, which pins it. */
+export const TIMING_INSTANCE_TYPE = readFileSync(
+  new URL("timing-instance-type", import.meta.url),
+  "utf8"
+).trim();
 /** No timed run that started before the build cluster kept held requests counts. */
 const TIMED_RUNS_AFTER = "2026-12-16T04:14:04Z";
 
@@ -44,8 +52,9 @@ export interface Placement {
   readonly job: string;
   readonly runId: string;
   readonly label: { readonly key: string; readonly value: string };
-  readonly node: string;
   readonly cpuRequestMillis: number | null;
+  readonly instanceType: string | null;
+  readonly cpuModel: string | null;
   readonly builtCommit: string;
   readonly side: string;
   readonly timed: boolean;
@@ -135,6 +144,15 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
           ? `its CPU request was ${placement.cpuRequestMillis}m (${placement.cpuRequestMillis / 1000} CPU), not ${TIMING_CPU_REQUEST_MILLIS}m`
           : "it names no CPU request"
       );
+    if (timed[index]) {
+      if (placement.instanceType !== TIMING_INSTANCE_TYPE)
+        problems.push(
+          text(placement.instanceType)
+            ? `it ran on ${placement.instanceType}, not ${TIMING_INSTANCE_TYPE}`
+            : `it names no machine type, so its Job was not pinned to ${TIMING_INSTANCE_TYPE}`
+        );
+      if (!text(placement.cpuModel)) problems.push("it names no CPU model");
+    }
     const commit = placement.builtCommit;
     if (typeof commit !== "string" || !COMMIT.test(commit))
       problems.push("it names no full built commit");
@@ -171,6 +189,16 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
           problems.push(`${other.name} holds another placement of the same run`);
         return;
       }
+      if (
+        timed[index] &&
+        timed[at] &&
+        text(placement.cpuModel) &&
+        text(theirs.cpuModel) &&
+        theirs.cpuModel !== placement.cpuModel
+      )
+        problems.push(
+          `its CPU model ${placement.cpuModel} is not ${theirs.cpuModel}, which ${other.name} (Job ${theirs.job}) ran on`
+        );
       const overlap = windows[at];
       if (
         (timed[index] || timed[at]) &&
