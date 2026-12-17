@@ -20,7 +20,9 @@ import (
 // Reading a thread leaves it in the Inbox, and so does the person's own reply in it.
 // A Dismiss press, or the person's own answer or decline of an ask, takes it out (own_dismiss.go).
 // A write by somebody else brings a dismissed thread back, unread.
-// A reply the person sends from the Dismissed view leaves the thread there.
+// A Mute press (POST /api/v1/me/inbox/mute) takes it out too, with a dismissal that such a write
+// leaves standing, read, until the person puts the thread back, which ends the mute.
+// A reply the person sends from the Dismissed view leaves the thread there, muted or not.
 //
 // It is a file of its own rather than a third act in api/inbox_read.go: that file's subject is the
 // read mark and the lock order written on markInboxReadThreads, which this route takes without
@@ -77,10 +79,10 @@ const inboxDismissNamedThreads = `
 	where t.login = $1 and t.thread_id = any($2::uuid[])
 	order by t.thread_id`
 
-// What this route's four Agent reads add to the mark-all's own (inboxAgentRootsQuery,
+// What this route's five Agent reads add to the mark-all's own (inboxAgentRootsQuery,
 // api/inbox_read.go): a restore marks no thread read, so it selects no reply ids; and a request
 // that named its rows narrows the state's roots to those ids ($4 as the array) rather than to a
-// mark. All four answer each root's own newest reply, as every one of these reads does, and a
+// mark. All five answer each root's own newest reply, as every one of these reads does, and a
 // request that named its rows has the reply the page drew written over it
 // (readInboxDismissThreads).
 const (
@@ -89,10 +91,11 @@ const (
 	inboxRestoreDismissedThrough = `r.dismissed_at <= least($4::text::timestamptz, now())`
 )
 
-// The four Agent reads themselves, each over the list route's own roots for the state this request
+// The five Agent reads themselves, each over the list route's own roots for the state this request
 // writes over (api/replies_agent.go): the Inbox's undismissed roots for a dismissal, the dismissed
-// ones for a restore. Reading them through the list's own constants is what keeps this route and
-// the Dismissed view from disagreeing about whether a thread is dismissed.
+// ones for a restore, and both for a mute (inboxMuteAgentRoots). Reading them through the list's
+// own constants is what keeps this route and the Dismissed view from disagreeing about whether a
+// thread is dismissed.
 var (
 	inboxDismissAgentThreads = inboxAgentRootsQuery(
 		myAgentInboxRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
@@ -102,7 +105,20 @@ var (
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxRestoreDismissedThrough)
 	inboxRestoreAgentThreadsByID = inboxAgentRootsQuery(
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxDismissNamedRoots)
+	inboxMuteAgentByID = inboxAgentRootsQuery(
+		inboxMuteAgentRoots, inboxAgentUnreadReplies, inboxDismissNamedRoots)
 )
+
+// inboxMuteAgentRoots is the roots a mute reads its named Agent threads from: the caller's
+// one-off roots, whether a mark already takes them out of the Inbox or not, since a mute of a
+// thread in the Dismissed view mutes the dismissal it has (inboxMuteAgentThreads). It is the
+// Inbox's own roots (myAgentInboxRoots) less the test that leaves a marked root out.
+var inboxMuteAgentRoots = myAgentMarks + `
+	roots as (
+		select m.id as root_id
+		from messages m
+		where ` + myAgentRootFilter("m") + `
+	)`
 
 // inboxDismissLockAgentRoots takes the root message of every Agent thread a dismissal is about to
 // write a mark for, step 2 of the lock order (markInboxReadThreads, api/inbox_read.go), in
@@ -169,11 +185,13 @@ var inboxDismissCheckAgentRoots = myAgentMarks + `
 	  and agent.unread_reply_ids::uuid[] <@ $5::uuid[]`
 
 // inboxDismissMarkThreads writes the dismissal on every Reply thread it was given whose version
-// is still the one the request carries, and answers the project of each row it changed. A row
-// already carrying a mark is left alone and not counted: for a Reply thread "dismissed" is
-// exactly `dismissed_at is not null`, since user_threads_record clears the mark when somebody
-// else writes again (migration 20261105093501), so a second dismissal of a thread nobody has
-// written in since changes nothing. The mark is cast by Postgres from the caller's own text
+// is still the one the request carries, and answers the project of each row it changed, with
+// true: every row it changes it takes out of the Inbox. A row already carrying a mark is left
+// alone and not counted: for a Reply thread "dismissed" is exactly `dismissed_at is not null`,
+// since user_threads_record clears the mark when somebody else writes again (migration
+// 20261105093501), or keeps it for a mute (20261216230250), so a second dismissal of a thread
+// nobody has written in since changes nothing, and a dismissal of a muted thread leaves it muted.
+// The mark is cast by Postgres from the caller's own text
 // rather than bound as a parsed time, and stored as no later than now, exactly as the read mark
 // is; a request that named threads rather than filters binds no text at all, and least() over a
 // null mark is now(), the moment it was dismissed. read_through only moves forward. A timestamp
@@ -198,9 +216,21 @@ var inboxDismissCheckAgentRoots = myAgentMarks + `
 // this update wait there, and read committed then re-checks this `where` against the row the
 // trigger wrote - again a differing version, again skipped.
 //
+// inboxMuteThreads writes a mute on every Reply thread it was given whose version is still the
+// one the request carries, held to it as inboxDismissMarkThreads is and for the same reasons. A
+// thread in the Inbox is dismissed with it, its two marks written as that statement writes them.
+// A thread already dismissed keeps its mark, so it keeps its place in the Dismissed view, which
+// is ordered by the mark, and gains the mute alone; its read mark moves to the same time, which
+// buries nothing, since its version says nobody else has written in it since the page drew it. A
+// thread already muted is left alone and not counted. Each row it answers says whether it took
+// the row out of the Inbox, read off `prior`, the row as this statement's snapshot holds it before
+// the update: the same row, which nothing else can write while this transaction holds it (step 3
+// of the lock order), so its mark is the one the update found.
+//
 // inboxRestoreThreads is the other direction: it clears the mark on every row that carries one,
-// and stores no mark and checks no version, which are the two parameters the two differ by
-// (inboxMarkArgs).
+// and stores no mark and checks no version, which are the two parameters it differs by
+// (inboxMarkArgs). Clearing the mark ends a mute too, by the trigger that ends a mute whenever its
+// mark ends (user_threads_unmute, migration 20261216230250).
 const (
 	inboxDismissMarkThreads = `
 	update user_threads t
@@ -209,11 +239,21 @@ const (
 	from unnest($3::uuid[], $4::bigint[]) as seen(thread_id, version)
 	where t.login = $1 and t.thread_id = seen.thread_id and t.dismissed_at is null
 	  and t.version = seen.version
-	returning t.project_key`
+	returning t.project_key, true`
+	inboxMuteThreads = `
+	update user_threads t
+	set dismissed_at = coalesce(t.dismissed_at, least($2::text::timestamptz, now())),
+	    read_through = greatest(t.read_through, least($2::text::timestamptz, now())),
+	    muted = true
+	from unnest($3::uuid[], $4::bigint[]) as seen(thread_id, version), user_threads prior
+	where t.login = $1 and t.thread_id = seen.thread_id and not t.muted
+	  and t.version = seen.version
+	  and prior.login = t.login and prior.thread_id = t.thread_id
+	returning t.project_key, prior.dismissed_at is null`
 	inboxRestoreThreads = `
 	update user_threads set dismissed_at = null
 	where login = $1 and thread_id = any($2::uuid[]) and dismissed_at is not null
-	returning project_key`
+	returning project_key, false`
 )
 
 // inboxDismissMarkAgentThreads writes one dismissal row per Agent thread it was given, in the
@@ -234,10 +274,18 @@ const (
 // ran, by inboxDismissCheckAgentRoots under the root lock, and a root that check did not answer
 // is already gone from the list this statement is given.
 //
+// inboxMuteAgentThreads is the same insert writing a mute (user_agent_thread_dismissed.muted,
+// migration 20261216230251), over the roots inboxMuteAgentByID read and the check kept, in the
+// Inbox or in the Dismissed view. A row already there is a dismissal - one this request read in
+// the Dismissed view, or one another write committed after it read the thread in the Inbox - and
+// gains the mute, keeping its mark, so the thread keeps its place in the Dismissed view; one
+// already muted is left alone and not returned. A plain dismissal's insert above leaves the mute
+// of a row already there where it stands, as inboxDismissMarkThreads leaves a muted Reply thread.
+//
 // inboxRestoreAgentThreadRows is the other direction, and inboxDismissLockAgentThreads takes the
 // rows it deletes in that same sorted order first, since a delete locks what its own plan reaches
-// in the order it reaches it. It answers the same two columns, so one scan reads both directions,
-// the second always false: a restore inserts no mark.
+// in the order it reaches it. It answers the same two columns, so one scan reads every direction,
+// the second always false: a restore inserts no mark. Deleting the row ends its mute with it.
 const (
 	inboxDismissMarkAgentThreads = `
 	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
@@ -247,6 +295,15 @@ const (
 	on conflict (login, message_id) do update
 	  set dismissed_at = excluded.dismissed_at
 	  where user_agent_thread_dismissed.dismissed_at < excluded.dismissed_at
+	returning message_id::text, xmax = 0 as inserted`
+	inboxMuteAgentThreads = `
+	insert into user_agent_thread_dismissed (login, message_id, dismissed_at, muted)
+	select $1, named.root, least($2::text::timestamptz, now()), true
+	from unnest($3::uuid[]) with ordinality as named(root, position)
+	order by named.position
+	on conflict (login, message_id) do update
+	  set muted = true
+	  where not user_agent_thread_dismissed.muted
 	returning message_id::text, xmax = 0 as inserted`
 	inboxDismissLockAgentThreads = `
 	select 1 from user_agent_thread_dismissed
@@ -283,9 +340,10 @@ func (rows inboxDismissRows) named() bool {
 
 // inboxDismissPlan is the direction one request takes, chosen once by the handler
 // (inboxDismissPlanOf) rather than at each statement: a dismissal writes the marks and marks the
-// threads read, a restore clears them and moves no read mark, and everything between those two
-// ends is one transaction. The direction is one decision, so it is read once: spelled at each of
-// the six statements it picks, it was six spellings to keep in step with each other.
+// threads read, a mute writes them as mutes (inboxMuteThreads, inboxMuteAgentThreads), a restore
+// clears them and moves no read mark, and everything between those ends is one transaction. The
+// direction is one decision, so it is read once: spelled at each of the six statements it picks,
+// it was six spellings to keep in step with each other.
 type inboxDismissPlan struct {
 	// The reads: the Reply and Agent rows a filtered request changes, and the Agent roots a
 	// request that named its rows changes. The Reply rows it named are read by
@@ -297,29 +355,49 @@ type inboxDismissPlan struct {
 	markThreads      string
 	markAgentThreads string
 	// through is the mark the request carries: what every filtered read matches its rows against
-	// ($4) and what a dismissal's writes store. restore is the direction, which decides whether
-	// those writes store it at all and whether the Agent half marks the thread read.
+	// ($4) and what a dismissal's writes store. restore is whether the request puts the threads
+	// back, which decides whether those writes store it at all and whether the Agent half marks
+	// the thread read. A mute is a dismissal in both, so it needs no flag of its own beside its
+	// statements: it names its rows, and its handler (muteInbox) refuses one that does not.
 	through *string
 	restore bool
 }
 
-// inboxDismissPlanOf reads the direction off the body.
-func inboxDismissPlanOf(input inboxDismissRequest) inboxDismissPlan {
+// inboxDismissMove is the one direction a request takes: a dismissal or a restore on the dismiss
+// routes, by their body's restore, and a mute on POST /api/v1/me/inbox/mute alone; every plan is
+// chosen from this, so no caller can ask for two directions at once.
+type inboxDismissMove int
+
+const (
+	inboxMoveDismiss inboxDismissMove = iota
+	inboxMoveMute
+	inboxMoveRestore
+)
+
+// inboxDismissPlanOf picks the statements of one direction, carrying through as the mark its
+// filtered reads match and its writes store.
+func inboxDismissPlanOf(move inboxDismissMove, through *string) inboxDismissPlan {
 	plan := inboxDismissPlan{
 		replyThreads:     inboxDismissReplyThreads,
 		agentThreads:     inboxDismissAgentThreads,
 		agentByID:        inboxDismissAgentByID,
 		markThreads:      inboxDismissMarkThreads,
 		markAgentThreads: inboxDismissMarkAgentThreads,
-		through:          input.DismissThrough,
+		through:          through,
 	}
-	if input.Restore {
+	switch move {
+	case inboxMoveDismiss:
+	case inboxMoveRestore:
 		plan.replyThreads = inboxRestoreReplyThreads
 		plan.agentThreads = inboxRestoreAgentThreads
 		plan.agentByID = inboxRestoreAgentThreadsByID
 		plan.markThreads = inboxRestoreThreads
 		plan.markAgentThreads = inboxRestoreAgentThreadRows
 		plan.restore = true
+	case inboxMoveMute:
+		plan.agentByID = inboxMuteAgentByID
+		plan.markThreads = inboxMuteThreads
+		plan.markAgentThreads = inboxMuteAgentThreads
 	}
 	return plan
 }
@@ -425,11 +503,14 @@ func (s *server) dismissInboxThreads(
 // newly dismissed, which the request line counts; and the events, not yet appended, that announce
 // them. Its caller appends them in the lock order's last step and commits.
 //
-// The threads it newly dismissed are the Reply threads it marked, none of which carried a mark
-// before (inboxDismissMarkThreads), and the Agent threads it inserted a mark for. An Agent thread
-// whose mark another write committed after this request read the thread as in the Inbox, and
-// which this request only moved, is changed and not newly dismissed: it was out of the Inbox
-// before this request wrote (inboxDismissMarkAgentThreads). A restore newly dismisses none.
+// The threads it newly dismissed are the Reply threads its statement says it took out of the
+// Inbox - every thread a dismissal marked, none of which carried a mark before
+// (inboxDismissMarkThreads), and each a mute marked that carried none (inboxMuteThreads) - and the
+// Agent threads it inserted a mark for. An Agent thread whose mark another write committed after
+// this request read the thread as in the Inbox, and which this request only moved or muted, is
+// changed and not newly dismissed: it was out of the Inbox before this request wrote
+// (inboxDismissMarkAgentThreads), and so is a thread of either kind a mute found already
+// dismissed. A restore newly dismisses none.
 func (s *server) dismissInboxThreadsIn(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, int, []model.Event, error) {
@@ -471,9 +552,7 @@ func (s *server) dismissInboxThreadsIn(
 			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
 		changed += moved.marked
-		if !plan.restore {
-			dismissed += moved.marked
-		}
+		dismissed += moved.dismissed
 		for _, project := range moved.keys {
 			// One event per project, naming no thread, as the mark-all appends them: the viewer's
 			// other tabs and devices refetch the list, which is what a thread's own mark asks of

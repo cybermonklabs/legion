@@ -15,6 +15,7 @@ export function replyRow(
   return {
     issue: { key: "CORE-1", title: "Core" },
     kind: "comment",
+    muted: false,
     read_through: "2026-10-11T00:00:00Z",
     ref: `/issues/CORE-1/comments/${threadId}`,
     reply: {
@@ -45,6 +46,7 @@ export function agentRow(
   const { reply, subject, unread, unread_count } = replyRow(threadId);
   return {
     kind: "agent",
+    muted: false,
     ref: "/agents/s1/live",
     reply,
     session: { id: "s1", name: "Planner" },

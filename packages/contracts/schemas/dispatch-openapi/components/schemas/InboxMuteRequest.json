@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "restore": {
+      "type": "boolean"
+    },
+    "seen_replies": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "threads": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

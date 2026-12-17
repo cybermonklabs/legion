@@ -883,6 +883,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// person's as those two are.
 		"POST /api/v1/me/inbox/read-by-type",
 		"POST /api/v1/me/inbox/dismiss-by-type",
+		// Mute is the Dismiss beside it written as a mute, so it is the person's as that one is.
+		"POST /api/v1/me/inbox/mute",
 		"GET /api/v1/agents/{session_id}/messages",
 		// The conversation's files are part of the conversation the read above shows, so the list
 		// admits the callers that read admits and needs its scope.

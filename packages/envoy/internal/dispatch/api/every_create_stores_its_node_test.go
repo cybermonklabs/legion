@@ -385,6 +385,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/me/inbox/read-by-type":                                   noObject,
 	"POST /api/v1/me/inbox/dismiss":                                        noObject,
 	"POST /api/v1/me/inbox/dismiss-by-type":                                noObject,
+	"POST /api/v1/me/inbox/mute":                                           noObject,
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,

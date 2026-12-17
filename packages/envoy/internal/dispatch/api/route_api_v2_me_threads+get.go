@@ -39,7 +39,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"daemon wrote reads as its session legion-daemon:<PROJECT>; an agent row carries none), the newest reply's " +
 			"author, first line and time, the caller's read mark, whether it is " +
 			"unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal " +
-			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
+			"mark when it has been dismissed, muted (whether that dismissal is a mute, which a later write by somebody " +
+			"else leaves standing; false on a row not dismissed), and, on an agent row, the session and the ids of its " +
+			"unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
 			"request, otherwise question.",
 		Handler:  s.listMyThreadsV2,

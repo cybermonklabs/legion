@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `MyReplyRow` carries the required `muted`, whether the row's dismissal is a mute, and
+  `InboxMuteRequest` is the body of `POST /api/v1/me/inbox/mute`: the `threads` it mutes and the
+  `seen_replies` the page drew in them. `MarkV2` carries the optional `muted` on a thread or
+  message mark.
+time: 2026-12-16T23:21:56Z
+custom:
+    Issue: INFRA-9222

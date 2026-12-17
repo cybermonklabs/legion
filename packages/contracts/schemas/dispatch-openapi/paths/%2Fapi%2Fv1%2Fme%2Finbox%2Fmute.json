@@ -1,0 +1,53 @@
+{
+  "post": {
+    "description": "Mute threads in the caller's Inbox: take them out as POST /api/v1/me/inbox/dismiss does with {threads} and {seen_replies}, read and refused as that route reads them, and write each dismissal as a mute. threads is required (400 INVALID_QUERY without it), and the route takes no narrowing. restore true is 400 INVALID_QUERY, named: a mute never ends a mute, and Move to Inbox is POST /api/v1/me/inbox/dismiss with restore. A row threads names that seen_replies leaves out is 400 INVALID_QUERY in a mute's words. Each mute is held to seen_replies as a dismissal is, so a mute buries no write nobody has read. A later write by somebody else leaves a muted thread dismissed and marks that write read, so the thread comes back to neither the Inbox nor any unread count, and the caller's own reply leaves it muted. A row that is already dismissed is muted and keeps its dismissal's time; one already muted is not changed. Only {restore: true} on POST /api/v1/me/inbox/dismiss or POST /api/v1/me/inbox/dismiss-by-type ends a mute, with its dismissal. Answers {dismissed}, the number of threads it changed, and appends the events POST /api/v1/me/inbox/dismiss does. GET /api/v1/me/replies answers muted on every row.",
+    "operationId": "postApiV1MeInboxMute",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/InboxMuteRequest"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/InboxDismissResponse"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-write-scope": "session"
+  }
+}

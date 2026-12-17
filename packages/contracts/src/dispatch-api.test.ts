@@ -924,6 +924,7 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         read_through: "2026-10-11T23:00:00Z",
         unread: true,
         unread_count: 1,
+        muted: false,
         version: 7,
       },
       {
@@ -945,6 +946,7 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         read_through: "2026-10-11T23:00:00Z",
         unread: true,
         unread_count: 1,
+        muted: false,
         version: 8,
       },
       {
@@ -966,6 +968,7 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         read_through: "2026-10-11T23:00:00Z",
         unread: false,
         unread_count: 0,
+        muted: false,
         version: 9,
         anchor: {
           artifact_id: "doc-1",
@@ -992,6 +995,7 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         },
         unread: true,
         unread_count: 1,
+        muted: false,
         unread_reply_ids: ["message-2"],
         session: { id: "session-1", name: "planner" },
       },

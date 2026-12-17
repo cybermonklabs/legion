@@ -81,6 +81,11 @@ type MyReplyRow struct {
 	// DismissedAt is when the caller dismissed the thread out of their Inbox, absent on a thread
 	// that is in it. It is the order state=dismissed answers in and the cursor it resumes from.
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
+	// Muted is whether that dismissal is a mute, which a later write by somebody else leaves
+	// standing where it ends a plain one: true only on a dismissed row, and false on every row of
+	// the Inbox's own states. Both kinds of row carry it, a Reply row from user_threads.muted and
+	// an Agent row from its dismissal row's (migrations 20261216230250 and 20261216230251).
+	Muted bool `json:"muted"`
 	// Version is a Reply row's user_threads.version, which counts the writes somebody else has
 	// made in the thread: a dismissal of the row carries it back and the route writes the mark
 	// only while the row still holds it, so a press can bury no write the page never drew. Only

@@ -41,6 +41,9 @@
     "kind": {
       "type": "string"
     },
+    "muted": {
+      "type": "boolean"
+    },
     "priority": {
       "type": "integer"
     },
@@ -119,7 +122,8 @@
     "subject",
     "reply",
     "unread",
-    "unread_count"
+    "unread_count",
+    "muted"
   ],
   "type": "object"
 }

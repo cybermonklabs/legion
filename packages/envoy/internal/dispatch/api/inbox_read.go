@@ -166,16 +166,18 @@ const inboxReadLockThreads = `
 	for no key update`
 
 // inboxReadMarkThreads moves the caller's mark on every Reply thread it was given, and answers
-// the project of each row it moved. Every row it reaches is one inboxReadLockThreads has just
-// taken, so the order its own plan scans them in decides nothing. read_through is cast by
-// Postgres from the caller's own text rather than bound as a parsed time, and stored as no
-// later than now, exactly as putThreadRead stores one mark: a mark never moves back, and a time
-// carrying nanoseconds is not truncated a microsecond short of the write it means to cover.
+// the project of each row it moved, with false: a read mark takes no row out of the Inbox, which
+// is the second column every mark statement answers (writeInboxThreadMarks). Every row it
+// reaches is one inboxReadLockThreads has just taken, so the order its own plan scans them in
+// decides nothing. read_through is cast by Postgres from the caller's own text rather than bound
+// as a parsed time, and stored as no later than now, exactly as putThreadRead stores one mark: a
+// mark never moves back, and a time carrying nanoseconds is not truncated a microsecond short of
+// the write it means to cover.
 const inboxReadMarkThreads = `
 	update user_threads set read_through = least($2::text::timestamptz, now())
 	where login = $1 and thread_id = any($3::uuid[])
 	  and read_through < least($2::text::timestamptz, now())
-	returning project_key`
+	returning project_key, false`
 
 // inboxReadMarkAgentReplies writes the agent replies this request reads, by id, as
 // putUserAgentState writes the ones a view showed: the ids are sorted before the insert so two
@@ -759,18 +761,22 @@ func lockInboxReadOwners(
 	return nil
 }
 
-// inboxReadMarked is what one mark statement moved: how many rows, and the distinct projects they
-// belong to, sorted, which is one event each.
+// inboxReadMarked is what one mark statement moved: how many rows, how many of those it took out
+// of the Inbox, and the distinct projects they belong to, sorted, which is one event each.
 type inboxReadMarked struct {
-	marked int
-	keys   []string
+	marked    int
+	dismissed int
+	keys      []string
 }
 
 // writeInboxThreadMarks takes the caller's rows in thread_id order, runs one mark statement over
-// them and reads back the project of every row it changed. A row the statement leaves alone - a
-// thread already read past the mark, one already dismissed, one that carries no dismissal under a
-// restore - is locked with the rest, since what orders two requests must be the rows they named
-// rather than the rows one of them happens to move, and it is not among those answered.
+// them and reads back, for every row it changed, the row's project and whether the statement took
+// it out of the Inbox: each statement says that of its own rows, since only a dismissal or a mute
+// of a thread still in the Inbox does, and only the statement sees which it was. A row the
+// statement leaves alone - a thread already read past the mark, one already dismissed, one that
+// carries no dismissal under a restore - is locked with the rest, since what orders two requests
+// must be the rows they named rather than the rows one of them happens to move, and it is not
+// among those answered.
 //
 // Every statement it runs binds the caller ($1), the mark it stores when it stores one, the rows,
 // and last whatever the statement checks those rows against (inboxMarkArgs), so mark carries that
@@ -793,10 +799,14 @@ func writeInboxThreadMarks(
 	projects := map[string]struct{}{}
 	for rows.Next() {
 		var project string
-		if err := rows.Scan(&project); err != nil {
+		var dismissed bool
+		if err := rows.Scan(&project, &dismissed); err != nil {
 			return moved, err
 		}
 		moved.marked++
+		if dismissed {
+			moved.dismissed++
+		}
 		projects[project] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {

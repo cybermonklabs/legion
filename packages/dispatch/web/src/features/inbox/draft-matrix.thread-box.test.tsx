@@ -132,6 +132,7 @@ function commentRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
   return {
     issue: { key: "CORE-1", title: "Fix the thing" },
     kind: "comment",
+    muted: false,
     read_through: "2026-10-12T00:30:00Z",
     ref: "/issues/CORE-1?comment=comment-1",
     reply: {

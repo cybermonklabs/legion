@@ -155,7 +155,8 @@ var myAgentRootIsOneOff = `
 // "dismissed" means on the Agent half is a mark existing, with no comparison of two times: the
 // trigger of migration 20261105093507 clears the mark in the transaction the session's reply is
 // written in, as user_threads_record clears a Reply thread's (20261105093501), so a thread that
-// came back carries no mark to find.
+// came back carries no mark to find. A mute's mark it keeps (20261216230251), so a muted thread is
+// still left out.
 //
 // The set is read once and hashed rather than probed per root, which is the difference between
 // reading the person's marks and reading one index entry for every thread they have ever
@@ -214,18 +215,19 @@ var myAgentRowFacts = `
 var myAgentRootsWithFacts = `
 	from roots r` + myAgentRowFacts
 
-// The roots each state reads, one `roots` set per state, each carrying the root and the dismissal
-// mark, which only the Dismissed view's rows have.
+// The roots each state reads, one `roots` set per state, each carrying the root, the dismissal
+// mark and whether it is a mute, which only the Dismissed view's rows have.
 var (
 	// The Inbox's own two states leave a dismissed root out before they read anything of its
 	// thread: the mark alone says it is dismissed (myAgentDismissedRoot), so the test is one
 	// anti-join against the person's own marks rather than a walk of every thread they ever
 	// dismissed. The unread state leaves them out too, and may: a dismissal marks every reply in
-	// the thread read by id, and a reply written since cleared the mark in its own transaction, so
-	// a root that still carries one holds nothing unread.
+	// the thread read by id, and a reply written since cleared the mark in its own transaction, or,
+	// where the mark is a mute, kept it and marked that reply read by id in the same transaction
+	// (migration 20261216230251), so a root that still carries one holds nothing unread.
 	myAgentUnreadRoots = myAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at
+		select m.id as root_id, null::timestamptz as dismissed_at, false as muted
 		from messages m
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
 		where ` + myAgentRootFilter("m") + `
@@ -238,7 +240,7 @@ var (
 	)`
 	myAgentInboxRoots = myAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at
+		select m.id as root_id, null::timestamptz as dismissed_at, false as muted
 		from messages m
 		where ` + myAgentRootFilter("m") + `
 		  and not ` + myAgentDismissedRoot("m.id") + `
@@ -246,10 +248,12 @@ var (
 	// The Dismissed view's roots are the marks themselves, in the order the view answers in, so
 	// one index scan answers the narrowing, the order and the cursor
 	// (user_agent_thread_dismissed_login_dismissed_at). Every test a mark has to pass to be a row
-	// is above the cut, so the page the index cuts is the page the read answers.
+	// is above the cut, so the page the index cuts is the page the read answers. Whether a mark is
+	// a mute is read off its row, which the index does not hold: one heap read per mark the scan
+	// reaches, a page's worth.
 	myAgentDismissedRootsHead = myAgentMarks + `
 	roots as (
-		select d.message_id as root_id, d.dismissed_at
+		select d.message_id as root_id, d.dismissed_at, d.muted
 		from user_agent_thread_dismissed d
 		where d.login = $1
 		  and ` + myAgentRootIsOneOff
@@ -273,7 +277,7 @@ var (
 // in the order it answers in, and readMyReplies sorts the two kinds of row together whatever order
 // each half read them in.
 const myAgentRowColumns = `
-	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, agent.subject,
+	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, r.muted, agent.subject,
 	       agent.reply_id::text, agent.reply_author, agent.reply_body, agent.reply_at,
 	       agent.unread_count, agent.unread_reply_ids`
 
@@ -354,7 +358,7 @@ func (s *server) readMyAgentRows(
 		var author []byte
 		var repliedAt time.Time
 		scanned := []any{
-			&row.ThreadID, &session, &repliedAt, &row.DismissedAt, &subject,
+			&row.ThreadID, &session, &repliedAt, &row.DismissedAt, &row.Muted, &subject,
 			&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
 			&row.UnreadCount, &row.UnreadReplyIDs,
 		}

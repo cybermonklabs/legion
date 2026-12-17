@@ -92,6 +92,7 @@ function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRo
     },
     issue: { key: "CORE-1", title: "Retry budget" },
     kind: "comment",
+    muted: false,
     priority_from: null,
     read_through: "2026-10-12T00:30:00Z",
     ref: "/issues/CORE-1/comments/comment-1",
