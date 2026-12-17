@@ -139,6 +139,9 @@ func (f *askScopeFixture) blockAsk(t *testing.T, doc string) (id, blockID, markd
 	if written.Code != http.StatusOK {
 		t.Fatalf("write question block %s: status=%d body=%s", blockID, written.Code, written.Body.String())
 	}
+	// The edit's own transaction owes the settlement that indexes the block, so the inbox is read
+	// once that settlement has run rather than polled while it runs.
+	awaitSettled(t, f.database, doc)
 	awaitIndexedAskBlock(t, f.handler, doc, blockID, question)
 	return blockAskID(t, f.handler, f.issue, blockID), blockID, markdown
 }

@@ -7074,6 +7074,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const laidOut = layRowsDown(5 * LAID_ROW_PX);
   const scrolled = spyOn(window, "scrollBy");
   const { unmount } = renderInbox("/?group=waiting-on");
+  let moving: number | undefined;
   try {
     await screen.findByText("Question 12?");
     const [marked, last, nextRow, , , , resting] = rowIds().slice(2, 9) as [
@@ -7098,12 +7099,13 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     const trigger = screen.getByRole("button", { name: "Snooze selected asks" });
     act(() => trigger.focus());
     await user.keyboard("{Enter}");
+    // The pointer keeps travelling, a move every 100 ms, so the hold never finds it still for the
+    // 400 ms that would let it adopt the read it holds back, however long a step takes.
     travel();
+    moving = window.setInterval(travel, 100);
     await user.keyboard("tom");
-    travel();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
-    travel();
     await act(async () => {
       landed.resolve();
       await landed.promise;
@@ -7116,6 +7118,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     scrolled.mockClear();
 
     // The pointer rests, and the rows go.
+    window.clearInterval(moving);
     await waitFor(() => expect(rowIds()).not.toContain(last));
     const after = shortRow(nextRow);
     await waitFor(() => expect(after).toHaveFocus());
@@ -7127,6 +7130,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     expect(row.getBoundingClientRect().top).toBe(before + LAID_ROW_PX);
     expect(window.scrollY).toBe(2 * LAID_ROW_PX);
   } finally {
+    window.clearInterval(moving);
     unmount();
     scrolled.mockRestore();
     laidOut();
@@ -9397,6 +9401,52 @@ test("a short row's checkbox marks the row without selecting it or writing the a
     // The mark is the checkbox's whole doing: the column is still on the row it was showing.
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
+  } finally {
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// One Escape does one thing. The View menu, the shared panel `DisplayMenu` opens, takes an Escape
+// pressed inside it and closes, and its handler (`AnchoredPanel`'s) keeps the key from the page's
+// keymap; the Inbox's `clear-selection` (Escape, while the bulk bar is shown) stands down besides
+// while a popover of the bar is open. So the Escape that closes the menu leaves what the reader
+// marked, and the next Escape clears it.
+test("an Escape inside the View menu closes it and clears nothing, and the next Escape clears the selection", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    const mark = within(shortRow("ask-b")).getByRole<HTMLInputElement>("checkbox");
+    await user.click(mark);
+    await screen.findByText("1 selected");
+
+    const trigger = screen.getByRole("button", { name: "View" });
+    await user.click(trigger);
+    const menu = screen.getByRole("dialog", { name: "View" });
+    const [choice] = within(menu).getAllByRole("radio");
+    act(() => choice?.focus());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    expect(mark.checked).toBe(true);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
+    expect(mark.checked).toBe(false);
   } finally {
     unmount();
     narrow();

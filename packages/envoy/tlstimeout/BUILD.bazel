@@ -58,6 +58,7 @@ go_test(
         "tlstimeout_test.go",
     ],
     embed = [":tlstimeout"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

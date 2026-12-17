@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+_STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
+
+_HUB_TIMEOUT = _STORM + [
+    "TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout",
+    "TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout",
+]
 
 go_library(
     name = "natscallout",
@@ -81,10 +88,16 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_HUB_TIMEOUT),
+    ],  # keep
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":natscallout"],
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -562,18 +575,55 @@ go_test(
     }),
 )
 
+# The tests of natscallout_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "natscallout_natslive_test",
+    of = "natscallout_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race
+# build, in a part of their own: natscallout_test skips them (-test.skip). Exclusive, so Bazel runs
+# them alone in their leg: the leg's other tests can take the CPU the hub, its clients and the
+# returning service need inside that timeout.
+# keep
+go_test_part(
+    name = "natscallout_storm_race_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(_HUB_TIMEOUT),
+    ],
+    deadline = 1800,
+    race = "on",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).
-# The legs' natscallout_test runs it too.
+# The native unit leg runs it on routes other than pull requests.
 # keep
 go_test_part(
     name = "natscallout_alone_test",
     of = "natscallout_test",
     args = [
         "-test.run",
-        anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
+        anchored(_STORM),
     ],
+    deadline = 600,
     tags = [
         "exclusive",
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],

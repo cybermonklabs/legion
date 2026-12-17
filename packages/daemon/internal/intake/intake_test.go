@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -193,8 +194,9 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 		t.Fatalf("the handlers saw %+v for an unrecorded issue's view, want only %+v", seen, want)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted,
+		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+
 	}); err != nil {
 		t.Fatalf("record LEGION-208: %v", err)
 	}
@@ -499,7 +501,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
 		// The update Dispatch appends on an issue whose resolved priority a write to an issue
-		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
+		// above it changed, which wakes no session. Its payload is
 		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
 		// was set to 0, captured from the issue's event log; the envelope around it is written in
 		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
@@ -680,9 +682,10 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 
 // GitHub sends the pull_request action `dequeued` when a pull request leaves the merge queue, and
 // the listener publishes it with the keys it writes for every pull_request action (Envoy's
-// normalizer, packages/envoy/internal/contracts/normalize.go): GitHub's reason for the removal is
-// not one of them. On an issue's branch the event is the pull request and the head it left the
-// queue at. One with no head names no head, so it is no fact, as a synchronize with none is no fact.
+// normalizer, packages/envoy/internal/contracts/normalize.go) and GitHub's reason for the removal,
+// which the fact leaves out. On an issue's branch the event is the pull request and the head it
+// left the queue at. One with no head names no head, so it is no fact, as a synchronize with none
+// is no fact.
 // One on a branch that is no issue's is no fact either, as every pull request event there is
 // (decodePullRequest), so it is acknowledged without a transaction.
 func TestDecodeADequeuedPullRequest(t *testing.T) {
@@ -695,7 +698,7 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
 			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
 			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
-			"body": "Dispatch: LEGION-208",
+			"body": "Dispatch: LEGION-208", "reason": "MANUAL",
 		})
 		if err != nil {
 			t.Fatalf("marshal the dequeued payload: %v", err)
@@ -738,28 +741,54 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 // pushed to, is a fact of the issue (decodePullRequest), recorded for the task whose branch it is
 // on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
 // request on the issue's own branch. The same events on the issue's own branch are the issue's
-// facts too.
+// facts too. Each decodes to the fact of its action, opened or synchronize, whose Branch is the
+// event's head_ref exactly, the later give's suffix kept, and names the branch's issue (claim.BranchIssue):
+// neither fact carries an issue of its own, so its branch is what names the issue.
 func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
 	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
-	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
-		captured := capturedGitHubEnvelope(t, file)
+	for _, tc := range []struct {
+		file, fact string
+		// branchOf answers the Branch of a fact of the file's action, false for a fact of any
+		// other type.
+		branchOf func(Fact) (string, bool)
+	}{
+		{file: "pr-opened.json", fact: "PullRequestOpened", branchOf: func(fact Fact) (string, bool) {
+			opened, ok := fact.(PullRequestOpened)
+			return opened.Branch, ok
+		}},
+		{file: "pr-synchronized.json", fact: "PullRequestSynchronized", branchOf: func(fact Fact) (string, bool) {
+			pushed, ok := fact.(PullRequestSynchronized)
+			return pushed.Branch, ok
+		}},
+	} {
+		captured := capturedGitHubEnvelope(t, tc.file)
 		if !bytes.Contains(captured, issueBranch) {
-			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", tc.file)
 		}
 		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, captured, nil)
 		if err != nil || onIssue.Fact == nil {
-			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", tc.file, onIssue.Fact, err)
 		}
 		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
 			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
 			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, onTask, nil)
 			if err != nil {
-				t.Fatalf("decode %s from %s: %v", file, branch, err)
+				t.Fatalf("decode %s from %s: %v", tc.file, branch, err)
 			}
 			if got.Fact == nil {
-				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", file, branch)
+				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", tc.file, branch)
+			}
+			decoded, ok := tc.branchOf(got.Fact)
+			if !ok {
+				t.Fatalf("%s from the task's branch %s decoded %#v, want a %s", tc.file, branch, got.Fact, tc.fact)
+			}
+			if issue, isIssueBranch := claim.BranchIssue(decoded); issue != "LEGION-208" || !isIssueBranch {
+				t.Fatalf("the %s from %s names the issue %q, %t (claim.BranchIssue of %q), want LEGION-208, true", tc.fact, branch, issue, isIssueBranch, decoded)
+			}
+			if decoded != branch {
+				t.Fatalf("%s from the task's branch %s decoded a %s on %q, want %q exactly: the pull request would be recorded for another task's branch", tc.file, branch, tc.fact, decoded, branch)
 			}
 		}
 	}
@@ -888,7 +917,7 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 		t.Fatalf("OpenConsumers over the earlier daemon's consumer: %v", err)
 	}
 	narrowed := consumerInfo(t, stream, dispatchConsumerName(spec.Project))
-	if want := []string{"notifications.dispatch.issue.>", "notifications.dispatch.project.CAPTURE.project.updated"}; narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, want) {
+	if want := []string{"notifications.dispatch.issue.>", "notifications.dispatch.project.CAPTURE.project.updated", "notifications.dispatch.project.CAPTURE.project.access_changed"}; narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, want) {
 		t.Fatalf("Dispatch consumer filters = %q %v, want exactly %v", narrowed.Config.FilterSubject, narrowed.Config.FilterSubjects, want)
 	}
 	if narrowed.NumPending != 1 || narrowed.Delivered.Stream != 0 {
@@ -2593,8 +2622,8 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// only one that never answers fails the row, by name, before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// campaign of dispatch://INFRA-1113 measured that trip at
-			// 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the handler's own work and
+			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
+			// handler's own work and
 			// that trip together, about 717 ms, are far below this window. The progress keeper
 			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in
 			// consume.go), and each handling of this row ends, in a nak or in an acknowledgement, in

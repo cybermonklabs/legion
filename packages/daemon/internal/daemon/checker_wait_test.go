@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -130,7 +135,14 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 					t.Fatal("release relabeled the claim without removing its pod and Sandbox")
 				}
 				message := issue.name + "/released/" + route
+				var redeliver func()
+				if route == "dispatch" {
+					redeliver = checkerWaitRedelivery(t, rig, issue, message)
+				}
 				checkerWaitSend(t, rig, board, issue, route, message)
+				if redeliver != nil {
+					redeliver()
+				}
 				rig.awaitResumed(issue, before.Registered+1)
 				checkerWaitReceipt(t, rig, issue, message, kept.Session)
 				got := rig.agents.role(issue.key, string(issue.role))
@@ -334,6 +346,94 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 	}
 	if status != http.StatusOK && status != http.StatusAccepted {
 		t.Fatalf("%s message = %d %s", route, status, body)
+	}
+}
+
+// checkerWaitRedelivery observes the listener's delayed NAK for this exact Dispatch message and
+// asks JetStream to redeliver it after the server applied that NAK. The listener still takes its
+// real no-record path, including the first wait; only the server's wall-clock wait is driven.
+func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string) func() {
+	t.Helper()
+	conn := testnats.Connect(t, r.natsURL)
+	answers, err := conn.SubscribeSync("$JS.ACK.ENVOY_NOTIFICATIONS.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	advisories, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED.ENVOY_NOTIFICATIONS.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = answers.Unsubscribe()
+		_ = advisories.Unsubscribe()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t))
+	t.Cleanup(cancel)
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first *nats.Msg
+		var metadata *nats.MsgMetadata
+		idleRigEventually(t, "the listener's delayed NAK of "+message, func() bool {
+			answer, err := answers.NextMsg(100 * time.Millisecond)
+			if errors.Is(err, nats.ErrTimeout) {
+				return false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := (&nats.Msg{Reply: answer.Subject, Sub: answer.Sub}).Metadata()
+			if err != nil || !strings.HasPrefix(meta.Consumer, "listener-idlerig") || meta.NumDelivered != 1 || !bytes.HasPrefix(answer.Data, []byte("-NAK")) {
+				return false
+			}
+			stored, err := stream.GetMsg(t.Context(), meta.Sequence.Stream)
+			if err != nil {
+				t.Fatalf("read the NAKed stream message %d: %v", meta.Sequence.Stream, err)
+			}
+			if !strings.HasSuffix(stored.Subject, "."+r.session(issue)) || !strings.Contains(string(stored.Data), message) {
+				return false
+			}
+			var delay struct {
+				Delay time.Duration `json:"delay"`
+			}
+			if err := json.Unmarshal(bytes.TrimSpace(bytes.TrimPrefix(answer.Data, []byte("-NAK"))), &delay); err != nil || delay.Delay != idleRigAgentWait {
+				t.Fatalf("listener NAK for %s = %q, want the %s agent wait: %v", message, answer.Data, idleRigAgentWait, err)
+			}
+			first, metadata = answer, meta
+			return true
+		})
+		// The server emits this advisory while applying the NAK under the consumer lock. Waiting
+		// for it prevents the original delayed NAK from landing after our immediate one.
+		idleRigEventually(t, "JetStream to apply the delayed NAK of "+message, func() bool {
+			advisory, err := advisories.NextMsg(100 * time.Millisecond)
+			if errors.Is(err, nats.ErrTimeout) {
+				return false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var taken struct {
+				Consumer   string `json:"consumer"`
+				StreamSeq  uint64 `json:"stream_seq"`
+				Deliveries uint64 `json:"deliveries"`
+			}
+			if err := json.Unmarshal(advisory.Data, &taken); err != nil {
+				t.Fatalf("decode JetStream's NAK advisory: %v", err)
+			}
+			return taken.Consumer == metadata.Consumer && taken.StreamSeq == metadata.Sequence.Stream && taken.Deliveries == metadata.NumDelivered
+		})
+		if err := conn.Publish(first.Subject, []byte("-NAK")); err != nil {
+			t.Fatalf("request redelivery of %s: %v", message, err)
+		}
+		if err := conn.FlushWithContext(ctx); err != nil {
+			t.Fatalf("flush the redelivery request for %s: %v", message, err)
+		}
 	}
 }
 

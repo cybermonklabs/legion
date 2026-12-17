@@ -12,6 +12,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -1960,4 +1961,116 @@ describe("J — forbidden patterns", () => {
     test(`rejects advice ${text}`, () => {
       expect(findForbiddenMatches(text), `F passes ${JSON.stringify(text)}`).not.toEqual([]);
     });
+});
+
+describe("worker checkpoint warm-up lease", () => {
+  test("a fresh lease skips before opening, and a stale lease allows an attempted open", async () => {
+    const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
+    const dir = mkdtempSync(join(tmpdir(), "codegraph-warm-lease-"));
+    try {
+      const db = join(dir, "codegraph.db");
+      const lease = join(dir, "legion-warm.lock");
+      const log = join(dir, "flush.jsonl");
+      writeFileSync(db, "not a database");
+      writeFileSync(lease, "lease");
+      const st = statSync(db, { bigint: true });
+      const run = () =>
+        spawnSync(
+          node,
+          ["-e", WAL_FLUSH_SCRIPT, db, String(st.dev), String(st.ino), "-1", log, "0"],
+          {
+            encoding: "utf8",
+          }
+        );
+      expect(run().status).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "skipped",
+        why: "a warm-up lease is active",
+      });
+      rmSync(log);
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(lease, old, old);
+      expect(run().status).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "failed",
+        error: "file is not a database",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a lease acquired while preparing the database prevents opening it", async () => {
+    const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
+    const dir = mkdtempSync(join(tmpdir(), "codegraph-warm-before-open-"));
+    try {
+      const db = join(dir, "codegraph.db");
+      const lease = join(dir, "legion-warm.lock");
+      const log = join(dir, "flush.jsonl");
+      writeFileSync(db, "not a database");
+      const st = statSync(db, { bigint: true });
+      const anchor =
+        "// A rebuild can replace the file while we wait. Do not open a changed target.";
+      expect(WAL_FLUSH_SCRIPT).toContain(anchor);
+      const instrumented = WAL_FLUSH_SCRIPT.replace(
+        anchor,
+        `fs.writeFileSync(${JSON.stringify(lease)}, "lease");\n${anchor}`
+      );
+      // Control: removing only the pre-open check reaches the invalid database.
+      const preOpenGuard =
+        'if (warm_lease_active()) {\n\t\treturn record({ flush: "skipped", why: "a warm-up lease is active" });\n\t}';
+      expect(instrumented).toContain(preOpenGuard);
+      const withoutGuard = instrumented.replace(preOpenGuard, "");
+      expect(
+        spawnSync(node, ["-e", withoutGuard, db, String(st.dev), String(st.ino), "-1", log, "0"])
+          .status
+      ).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "failed",
+        error: "file is not a database",
+      });
+      rmSync(log);
+      rmSync(lease);
+      expect(
+        spawnSync(node, ["-e", instrumented, db, String(st.dev), String(st.ino), "-1", log, "0"])
+          .status
+      ).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "skipped",
+        why: "a warm-up lease is active",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a lease acquired after the passive checkpoint prevents truncate", async () => {
+    const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
+    const dir = mkdtempSync(join(tmpdir(), "codegraph-warm-before-truncate-"));
+    try {
+      const db = join(dir, "codegraph.db");
+      const lease = join(dir, "legion-warm.lock");
+      const log = join(dir, "flush.jsonl");
+      const create =
+        'const { DatabaseSync } = require("node:sqlite"); const c = new DatabaseSync(process.argv[1]); c.exec("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1)"); c.close();';
+      expect(spawnSync(node, ["-e", create, db]).status).toBe(0);
+      const st = statSync(db, { bigint: true });
+      const anchor = 'const passive = con.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();';
+      expect(WAL_FLUSH_SCRIPT).toContain(anchor);
+      const instrumented = WAL_FLUSH_SCRIPT.replace(
+        anchor,
+        `${anchor}\nfs.writeFileSync(${JSON.stringify(lease)}, "lease");`
+      );
+      expect(
+        spawnSync(node, ["-e", instrumented, db, String(st.dev), String(st.ino), "-1", log, "0"])
+          .status
+      ).toBe(0);
+      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+        flush: "skipped",
+        why: "a warm-up lease is active",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -36,6 +36,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -332,7 +333,11 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) f
 // delete took the consumer, finds the consumer gone and creates it again itself.
 //
 // One budget on the delivery's clock covers the record read, the delete and the resume record it
-// writes first, and the record read and create that may follow them.
+// writes first, and the record read and create that may follow them. A record read, a delete or a
+// repair whose connection was lost (bus.ErrRequestLostWithConnection) is made again once the
+// connection is back, inside that budget, with the session's lock released while it waits
+// (relockAfterReconnect), so a registration or a relay restart of the session is not held behind
+// the outage.
 //
 // term is the relay set whose receive term holds a delete made by a loop that runs on the pod
 // holding the machine's lease alone (holderLoops, main.go): the sweep's pass, the session
@@ -376,58 +381,78 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	// to the retry. The budget runs on the session delivery's clock (sessionDelivery.clk), the
 	// real clock in production.
 	unlock := m.locks.lock(sessionID)
-	defer unlock()
+	defer func() { unlock() }()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
-	case errors.Is(err, nats.ErrKeyNotFound):
-	case err != nil:
-		m.logger.Warn("session consumer kept: the session's record could not be read",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		m.failed.keep(sessionID)
-		return consumerUnread
-	default:
-		m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
-			slog.String("session_id", sessionID))
-		m.failed.forget(sessionID)
-		return consumerHeld
-	}
-	deleteCtx := ctx
-	if term != nil {
-		bounded, stop, current := term.termContext(ctx)
-		if !current {
-			m.logger.Info("session consumer kept: this pod's receive term is over, or another pod may hold the machine's lease; the sweep of the pod holding it next deletes the consumer",
+	// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a read
+	// made while the main connection is down answers the loss at once, unsent, rather than waiting
+	// for the connection with the lock held, and the wait for it is made with the lock released
+	// (relockAfterReconnect), under the unmarked ctx.
+	locked := bus.WithLockHeld(ctx)
+	for {
+		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
+			continue
+		case err != nil:
+			m.logger.Warn("session consumer kept: the session's record could not be read",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			m.failed.keep(sessionID)
+			return consumerUnread
+		default:
+			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
 				slog.String("session_id", sessionID))
-			return consumerNotTried
+			m.failed.forget(sessionID)
+			return consumerHeld
 		}
-		defer stop()
-		deleteCtx = bounded
-	}
-	floor, answered, err := m.consumers.DeleteAnswered(deleteCtx, sessionID, listed)
-	if err != nil {
-		if deleteCtx.Err() != nil && ctx.Err() == nil {
+		// The term is checked just before each try of the delete, a try made again after a
+		// reconnect included, and the delete is sent on a context held to it (termContext).
+		deleteCtx, stopTerm := locked, context.CancelFunc(func() {})
+		if term != nil {
+			bounded, stop, current := term.termContext(locked)
+			if !current {
+				m.logger.Info("session consumer kept: this pod's receive term is over, or another pod may hold the machine's lease; the sweep of the pod holding it next deletes the consumer",
+					slog.String("session_id", sessionID))
+				return consumerNotTried
+			}
+			deleteCtx, stopTerm = bounded, stop
+		}
+		floor, answered, err := m.consumers.DeleteAnswered(deleteCtx, sessionID, listed)
+		cutOff := err != nil && deleteCtx.Err() != nil && ctx.Err() == nil
+		stopTerm()
+		if cutOff {
 			m.logger.Info("session consumer delete cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the delete was over; a call it had already sent can still land",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			m.failed.keep(sessionID)
 			return consumerFailed
 		}
-		if m.grantRefusal("delete a session consumer", sessionID, err) {
-			m.failed.forget(sessionID)
-			return consumerRefused
+		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
+			continue
 		}
-		m.logger.Warn("session consumer delete failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		m.failed.keep(sessionID)
-		return consumerFailed
+		if err != nil {
+			if m.grantRefusal("delete a session consumer", sessionID, err) {
+				m.failed.forget(sessionID)
+				return consumerRefused
+			}
+			m.logger.Warn("session consumer delete failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			m.failed.keep(sessionID)
+			return consumerFailed
+		}
+		m.failed.forget(sessionID)
+		if answered {
+			m.granted()
+		}
+		// The repair. A record the bucket holds now that this session's consumer is gone was
+		// written by a registration that landed between the read above and this delete, and that
+		// registration was answered 200 with consumer delivery, so the consumer comes back on the
+		// filter and the start the record and the bucket's newest row ask for (registeredTarget),
+		// at the floor the delete recorded. A repair whose connection was lost is made again on
+		// the new connection, and the delete is not: the consumer is gone already.
+		for {
+			lost := m.repairRegistered(locked, d, sessionID, floor, repairAfterDelete)
+			if !m.relockAfterReconnect(ctx, sessionID, &unlock, lost) {
+				return consumerDeleted
+			}
+		}
 	}
-	m.failed.forget(sessionID)
-	if answered {
-		m.granted()
-	}
-	// The repair. A record the bucket holds now that this session's consumer is gone was
-	// written by a registration that landed between the read above and this delete, and that
-	// registration was answered 200 with consumer delivery, so the consumer comes back on the
-	// filter and the start the record and the bucket's newest row ask for (registeredTarget),
-	// at the floor the delete recorded.
-	m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
-	return consumerDeleted
 }

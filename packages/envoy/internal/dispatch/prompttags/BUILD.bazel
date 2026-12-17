@@ -11,4 +11,5 @@ go_test(
     name = "prompttags_test",
     srcs = ["prompttags_test.go"],
     embed = [":prompttags"],
+    tags = ["native-envoy-go"],
 )

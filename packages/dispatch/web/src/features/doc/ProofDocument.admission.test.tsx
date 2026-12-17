@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -21,10 +21,16 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
+import type { ArtifactText, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
+import { AskCard } from "../inbox/AskCard";
+import { MarginProvider } from "../margin/margin-context";
+import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { ProofDocument } from "./ProofDocument";
+import { DocumentRuntime } from "./runtime";
 import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -939,6 +945,251 @@ test("an editor that fails to load after sync is reported the same way, and late
     view.unmount();
   }
 });
+
+/** `ask` as its single read answers it (`GET /api/v1/asks/{id}`), with a reply of each of
+ *  `replies`' bodies. */
+function askRead(ask: Ask, replies: readonly string[]): AskRead {
+  return {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: replies.map((body, index) => ({
+      ...comment,
+      anchor: null,
+      ask_id: ask.id,
+      body,
+      id: `${ask.id}-reply-${index}`,
+    })),
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+for (const opening of [
+  "offline",
+  "synced",
+  "connected",
+  "refused",
+  "refused-after-bound",
+] as const) {
+  const name = {
+    offline:
+      "a connection that goes offline before its first sync lets the margin's reads and their refreshes go",
+    synced:
+      "a connection that syncs keeps the margin's reads together until the document's first wave mounts",
+    connected:
+      "a connected socket that never syncs releases the margin's reads within the first-sync bound including transport loading",
+    refused:
+      "a re-admitted connection that never syncs releases the margin's reads by the original load's bound",
+    "refused-after-bound":
+      "a refusal after the bound releases the margin's reads despite the earlier connection's sync",
+  }[opening];
+  test(name, async () => {
+    jest.useFakeTimers();
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    const releaseBuild = fake.holdBuilds();
+    const transportReady = Promise.withResolvers<void>();
+    const loadTransport = fake.runtime.loadTransport;
+    if (opening === "connected") {
+      fake.runtime.loadTransport = async () => {
+        await transportReady.promise;
+        return loadTransport();
+      };
+    }
+    const client = createQueryClient();
+    const card: Ask = {
+      ...anchoredAsk,
+      author: { id: "alice", kind: "user" },
+      id: "ask-card",
+      options: [{ label: "#q2" }],
+    };
+    const otherCard: Ask = { ...card, id: "other-card", options: [] };
+    const optionAsk: Ask = {
+      ...card,
+      id: "9a8b7c6d-0000-4000-8000-000000000002",
+      options: [],
+      question: "Take the blue road?",
+    };
+    const cardRead = "/api/v1/asks/ask-card";
+    const otherRead = "/api/v1/asks/other-card";
+    const optionRead = "/api/v1/asks/9a8b7c6d-0000-4000-8000-000000000002";
+    // The map is known, but the option's ask is not: its title read can join the first wave
+    // rather than wait for a later wave made by the map's answer.
+    const map = {
+      document: artifact.id,
+      questions: [
+        { ask: optionAsk.id, block_id: "q2", reference: `dispatch://CORE-1/ask/${optionAsk.id}` },
+      ],
+    };
+    client.setQueryData(["references", "questions", "ask", card.id], map);
+    client.setQueryData(["references", "questions", "artifact", artifact.id], map);
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    let replies = ["First reply on the card."];
+    const reads = spyOn(api, "getReferenceReads").mockImplementation(
+      async (paths) =>
+        ({
+          items: paths.map((read) => {
+            let body: AskRead;
+            if (read === cardRead) {
+              body = askRead(card, replies);
+            } else if (read === otherRead) {
+              body = askRead(otherCard, ["Reply on the other card."]);
+            } else if (read === optionRead) {
+              body = askRead(optionAsk, []);
+            } else {
+              throw new Error(`the page read ${read}, which this row does not answer`);
+            }
+            return { body, read, status: 200 };
+          }),
+          limit: paths.length,
+          offset: 0,
+          total: paths.length,
+        }) as never
+    );
+    const started = Date.now();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <DocumentRuntime.Provider value={fake.runtime}>
+            <PageReadTogether page="/issues/CORE-1/spec">
+              <MarginProvider>
+                <ProofDocument
+                  artifact={artifact}
+                  highlight={undefined}
+                  isClosed={false}
+                  onVersionChange={() => {}}
+                  owner={{ key: "CORE-1", kind: "issue" }}
+                  showDiff={false}
+                  user={{ event_head: "0", kind: "user", login: "alice" }}
+                />
+                <MarginReadTogether gathered>
+                  <AskCard ask={card} documentLink={false} variant="compact" />
+                  <AskCard ask={otherCard} documentLink={false} variant="compact" />
+                </MarginReadTogether>
+              </MarginProvider>
+            </PageReadTogether>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await act(async () =>
+        onRealTurns(
+          () =>
+            client.getQueryState(["ask-thread", card.id])?.fetchStatus === "fetching" &&
+            client.getQueryState(["ask-thread", otherCard.id])?.fetchStatus === "fetching" &&
+            client.getQueryState(["ask", optionAsk.id])?.fetchStatus === "fetching",
+          "the two margin threads and the option's title have subscribed"
+        )
+      );
+      if (opening === "connected") {
+        await tick(999);
+        expect(Date.now() - started).toBe(1_000);
+        expect(fake.connections).toHaveLength(0);
+        expect(reads).not.toHaveBeenCalled();
+        await act(async () => transportReady.resolve());
+      }
+      await onRealTurns(
+        () => fake.connections.length === 1,
+        "the document's transport has connected"
+      );
+      act(() => fake.status("connecting"));
+      await tick(0);
+      expect(reads).not.toHaveBeenCalled();
+
+      if (opening === "offline") {
+        act(() => fake.status("offline"));
+        await tick(0);
+      } else if (opening === "connected") {
+        act(() => fake.status("connected"));
+        await tick(2_498 - (Date.now() - started));
+        expect(Date.now() - started).toBe(2_499);
+        expect(reads).not.toHaveBeenCalled();
+        await tick(1);
+      } else {
+        await act(async () => {
+          fake.status("connected");
+          fake.sync();
+        });
+        await onRealTurns(() => fake.editors.length === 1, "the synced editor is building");
+        if (opening !== "refused") {
+          await tick(3_000);
+          expect(reads).not.toHaveBeenCalled();
+        }
+        if (opening === "synced") {
+          await act(async () => releaseBuild());
+          await onRealTurns(
+            () => fake.editors[0]?.references !== undefined,
+            "the document's first wave has mounted"
+          );
+          await tick(0);
+        } else {
+          act(() => fake.refuse());
+          await tick(0);
+          await onRealTurns(
+            () => fake.connections.length === 2,
+            "the refused document has been re-admitted"
+          );
+          act(() => fake.callbacks[1]?.onStatus("connected"));
+          if (opening === "refused") {
+            await tick(2_498 - (Date.now() - started));
+            expect(Date.now() - started).toBe(2_499);
+            expect(reads).not.toHaveBeenCalled();
+            await tick(1);
+          } else {
+            await tick(0);
+          }
+        }
+      }
+      expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+        [cardRead, otherRead, optionRead].sort(),
+      ]);
+      const firstCard = within(view.getByTestId(`ask-${card.id}`));
+      const secondCard = within(view.getByTestId(`ask-${otherCard.id}`));
+      await tick(0);
+      await onRealTurns(
+        () =>
+          firstCard.queryByText("First reply on the card.") !== null &&
+          secondCard.queryByText("Reply on the other card.") !== null &&
+          firstCard.queryByRole("radio", { name: "Take the blue road?" }) !== null,
+        "the replies and the option's title are drawn"
+      );
+      expect(firstCard.getByText("First reply on the card.")).toBeInTheDocument();
+      expect(secondCard.getByText("Reply on the other card.")).toBeInTheDocument();
+      expect(firstCard.getByRole("radio", { name: "Take the blue road?" })).toBeInTheDocument();
+
+      act(() => fake.status("connecting"));
+      replies = [...replies, "Second reply on the card."];
+      act(() => {
+        void client.invalidateQueries({ exact: true, queryKey: ["ask-thread", card.id] });
+      });
+      await tick(0);
+      await onRealTurns(
+        () => firstCard.queryByText("Second reply on the card.") !== null,
+        "the margin draws the refresh after reconnect"
+      );
+      expect(firstCard.getByText("Second reply on the card.")).toBeInTheDocument();
+      expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+        [cardRead, otherRead, optionRead].sort(),
+        [cardRead],
+      ]);
+    } finally {
+      releaseBuild();
+      transportReady.resolve();
+      view.unmount();
+      client.clear();
+      await tick(0);
+      realClock();
+      reads.mockRestore();
+      subscribers.mockRestore();
+    }
+  });
+}
 
 test("ProofDocument makes a schema-read-only admission non-editable and reloadable", async () => {
   const { admit, connections, editors, status, sync, view } = renderProofDocument();

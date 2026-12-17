@@ -222,6 +222,11 @@ function sharedManagerOf(view: EditorView): Y.UndoManager | undefined {
   return yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
 }
 
+/** Empties `view`'s shared undo and redo stacks (./document-load.ts). */
+export function clearSharedUndo(view: EditorView): void {
+  sharedManagerOf(view)?.clear();
+}
+
 function runSharedUndo(view: EditorView, action: UndoAction): boolean {
   const manager = sharedManagerOf(view);
   if (!manager) return false;

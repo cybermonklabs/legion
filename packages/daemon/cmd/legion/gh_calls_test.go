@@ -843,10 +843,7 @@ func ghCountRequest(t *testing.T, method, host, path string) *http.Request {
 
 func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
 	t.Helper()
-	call, err := newGhCall(env, &testlog.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	call := newGhCall(env, &testlog.Buffer{})
 	t.Cleanup(call.relays.close)
 	return call
 }
@@ -912,23 +909,21 @@ func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 		}
 		record.observe(row.kind, ghCountRequest(t, row.method, row.host, row.path), response, err)
 	}
-	record.refuse(ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/issues/5"))
-	record.refuse(ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets"))
 	record.cacheError()
 	record.cacheError()
 	line := ghReportLine(t, record, true)
 	for key, want := range map[string]int{
 		"rest": 6, "graphql": 1, "other_hosts": 1, "guard_rest": 2, "guard_graphql": 1,
-		"charged": 4, "revalidated": 2, "refused": 2, "cache_errors": 2,
+		"charged": 4, "revalidated": 2, "refused": 0, "cache_errors": 2,
 	} {
 		if got := number(line, key); got != want {
 			t.Errorf("%s=%d, want %d: %v", key, got, want, line)
 		}
 	}
 	wantRouteCounts(t, line, map[string]ghRouteCounts{
-		"issues/*":    {Charged: 2, Revalidated: 1, Refused: 1},
+		"issues/*":    {Charged: 2, Revalidated: 1},
 		"/rate_limit": {Charged: 1},
-		"repo":        {Charged: 1, Revalidated: 1, Refused: 1},
+		"repo":        {Charged: 1, Revalidated: 1},
 	})
 	for _, removed := range []string{"cached", "uncounted"} {
 		if _, ok := line[removed]; ok {
@@ -951,25 +946,23 @@ func TestGhPeriodicLinesCountGuardAndCallerOutcomesOnce(t *testing.T) {
 	record.observe(ghKindGuardRead, repo, &http.Response{StatusCode: 200}, nil)
 	record.observe(ghKindGuardRead, graph, &http.Response{StatusCode: 200}, nil)
 	record.observe(ghKindRun, issues, &http.Response{StatusCode: 304}, nil)
-	record.refuse(repo)
 	record.cacheError()
 	first := ghReportLine(t, record, false)
 	record.observe(ghKindGuardRead, repo, nil, errors.New("no answer"))
 	record.observe(ghKindRun, graph, &http.Response{StatusCode: 200}, nil)
-	record.refuse(issues)
 	record.cacheError()
 	last := ghReportLine(t, record, true)
 	for key, want := range map[string]int{
 		"rest": 1, "graphql": 1, "other_hosts": 0, "guard_rest": 2, "guard_graphql": 1,
-		"charged": 1, "revalidated": 1, "refused": 2, "cache_errors": 2,
+		"charged": 1, "revalidated": 1, "refused": 0, "cache_errors": 2,
 	} {
 		got := max(0, number(first, key)) + max(0, number(last, key))
 		if got != want {
 			t.Errorf("sum of %s=%d, want %d: %v, %v", key, got, want, first, last)
 		}
 	}
-	wantRouteCounts(t, first, map[string]ghRouteCounts{"repo": {Charged: 1, Refused: 1}, "issues/*": {Revalidated: 1}})
-	wantRouteCounts(t, last, map[string]ghRouteCounts{"issues/*": {Refused: 1}})
+	wantRouteCounts(t, first, map[string]ghRouteCounts{"repo": {Charged: 1}, "issues/*": {Revalidated: 1}})
+	wantRouteCounts(t, last, map[string]ghRouteCounts{})
 	if first["final"] != false || first["status"] != nil || last["final"] != true || number(last, "status") != 0 {
 		t.Errorf("periodic/final metadata is wrong: %v, %v", first, last)
 	}

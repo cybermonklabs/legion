@@ -364,6 +364,69 @@ func TestASIGTERMOnAStandbyIsAnOrderedShutdown(t *testing.T) {
 	}
 }
 
+// A SIGTERM that comes while the receive loop's read of the durable waits for an answer the server
+// does not give stops the listener at once, not when the read's own wait ends: the receive stop
+// cancels the loop, whose every request of the durable runs under its context
+// (durableReceiver.prepare), and the listener logs the signal at INFO and nothing of the ended read
+// (no ERROR, no "durable consumer read failed; retrying" after the signal, and no receive loop left
+// running at the stop).
+//
+// The pod waits out a pre-lease build's binding (durableHeldElsewhere), reading the durable every
+// poll; the proxy then keeps every read of the durable from the server (testnats.Proxy.Withhold),
+// so the next read is sent and never answered, while every other request crosses. The listener's
+// request wait is held (heldWindowsListenerBinary, whose route budget scales it), so the read never
+// ends by itself, and a stop that waited for it would not exit and fail the row at its give-up.
+func TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
+	t.Parallel()
+	const machineID = "sigterm-unanswered-read"
+	consumer := "listener-" + machineID
+	uri := testnats.URL(t)
+	proxy := testnats.StartProxy(t, uri)
+	_, holder := durableHeldElsewhere(t, uri, consumer)
+	listener := startListenerProcess(t, heldWindowsListenerBinary(t), proxy.URL(), machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
+	withheld := proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
+	testwait.Receive(t, "the receive loop to send a read of the durable the proxy keeps from the server", withheld.Held())
+
+	signalled := len(listener.Output.String())
+	listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM while the receive loop waits for its read of the durable")
+	output := listener.Output.String()
+	var signals int
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg   string `json:"msg"`
+			Level string `json:"level"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != shutdownSignalLine {
+			continue
+		}
+		signals++
+		if record.Level != "INFO" {
+			t.Fatalf("the signal line has level %q, want INFO: %s", record.Level, line)
+		}
+	}
+	if signals != 1 || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Fatalf("the listener logged %d signal lines or did not complete shutdown:\n%s", signals, output)
+	}
+	if line := firstErrorLine(output); line != "" {
+		t.Fatalf("a SIGTERM during the receive loop's unanswered read logged ERROR: %s", line)
+	}
+	for _, line := range []string{"durable consumer read failed; retrying", "durable receive loop still settling at shutdown"} {
+		if strings.Contains(output[signalled:], line) {
+			t.Fatalf("after the signal the listener logged %q, so the stop did not end the read it cut:\n%s", line, output[signalled:])
+		}
+	}
+	if !holder.IsValid() {
+		t.Fatal("the old build's subscription to the durable is gone after the new pod's shutdown")
+	}
+}
+
 // listenerTestToken is the shared /v1 bearer every test-started listener is given.
 const listenerTestToken = "listener-test-token"
 

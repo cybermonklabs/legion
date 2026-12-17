@@ -26,6 +26,7 @@ go_test(
         "memory_test.go",
     ],
     embed = [":dedupe"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",

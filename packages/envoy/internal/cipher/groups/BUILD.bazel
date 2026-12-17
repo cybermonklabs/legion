@@ -24,6 +24,7 @@ go_test(
         "token_test.go",
     ],
     embed = [":groups"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

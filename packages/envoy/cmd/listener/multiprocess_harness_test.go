@@ -21,10 +21,10 @@
 // files compile only against a build that has them. The few places a row has to recognise a
 // listener binary of a build without them (a /healthz without "role") say so.
 //
-// Its own build tag, and its own CI job, for the reason cmd/dispatch/multiprocess_test.go has
-// its: a row starts two processes and waits out a lease, an ack wait or a 140 s standby, tens of
-// seconds to minutes each, which go test's default per-package deadline in the unit lane cannot
-// hold.
+// Its own build tag, and its own Bazel test (listener_multiprocess_test, a go_tagged_test of
+// listener_test), for the reason cmd/dispatch/multiprocess_test.go has its: a row starts two
+// processes and waits out a lease, an ack wait or a 140 s standby, tens of seconds to minutes
+// each, which the package's untagged test targets should not carry.
 
 package main
 
@@ -698,6 +698,22 @@ func (p *mpPod) kill(t *testing.T) time.Time {
 	return killed
 }
 
+// stall stops the pod (SIGSTOP) and continues it (SIGCONT) d later, without waiting for that: every
+// thread of the process stops at once while its timers' deadlines pass, as when a loaded box stops
+// scheduling it. It may run off the test's goroutine.
+func (p *mpPod) stall(t *testing.T, d time.Duration) {
+	if err := p.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Errorf("SIGSTOP %s: %v", p.instance, err)
+		return
+	}
+	t.Logf("stopped %s for %s", p.instance, d)
+	continued := time.AfterFunc(d, func() { _ = p.Cmd.Process.Signal(syscall.SIGCONT) })
+	t.Cleanup(func() {
+		continued.Stop()
+		_ = p.Cmd.Process.Signal(syscall.SIGCONT)
+	})
+}
+
 // registerNATS registers sessionID through the pod as a plugin on consumer delivery does,
 // subscribed to topics besides its own inbox, and requires a 200. Its frames reach the row's
 // NATS stand-in (mpNATSSession) on bus.DeliverSubject(sessionID).
@@ -756,18 +772,16 @@ func (p *mpPod) subscribe(t *testing.T, body string) mpAnswer {
 	return answer
 }
 
-// mpEventMark carries a message's event id in the text of the frame its session receives.
-var mpEventMark = regexp.MustCompile(`mp-event=([A-Za-z0-9_-]+)`)
-
 // mpNATSSession is the stand-in every session of a row receives through: one NATS subscription
 // on notifications.envoy.deliver.* (bus.DeliverSubject), the subject the owning listener relays
 // a session's consumer on. It answers each frame `received` and `done` and records it, under the
-// session, once the reply is sent. A frame held (hold) is never answered and is not recorded:
-// the session never took it. A frame to a failing session (fail) is answered `nak` and counted
-// apart: the session never took it either. Every frame it sees, whichever of those it is, is
-// recorded in the row's delivery journal (mpJournal), which a failing row prints. The frames it
-// answered, and the checks a row reads them through, are mpFrameLog's (frame_log_test.go),
-// which it embeds.
+// session and the frame's own event id (identify), once the reply is sent. A frame held (hold) is
+// never answered and is not recorded: the session never took it. A frame to a failing session
+// (fail), or from the relay a session refuses (refuseRelayOf), is answered `nak` and counted apart:
+// the session never took it either. A frame whose event id is not its message's is answered
+// nothing and fails the row (identify). Every frame it sees, whichever of those it is, is recorded
+// in the row's delivery journal (mpJournal), which a failing row prints. The frames it answered,
+// and the checks a row reads them through, are mpFrameLog's (frame_log_test.go), which it embeds.
 type mpNATSSession struct {
 	mpFrameLog
 	conn    *natsgo.Conn
@@ -781,9 +795,20 @@ type mpNATSSession struct {
 	// receipts holds, per session, the next frame whose "received" goes out at once and whose
 	// "done" waits until its release closes (receiveThenGate), as a plugin that took the frame and
 	// is still writing it.
-	receipts   map[string]mpFrameGate
-	failing    map[string]bool
-	failed     map[string]int
+	receipts map[string]mpFrameGate
+	failing  map[string]bool
+	failed   map[string]int
+	// firstRelay is, for each session, the relay that sent it its first frame: the reply inbox
+	// of that relay's process (mpRelayOf).
+	firstRelay map[string]string
+	// refusingFirst holds the sessions that refuse every frame of their first relay
+	// (refuseRelayOf).
+	refusingFirst map[string]bool
+	// splits holds the split splitFrames armed for a session.
+	splits map[string]*mpFrameSplit
+	// before holds, per session, what runs at the next frame it takes, before it answers
+	// (beforeAnswer).
+	before     map[string]func()
 	unexpected []string
 	// withheld holds, per session, the next frame, which is answered `received` at once and never
 	// `done`, nor recorded taken (withhold): a plugin that took the frame and never wrote it. The
@@ -792,9 +817,20 @@ type mpNATSSession struct {
 	stopping chan struct{}
 }
 
+// mpFrameSplit is a split of a session's frames from any relay but its first (splitFrames): the
+// first such frame is answered as any other and then closes first; the second waits in the
+// receive callback until released is closed.
+type mpFrameSplit struct {
+	seen     int
+	first    chan struct{}
+	released chan struct{}
+}
+
 func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	t.Helper()
-	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, gates: map[string]mpFrameGate{}, receipts: map[string]mpFrameGate{}, failing: map[string]bool{}, failed: map[string]int{}, withheld: map[string]chan struct{}{}, stopping: make(chan struct{})}
+	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, gates: map[string]mpFrameGate{}, receipts: map[string]mpFrameGate{}, failing: map[string]bool{}, failed: map[string]int{},
+		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){},
+		withheld: map[string]chan struct{}{}, stopping: make(chan struct{})}
 	conn, err := natsgo.Connect(uri, natsgo.Name("mp-sessions"))
 	if err != nil {
 		t.Fatalf("connect the row's sessions to NATS: %v", err)
@@ -822,17 +858,38 @@ func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 // receive answers one relayed frame as its session's plugin would.
 func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	sessionID, ok := strings.CutPrefix(msg.Subject, bus.DeliverSubject(""))
-	var item contracts.Envelope
-	decodeErr := json.Unmarshal(msg.Data, &item)
-	mark := mpEventMark.FindStringSubmatch(item.PayloadSummary)
-	if !ok || msg.Reply == "" || decodeErr != nil || mark == nil {
+	event, refused := s.identify(msg.Data)
+	if !ok || msg.Reply == "" || refused != nil {
 		s.mu.Lock()
-		s.unexpected = append(s.unexpected, msg.Subject+" "+string(msg.Data))
+		s.unexpected = append(s.unexpected, fmt.Sprintf("%s %s (%v)", msg.Subject, msg.Data, refused))
 		s.mu.Unlock()
 		s.journal.receipt(mpReceipt{session: sessionID, at: time.Now(), answer: mpFrameUnexpected})
 		return
 	}
-	event := mark[1]
+	relay := mpRelayOf(msg.Reply, sessionID)
+	s.mu.Lock()
+	first, known := s.firstRelay[sessionID]
+	if !known {
+		first = relay
+		s.firstRelay[sessionID] = relay
+	}
+	// nth counts this frame among the frames of the session's split, 0 for a frame outside one.
+	var split *mpFrameSplit
+	var nth int
+	if relay != first {
+		split = s.splits[sessionID]
+		if split != nil {
+			split.seen++
+			nth = split.seen
+			if nth >= 2 {
+				delete(s.splits, sessionID)
+			}
+		}
+	}
+	s.mu.Unlock()
+	if nth >= 2 {
+		<-split.released
+	}
 	s.mu.Lock()
 	held, hold := s.holds[sessionID]
 	delete(s.holds, sessionID)
@@ -842,9 +899,15 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	delete(s.receipts, sessionID)
 	withheld, withholding := s.withheld[sessionID]
 	delete(s.withheld, sessionID)
-	failing := s.failing[sessionID]
+	failing := s.failing[sessionID] || (s.refusingFirst[sessionID] && relay == first)
 	if failing && !hold {
 		s.failed[sessionID]++
+	}
+	before := s.before[sessionID]
+	if hold || failing {
+		before = nil
+	} else {
+		delete(s.before, sessionID)
 	}
 	s.mu.Unlock()
 	if withholding {
@@ -883,13 +946,38 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	if failing {
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: time.Now(), answer: mpFrameRefused})
 		s.reply(msg, relayReplyNak)
-		return
+	} else {
+		if before != nil {
+			before()
+		}
+		s.reply(msg, relayReplyReceived)
+		s.reply(msg, relayReplyDone)
+		taken := time.Now()
+		s.took(sessionID, event, taken)
+		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken})
 	}
-	s.reply(msg, relayReplyReceived)
-	s.reply(msg, relayReplyDone)
-	taken := time.Now()
-	s.took(sessionID, event, taken)
-	s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken})
+	if nth == 1 {
+		close(split.first)
+	}
+}
+
+// mpRelayOf is the relay that sent a frame to sessionID with reply subject reply: the reply
+// inbox of its process, the part of reply before ".<session>.<token>" (sessionRelays.onReply
+// reads a reply's session and token after that inbox).
+func mpRelayOf(reply, sessionID string) string {
+	if index := strings.LastIndex(reply, "."+sessionID+"."); index >= 0 {
+		return reply[:index]
+	}
+	return reply
+}
+
+// beforeAnswer runs f once, at the next frame to sessionID the session takes, before it answers
+// that frame: a row that stops a pod there has the session's answers reach that pod while it is
+// stopped, unread.
+func (s *mpNATSSession) beforeAnswer(sessionID string, f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.before[sessionID] = f
 }
 
 // withhold has the next frame to sessionID answered `received` and never `done`, and not recorded
@@ -966,6 +1054,31 @@ func (s *mpNATSSession) accept(sessionID string) {
 	delete(s.failing, sessionID)
 }
 
+// refuseRelayOf answers `nak` to every frame to sessionID that comes from the relay of its
+// first frame, and takes the frames any other relay sends it: the session refuses one pod's
+// relay and takes its successor's, whenever each frame arrives, with no switch of its own for
+// the row to time against the successor's frames.
+func (s *mpNATSSession) refuseRelayOf(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusingFirst[sessionID] = true
+}
+
+// splitFrames splits the frames to sessionID that come from any relay but its first: the first
+// of them is answered as any other, and then the returned channel closes; the second waits until
+// the row calls release. So whatever the row does between the two runs after the session
+// answered the successor's first frame and before it answers its second, every run, which is
+// the instant a session-wide switch between refusing and taking could split two frames the
+// successor has in flight.
+func (s *mpNATSSession) splitFrames(sessionID string) (first <-chan struct{}, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	split := &mpFrameSplit{first: make(chan struct{}), released: make(chan struct{})}
+	s.splits[sessionID] = split
+	var once sync.Once
+	return split.first, func() { once.Do(func() { close(split.released) }) }
+}
+
 // failures is how many frames to sessionID the session answered nak.
 func (s *mpNATSSession) failures(sessionID string) int {
 	s.mu.Lock()
@@ -1028,14 +1141,8 @@ func (s *mpNATSSession) requireAtMostTwice(t *testing.T, m mpMessage, why string
 // repeat is only ever of a message, with its own event id.
 func (s *mpNATSSession) requireKnown(t *testing.T, messages []mpMessage) {
 	t.Helper()
-	known := map[string]bool{}
-	for _, m := range messages {
-		known[m.event] = true
-	}
-	for event := range s.counts() {
-		if !known[event] {
-			t.Fatalf("a session was given event %s, which no message carried", event)
-		}
+	if wrong := s.unknown(messages); len(wrong) > 0 {
+		t.Fatalf("a session was given an event id no message carried: %v", wrong)
 	}
 }
 

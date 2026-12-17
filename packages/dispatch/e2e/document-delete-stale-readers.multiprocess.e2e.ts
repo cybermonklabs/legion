@@ -36,7 +36,7 @@ import {
 } from "./api";
 import {
   awaitOpeningWriteSettled,
-  pidOfDispatchA,
+  freezeDispatchAWithoutOwnerLock,
   pinnedUser,
   storedText,
 } from "./document-delete-processes";
@@ -157,8 +157,7 @@ async function staleRoomOnA(browser: Browser, open: OpenDocument): Promise<Stale
   });
   expect(held.status(), await held.text()).toBe(204);
   const heldUntil = holding + HOLD_MS;
-  const dispatchA = pidOfDispatchA();
-  process.kill(dispatchA, "SIGSTOP");
+  const frozen = await freezeDispatchAWithoutOwnerLock(open.issue);
   let restored = 0;
   try {
     const removed = await page.request.delete(artifactUrl, {
@@ -175,7 +174,7 @@ async function staleRoomOnA(browser: Browser, open: OpenDocument): Promise<Stale
     });
     restored = answer.status();
   } finally {
-    process.kill(dispatchA, "SIGCONT");
+    await frozen.release();
   }
   expect(restored).toBe(200);
 

@@ -2268,9 +2268,12 @@ broker logs one line for each call to a bound host, never with a value. A call i
 could not carry, writes
 `airlock proxy: a call to a bound host` with the enrollment, the grant, the secret, the host, the
 method, the path and the answer's status. A call it refused writes its refusal record,
-`broker: answer refused`, with the grant and enrollment as its caller, the secret, the host, the
+`broker: answer refused`, with the grant and enrollment as its caller and the session and the
+runtime behind them, the address the call's connection came from, the secret, the host, the
 method, the path, the reason and the answer id
-([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A tunnel is
+([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A refusal
+before the proxy password proved a grant names no caller, and its connection's address is what
+names the client. A tunnel is
 read by nobody, and a plain-HTTP request is forwarded with nothing decided, so each socket the
 proxy opens for one writes a line of its own instead: `airlock proxy: a tunnel`, with the
 grant, its enrollment, the session and the runtime behind it, the host and port asked for and

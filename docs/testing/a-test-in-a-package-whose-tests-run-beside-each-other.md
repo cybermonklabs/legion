@@ -23,8 +23,8 @@ Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`paral
 This includes every build, regardless of the files' build constraints.
 The daemon module's and the envoy-infra module's packages call the same check, since each module requires this one.
 A package whose files of other builds do not keep the rule holds one build's files to it with `RequireTag` instead.
-`RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files whose tests the tag's CI unit runs: `bazel-shards plan` selects them the same way (`TaggedFilter` in `tools/bazelci/configurations/tagged.go`).
-It fails naming each file whose constraint names the tag in another shape, since the planner refuses such a file.
+`RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files whose tests the tag's Bazel target runs: the tagged-tests wrapper selects them the same way (`TaggedFilter` in `tools/bazelci/cmd/tagged-tests/tagged.go`).
+It fails naming each file whose constraint names the tag in another shape, since the wrapper refuses such a file.
 A package that comes to run its tests beside each other adds only its own rule test.
 It calls `Require` for the whole package or `RequireTag` for one tag's files.
 

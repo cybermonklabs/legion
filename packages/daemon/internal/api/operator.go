@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -33,12 +34,17 @@ const invalidOperatorToken = "Invalid operator token"
 // SpawnRequest is the operator's spawn: the claim on Role of Issue, in the tree Tree roots.
 // Prompt is an optional test override; without it the daemon composes the role prompt itself.
 // Task, when set, is its first delivery, queued before the agent is ready and sent once it is.
+// PlanTask, when set, names the task of the issue's plan whose step of Role the claim works, which
+// a request needs where two or more open runs are Role's (workerToken). One on an issue with no
+// registered plan, one that is no task of the plan, and one whose task has no step of Role are
+// refused 409, whatever the plan's count of tasks (planTaskOfRole).
 type SpawnRequest struct {
-	Tree   string     `json:"tree"`
-	Issue  string     `json:"issue"`
-	Role   claim.Role `json:"role"`
-	Prompt string     `json:"prompt,omitempty"`
-	Task   string     `json:"task,omitempty"`
+	Tree     string     `json:"tree"`
+	Issue    string     `json:"issue"`
+	Role     claim.Role `json:"role"`
+	Prompt   string     `json:"prompt,omitempty"`
+	Task     string     `json:"task,omitempty"`
+	PlanTask string     `json:"planTask,omitempty"`
 }
 
 // DeliverRequest gives a claim a task.
@@ -87,11 +93,9 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
 // the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
 // request's issue and role is the claim of the agent that works that role's step now
-// (workerToken, record.WorkerClaim). The claim is read before the
-// machine's lock, so the launch and the task run on its standing (worksStep, supervise.Standing):
-// a step that moved to another claim before the launch is refused 409 on the machine's refusal
-// alone. That request launches nothing and gives no task. If it stored the claim, it retires it
-// only while still unlaunched.
+// (workerToken, record.Run.Claim). The machine rechecks that standing before launching or giving
+// work. A moved step refuses the request without effects; a newly stored claim is retired only
+// if it has not launched.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -109,13 +113,22 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
 		return
 	}
-	role := string(req.Role)
-	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(role) {
+	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(string(req.Role)) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
 			req.Role, s.deploymentRoleNames()))
 		return
 	}
-	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
+	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
+	var several *tasksOfRole
+	var notOfRole *planTaskNotOfRole
+	switch {
+	case errors.As(err, &several):
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
+		return
+	case errors.As(err, &notOfRole):
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
+		return
+	}
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -148,7 +161,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
-	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, token))
+	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, req.PlanTask, token))
 	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
 		if errors.Is(err, supervise.ErrStepLeft) {
 			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
@@ -339,13 +352,14 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
 // resume and deliver (startedStatus), the controller's resume_agent (agentEventAction), a fresh
-// session's resume (freshSession), and the machine's own retry of a failed or retired claim
-// (machineRetry) — and reports once that start is under way rather than once it has ended
-// (dispatch://INFRA-5649 R4). A request that starts nothing, such as a deliver to a running
-// claim, writes no launch and reports what the machine answered. A start under Kubernetes waits minutes
-// on a pod, and a route that waited for all of it held its caller past the caller's own timeout:
-// the controller's fresh_session timed out 45 times of 138 calls on 2026-11-12, after 142 to 356 s
-// (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
+// session's resume (freshSession), the machine's own retry of a failed or retired claim
+// (machineRetry), and an architect's assignment's retry of a reviewer that failed on its assigned
+// pull request's moved head (retryFailedReviewer) — and reports once that start is under way rather
+// than once it has ended (dispatch://INFRA-5649 R4). A request that starts nothing, such as a
+// deliver to a running claim, writes no launch and reports what the machine answered. A start under
+// Kubernetes waits minutes on a pod, and a route that waited for all of it held its caller past the
+// caller's own timeout: the controller's fresh_session timed out 45 times of 138 calls on
+// 2026-11-12, after 142 to 356 s (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
 //
 // underWay is whether this decision wrote the claim launching and the store took that write
 // (supervise.Machine.HandleStart), with no error answered before the route answers: the
@@ -658,6 +672,10 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed %s's claims, but durable resource cleanup is pending: %v. Retry legion claims close after the reported cleanup error is resolved", c.Tree, err))
 			return
 		}
+		// The confirmation commits outside any fact, so no fact owes the admission pass a workflow
+		// root waiting for this tree needs (record.PassedTreeCleanup): the handlers are told, and
+		// admission owes it.
+		intake.TellCleanupConfirmed(s.handlers...)
 	}
 	s.operatorDone(r, token)
 	s.writeUnparsedAnswer(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))

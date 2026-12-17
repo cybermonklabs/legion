@@ -321,7 +321,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 //
 // ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
 // dispatch-listener image was built from. Without it the row skips, naming the variable, so CI's
-// listener-multiprocess job, which sets none, skips it, and a run that skips proves nothing.
+// run of listener_multiprocess_test, which sets none, skips it, and a run that skips proves nothing.
 //
 // The row waits for this build's pod to wait on the binding or to be active, and fails there,
 // before the SIGTERM, when the pod is active instead: it did not wait out the old build's binding.
@@ -414,7 +414,7 @@ func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *tes
 		topic     = "notifications.twobuild.mp-newer-subject"
 		probeID   = "ses_tb_newer_subject_probe"
 		probe     = "notifications.twobuild.mp-newer-subject-probe"
-		event     = "evt-tb-newer-subject"
+		mark      = "evt-tb-newer-subject"
 	)
 	if bus.StreamCaptures(topic) {
 		t.Fatalf("the plain build compiles a subject capturing %s; the row needs a topic only the envoy_twobuild build's subject captures", topic)
@@ -443,12 +443,12 @@ func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *tes
 	}
 
 	tbRequireRoles(t, plainA, newerB, "at the publish")
-	m := tbPublishThrough(t, newerB, sessionID, topic, event)
+	m := tbPublishThrough(t, newerB, serving, sessionID, topic, mark)
 	serving.awaitAll(t, []mpMessage{m}, mpGracefulBound)
 	tbRequireRoles(t, plainA, newerB, "at the receipt")
-	if at, took := serving.first(sessionID, event); took {
+	if at, took := serving.first(sessionID, m.event); took {
 		t.Logf("%s reached %s %s after %s (envoy_twobuild, standby) published it on %s, relayed by %s (plain, active)",
-			event, sessionID, at.Sub(m.published).Round(time.Millisecond), newerB.instance, topic, plainA.instance)
+			m.event, sessionID, at.Sub(m.published).Round(time.Millisecond), newerB.instance, topic, plainA.instance)
 	}
 	time.Sleep(mpQuiet)
 	serving.requireKnown(t, []mpMessage{m})
@@ -515,26 +515,43 @@ func (r *tbRoll) requireInsideRefresh(t *testing.T, when string) {
 		when, since.Round(time.Millisecond), r.plainA.instance, tbSubjectsRefresh)
 }
 
-// publishThroughNewer publishes a message on topic for sessionID through B's own POST
+// publishThroughNewer publishes a message marked mark on topic for sessionID through B's own POST
 // /v1/messages/publish (tbPublishThrough): B's client holds tbNewerSubject, so it stores the
 // message.
-func (r *tbRoll) publishThroughNewer(t *testing.T, sessionID, topic, event string) mpMessage {
+func (r *tbRoll) publishThroughNewer(t *testing.T, sessionID, topic, mark string) mpMessage {
 	t.Helper()
-	return tbPublishThrough(t, r.newerB, sessionID, topic, event)
+	return tbPublishThrough(t, r.newerB, r.serving, sessionID, topic, mark)
 }
 
-// tbPublishThrough publishes a message on topic for sessionID through the pod's own POST
-// /v1/messages/publish, as the newer build publishes it, requires a 200, and journals it.
-func tbPublishThrough(t *testing.T, pod *mpPod, sessionID, topic, event string) mpMessage {
+// tbPublishThrough publishes a message marked mark (mpEventMark) on topic for sessionID through the
+// pod's own POST /v1/messages/publish, as the newer build publishes it, requires a 200, and
+// journals it. The route gives the message an event id of its own, so serving takes the message's
+// first frame as naming it (mpFrameLog.route), and the message returned is under the event id the
+// route's answer names (tbRoutedMessage).
+func tbPublishThrough(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, topic, mark string) mpMessage {
 	t.Helper()
+	serving.route(mark)
 	published := time.Now()
-	body := fmt.Sprintf(`{"topic":%q,"message":%q}`, topic, "a message the newer build publishes mp-event="+event)
-	if answer := pod.call(http.MethodPost, "/v1/messages/publish", body); answer.status != http.StatusOK {
+	body := fmt.Sprintf(`{"topic":%q,"message":%q}`, topic, "a message the newer build publishes mp-event="+mark)
+	answer := pod.call(http.MethodPost, "/v1/messages/publish", body)
+	if answer.status != http.StatusOK {
 		t.Fatalf("publish %s through %s: status %d %s %v", body, pod.instance, answer.status, answer.body, answer.err)
 	}
-	m := mpMessage{event: event, session: sessionID, published: published}
+	m := tbRoutedMessage(t, answer.body, sessionID, published)
 	mpJournalOf(t).publish(m, topic)
 	return m
+}
+
+// tbRoutedMessage is the message a row published through a pod's publish route for sessionID at
+// published: answer is the route's 200 answer, an envelope whose event id, the one the route gave
+// the message, its frames carry.
+func tbRoutedMessage(t *testing.T, answer, sessionID string, published time.Time) mpMessage {
+	t.Helper()
+	var answered contracts.Envelope
+	if err := json.Unmarshal([]byte(answer), &answered); err != nil || answered.EventID == "" {
+		t.Fatalf("read the event id of the publish's answer %s: %v", answer, err)
+	}
+	return mpMessage{event: answered.EventID, session: sessionID, published: published}
 }
 
 // While two builds serve the machine during a roll, a session that registers through the newer
@@ -569,7 +586,7 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 	const (
 		sessionID = "ses_tb_roll_window_relay"
 		topic     = "notifications.twobuild.mp-roll-window-relay"
-		event     = "evt-tb-roll-window-relay"
+		mark      = "evt-tb-roll-window-relay"
 	)
 	if bus.StreamCaptures(topic) {
 		t.Fatalf("the plain build compiles a subject capturing %s; the row needs a topic only the envoy_twobuild build's subject captures", topic)
@@ -587,15 +604,15 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 
 	tbRequireRoles(t, roll.plainA, roll.newerB, "at the publish")
 	roll.requireInsideRefresh(t, "the publish")
-	m := roll.publishThroughNewer(t, sessionID, topic, event)
+	m := roll.publishThroughNewer(t, sessionID, topic, mark)
 	next := publisher.mustPublish(t, sessionID)
 	roll.serving.awaitAll(t, []mpMessage{next}, mpGracefulBound)
 	roll.serving.awaitAll(t, []mpMessage{m}, max(time.Until(m.published.Add(mpGracefulBound)), 0))
 	roll.requireInsideRefresh(t, "the receipt")
 	tbRequireRoles(t, roll.plainA, roll.newerB, "at the receipt")
-	if at, took := roll.serving.first(sessionID, event); took {
+	if at, took := roll.serving.first(sessionID, m.event); took {
 		t.Logf("%s reached %s %s after %s (envoy_twobuild, standby) published it on %s, relayed by %s (plain, active)",
-			event, sessionID, at.Sub(m.published).Round(time.Millisecond), roll.newerB.instance, topic, roll.plainA.instance)
+			m.event, sessionID, at.Sub(m.published).Round(time.Millisecond), roll.newerB.instance, topic, roll.plainA.instance)
 	}
 	time.Sleep(mpQuiet)
 	roll.serving.requireKnown(t, []mpMessage{m, next})
@@ -621,7 +638,7 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 	const (
 		sessionID = "ses_tb_roll_window_register"
 		topic     = "notifications.twobuild.mp-roll-window-register"
-		event     = "evt-tb-roll-window-register"
+		mark      = "evt-tb-roll-window-register"
 	)
 	if bus.StreamCaptures(topic) {
 		t.Fatalf("the plain build compiles a subject capturing %s; the row needs a topic only the envoy_twobuild build's subject captures", topic)
@@ -633,13 +650,13 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 	}
 
 	tbRequireRoles(t, roll.plainA, roll.newerB, "at the publish")
-	m := roll.publishThroughNewer(t, sessionID, topic, event)
+	m := roll.publishThroughNewer(t, sessionID, topic, mark)
 	roll.serving.awaitAll(t, []mpMessage{m}, mpGracefulBound)
 	roll.requireInsideRefresh(t, "the receipt")
 	tbRequireRoles(t, roll.plainA, roll.newerB, "at the receipt")
-	if at, took := roll.serving.first(sessionID, event); took {
+	if at, took := roll.serving.first(sessionID, m.event); took {
 		t.Logf("%s reached %s %s after %s (envoy_twobuild, standby) published it on %s, relayed by %s (plain, active)",
-			event, sessionID, at.Sub(m.published).Round(time.Millisecond), roll.newerB.instance, topic, roll.plainA.instance)
+			m.event, sessionID, at.Sub(m.published).Round(time.Millisecond), roll.newerB.instance, topic, roll.plainA.instance)
 	}
 	time.Sleep(mpQuiet)
 	roll.serving.requireKnown(t, []mpMessage{m})
@@ -677,7 +694,7 @@ func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRe
 	const (
 		sessionID = "ses_tb_roll_window_publish"
 		topic     = "notifications.twobuild.mp-roll-window-publish"
-		event     = "evt-tb-roll-window-publish"
+		mark      = "evt-tb-roll-window-publish"
 	)
 	if bus.StreamCaptures(topic) {
 		t.Fatalf("the plain build compiles a subject capturing %s; the row needs a topic only the envoy_twobuild build's subject captures", topic)
@@ -697,23 +714,24 @@ func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRe
 
 	tbRequireRoles(t, roll.plainA, roll.newerB, "at the publish")
 	roll.requireInsideRefresh(t, "the publish")
+	roll.serving.route(mark)
 	published := time.Now()
-	body := fmt.Sprintf(`{"topic":%q,"message":%q}`, topic, "a message published through the older pod mp-event="+event)
+	body := fmt.Sprintf(`{"topic":%q,"message":%q}`, topic, "a message published through the older pod mp-event="+mark)
 	answer := roll.plainA.call(http.MethodPost, "/v1/messages/publish", body)
 	if answer.status != http.StatusOK {
 		t.Fatalf("publish %s through %s (plain): status %d %s %v; want 200, the stream capturing %s since %s (envoy_twobuild) started",
 			body, roll.plainA.instance, answer.status, answer.body, answer.err, topic, roll.newerB.instance)
 	}
-	m := mpMessage{event: event, session: sessionID, published: published}
+	m := tbRoutedMessage(t, answer.body, sessionID, published)
 	mpJournalOf(t).publish(m, topic)
 	seq := tbRequireStored(t, publisher, topic, answer.body)
 	t.Logf("%s (plain) answered 200 and the stream stored the message on %s at sequence %d", roll.plainA.instance, topic, seq)
 	roll.serving.awaitAll(t, []mpMessage{m}, mpGracefulBound)
 	roll.requireInsideRefresh(t, "the receipt")
 	tbRequireRoles(t, roll.plainA, roll.newerB, "at the receipt")
-	if at, took := roll.serving.first(sessionID, event); took {
+	if at, took := roll.serving.first(sessionID, m.event); took {
 		t.Logf("%s reached %s %s after %s (plain, active) took its publish on %s and relayed it",
-			event, sessionID, at.Sub(published).Round(time.Millisecond), roll.plainA.instance, topic)
+			m.event, sessionID, at.Sub(published).Round(time.Millisecond), roll.plainA.instance, topic)
 	}
 	time.Sleep(mpQuiet)
 	roll.serving.requireKnown(t, []mpMessage{m})

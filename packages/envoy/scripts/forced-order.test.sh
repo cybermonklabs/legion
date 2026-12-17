@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: sixteen cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -75,6 +75,15 @@ refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
+# -run with an empty value selects no test, not every forced-order test.
+refused run-empty "forced-order.sh: -run '' selects no test" \
+  '^=== RUN' -run '' ./internal/testnats/hooktest/
+# -run must select forced-order tests alone.
+refused run-not-forced-order 'forced-order.sh: -run ^TestOther does not start with ^TestForcedOrder' \
+  '^=== RUN' -run '^TestOther' ./internal/testnats/hooktest/
+# -count takes a whole number of 1 or more.
+refused count-zero "forced-order.sh: -count '0' is no whole number of 1 or more" \
+  '^=== RUN' -count 0 ./internal/testnats/hooktest/
 # A module whose go.mod replaces nats-server requires one version and links another, and the
 # hooked copy would take the replacement's place: the script refuses it rather than hook the
 # version the requirement names. The fixture replaces it with a local module, so no go command
@@ -139,6 +148,23 @@ if [ "$status" -eq 1 ] && [ "${#events[@]}" -eq 1 ] && [ -s "${events[0]}" ] &&
 else
   echo "FAIL summary: exit $status"
   cat "$out/summary.log"
+  failed=$((failed + 1))
+fi
+
+# A -run that names a subtest no test has: the top-level test runs no subtest and passes, which
+# holds nothing, so the package fails as one whose forced-order tests all skipped does.
+GOWORK=off refused run-subtest-none 'forced-order.sh: no TestForcedOrder test ran in: example.com/summary/pass' \
+  '^ok[[:space:]]' -C "$fixture" -run '^TestForcedOrderPasses$/^none$' ./pass
+
+# -count runs each selected test that many times, and the run passes when every one passes.
+status=0
+env -u RUNNER_TEMP GOWORK=off "$here/forced-order.sh" -C "$fixture" -run '^TestForcedOrderPasses$' -count 3 ./pass \
+  >"$out/count.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && [ "$(grep -c '^--- PASS: TestForcedOrderPasses ' "$out/count.log")" -eq 3 ]; then
+  echo "PASS count: -count 3 ran the selected test 3 times"
+else
+  echo "FAIL count: exit $status, $(grep -c '^--- PASS: TestForcedOrderPasses ' "$out/count.log") passes, want 3"
+  cat "$out/count.log"
   failed=$((failed + 1))
 fi
 
@@ -247,5 +273,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 16"
 [ "$failed" -eq 0 ]

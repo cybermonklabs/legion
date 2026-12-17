@@ -95,7 +95,7 @@ func TestATakeoverPassReachedAfterTheLeaseSteppedDownWritesNothing(t *testing.T)
 			// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the
 			// role by its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no
 			// copy on.
-			handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil)
+			handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil, func() {})
 
 			copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID)
 			records := termRecords(t, harness)
@@ -218,7 +218,7 @@ func TestATakeoverCopyCutByTheTermsEndLogsTheStopNotAFailure(t *testing.T) {
 	defer cancel()
 	// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the role by
 	// its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no copy on.
-	handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil)
+	handOverSweptRole(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored}, nil, func() {})
 
 	if copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID); copies != 0 {
 		t.Errorf("the role's kept lane holds %d copies of %s after a copy the term cut; want none", copies, eventID)

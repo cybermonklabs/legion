@@ -16,31 +16,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// servingHolder is the role's holder whose process stops, servingTaker the session that takes the
+// role from it and servingRole the role.
 const (
-	// servingHolder is the role's holder whose process stops, servingTaker the session that takes
-	// the role from it and servingRole the role.
 	servingHolder = "ses_serving_holder"
 	servingTaker  = "ses_serving_taker"
 	servingRole   = "serving-role"
-	// copiesWatchBound bounds a row's wait for the frames a session stand-in collects.
-	copiesWatchBound = 30 * time.Second
-	// copiesSignalBound bounds a row's wait for a seam it set to be reached.
-	copiesSignalBound = 15 * time.Second
 )
-
-// copiesAwait reports whether signal came within copiesSignalBound.
-func copiesAwait(signal <-chan struct{}) bool {
-	timer := time.NewTimer(copiesSignalBound)
-	defer timer.Stop()
-	select {
-	case <-signal:
-		return true
-	case <-timer.C:
-		return false
-	}
-}
 
 // startServingTakeover has servingHolder hold servingRole and receive n role messages it answers
 // no `done` to, stops its process, and has servingTaker claim the role through the listener's
@@ -54,7 +39,7 @@ func startServingTakeover(t *testing.T, rig *copiesRig, n int) (*sessionStandIn,
 	for i := range n {
 		unread = append(unread, rig.publish(t, servingRole, "", fmt.Sprintf("unread role message %d", i+1), servingHolder))
 	}
-	holder.collect(t, n, copiesWatchBound)
+	holder.receive(t, n)
 	awaitAckState(t, rig.consumers, servingHolder, n, 0)
 	rig.crash(t, servingHolder, holder)
 	taker := rig.startTaker(t, servingTaker)
@@ -62,12 +47,11 @@ func startServingTakeover(t *testing.T, rig *copiesRig, n int) (*sessionStandIn,
 	return taker, unread
 }
 
-// servingRecords is every takeover record of servingRole the stream holds.
+// servingRecords is every takeover record of servingRole the stream holds, read with the row's own
+// context as its bound (copiesRig.ctx).
 func servingRecords(t *testing.T, rig *copiesRig) []bus.StoredTakeoverRecord {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	records, err := rig.harness.client.TakeoverRecords(ctx, servingRole)
+	records, err := rig.harness.client.TakeoverRecords(rig.ctx, servingRole)
 	if err != nil {
 		t.Fatalf("read the takeover records of %s: %v", servingRole, err)
 	}
@@ -100,20 +84,23 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 	met := make(chan struct{})
 	// arrivals counts the passes that have reached their first copy; arrive marks one and, as the
 	// second arrives, closes met to release the first. A counter, not a WaitGroup a goroutine blocks
-	// on, so a row that fails before both arrive leaves nothing waiting past copiesSignalBound.
+	// on, so a row that fails before both arrive leaves nothing waiting past the row's context.
 	var arrivals atomic.Int32
 	arrive := func() {
 		if arrivals.Add(1) == 2 {
 			close(met)
 		}
 	}
-	// meet holds a pass at its first copy until the other pass has reached its own, or
-	// copiesSignalBound has passed.
+	// meet holds a pass at its first copy until the other pass has reached its own, or the row's
+	// context (copiesRig.ctx: the test binary's deadline less the shared wait's margin) has ended.
 	meet := func(first *sync.Once) func(string, string, uint64) error {
 		return func(string, string, uint64) error {
 			first.Do(func() {
 				arrive()
-				copiesAwait(met)
+				select {
+				case <-met:
+				case <-rig.ctx.Done():
+				}
 			})
 			return nil
 		}
@@ -171,14 +158,14 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 			arrive()
 			return
 		}
-		defer release()
 		ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
 		defer cancel()
 		// The role's kept lane holds no copy until a pass stores one, so the sweep reaches the role
 		// by its takeover record alone, as sweepKeptRoleLanes does a lane its walk found no copy on.
-		handOverSweptRole(ctx, sweep, servingRole, records, nil)
+		// The handover gives the guard back itself (release).
+		handOverSweptRole(ctx, sweep, servingRole, records, nil, release)
 	}()
-	passes.Wait()
+	testwait.Returns(t, "the claim route's pass and the holder's sweep pass to end", passes.Wait)
 	select {
 	case <-met:
 	default:
@@ -201,7 +188,7 @@ func TestAClaimRoutePassCutByItsHandoverWindowLeavesTheRestToTheHoldersSweep(t *
 	var claimPass atomic.Bool
 	claimPass.Store(true)
 	var copies atomic.Int32
-	cut := make(chan struct{})
+	cut := make(chan struct{}, 1)
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
 		relayCopy:           copiesRelayCopyHeld(servingRole),
 		claimHandoverWindow: window,
@@ -216,9 +203,7 @@ func TestAClaimRoutePassCutByItsHandoverWindowLeavesTheRestToTheHoldersSweep(t *
 		},
 	})
 	taker, unread := startServingTakeover(t, rig, 3)
-	if !copiesAwait(cut) {
-		t.Fatal("the claim route's pass never reached its second copy")
-	}
+	testwait.Receive(t, "the claim route's pass to reach its second copy", cut)
 	rig.awaitHandoverIdle(t, servingRole)
 	claimPass.Store(false)
 
@@ -233,9 +218,7 @@ func TestAClaimRoutePassCutByItsHandoverWindowLeavesTheRestToTheHoldersSweep(t *
 		}
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	sweepOnce(ctx, keptSweepConfig(*rig.deps.delivery, rig.relays))
+	sweepOnce(rig.ctx, keptSweepConfig(*rig.deps.delivery, rig.relays))
 	received := rig.watch(t, taker, servingTaker, servingRole, unread...)
 	t.Run("case: the holder's sweep went on from what the pass left, and the new holder received each message exactly once", func(t *testing.T) {
 		servingRequireOnce(t, rig, received, unread)

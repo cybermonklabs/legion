@@ -30,7 +30,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - Fixtures captured from a system whose output the change parses.
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
-   - A step that needs a whole suite at the pull request's head names the CI job that runs it.
+   - A step that needs a whole suite at the pull request's head names the job of the pull request's run that runs it. For a suite that run holds back, the step names that suite's own commands for the targets that the change reaches, within the pod's limits, such as `bazel test` with the flags of its CI configuration: the merge group runs the suite.
 3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
 4. **REQUIRED: complete** when step 3 approved a version. Write your `plan` handoff, then call `handoff_complete`. A plan waits on no merge of another pull request: write that need in the plan.
 

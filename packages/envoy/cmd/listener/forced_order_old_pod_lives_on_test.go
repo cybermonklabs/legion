@@ -1,0 +1,230 @@
+//go:build odatrace
+
+// The forced-order rows of a take-over whose old pod lives on: the old pod is told nothing of the
+// take-over, a registration of the session reaches it after the next owner restarted the session's
+// consumer, and the next owner must still be sent every message once, in stream order.
+
+package main
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	// consumerGather is the hooked server's point at the top of a consumer's delivery loop, before
+	// each pass takes the consumer's lock to deliver its next message (testdata/hooked/v<version>/
+	// server.patch, loopAndGatherMsgs).
+	consumerGather = testnats.Point("consumer.gather")
+	// consumerRequeued is the hooked server's report of a message its delivery loop took and put
+	// back at the tail of the redelivery queue, finding no waiting request with interest for it
+	// (testdata/hooked/v<version>/server.patch, loopAndGatherMsgs). It is reported under the
+	// consumer's lock, so the row awaits it and holds nothing there.
+	consumerRequeued = testnats.Point("consumer.requeued")
+	// takeOverConnection names the next owner's session-consumer connection, so the hooks tell its
+	// publishes from the old pod's, whose connection keeps the default name.
+	takeOverConnection = "take-over-session-consumers"
+	// oldPodFrames is how many frames the old pod holds when the take-over comes.
+	oldPodFrames = 16
+	// relayTermOverLine is the line a relay restart writes when it finds its pod's receive term over
+	// and acts on no consumer (sessionRelays.restart).
+	relayTermOverLine = "session relay did not restart the session's consumer: this pod's receive term is over, or another pod may hold the machine's lease; it tries again after its retry wait while the session is still this listener's"
+)
+
+// A take-over whose old pod lives on sends the next owner every message once, in stream order, each
+// as its first delivery, and the old pod sends no pull request to the consumer the next owner
+// recreated, though a registration of the session reaches the old pod after the take-over, as the
+// plugin's heartbeat does.
+//
+// The old pod holds 16 frames under its receive term (oldPodTakesTerm). The take-over passes its
+// term's end without telling it (outlive): its term's context stays live, as a pod cut off from its
+// lease's updates keeps it. The next owner takes a term (nextPodTakesTerm), so its relay restarts
+// the session's consumer, which deletes it and creates it again at its ack floor, ending the old
+// pod's pull with 409 Consumer Deleted. The hook holds the next owner's pull request where the
+// server reads it off that pod's connection (testnats.ClientPublish). Then the registration reaches
+// the old pod. A relay that acts outside its term restarts at the ack floor, keeps the consumer the
+// next owner made, which holds nothing pending and no waiting request, and pulls every message
+// from it. When the old pod's term then ends and its run hands those messages back, its detached
+// pull request is the only one waiting at the consumer, so nats-server's delivery loop takes seq 1
+// off the redelivery queue, drops that request for want of interest and puts seq 1 back at the
+// queue's tail (server/consumer.go, nextWaiting and loopAndGatherMsgs), and the next owner is sent
+// seq 2 first. A relay fenced to its term refuses that restart (relayTermOverLine) and pulls
+// nothing.
+//
+// The "held" row holds the consumer's delivery loop (consumerGather) from the first hand-over
+// nak until the server has applied every one, and lets the next owner's pull request go only once
+// the loop has put seq 1 back (consumerRequeued): the order in which the reorder is certain. The
+// "natural" row runs the same steps with no hold. The row waits for one of the two outcomes, the
+// old pod's pull request on the recreated consumer or its refusal. When the old pod pulls, the row
+// waits until its relay holds every message as a frame, sent to the session, so its hand-over naks
+// every one. Then it ends the old pod's term and waits for its run's hand-over line before it reads
+// whether the old pod pulled, so that reading comes after the last thing the old pod can send.
+func TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder(t *testing.T) {
+	// Not parallel: each row installs the server's forced-order hook (testnats.Hook), a
+	// process-wide CompareAndSwap that refuses a second test hooking the server at once.
+	t.Run("held", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, true) })
+	t.Run("natural", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, false) })
+}
+
+func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop bool) {
+	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	fake := clocktest.New(time.Unix(0, 0))
+	old.relays.clock = fake
+	holdRouteBounds(old.deps)
+	// The next owner: a second pod of the same machine id on the same account, whose relay pulls
+	// the same session consumer and runs on the old pod's fake clock, which nothing moves.
+	next := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, old.url), old.url, old.url, nil,
+		[]bus.ConnectOption{bus.WithName(takeOverConnection)}), old.url, relayPauseFirst, relayPauseMax, nil)
+	next.relays.clock = fake
+
+	sessionID := "ses_old_pod_lives_on_" + id.New()
+	consumer := fixedConsumerName(t, sessionID)
+	pullSubject := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + consumer
+	standIn := startSessionStandIn(t, old.url, sessionID, nil)
+	// Registered before the old pod takes its term, so no wake waits on its run
+	// (holdFramesAtOneInstant says why that matters on a clock nothing moves).
+	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	outlive := oldPodTakesTerm(t, old)
+	stored := make([]uint64, 0, oldPodFrames)
+	for range oldPodFrames {
+		_, seq := old.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		stored = append(stored, seq)
+	}
+	for i, frame := range standIn.receive(t, oldPodFrames) {
+		if frame.seq != stored[i] || frame.listener() != old.relays.inbox {
+			t.Fatalf("frame %d was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), stored[i], old.relays.inbox)
+		}
+	}
+	testwait.Until(t, "the next owner's session cache to hold "+sessionID+" on consumer delivery", func() (string, bool) {
+		entry, err := next.harness.sessions.Get(sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("delivery %q, machine %q", entry.Delivery, entry.MachineID),
+			entry.Delivery == session.DeliveryConsumer && entry.MachineID == next.relays.machineID
+	})
+	// The next owner's restart deletes the consumer and creates it again under its name, so the
+	// consumer's state file must first hold the position the server reports.
+	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
+
+	hooks := testnats.Hook(t)
+	nextPull := hooks.Hold(testnats.ClientPublish, testnats.Subject(pullSubject),
+		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
+			return strings.HasPrefix(e.Client, takeOverConnection)
+		}))
+	outlive()
+	nextPodTakesTerm(t, next)
+	t.Logf("the next owner's pull request is held at %s", nextPull.Reached(t))
+	afterTakeOver := hooks.Mark()
+	oldPulls := func() []testnats.Event {
+		return hooks.Events(testnats.ClientPublish, testnats.Subject(pullSubject), testnats.After(afterTakeOver),
+			testnats.Where("published by the old pod's connection", func(e testnats.Event) bool {
+				return !strings.HasPrefix(e.Client, takeOverConnection)
+			}))
+	}
+
+	// A registration of the session reaches the old pod: its relay is told as a registration tells
+	// it (sessionRelays.registered), with a mark after its run's restart, so the run's retry wait
+	// ends at once (relayRun.wake). The registration's own consumer calls are left out, so the row
+	// reads the relay alone.
+	old.relays.registered(sessionID, false, old.deps.consumers.mark())
+	refused := func() bool {
+		return len(linesIn(old.harness.logs.String(), relayTermOverLine, map[string]any{"session_id": sessionID})) > 0
+	}
+	testwait.Until(t, "the old pod to pull the consumer the next owner recreated, or to refuse its restart as outside its term", func() (string, bool) {
+		if pulls := oldPulls(); len(pulls) > 0 {
+			return "pulled at " + pulls[0].String(), true
+		}
+		return "neither yet", refused()
+	})
+	rePulled := len(oldPulls()) > 0
+	var rePulledSeqs []string
+	if rePulled {
+		// The old pod's pull request took every message. Its relay holds each as a frame once it
+		// has sent it to the session, and only a held frame is handed back with a nak when the term
+		// ends; a message still in the pull's inbox is not, and waits out the consumer's ack wait.
+		// So the term ends only once the stand-in has every message from the old pod, while the
+		// next owner's pull request is still held and sends nothing.
+		for i, want := range stored {
+			frame := testwait.Receive(t, fmt.Sprintf("frame %d of %d from the old pod's pull of the recreated consumer", i+1, oldPodFrames), standIn.frames)
+			if frame.seq != want || frame.listener() != old.relays.inbox {
+				t.Fatalf("frame %d after the take-over was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), want, old.relays.inbox)
+			}
+			withHeldRelayFrame(t, old, frame, func(*relayFrame) {})
+			rePulledSeqs = append(rePulledSeqs, strconv.FormatUint(frame.seq, 10))
+		}
+	}
+
+	var loop *testnats.Hold
+	if holdLoop {
+		loop = hooks.Hold(consumerGather, testnats.Consumer(consumer))
+	}
+	naks := hooks.Mark()
+	oldPodsTermEnds(t, old)
+	awaitLogLine(t, old, "session relay stopped;")
+	if rePulled {
+		// The old pod's hand-over naks the deliveries of the recreated consumer it took; the next
+		// owner's pull request goes on only once the server has applied every one.
+		acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
+		for _, seq := range stored {
+			hooks.Await(t, ackProcessed, testnats.After(naks), testnats.Stream(bus.Stream),
+				testnats.Where("the old pod's hand-over nak of seq "+strconv.FormatUint(seq, 10), func(e testnats.Event) bool {
+					return strings.HasPrefix(e.Subject, acks) && e.Seq == seq
+				}))
+		}
+	}
+	if loop != nil {
+		loop.Release()
+		if rePulled {
+			// The loop's pass after the hold takes seq 1 off the redelivery queue and, finding no
+			// request with interest, puts it back at the tail; the next owner's request goes on only
+			// after that pass, so it cannot be the request the pass finds.
+			t.Logf("the delivery loop put a message back: %s", hooks.Await(t, consumerRequeued, testnats.After(naks), testnats.Consumer(consumer)))
+		}
+	}
+	nextPull.Release()
+
+	var fromOld []string
+	var back []relayedFrame
+	for len(back) < oldPodFrames {
+		frame := testwait.Receive(t, fmt.Sprintf("frame %d of %d from the next owner", len(back)+1, oldPodFrames), standIn.frames)
+		if frame.listener() != next.relays.inbox {
+			fromOld = append(fromOld, strconv.FormatUint(frame.seq, 10))
+			continue
+		}
+		back = append(back, frame)
+	}
+	order := make([]string, len(back))
+	for i, frame := range back {
+		order[i] = strconv.FormatUint(frame.seq, 10) + "/" + frame.msg.Header.Get(relayHeaderDelivered)
+	}
+	t.Logf("the next owner was sent, as seq/delivery: %v; the old pod pulled seq %v from the recreated consumer, and sent seq %v after its hand-over", order, rePulledSeqs, fromOld)
+	for i, want := range stored {
+		if back[i].seq != want {
+			t.Fatalf("the next owner was sent its messages out of stream order: frame %d was seq %d, want %d; it was sent %v", i+1, back[i].seq, want, order)
+		}
+	}
+	if pulls := oldPulls(); len(pulls) > 0 {
+		t.Fatalf("the old pod sent %d pull request(s) to the consumer the next owner recreated, the first at %s, and its relay sent seq %v to the session from it; a pod outside its term acts on no consumer", len(pulls), pulls[0], rePulledSeqs)
+	}
+	if len(fromOld) > 0 {
+		t.Fatalf("the old pod sent seq %v to the session after the take-over", fromOld)
+	}
+	for i, frame := range back {
+		if delivered := frame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
+			t.Fatalf("the next owner was sent seq %d as delivery %s, want its first: its restart created the consumer again at its ack floor, and no other pull took the message from it; it was sent %v", stored[i], delivered, order)
+		}
+	}
+	next.noneThroughMarker(t, standIn, sessionID)
+}

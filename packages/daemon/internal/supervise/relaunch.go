@@ -232,7 +232,7 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 // sentence in front of it (Delivery.message).
 //
 // The delivery has no phase, no run, no entry and no look, so nothing holds it back
-// (phaseHolds, asksRoot), no working copy is adopted for it (adopts), and its confirmation and
+// (stepStands, asksRoot), no working copy is adopted for it (adopts), and its confirmation and
 // retirement leave what the claim is serving alone and end no phase (serving, settle). Its id is
 // relaunchTaskID's. The record is told when a turn confirms a prompt of it (confirmCarrying), as a
 // task's would be, and its text is the record as it stands when the prompt goes (Delivery.message).

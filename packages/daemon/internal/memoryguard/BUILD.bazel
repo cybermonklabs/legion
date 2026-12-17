@@ -42,6 +42,7 @@ go_test(
         "wake_linux_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":memoryguard"],
     tags = ["x86_64"],
     deps = [

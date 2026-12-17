@@ -17,7 +17,9 @@ type MeasureEvent struct {
 	Point string
 	// Gen is the consumer file store's generation, one per ConsumerStore call; 0 if none.
 	Gen uint64
-	// Name is the consumer's name, at a file store point and at meta.apply.
+	// Name is the consumer's name, at a file store point, at meta.apply and at consumer.gather,
+	// the top of a consumer's delivery loop (loopAndGatherMsgs), before each pass takes the
+	// consumer's lock to deliver its next message.
 	Name string
 	// Store is the stream's store directory at a file store point, and the server's own store
 	// directory (Options.StoreDir) at a server point.
@@ -32,7 +34,10 @@ type MeasureEvent struct {
 	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores;
 	// at stream.signal, the stream sequence of the stored message whose signal the stream is about to
 	// hand its consumers; at ack.process and ack.processed, the stream sequence parsed from the
-	// acknowledgement's reply subject (streamSeqFromReply).
+	// acknowledgement's reply subject (streamSeqFromReply); at consumer.requeued, the stream
+	// sequence of the message the delivery loop took and put back at the tail of the redelivery
+	// queue, finding no waiting request with interest for it. consumer.requeued is reported with
+	// the consumer's lock held, so it is no hold point: a test awaits it and holds nothing there.
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -48,7 +53,8 @@ type MeasureEvent struct {
 	// the consumer delivered the message with, which names the consumer and the sequences.
 	Subject string
 	// Stream is the stream's name at stream.apply, stream.signal, ack.process, ack.processed,
-	// meta.apply, msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
+	// consumer.gather, meta.apply, msgget.timeSelected and the duplicate-window points
+	// (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -112,6 +118,52 @@ func (s *Server) MeasureCampaign() int {
 		}
 	}
 	return started
+}
+
+// MeasureObserveConsumer puts s's copy of consumer's Raft group, on stream in account, into
+// observer mode, as nats-server puts every group of a server in lame duck (transferRaftLeaders),
+// and answers whether s held a copy that does not lead the group; a copy that leads it is left as
+// it is. An observer starts no vote, neither when its election timeout ends (switchToCandidate) nor
+// when the leader hands it the group as it steps down (processAppendEntry's EntryLeaderTransfer),
+// so it goes on naming that leader after the leader has deleted its own copy while no other copy of
+// the group starts a vote: a vote request of a later term clears an observer's leader too
+// (processVoteRequest). The lookups are JetStreamStepdownConsumer's.
+func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
+	acc, err := s.LookupAccount(account)
+	if err != nil {
+		return false
+	}
+	mset, err := acc.lookupStream(stream)
+	if err != nil {
+		return false
+	}
+	n := mset.lookupConsumer(consumer).raftNode()
+	if n == nil || n.Leader() {
+		return false
+	}
+	n.SetObserver(true)
+	return true
+}
+
+// MeasureStepDownMeta has s, while it leads the JetStream meta group, hand the group to the member
+// whose node name is preferred (Server.NodeName), as $JS.API.META.LEADER.STEPDOWN with a preferred
+// server does (jsLeaderStepDownRequest), without the system account's connection that request
+// needs. It answers the step down's error: errNotLeader when s does not lead the group. A preferred
+// member the leader does not hear from is passed over for another (raft StepDown). The group is read
+// under the JetStream lock, as jsLeaderStepDownRequest reads it, since a shutdown clears it under
+// that lock (shutdownJetStream).
+func (s *Server) MeasureStepDownMeta(preferred string) error {
+	js, cc := s.getJetStreamCluster()
+	if js == nil || cc == nil {
+		return errNotLeader
+	}
+	js.mu.RLock()
+	meta := cc.meta
+	js.mu.RUnlock()
+	if meta == nil {
+		return errNotLeader
+	}
+	return meta.StepDown(preferred)
 }
 
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
@@ -193,4 +245,18 @@ func measureServer(s *Server, point string) {
 		return
 	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), ServerID: s.ID(), Store: s.getOpts().StoreDir})
+}
+
+// measureSendQ reports the client of s's Raft send queue registered with the account
+// SystemAccount answered (sendq.registered), naming that account, "" for none: a client with no
+// account delivers nothing, so every Raft message s sends then goes nowhere.
+func measureSendQ(s *Server, c *client, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	var account string
+	if c.acc != nil {
+		account = c.acc.Name
+	}
+	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: account})
 }
