@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -102,7 +103,33 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 	git := fixturegit.Isolated(t, t.TempDir())
 	a := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "implementation\n"}, "A")
 	ctx := context.Background()
-	// C and D start once A passed; E starts once C finished and D passed, and is held.
+	// approved writes the pass of each input that task id's review step attests, at the head its
+	// join left, under the run its join started: the rows its round's approval writes before its
+	// step passes (workflow's approveAttestation). The approval needs the task's pull request and a
+	// reviewer, which this rig does not stand up, so the test writes those rows.
+	approved := func(ctx context.Context, tx pgx.Tx, id string) error {
+		stored, err := r.records.Plan(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation)
+		if err != nil {
+			return err
+		}
+		task, _ := stored.TaskOf(id)
+		run, found, err := r.records.LatestRun(ctx, tx, taskBranchIssue.Key, task.Place.StepPlace(id))
+		if err != nil || !found {
+			return fmt.Errorf("the run of task %s's review step (found %t): %w", id, found, err)
+		}
+		for _, input := range stored.AttestedInputs(id, task.Place.Position) {
+			attested, _ := stored.TaskOf(input)
+			if err := r.records.PutAttestation(ctx, tx, record.Attestation{Issue: taskBranchIssue.Key, Generation: taskBranchIssue.Generation,
+				Task: input, Attester: id, Position: task.Place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
+				SourceHead: attested.PassedHead, ReadHead: task.JoinedHead, Verdict: "pass"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// C and D start once A passed. C's review passes A at the head of its join, and C finishes;
+	// E starts once C finished and D passed, its review passes A and D at the head of its join,
+	// and E, which merges, is held at its merge.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, a)})
 	}); err != nil {
@@ -116,28 +143,31 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 	d := r.github.Commit(t, r.branch(t, "d"), map[string]string{"d.txt": "the dependent's own work\n"}, "D started early")
 	// D's join starts its real implementation run, whose nonzero entry fences the ancestry read.
 	r.run(t, "d")
+	r.run(t, "c")
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := approved(ctx, tx, "c"); err != nil {
+			return err
+		}
 		if err := recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskDone, a),
 			stepPassedAt("c", record.TaskDone, attested), stepPassedAt("d", record.TaskPassed, d)}); err != nil {
 			return err
 		}
-		if err := r.startTask(ctx, tx, "e"); err != nil {
+		return r.startTask(ctx, tx, "e")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.run(t, "e")
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := approved(ctx, tx, "e"); err != nil {
 			return err
 		}
-		if err := r.records.HoldTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "e"), record.HoldEscalated); err != nil {
+		e, err := r.storedTask(ctx, tx, "e")
+		if err != nil {
 			return err
 		}
-		for _, evidence := range []record.Attestation{
-			{Task: "a", Attester: "c", SourceHead: a, ReadHead: attested},
-			{Task: "a", Attester: "e", SourceHead: a, ReadHead: d},
-			{Task: "d", Attester: "e", SourceHead: d, ReadHead: d},
-		} {
-			evidence.Issue, evidence.Generation, evidence.Position, evidence.Entry, evidence.Attempt, evidence.Verdict = taskBranchIssue.Key, 1, 1, 1, 1, "pass"
-			if err := r.records.PutAttestation(ctx, tx, evidence); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{{Issue: taskBranchIssue.Key,
+			Generation: taskBranchIssue.Generation, Task: "e", State: record.TaskHeld, Place: record.TaskPlace{Kind: record.PlaceMerge},
+			PassedHead: e.JoinedHead, HoldReason: record.HoldEscalated}})
 	}); err != nil {
 		t.Fatal(err)
 	}
