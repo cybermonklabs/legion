@@ -15,7 +15,6 @@
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
-import { LaunchRoles } from "./deployment-roles";
 import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
@@ -620,10 +619,6 @@ export const LaunchRequest = z.strictObject({
 });
 export type LaunchRequest = z.infer<typeof LaunchRequest>;
 
-/** An owner-cases owner's launch, with the case's deployment roles where it has them. */
-export const OwnerCasesLaunchRequest = LaunchRequest.extend({ roles: LaunchRoles.optional() });
-export type OwnerCasesLaunchRequest = z.infer<typeof OwnerCasesLaunchRequest>;
-
 /** `texts/launch-answer.json`: the system prompt's file, the pane's environment, and each publish
  * to the run's Envoy listener, with its dedupe key. A controller's notice also carries the issue
  * its row was of and the notice as the publish carried it, marked as the daemon's outbox marks it,
@@ -661,7 +656,6 @@ export const PlanRequest = z.strictObject({
   artifactId: nonEmpty,
   version: positive,
   latestVersion: positive,
-  roles: LaunchRoles.optional(),
   blocks: z.array(
     z.strictObject({
       id: nonEmpty,
@@ -1018,7 +1012,7 @@ export type Judgment = z.infer<typeof Judgment>;
  * the first two is ever a pass.
  * An owner-cases set that did not run and that the original source head requires has the cell
  * `set:<set>`, none of its required runs scored, `notRun` the reason it did not run, and verdict
- * `UNKNOWN`: B3 and split under `head`, the twelve and B2 under each label whose arms run their
+ * `UNKNOWN`: split under `head`, the twelve and B2 under each label whose arms run their
  * cases (owner-cases-score.ts ownerCasesCells). No other cell has `notRun`. */
 export const CellLine = z
   .strictObject({

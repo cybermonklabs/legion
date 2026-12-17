@@ -575,7 +575,7 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 	}
 }
 
-// A review role — the reviewer, or a review role the deployment defines — works in the issue's one
+// A review role — the reviewer, or a review role the issue's plan defines — works in the issue's one
 // workspace, as every role does, so its turn and its background job each hold a writer's adoption
 // of that working copy alone, whatever launch it records (supervise.Claim.ReviewLaunchGeneration).
 // While the review role is in a turn and no claim of the issue has sent an activity report, the

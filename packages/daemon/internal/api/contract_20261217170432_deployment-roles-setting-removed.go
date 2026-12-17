@@ -1,0 +1,42 @@
+package api
+
+// 20261217170432 deployment-roles-setting-removed: `GET /legion/v1/state` serves `settings` with
+// no `roles` key, since the daemon reads no `roles` setting: a role comes from the plan of an
+// issue (its plan_role blocks) and a repository's role files (.legion/roles/<role>.md), and the
+// loader refuses a legion.yaml that still sets `roles`, naming what replaced it. The key was
+// absent already for every deployment that defined no role of its own, so a reader of any
+// contract reads its absence as it always has, and no band restores it. The same release tells
+// an owner's launch no role of the deployment in its addressing (daemon.DeploymentRolesFragment
+// lists Legion's five alone), and every launch's role identities (runtime.RoleIdentitiesVariable)
+// name Legion's six alone. No pod made by an earlier daemon breaks under this one, so
+// DaemonAPIFloor does not move.
+//
+// The answers that named a role of the deployment change their words, and none changes its code
+// or status. `POST /legion/v1/operator/claims` refuses every role but Legion's six with `role "X"
+// is not one the operator spawns (architect, planner, implementer, tester, reviewer, merger)`,
+// where it refused a name outside the role grammar with `role "X" is not one of …` and a role no
+// deployment defined with `role "X" is not a spawnable role; deployment-defined roles: …`. The
+// `INVALID_ROLE` refusal of the controller's agent actions lists the roles ending `, or a role of
+// the issue's plan`, where it ended `, or a role of this deployment`. `VERDICT_ROLE_FORBIDDEN`
+// reads `only a tester or a role of the issue's plan reports a verdict`, where it read `only a
+// tester, a role of the deployment or a role of the issue's plan reports a verdict`. The
+// `lastError` of a start that waits on its pod and the controller's `pod-wait-held` notice say
+// the pod was made or built `before the issue's plan named <role>`, where they said `before the
+// deployment defined <role>`. `POST /legion/v1/claims/compact` and
+// `POST /legion/v1/operator/claims/{token}/compact` no longer answer 500 `RECORD_UNAVAILABLE` for
+// a read of the harness a claim's role runs on: that harness is the configuration's alone, and
+// nothing is read for it.
+//
+// `POST /legion/v1/plans/register` (register_plan) takes a step whose role neither Legion nor the
+// plan defines where the issue's repository defines it in a role file, `.legion/roles/<role>.md`
+// at its default branch's head, and records that role with the plan as a role the plan defines;
+// a file that defines no role is a `409 PLAN_REFUSED` reason naming the file, the commit and what
+// is wrong, a read of the file that fails is `502 REPOSITORY_READ_FAILED`, and the reason for a
+// step whose role nobody defines reads `step <n> of task <id> names the role <role>, which neither
+// Legion, the plan nor the repository's .legion/roles defines.`, where it read `… which neither the
+// deployment nor the plan defines.`.
+const deploymentRolesSettingRemovedContract = 20261217170432
+
+func init() {
+	registerEntry(contractEntry{id: deploymentRolesSettingRemovedContract, slug: "deployment-roles-setting-removed"})
+}

@@ -141,13 +141,15 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // registerPlan is register_plan. It authorizes the owner (planOwner), reads the
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
 // reads the plan's blocks at the version given, each task block in its place and each need as
-// the task it names (planAt, through plan.FromBlocks), and refuses with one reason for each cause
-// of a plan this release does not carry out or no release can (plan.Refusals), the first
-// plan.MostReasons of each kind named and the rest of it counted; each of those answers records
-// nothing. A plan both take is recorded as intake.PlanGiven, its needs as task ids, whose rules of
-// a later version are the workflow's, and answered with each task's needs, the tasks the version
-// added (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two
-// of which the route reads from the store once the fact is taken (takenAt).
+// the task it names (planAt, through plan.FromBlocks), adds to the roles the plan defines each
+// role its issue's repository defines for a step that names no other role (withRepositoryRoles),
+// and refuses with one reason for each cause of a plan this release does not carry out or no
+// release can (plan.Refusals), the first plan.MostReasons of each kind named and the rest of it
+// counted; each of those answers records nothing. A plan both take is recorded as
+// intake.PlanGiven, its needs as task ids, whose rules of a later version are the workflow's, and
+// answered with each task's needs, the tasks the version added (RegisteredPlan.Added) and the act
+// each running task stands at (RunningStep), the last two of which the route reads from the store
+// once the fact is taken (takenAt).
 //
 // The fact also carries the plan in force as the route reads it before the fact (heldAt): a later
 // version is compared with it under the fact lock, where no read of Dispatch runs, and the part,
@@ -203,12 +205,16 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if given, ok = s.withRepositoryRoles(w, r, req.Issue, given); !ok {
+		return
+	}
 	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
 	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
 	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
-	// role the deployment defines is a role a step names.
+	// role of Legion's, or one the plan itself defines, a role of its repository's among them, is a
+	// role a step names.
 	refusals := plan.Refusals(given, s.deployment)
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
@@ -229,6 +235,52 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
+}
+
+// withRepositoryRoles is given with each role its issue's repository defines added to the roles
+// the plan defines: the daemon's answer (Options.RepositoryRoles) for each name a step of given
+// names, once, in the order the steps name them, that neither Legion (plan.IsLegionName), the
+// deployment nor the plan defines. The fact records such a role as one of the plan's, so every
+// later reader of the plan in force — a launch's prompt, model and App, the harness, a pod's slots —
+// takes it as a role the plan defines, judged as one by plan.Refusals here. The definition is the
+// file as this read found it: a later change of the file reaches the issue only with a later
+// version of the plan. A file that defines no role refuses the plan with the daemon's reason for
+// it, and a read that fails is answered 502 REPOSITORY_READ_FAILED; neither records anything. A
+// server given no reader, or a plan with no such name, reads none.
+func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan) (plan.Plan, bool) {
+	if s.repositoryRoles == nil {
+		return given, true
+	}
+	defined := make(map[string]bool, len(given.Roles))
+	for _, role := range given.Roles {
+		defined[role.Name] = true
+	}
+	var names []string
+	for _, task := range given.Tasks {
+		for _, step := range task.Steps {
+			if defined[step.Role] || plan.IsLegionName(step.Role) || s.deployment.Defines(step.Role) {
+				continue
+			}
+			defined[step.Role] = true
+			names = append(names, step.Role)
+		}
+	}
+	if len(names) == 0 {
+		return given, true
+	}
+	roles, refusals, err := s.repositoryRoles(r.Context(), issue, names)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the role files of an issue's repository", "issue", issue, "roles", names)
+		s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf(
+			"could not read the role files of %s's repository (%v); nothing was recorded: retry register_plan", issue, err))
+		return plan.Plan{}, false
+	case len(refusals) > 0:
+		s.writeRefusal(w, r, intake.PlanRefused(refusals))
+		return plan.Plan{}, false
+	}
+	given.Roles = append(given.Roles, roles...)
+	return given, true
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact

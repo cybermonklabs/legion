@@ -146,7 +146,7 @@ export interface HandoffReportInput {
   readonly completionPhase?: LegionIssue["completionPhase"];
   /** The claim's delivered step and its working copy, as the daemon's task state names them. */
   readonly step?: StepCopy;
-  /** The session's claim role: one of Legion's six, a role of the deployment or a role of the issue's plan. */
+  /** The session's claim role: one of Legion's six or a role of the issue's plan. */
   readonly role: LegionStepRole;
   /** The pull request of the step's branch as the daemon's record holds it, absent where the
    * record holds none. A supplied `step` carries its own pull request instead. */

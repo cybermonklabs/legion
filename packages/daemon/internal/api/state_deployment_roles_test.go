@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -520,30 +519,6 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 		BootToken: boot, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: "agent-" + session, PluginContract: contract,
 	}, nil)
-}
-
-// A claim of a role of the deployment whose launch installs no plugin, whose plugin is its pod
-// image's own, registering from a plugin below deploymentRolesContract's entry, is refused before
-// its machine records anything, and the refusal names the pod image as the remedy: no relaunch of
-// this daemon moves that plugin, whether the daemon can relaunch onto a plugin or not. On a daemon
-// that relaunches onto no plugin both of the refusal's reasons hold, and the launch's is the one
-// named, as the machine reads it first too (supervise's staleRegistration).
-func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.T) {
-	added := entryNumber(deploymentRolesContract)
-	contract := added - 1
-	for _, relaunchable := range []bool{true, false} {
-		t.Run(fmt.Sprintf("relaunchable %t", relaunchable), func(t *testing.T) {
-			h := newCheckerHarnessInstallingNothing(t, relaunchable,
-				func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == "checker", nil })
-			token, answer := checkerRegistered(t, h, contract)
-			wantRoleContractRefusal(t, answer, "checker", contract, added, "pod image")
-			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 || stored.PluginContract != 0 {
-				t.Errorf("the refused registration left the claim the session %q, a capability of %d bytes and the "+
-					"contract %d, want none: it is refused before its machine records it",
-					stored.Session, len(stored.CapabilityHash), stored.PluginContract)
-			}
-		})
-	}
 }
 
 // A claim of a role of the deployment registering from a plugin below deploymentRolesContract's

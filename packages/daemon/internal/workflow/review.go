@@ -2447,7 +2447,7 @@ type capAgent struct {
 
 // capAgents is every agent the review round cap prompts on issue: the agent of each step of the
 // task of w whose role has the type planning, implementation, testing or review, including a
-// deployment's own role. Each worker is resolved at its step's own place from the latest stored
+// role the issue's plan defines. Each worker is resolved at its step's own place from the latest stored
 // run of this generation, or by the start's own claim rule when no run has started.
 // Two agents of one role are both prompted; two steps one claim works prompt it once, with
 // both types. No step the owner works is prompted: the pr-blocked notice tells the owner.
@@ -2497,8 +2497,8 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // the implementation, testing and review steps work through it (capPrompt).
 var capPromptTypes = []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capNamed names each of agents that works a step of one of types, a role of the deployment or of
-// the issue's plan included, by its claim's agent (factAgent), the role's own where the token
+// capNamed names each of agents that works a step of one of types, a role of the issue's plan
+// included, by its claim's agent (factAgent), the role's own where the token
 // names none, so two agents of one role stay distinct: "the planner", in the order of agents.
 func capNamed(agents []capAgent, types ...plan.Type) []string {
 	var named []string

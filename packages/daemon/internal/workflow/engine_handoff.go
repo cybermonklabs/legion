@@ -71,7 +71,7 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 
 // leavesAPhase says whether role works a step of a task's line and so can leave one: Legion's own
 // roles of a step (the planner, the implementer, the tester, the reviewer) and the merger, and a
-// role the deployment defines (claim.IsDeploymentRole). The architect accepts with sign_off and
+// role the issue's plan defines (claim.IsDeploymentRole). The architect accepts with sign_off and
 // completes nothing, and a name that is no role works nothing.
 func leavesAPhase(role claim.Role) bool {
 	switch role {

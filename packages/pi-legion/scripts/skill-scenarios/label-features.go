@@ -1,6 +1,6 @@
-// label-features reads declarations, with -roles-calls the calls of DeploymentRolesFragment, and
-// with -step-roles the step roles the label's plan package declares. It imports none of the
-// label's packages and compiles no tests.
+// label-features reads the declarations of the prompts Composer's ComposeSubOwner, and with
+// -step-roles the step roles the label's plan package declares. It imports none of the label's
+// packages and compiles no tests.
 package main
 
 import (
@@ -20,15 +20,6 @@ type declaration struct {
 	Name string `json:"name"`
 	File string `json:"file"`
 	Line int    `json:"line"`
-}
-
-// call is one call of a function in a package's non-test Go: its file from the checkout's root,
-// the line of the call, and the first and last line of the innermost statement that holds it.
-type call struct {
-	File  string `json:"file"`
-	Line  int    `json:"line"`
-	First int    `json:"first"`
-	Last  int    `json:"last"`
 }
 
 // roleNames is the step roles a label's daemon declares: the Name of each element of its plan
@@ -76,9 +67,11 @@ func packageFiles(root, pkg string, positions *token.FileSet) ([]parsedFile, err
 	return files, nil
 }
 
-func declarations(root, pkg, wanted string) ([]declaration, error) {
+// composerMethods lists each declaration of the method wanted of the Composer type, by value or
+// by pointer, in the non-test Go of packages/daemon/internal/prompts.
+func composerMethods(root, wanted string) ([]declaration, error) {
 	positions := token.NewFileSet()
-	files, err := packageFiles(root, pkg, positions)
+	files, err := packageFiles(root, "prompts", positions)
 	if err != nil {
 		return nil, err
 	}
@@ -86,69 +79,18 @@ func declarations(root, pkg, wanted string) ([]declaration, error) {
 	for _, file := range files {
 		for _, node := range file.tree.Decls {
 			fn, ok := node.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != wanted {
+			if !ok || fn.Name.Name != wanted || fn.Recv == nil || len(fn.Recv.List) != 1 {
 				continue
 			}
-			if pkg == "prompts" {
-				if fn.Recv == nil || len(fn.Recv.List) != 1 {
-					continue
-				}
-				receiver := fn.Recv.List[0].Type
-				if pointer, ok := receiver.(*ast.StarExpr); ok {
-					receiver = pointer.X
-				}
-				composer, ok := receiver.(*ast.Ident)
-				if !ok || composer.Name != "Composer" {
-					continue
-				}
-			} else if fn.Recv != nil {
+			receiver := fn.Recv.List[0].Type
+			if pointer, ok := receiver.(*ast.StarExpr); ok {
+				receiver = pointer.X
+			}
+			if composer, ok := receiver.(*ast.Ident); !ok || composer.Name != "Composer" {
 				continue
 			}
 			found = append(found, declaration{fn.Name.Name, file.rel, positions.Position(fn.Name.Pos()).Line})
 		}
-	}
-	return found, nil
-}
-
-// calls lists each call of the function wanted, by its name or as a selector's, in the non-test Go
-// of packages/daemon/internal/<pkg>, in the order of the files' names and the calls' places, each
-// with the lines of the innermost statement that holds it (the call's own where none does). A
-// declaration, a comment or a string that names the function is no call.
-func calls(root, pkg, wanted string) ([]call, error) {
-	positions := token.NewFileSet()
-	files, err := packageFiles(root, pkg, positions)
-	if err != nil {
-		return nil, err
-	}
-	found := []call{}
-	for _, file := range files {
-		ast.PreorderStack(file.tree, nil, func(node ast.Node, stack []ast.Node) bool {
-			expression, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			var name string
-			switch fun := expression.Fun.(type) {
-			case *ast.Ident:
-				name = fun.Name
-			case *ast.SelectorExpr:
-				name = fun.Sel.Name
-			}
-			if name != wanted {
-				return true
-			}
-			line := positions.Position(expression.Pos()).Line
-			first, last := line, positions.Position(expression.End()).Line
-			for at := len(stack) - 1; at >= 0; at-- {
-				if statement, ok := stack[at].(ast.Stmt); ok {
-					first = positions.Position(statement.Pos()).Line
-					last = positions.Position(statement.End()).Line
-					break
-				}
-			}
-			found = append(found, call{file.rel, line, first, last})
-			return true
-		})
 	}
 	return found, nil
 }
@@ -248,13 +190,6 @@ func roleDefNames(value ast.Expr) ([]string, error) {
 func main() {
 	var answer any
 	switch {
-	case len(os.Args) == 3 && os.Args[1] == "-roles-calls":
-		found, err := calls(os.Args[2], "daemon", "DeploymentRolesFragment")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		answer = found
 	case len(os.Args) == 3 && os.Args[1] == "-step-roles":
 		found, err := stepRoles(os.Args[2])
 		if err != nil {
@@ -263,18 +198,14 @@ func main() {
 		}
 		answer = found
 	case len(os.Args) == 2:
-		declared := map[string][]declaration{}
-		for _, query := range [2][2]string{{"daemon", "DeploymentRolesFragment"}, {"prompts", "ComposeSubOwner"}} {
-			found, err := declarations(os.Args[1], query[0], query[1])
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			declared[query[0]] = found
+		found, err := composerMethods(os.Args[1], "ComposeSubOwner")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
-		answer = declared
+		answer = map[string][]declaration{"prompts": found}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: label-features <label checkout> | label-features -roles-calls <label checkout> | label-features -step-roles <label checkout>")
+		fmt.Fprintln(os.Stderr, "usage: label-features <label checkout> | label-features -step-roles <label checkout>")
 		os.Exit(2)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(answer); err != nil {

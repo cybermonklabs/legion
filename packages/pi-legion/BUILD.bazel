@@ -227,7 +227,6 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
     "scripts/skill-scenarios/ask-oracle.ts",
     "scripts/skill-scenarios/block-schema.ts",
     "scripts/skill-scenarios/case-patch.ts",
-    "scripts/skill-scenarios/deployment-roles.ts",
     "scripts/skill-scenarios/dispatch-blocks.ts",
     "scripts/skill-scenarios/dispatch-blocks-environment.ts",
     "scripts/skill-scenarios/dispatch-blocks-glue.ts",

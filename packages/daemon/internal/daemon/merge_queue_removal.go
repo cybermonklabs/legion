@@ -216,7 +216,7 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A review role the deployment or the issue's plan defines whose issue pod's role-init
+// retired. A review role the issue's plan defines whose issue pod's role-init
 // prepares no recorded review commits for it receives nothing there (supervise.Deps.DeliveryWaits).
 // One that is not released waits for the pod's replacement. A released one goes through the
 // design gate and wake before the row waits for that replacement.

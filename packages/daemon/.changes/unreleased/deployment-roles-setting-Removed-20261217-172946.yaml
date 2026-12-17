@@ -1,0 +1,25 @@
+kind: Removed
+body: |-
+    `legion.yaml` has no `roles` setting. A role beyond Legion's own comes from an issue's plan, as
+    a `plan_role` block, and a repository adds to or replaces the text of one of Legion's roles with
+    its role file, `.legion/roles/<role>.md`. The loader refuses a `legion.yaml` that sets `roles`
+    and names what replaces it, so the daemon does not boot and `legion config check` exits 1:
+    remove the key before you upgrade. `worker_backends`, `role_config_files`,
+    `worker_stall_backstop_hours` and a hook's `roles` take Legion's roles alone, `legion config
+    check` prints no `roles.<name>` line, and `role_types` stays. A task whose step names a role
+    that only the settings defined stops at boot, and its owner is told; a version of its plan
+    with a `plan_role` block for that role starts it again. A completion's `VERDICT_ROLE_FORBIDDEN`
+    refusal reads `only a tester or a role of the issue's plan reports a verdict`.
+    A repository's role file for a name none of Legion's defines a role of its own, whose front
+    matter names its `type` (one of Legion's five or one `role_types` adds) and may name its
+    `model`, and whose text is its prompt: `register_plan` reads it from the issue's repository at
+    its default branch's head for a step whose role neither Legion nor the plan defines, records it
+    with that version of the plan, refuses a file that defines no role with `409 PLAN_REFUSED`
+    naming the file, and answers a failed read `502 REPOSITORY_READ_FAILED`; a step whose role
+    nobody defines is refused as `… which neither Legion, the plan nor the repository's
+    .legion/roles defines.`
+    `GET /legion/v1/state` serves `settings` with no `roles` key (daemon API contract entry
+    20261217170432).
+time: 2026-12-17T17:29:46Z
+custom:
+    Issue: deployment-roles-setting

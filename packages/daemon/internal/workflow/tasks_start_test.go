@@ -825,7 +825,7 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-	const why = "step 1 names the role checker, which the deployment no longer defines"
+	const why = "step 1 names the role checker, which neither Legion nor the issue's plan defines"
 	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
 		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
@@ -450,6 +451,70 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 	role, err := fresh.read(ctx, widgets, "main", claim.RoleTester)
 	if err == nil || !strings.Contains(err.Error(), "acme/widgets") || !strings.Contains(err.Error(), "tester") || !strings.Contains(err.Error(), "merge") {
 		t.Fatalf("read of a file whose mode is merge, with no earlier copy = %+v, %v; want a failure naming the repository, the role and the mode", role, err)
+	}
+}
+
+// A role file for a name none of Legion's defines the role register_plan adds to a plan
+// (repositoryRoles.definitions): the file is read at the head commit of the branch given, as a
+// launch reads a role file, and read as the role it defines (prompts.ParseRepositoryRoleDefinition):
+// its type, its model and its prompt. A name the repository holds no file for defines nothing. A
+// file that defines no role — a type none of the types given, no type, or a mode — is a refusal
+// naming the file, the repository, the commit and what is wrong, never a role and never a read
+// that fails. A read that fails with no copy kept is the error, naming the repository and the
+// role. The control is the mode: a read that judged the file as an overlay of one of Legion's
+// roles (prompts.ParseRepositoryRole) would refuse `mode: merge` as a read that fails, so the
+// second read would answer an error rather than three refusals.
+func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
+	t.Parallel()
+	const roles = "/repos/acme/widgets/contents/.legion/roles/"
+	github := newRoleFileGitHub(t, map[string]string{
+		roles + "fuzzer.md":  "---\ntype: testing\nmodel: fuzz-model\n---\n\n# Fuzzer\n\nFuzz the parser.\n",
+		roles + "bogus.md":   "---\ntype: fuzz\n---\n# Bogus\n",
+		roles + "untyped.md": "---\nmodel: fuzz-model\n---\n# Untyped\n",
+		roles + "merged.md":  "---\nmode: merge\ntype: testing\n---\n# Merged\n",
+	})
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, nil, &logs)
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	types := []stepplan.Type{stepplan.TypeDesign, stepplan.TypePlanning, stepplan.TypeImplementation, stepplan.TypeTesting, stepplan.TypeReview, "security"}
+
+	defined, refused, err := files.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer", "absent"}, types)
+	want := []stepplan.PlanRole{{Name: "fuzzer", Type: stepplan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}}
+	if err != nil || len(refused) != 0 || !reflect.DeepEqual(defined, want) {
+		t.Fatalf("definitions of fuzzer and absent = %+v, %+v, %v; want %+v alone", defined, refused, err, want)
+	}
+	for _, read := range github.contentsReads() {
+		if read.ref != releaseHead {
+			t.Errorf("a read asked %+v, want ref %s, the head commit of release/v7.1", read, releaseHead)
+		}
+	}
+
+	defined, refused, err = files.definitions(ctx, widgets, "release/v7.1", []string{"bogus", "untyped", "merged"}, types)
+	if err != nil || len(defined) != 0 || len(refused) != 3 {
+		t.Fatalf("definitions of bogus, untyped and merged = %+v, %+v, %v; want three refusals and no role", defined, refused, err)
+	}
+	for i, names := range [][]string{
+		{".legion/roles/bogus.md", `"fuzz"`, "design, planning, implementation, testing, review, security"},
+		{".legion/roles/untyped.md", "no type"},
+		{".legion/roles/merged.md", "mode"},
+	} {
+		reason := refused[i]
+		if reason.Task != "" || !strings.HasSuffix(reason.Reason, ".") {
+			t.Errorf("refusal %d = %+v, want a reason of the whole plan that ends its sentence", i+1, reason)
+		}
+		for _, name := range append(names, "acme/widgets", releaseHead) {
+			if !strings.Contains(reason.Reason, name) {
+				t.Errorf("refusal %d = %q, want it to name %q", i+1, reason.Reason, name)
+			}
+		}
+	}
+
+	github.answer(http.StatusBadGateway)
+	fresh := newTestRoleFiles(github, nil, &logs)
+	if defined, refused, err := fresh.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"}, types); err == nil ||
+		!strings.Contains(err.Error(), "acme/widgets") || !strings.Contains(err.Error(), "fuzzer") {
+		t.Fatalf("definitions while GitHub refuses, with no copy kept = %+v, %+v, %v; want a failure naming the repository and the role", defined, refused, err)
 	}
 }
 

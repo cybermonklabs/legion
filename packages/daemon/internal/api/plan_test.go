@@ -148,11 +148,11 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 		})
 		t.Run("version 2", func(t *testing.T) {
 			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-				PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."})
+				PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."})
 		})
 		t.Run("version 3", func(t *testing.T) {
 			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges,
-				PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither the deployment nor the plan defines."})
+				PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."})
 		})
 		// A version that keeps the task of the default steps and adds a second that neither needs is a
 		// plan of two tasks whose work would each merge, like any other: the route refuses it, so the
@@ -221,7 +221,7 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 // implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
-	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
 		name       string
@@ -257,6 +257,118 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fuzzer is the role these tests' repository defines in its file .legion/roles/fuzzer.md.
+var fuzzer = plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}
+
+// repositoryRolesRead is one read register_plan made of the roles an issue's repository defines
+// (Options.RepositoryRoles): the issue and the names it asked for.
+type repositoryRolesRead struct {
+	issue string
+	names []string
+}
+
+// rolesReader is a reader of the roles an issue's repository defines (Options.RepositoryRoles).
+type rolesReader = func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, []plan.Refusal, error)
+
+// register_plan asks the daemon for the roles the issue's repository defines
+// (Options.RepositoryRoles) for each name a step of the plan names that neither Legion, the
+// deployment nor the plan defines, and adds each role the daemon answers to the plan's roles before
+// it judges the plan. `implementer fuzzer` with fuzzer's file answered is taken, and its fact
+// records fuzzer, with the file's type, model and prompt, as a role of the plan; the read asked for
+// fuzzer alone, never for Legion's implementer. Such a role is judged as a role of the plan is: one
+// whose model the deployment does not list is refused. A file the daemon answers as defining no role
+// is refused with the daemon's reason, and a read that fails is answered 502
+// REPOSITORY_READ_FAILED; neither records anything.
+//
+// Control: the same plan with the daemon answering no role, and with no reader at all, is refused
+// naming fuzzer and the three places a role comes from: Legion, the plan and the repository's
+// .legion/roles.
+func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
+	undefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role fuzzer, which neither Legion, the plan nor the repository's .legion/roles defines."}
+	answering := func(roles []plan.PlanRole, refusals []plan.Refusal, err error) rolesReader {
+		return func(context.Context, string, []string) ([]plan.PlanRole, []plan.Refusal, error) {
+			return roles, refusals, err
+		}
+	}
+	// give is the plan `implementer fuzzer` registered at version 4 under the architect of
+	// LEGION-208, on a server whose deployment lists fuzz-model and that reads the roles of an
+	// issue's repository through roles (nil for no reader); it answers the answer, the facts
+	// recorded, each read of the repository's roles and the architect.
+	give := func(t *testing.T, roles rolesReader) (*httptest.ResponseRecorder, []intake.Fact, []repositoryRolesRead, liveClaim) {
+		h, facts, statuses := planHarness(t)
+		var reads []repositoryRolesRead
+		var read rolesReader
+		if roles != nil {
+			read = func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, []plan.Refusal, error) {
+				reads = append(reads, repositoryRolesRead{issue: issue, names: names})
+				return roles(ctx, issue, names)
+			}
+		}
+		listed := plan.Deployment{Roles: plan.BuiltinRoles(), Models: []string{"fuzz-model"}, ModelsShown: []string{"fuzz-model"}}
+		h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+			OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
+			Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: listed, RepositoryRoles: read}).Handler
+		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+		statuses.givePlan(planDoc, 4, taskBlock("a", "implementer fuzzer"))
+		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+		return answer, facts.recorded(), reads, architect
+	}
+
+	t.Run("a role the file defines", func(t *testing.T) {
+		answer, facts, reads, architect := give(t, answering([]plan.PlanRole{fuzzer}, nil, nil))
+		if answer.Code != http.StatusOK {
+			t.Fatalf("register implementer fuzzer = %d %s, want 200", answer.Code, answer.Body)
+		}
+		want := givenPlan("LEGION-208", 1, architect.token, planDoc, 4, plan.Step{Role: "implementer"}, plan.Step{Role: "fuzzer"})
+		want.Plan.Roles = []plan.PlanRole{fuzzer}
+		if !reflect.DeepEqual(facts, []intake.Fact{want}) {
+			t.Fatalf("facts = %#v, want %#v: the plan with the role the repository's file defines", facts, want)
+		}
+		if wantReads := []repositoryRolesRead{{issue: "LEGION-208", names: []string{"fuzzer"}}}; !reflect.DeepEqual(reads, wantReads) {
+			t.Fatalf("reads of the repository's roles = %+v, want %+v", reads, wantReads)
+		}
+	})
+	t.Run("a role the file defines on a model the deployment does not list", func(t *testing.T) {
+		unlisted := fuzzer
+		unlisted.Model = "other-model"
+		answer, facts, _, _ := give(t, answering([]plan.PlanRole{unlisted}, nil, nil))
+		assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 2 of task a names the role fuzzer, whose model other-model the deployment does not list; it lists fuzz-model."})
+		if len(facts) != 0 {
+			t.Fatalf("facts = %#v, want none", facts)
+		}
+	})
+	t.Run("a file that defines no role", func(t *testing.T) {
+		const reason = ".legion/roles/fuzzer.md of acme/widgets at 7a1c0de5 defines no role: its front matter names no type."
+		answer, facts, _, _ := give(t, answering(nil, []plan.Refusal{{Reason: reason}}, nil))
+		assertPlanRefused(t, answer, PlanReason{Reason: reason})
+		if len(facts) != 0 {
+			t.Fatalf("facts = %#v, want none", facts)
+		}
+	})
+	t.Run("a read that fails", func(t *testing.T) {
+		answer, facts, _, _ := give(t, answering(nil, nil, errors.New("GitHub answered 502")))
+		refusedSaying(t, answer, http.StatusBadGateway, "REPOSITORY_READ_FAILED",
+			"could not read the role files of LEGION-208's repository (GitHub answered 502); nothing was recorded: retry register_plan")
+		if len(facts) != 0 {
+			t.Fatalf("facts = %#v, want none", facts)
+		}
+	})
+	t.Run("control: no file defines fuzzer", func(t *testing.T) {
+		answer, facts, reads, _ := give(t, answering(nil, nil, nil))
+		assertPlanRefused(t, answer, undefined)
+		if len(facts) != 0 || len(reads) != 1 {
+			t.Fatalf("facts = %#v and %d reads of the repository's roles, want no fact and one read", facts, len(reads))
+		}
+	})
+	t.Run("control: no reader of the repository's roles", func(t *testing.T) {
+		answer, facts, _, _ := give(t, nil)
+		assertPlanRefused(t, answer, undefined)
+		if len(facts) != 0 {
+			t.Fatalf("facts = %#v, want none", facts)
+		}
+	})
 }
 
 // planReadFailing is the record store whose read of an issue's plan fails, as a database that

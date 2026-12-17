@@ -560,20 +560,17 @@ const UNREADABLE: readonly {
   readonly text?: string;
   readonly args: (file: string) => string[];
 }[] = [
-  { what: "a missing --roles file", option: "--roles", args: (file) => ["--roles", file] },
   {
-    what: "a --roles file of malformed JSON",
-    option: "--roles",
+    what: "an --issues file of malformed JSON",
+    option: "--issues",
     text: "[{",
-    args: (file) => ["--roles", file],
+    args: (file) => ["--issues", file],
   },
   {
-    what: "a --roles file whose role has a type no step has",
-    option: "--roles",
-    text: JSON.stringify([
-      { name: "security-reviewer", type: "audit", promptFile: "/roles/security-reviewer.md" },
-    ]),
-    args: (file) => ["--roles", file],
+    what: "an --issues file whose issue names no tree, phase or status",
+    option: "--issues",
+    text: JSON.stringify([{ key: "RIG-7" }]),
+    args: (file) => ["--issues", file],
   },
   { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
   { what: "a missing --label checkout", option: "--label", args: (file) => ["--label", file] },

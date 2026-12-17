@@ -161,15 +161,10 @@ export function checkLabelPlan(
       stdout: "pipe",
       stderr: "pipe",
     });
-    if (result.exitCode !== 0) {
-      const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
-      const roles = printed.split("\n").find((line) => line.includes('unknown field "roles"'));
+    if (result.exitCode !== 0)
       throw new Error(
-        roles === undefined
-          ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
-          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
+        `label-texts.sh plan-check exited ${result.exitCode}: ${result.stdout.toString()}${result.stderr.toString()}`
       );
-    }
     return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -453,20 +448,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       stepRoles === undefined
         ? "the step roles were not read"
         : `${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}`;
-    const roles = declared("daemon", "DeploymentRolesFragment");
-    const offered = entry("launch", { ...request, roles: [] });
-    let launchable = false;
-    let launchEvidence: string;
-    if (offered.status === 0) {
-      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8")));
-      launchable = true;
-      launchEvidence = 'launch with "roles": [] -> exit 0, LaunchAnswer';
-    } else {
-      const refusal = offered.log.split("\n").find((line) => /unknown field "roles"/.test(line));
-      if (refusal === undefined)
-        throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
-      launchEvidence = `launch with "roles": [] -> exit ${offered.status}: ${refusal.trim()}`;
-    }
     const manyTasks = plan("manyTasks");
     // A taken task count, even one whose independent tasks are limited, gets the chained probe.
     const needs = manyTasks.present
@@ -488,11 +469,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           composer,
           launch: subLaunch,
           evidence: `${subPlan.evidence}; ${composer.evidence}; ${subPlan.present && !composer.present ? "incomplete: missing ComposeSubOwner; " : ""}${subLaunch.evidence}`,
-        },
-        roles: {
-          present: roles.present,
-          launchable,
-          evidence: `${roles.evidence}; ${launchEvidence}`,
         },
         attestation: {
           present: attested,

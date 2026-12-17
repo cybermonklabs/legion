@@ -6,7 +6,6 @@
  * far as the rig needs it is a document's text (`DocumentText`).
  */
 import { z } from "zod";
-import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
 import { StoredText } from "./plan-tasks";
 import { absolutePath, commitId, issueKey, nonEmpty, taskId } from "./record-values";
@@ -23,20 +22,14 @@ import {
   positive,
 } from "./scored-runs-contracts";
 
-/** The arms of owner-cases, `h`, `n`, `d`, `e`, `r` and `a`: owner-cases.ts ARMS gives each its
- * label and its texts. */
-export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r", "a"] as const;
+/** The arms of owner-cases, `h`, `n`, `d`, `e` and `a`: owner-cases.ts ARMS gives each its label
+ * and its texts. */
+export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "a"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-/** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, the
- * five cases of B3, and the six split cases. */
-export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
+/** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2 and the
+ * six split cases. */
+export const OWNER_CASES_SETS = ["twelve", "b2", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
-/** A case's name: its first planned issue's key in lower case without its hyphen, with `b3`
- * appended for B3. The suffix distinguishes cases that rebuild the same issue in different
- * sets; each name identifies one case in the case list and in a run's name. */
-const ownerCaseName = (key: string, set: OwnerCasesSet) =>
-  `${key.toLowerCase().replace("-", "")}${set === "b3" ? "b3" : ""}`;
-
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every planned issue (the first planned issue first), the kind of owner,
@@ -82,7 +75,8 @@ export const OwnerCase = z
   .superRefine((kase, context) => {
     const fault = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
-    const name = ownerCaseName(kase.issue, kase.set);
+    // A case is named by its first planned issue's key in lower case without its hyphen.
+    const name = kase.issue.toLowerCase().replace("-", "");
     if (kase.case !== name)
       fault("case", `the case of ${kase.issue} in ${kase.set} is named ${name}`);
     if (kase.plans[0] !== kase.issue)
@@ -122,26 +116,6 @@ export const OwnerCases = z
     for (const name of new Set(names.filter((name, at) => names.indexOf(name) !== at)))
       context.addIssue({ code: "custom", message: `two cases are named ${name}` });
   });
-
-/** The rule of B3's roles and fact, which three readers hold a case to, each refusing in words of
- * its own: the stage, which reads a world of no set (rebuild-case.ts CaseWorld), a run's launcher
- * (owner-cases-run.ts rolesRefusal) and a run's record (OwnerCasesRun). A case of B3 changes one
- * fact, that its deployment defines roles beyond Legion's own, so it gives those roles and the fact
- * that names them; a case of another set gives no role; and a world whose set is not known gives
- * the fact wherever it gives roles. It answers what of the two a case lacks, in that order, and
- * whether it gives roles its set refuses. */
-export function rolesAndFactFaults(
-  set: OwnerCasesSet | undefined,
-  given: { roles: boolean; fact: boolean }
-): { lacks: ("roles" | "fact")[]; refusedRoles: boolean } {
-  if (set === undefined)
-    return { lacks: given.roles && !given.fact ? ["fact"] : [], refusedRoles: false };
-  if (set !== "b3") return { lacks: [], refusedRoles: given.roles };
-  return {
-    lacks: [...(given.roles ? [] : ["roles" as const]), ...(given.fact ? [] : ["fact" as const])],
-    refusedRoles: false,
-  };
-}
 
 /** An issue that a case of split turns into a task of the owner's plan (split-world.ts): the issue,
  * its status at the turn's start, and the id of the task it became (taskId). */
@@ -238,11 +212,10 @@ export type JoinedPlanCheck = z.infer<typeof JoinedPlanCheck>;
  * features and the original source head's record before any control, from which alone the sets
  * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
  * label-features-contracts.ts RunFeatures), the one fact the rebuilt case changed
- * (`world.fact`), null for a case that changed none, the roles the deployment defines beyond
- * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact,
- * each issue the fact of a case of split turned into a task (`tasks`, TurnedTask, empty where it
- * turned none) and each end of the turn's own links that the turn filed (`filed`, its key, empty
- * where every end stood at the turn's start), which a case of split alone gives and must give, with
+ * (`world.fact`), null for a case that changed none, each issue the fact of a case of split turned
+ * into a task (`tasks`, TurnedTask, empty where it turned none) and each end of the turn's own
+ * links that the turn filed (`filed`, its key, empty where every end stood at the turn's start),
+ * which a case of split alone gives and must give, with
  * its fact, so a case that turned no issue into a task says why: its turn filed every end; and the
  * run's sub-owners (SubOwners), which a run names exactly where the original source head holds
  * sub-owners; and, exactly where the run label takes joined steps, each selected stored joined
@@ -260,7 +233,6 @@ export const OwnerCasesRun = z
     ...ParserBuilt.shape,
     ...RunFeatures.shape,
     fact: nonEmpty.nullable(),
-    roles: DeploymentRoles.optional(),
     tasks: z.array(TurnedTask).optional(),
     filed: z.array(issueKey).optional(),
     subOwners: SubOwners.optional(),
@@ -274,22 +246,6 @@ export const OwnerCasesRun = z
         path: ["planChecks"],
         message:
           "joinedSteps present requires the label's stored-plan checks, and absence names none",
-      });
-    const faults = rolesAndFactFaults(run.set, {
-      roles: run.roles !== undefined,
-      fact: run.fact !== null,
-    });
-    if (faults.lacks.length > 0)
-      context.addIssue({
-        code: "custom",
-        path: ["roles"],
-        message: "a run of a case of b3 names the deployment's roles and the fact the case changed",
-      });
-    if (faults.refusedRoles)
-      context.addIssue({
-        code: "custom",
-        path: ["roles"],
-        message: `a run of a case of ${run.set} names no role of the deployment`,
       });
     if (
       run.set === "split"

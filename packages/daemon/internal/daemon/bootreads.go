@@ -179,20 +179,8 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 		r.hookPrompts[hook.Name] = words
 	}
-	// The prompt file of every role of `roles`, read and refused as a hook's is
-	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
-	// check` and `legion probe-boot` alike. Boot writes the words it read to the role's copy
+	// Boot writes the words of each prompt file `role_prompt_files` names to the role's copy
 	// (writeInstructionsCopies), which each launch of the role reads.
-	for _, role := range cfg.Roles {
-		words, err := config.ReadRolePrompt(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role.Name, source: role.PromptFile, words: words,
-			read: func() ([]byte, error) { return config.ReadRolePrompt(role) },
-		})
-	}
 	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
 		file := cfg.RolePromptFiles[role]
 		words, err := file.Read(role)
@@ -475,7 +463,7 @@ type roleOverlay struct {
 // in the experiments'.
 func roleOverlays(cfg config.Config) []roleOverlay {
 	var overlays []roleOverlay
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		for _, file := range cfg.RoleConfigFiles[role] {
 			overlays = append(overlays, roleOverlay{
 				KeyFile: config.KeyFile{Setting: "role_config_files." + string(role), Path: file},

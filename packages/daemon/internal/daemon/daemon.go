@@ -137,19 +137,6 @@ func init() {
 	programbound.Register(&bootTimeout)
 }
 
-// stalePluginReadBound bounds each read of a claim's plan the stale-plugin pass makes, at boot
-// and at each sweep (refreshStalePlugins): a store that takes a read and never answers ends
-// that one read, which the next sweep makes again. It bounds one read; the boot's pass as a
-// whole is bounded by stalePluginBootBound. Both are the boot's budget, read as every reader of
-// it reads it (programbound.Of).
-func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout) }
-
-// stalePluginBootBound bounds the boot's stale-plugin pass as a whole (bootStalePlugins). The
-// API starts only once that pass returns, so a store that takes reads and never answers holds
-// the boot this long at most, whatever the number of stale claims, and the claims the pass has
-// not read by then are named in one line and left to the next sweep.
-func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
-
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
 // can clear (fault.StoreOpen). Ten attempts with fault.Backoff wait 255 s in all, so with
 // each attempt at its limit (storeOpenAttempt) the start refuses at most 5 min 55 s after
@@ -446,7 +433,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// machines.
 	// The workflow and supervision share the reader of the issue's plan roles and their Apps.
 	planRole := planRoleOf(st)
-	claimApps := roleApps(plan.deploymentApps, planRole)
+	claimApps := roleApps(planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
 	if err != nil {
 		st.Close()
@@ -484,7 +471,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		// The git identity reads each role's App over the boot's one reader of a claim's App
-		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
+		// (claimApps: Legion's roles by the switch, and a role of an issue's plan by its type), set before
 		// the plan lends it below: nothing asks it while openWorkflow runs.
 		workflow.roleApps = claimApps
 		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs

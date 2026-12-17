@@ -677,7 +677,7 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
 		t.Fatalf("the implementer's completion started the checker %+v, want none: the deployment no longer defines it", starts)
 	}
-	const why = "step 2 names the role checker, which the deployment no longer defines"
+	const why = "step 2 names the role checker, which neither Legion nor the issue's plan defines"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
 		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
 	}
@@ -730,7 +730,7 @@ func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t
 	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != checkers {
 		t.Fatalf("the merger's move back started the checker %+v, want no new start: the deployment no longer defines it", starts[checkers:])
 	}
-	const why = "step 2 names the role checker, which the deployment no longer defines"
+	const why = "step 2 names the role checker, which neither Legion nor the issue's plan defines"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
 		task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
 		t.Fatalf("task a after the move back = %s (%q) at %+v, want stopped at its merge with %q", task.State, task.StoppedReason, task.Place, why)
@@ -757,7 +757,7 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
-	const why = "step 2 names the role checker, which the deployment no longer defines"
+	const why = "step 2 names the role checker, which neither Legion nor the issue's plan defines"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
 		t.Fatalf("task a after the boot = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
 	}
@@ -798,7 +798,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
-	const why = "step 2 names the role checker, which the deployment no longer defines"
+	const why = "step 2 names the role checker, which neither Legion nor the issue's plan defines"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.HoldReason != "" || task.Place != stepPlace(2) {
 		t.Fatalf("task a after the boot = %s (%q, hold reason %q) at %+v, want stopped at step 2 with %q and no hold reason",
 			task.State, task.StoppedReason, task.HoldReason, task.Place, why)
@@ -870,7 +870,7 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 			t.Fatalf("the return started the %s %+v, want nobody: the deployment no longer defines the checker", role, starts)
 		}
 	}
-	const why = "step 2 names the role checker, which the deployment no longer defines"
+	const why = "step 2 names the role checker, which neither Legion nor the issue's plan defines"
 	if task := taskOf(t, pool, engine, cwParent); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
 		t.Fatalf("task a after the return = %s (%q) at %+v, want stopped at step 2 with %q", task.State, task.StoppedReason, task.Place, why)
 	}
@@ -962,7 +962,7 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostIsToldNoStart(t *testing.T) {
 	if child := issueOf(t, pool, engine, "LEGION-209"); child.Phase != phase.Held || !reflect.DeepEqual(child.Hold, want) {
 		t.Fatalf("LEGION-209 stands in %s with hold %+v, want held %+v", child.Phase, child.Hold, want)
 	}
-	const why = "step 1 names the role checker, which the deployment no longer defines"
+	const why = "step 1 names the role checker, which neither Legion nor the issue's plan defines"
 	stopped := noticesOf(t, pool, "LEGION-209", "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-209 was stopped: "+why {
 		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
@@ -977,7 +977,7 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostIsToldNoStart(t *testing.T) {
 // (which the boot leaves as it stands), and for one stopped before its first step went out.
 func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 	t.Parallel()
-	const why = "step 1 names the role checker, which the deployment no longer defines"
+	const why = "step 1 names the role checker, which neither Legion nor the issue's plan defines"
 	for _, tc := range []struct {
 		name string
 		stop func(t *testing.T, pool *pgxpool.Pool) record.Issue

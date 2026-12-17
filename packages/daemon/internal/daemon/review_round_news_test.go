@@ -157,7 +157,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	}
 }
 
-// reviewStepRole is the role of the review step these cases run: a role the deployment defines, of
+// reviewStepRole is the role of the review step these cases run: a role outside Legion's six, of
 // the type review (plan.TypeReview).
 const reviewStepRole claim.Role = "critic"
 
@@ -233,7 +233,7 @@ func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	}
 }
 
-// A task of a review step of a role the deployment defines ends with the daemon's one sentence of
+// A task of a review step of a role outside Legion's six ends with the daemon's one sentence of
 // the commit that step's newest run read (reviewround.CommitSentence), which the step reads as its
 // task's last. A phase start of such a step that carries news of the approved design, from a task
 // the queue named (record.SuperviseRequest.RoundNamed), is rendered with the news between the
@@ -272,7 +272,7 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 	wantCommitSentenceLast(t, "the review step's task sent again", resent, own, sentence)
 }
 
-// A start of a review step of a role the deployment defines queued for news alone carries no task,
+// A start of a review step of a role outside Legion's six queued for news alone carries no task,
 // so no queue named its sentence. The start executor names it from the record (workflow.RoundTask),
 // and the task is the news and then the commit the step's row holds, with nothing before the news,
 // so no line of it is that sentence standing alone; where the row holds no commit, the task is the

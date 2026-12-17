@@ -416,7 +416,7 @@ func standsAtStepSQL(issue string) string {
 }
 
 // orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as
-// implementing, a step of a role the deployment defines standing at the place of implementing, and
+// implementing, a step of a role the issue's plan defines standing at the place of implementing, and
 // 0 for every other phase: the workflow's orderRank, which issuePhaseOfTasks ranks tasks by.
 func orderRankSQL(p string) string {
 	return `coalesce(array_position(` + string(phaseOrderSQL) + `, case when ` + p + ` = '` + string(phase.Step) + `' then '` +

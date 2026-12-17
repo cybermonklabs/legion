@@ -72,7 +72,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     plan, as the first step of a run whose owner gave none writes it (workflow's defaultRows):
 //     version 0 of the source default, the one task default (plan.DefaultTask) waiting at no act,
 //     and today's steps (record.TodaysSteps), each step's agent named as the workflow names it
-//     (record.NameAgents). Today's line holds no step of a role the deployment defines, so a seed
+//     (record.NameAgents). Today's line holds no step of a role the issue's plan defines, so a seed
 //     at step, or held from it, of a generation with no plan rows is refused: the test writes the
 //     plan whose step stands there first.
 //   - A plan the test wrote first is left as it is, and SeedAt places the issue in it. A plan of

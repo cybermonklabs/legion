@@ -15,10 +15,10 @@ import (
 
 // queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
 // startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
-// for the reviewer and a role of the deployment or of the plan (NamesTheRound), name the review
+// for the reviewer and a role of the plan (NamesTheRound), name the review
 // round in its task when the text does not already name it. The reviewer's task ends with the
 // daemon's two sentences of the review round (namingTheReviewRound) in each phase, and a review
-// step of a role of the deployment or of the plan with the one sentence of the commit it read
+// step of a role of the plan with the one sentence of the commit it read
 // last, or of the commit another agent's review read, so a kind of task added later cannot be
 // queued without them.
 //

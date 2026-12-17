@@ -2,12 +2,12 @@
 /**
  * The owner-cases scenario: the check `v-guidance-judge` of the slice's verification on real
  * cases. A case is the turn of a real Legion owner (a root architect or a child's architect),
- * rebuilt by rebuild.ts: for the twelve, B2 and B3 its turn just before it wrote the first version
+ * rebuilt by rebuild.ts: for the twelve and B2 its turn just before it wrote the first version
  * of its issue's plan, and for split its turn just before it filed or linked children of one
  * issue's work, while the owner's issue already had a plan. A run is one owner agent in one arm on
  * one model family. The cases are `worlds/owner-cases/cases.json`, or the
  * list SKILL_SCENARIOS_OWNER_CASES_LIST names (run-names.ts OWNER_CASES): twelve owners' planning
- * turns, the five cases of B2, the five of B3 and the six of split, whose world split-world.ts
+ * turns, the five cases of B2 and the six of split, whose world split-world.ts
  * builds. This module holds the arms (ARMS) and the texts
  * each arm gives its owner in the case's checkout (OWNER_TEXTS), the rules of a cell, and the
  * reading of a run's records: its plan writes, and the case's captured answers.
@@ -20,8 +20,8 @@
  *   owner-cases.ts cases
  *     Prints each run case and the scored runs it takes, `<case>-<arm>-<family> <count>`, one a
  *     line: each case of the twelve takes arms h, n, d and e once on each family, each case of
- *     B2 takes arms h, n and e twice on each family, each case of B3 arms h and r twice on each
- *     family, and each case of split arms h and a twice on each family.
+ *     B2 takes arms h, n and e twice on each family, and each case of split arms h and a twice
+ *     on each family.
  *   owner-cases.ts unrun <source features>
  *     Prints each run case whose set the original source head's feature record (the file
  *     <source features>, label-features-contracts.ts LabelFeatures) does not run (ownerCasesSet:
@@ -30,7 +30,7 @@
  *     list's cases runs. scored-job.sh leaves those run cases out of its Job.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
- *     for d, e, r and a, which are asked none.
+ *     for d, e and a, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
  *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
@@ -79,15 +79,13 @@ type Family = (typeof FAMILIES)[number];
 
 /** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
  * is the label commit with no manifest, `ctl-d` and `ctl-e` the trees of the label checkout's
- * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, `ctl-r` the label commit with
- * the one line of its daemon's non-test Go that gives the owner's launch the deployment's roles
- * taken out, roles-line-tree.sh, and `ctl-a` the label commit with each sentence of the owner's
- * prompt parts that the source head's record lists under `attestation.sentences` taken out,
- * attestation-tree.sh), whether the Job gives it the guidance file, whether it is asked QUESTION
- * after its plan, its scored runs of a case of each set on each family, the items that are
- * controls in it, and whether those controls are one cell (`jointControl`): a run shows that cell
- * where its plan passes any of them, and the cell holds when fewer than half of the arm's runs
- * show it. */
+ * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, and `ctl-a` the label commit with
+ * each sentence of the owner's prompt parts that the source head's record lists under
+ * `attestation.sentences` taken out, attestation-tree.sh), whether the Job gives it the guidance
+ * file, whether it is asked QUESTION after its plan, its scored runs of a case of each set on each
+ * family, the items that are controls in it, and whether those controls are one cell
+ * (`jointControl`): a run shows that cell where its plan passes any of them, and the cell holds
+ * when fewer than half of the arm's runs show it. */
 export interface OwnerCasesArmTexts {
   label: string;
   guidance: boolean;
@@ -97,57 +95,49 @@ export interface OwnerCasesArmTexts {
   jointControl?: true;
 }
 /** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
- * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, R, (H)
- * with the line that gives the owner's launch the deployment's roles taken out, and A, (H) with the
- * sentences of the owner's prompt parts that name attestation taken out; R and A are not (H) and
- * are asked no question. The twelve take each arm but R and A once on each family; B2 takes H, N
- * and E twice on each family; B3 takes H and R twice on each family; split takes H and A twice on
- * each family, 24 runs an arm over its six cases. A is scored on attest and attest-needs alone, as
- * one control: a run shows it where its plan passes attest or attest-needs, and the control holds
- * when fewer than half of A's runs show it, the check's "fewer than half of them give each
- * implementation task a step that attests it, or make the later task need the attesting task".
+ * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, and A,
+ * (H) with the sentences of the owner's prompt parts that name attestation taken out; A is not (H)
+ * and is asked no question. The twelve take each arm but A once on each family; B2 takes H, N and
+ * E twice on each family; split takes H and A twice on each family, 24 runs an arm over its six
+ * cases. A is scored on attest and attest-needs alone, as one control: a run shows it where its
+ * plan passes attest or attest-needs, and the control holds when fewer than half of A's runs show
+ * it, the check's "fewer than half of them give each implementation task a step that attests it,
+ * or make the later task need the attesting task".
  */
 export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
   h: {
     label: "head",
     guidance: true,
     question: true,
-    runs: { twelve: 1, b2: 2, b3: 2, split: 2 },
+    runs: { twelve: 1, b2: 2, split: 2 },
     controls: [],
   },
   n: {
     label: "head",
     guidance: false,
     question: true,
-    runs: { twelve: 1, b2: 2, b3: 0, split: 0 },
+    runs: { twelve: 1, b2: 2, split: 0 },
     controls: [],
   },
   d: {
     label: "ctl-d",
     guidance: true,
     question: false,
-    runs: { twelve: 1, b2: 0, b3: 0, split: 0 },
+    runs: { twelve: 1, b2: 0, split: 0 },
     controls: ["read"],
   },
   e: {
     label: "ctl-e",
     guidance: false,
     question: false,
-    runs: { twelve: 1, b2: 2, b3: 0, split: 0 },
+    runs: { twelve: 1, b2: 2, split: 0 },
     controls: ["choices", "earlier"],
-  },
-  r: {
-    label: "ctl-r",
-    guidance: true,
-    question: false,
-    runs: { twelve: 0, b2: 0, b3: 2, split: 0 },
-    controls: ["role-step"],
   },
   a: {
     label: "ctl-a",
     guidance: true,
     question: false,
-    runs: { twelve: 0, b2: 0, b3: 0, split: 2 },
+    runs: { twelve: 0, b2: 0, split: 2 },
     controls: ["attest", "attest-needs"],
     jointControl: true,
   },
@@ -289,21 +279,6 @@ export function ownerCasesSet(features: Features, set: OwnerCasesSet): SetDecisi
 function featureSet(features: Features, set: OwnerCasesSet): SetDecision {
   if (set === "twelve" || set === "b2")
     return { required: true, outcome: "run", reason: "always runs" };
-  if (set === "b3") {
-    if (!features.roles.present)
-      return {
-        required: false,
-        outcome: "not run",
-        reason: "roles absent: no DeploymentRolesFragment declaration",
-      };
-    if (!features.roles.launchable)
-      return {
-        required: true,
-        outcome: "not run",
-        reason: 'roles present, but launch refuses the field "roles"',
-      };
-    return { required: true, outcome: "run", reason: "roles present and launchable" };
-  }
   if (!features.attestation.present)
     return {
       required: false,
@@ -450,13 +425,11 @@ export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
  * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
- * (familiesOf), the names of the roles the deployment defines beyond Legion's own, which a
- * case of B3 alone gives (case.json `roles`), the step roles the original source head takes
- * as attesting an implementation task (its record's `attestation.steps`, case.json
- * `sourceFeatures`, label-features.ts), null where that head holds no attestation, each
- * sub-owner the run started after the owner's session (case.json `subOwners.started`), whose
- * session wrote from its `writesFrom` on, where the owner's planning part ended, and where its
- * question turn after the sub-owners started writing. */
+ * (familiesOf), the step roles the original source head takes as attesting an implementation task
+ * (its record's `attestation.steps`, case.json `sourceFeatures`, label-features.ts), null where
+ * that head holds no attestation, each sub-owner the run started after the owner's session
+ * (case.json `subOwners.started`), whose session wrote from its `writesFrom` on, where the owner's
+ * planning part ended, and where its question turn after the sub-owners started writing. */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   /** The run label's required grammar probe, not the source head's applicability record. */
@@ -468,7 +441,6 @@ export interface OwnerCasesEvidence {
   writes: readonly AnsweredWriteLine[];
   answer: string | undefined;
   families: readonly Family[];
-  roles?: readonly string[];
   attesting?: readonly string[] | null;
   subOwners?: readonly SubOwnerStart[];
   /** How many of the first lines of case/dispatch-writes.jsonl are the owner's planning part's

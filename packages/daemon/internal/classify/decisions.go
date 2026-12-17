@@ -1619,7 +1619,7 @@ func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool 
 // (ConflictDefersForRound), and not where the merge comes next (MergeComesNext), which covers
 // merging (record.ConflictMergeNext), a hold counting as the phase it is held from
 // (record.StandsAtOf). On the default steps that is implementing; a planner's step after the
-// implementer, a step of a role the deployment defines, and an acceptance a step of the task
+// implementer, a step of a role the issue's plan defines, and an acceptance a step of the task
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
 func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
@@ -1633,7 +1633,7 @@ func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []p
 // and reviewer the reviewer's phase row (nil reads as no technical handoff). It never reads the
 // issue's aggregate phase copy. It holds where ConflictNeedsMerge decides on those checks:
 // in phases decided by the base's rules (conflictDecidedByBaseRules: implementing, a planner's
-// step after the implementer, a step of a role the deployment defines, an acceptance a step of
+// step after the implementer, a step of a role the issue's plan defines, an acceptance a step of
 // the task follows, and held from each),
 // where a required check with no pass waits while a check of the head runs; and in an open review
 // round (reviewOpen: reviewing, or a join whose review step runs, as tester+reviewer runs at

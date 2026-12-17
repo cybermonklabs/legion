@@ -165,7 +165,7 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
-	undefinedRole:          "roles that neither the deployment nor the plan defines",
+	undefinedRole:          "roles that neither Legion, the plan nor the repository's .legion/roles defines",
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
@@ -321,7 +321,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 			}
 			refused[step.Role] = true
 			found.add(undefinedRole, task.ID, func() string {
-				return fmt.Sprintf("step %d of task %s names the role %s, which neither the deployment nor the plan defines.", i+1, task.ID, quoted(step.Role))
+				return fmt.Sprintf("step %d of task %s names the role %s, which neither Legion, the plan nor the repository's .legion/roles defines.", i+1, task.ID, quoted(step.Role))
 			})
 		}
 		joinKeyReasons(task, &found)
@@ -340,8 +340,9 @@ func Validate(p Plan, d Deployment) []Refusal {
 // (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
 // step among them) or of the plan's own, or a second or later agent of which Legion would name as
 // a role of the deployment: an agent of each role would hold one claim token, and so one slot and
-// one session. The settings loader refuses such a name among the deployment's own roles (config's
-// readRoles), so the deployment's roles alone give no refusal here.
+// one session. The daemon's deployment holds Legion's roles of a step alone (config's
+// Config.Deployment, BuiltinRoles), and none of them is named as another's second or later agent,
+// so the deployment's roles alone give no refusal here.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	if len(p.Roles) == 0 {
 		return

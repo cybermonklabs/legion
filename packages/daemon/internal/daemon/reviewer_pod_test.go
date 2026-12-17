@@ -100,7 +100,7 @@ func madePods(made sandbox.PodContract) podRolesRuntime {
 	return podRolesRuntime{podFacts: podFacts{made: made}}
 }
 
-// A review role the deployment defines waits for a pod whose role-init prepares its recorded
+// A review role an issue's plan defines waits for a pod whose role-init prepares its recorded
 // review commits (the joined-step-reports contract entry), above an unchanged general floor; the
 // built-in reviewer and every other role wait on nothing, and no role waits once the pod records
 // the capability.
@@ -126,16 +126,15 @@ func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.
 }
 
 // A role of type review an issue's plan defines waits for a pod whose role-init prepares its
-// recorded review commits, as a review role of the deployment does, on that issue alone: the same
-// name on an issue whose plan defines none waits on nothing, and the plan's role of type testing
-// over the deployment's review role of its name waits on nothing, while that deployment's role on an
-// issue whose plan defines none still waits. Each claim's answer is the daemon's reader's for its
-// issue (roleCommits), which the caller reads and hands the wait, so the wait reads no role's
-// definition itself; a review role in a pod at the capability waits on nothing.
+// recorded review commits, on that issue alone: the same name on an issue whose plan defines none
+// waits on nothing, and the plan's role of type testing waits on nothing. Each claim's answer is
+// the daemon's reader's for its issue (roleCommits), which the caller reads and hands the wait, so
+// the wait reads no role's definition itself; a review role in a pod at the capability waits on
+// nothing.
 func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 	t.Parallel()
 	const other = "LEGION-999"
-	commits := roleCommits(planRolesFixture(podUpdateIssue, map[claim.Role]planwords.Type{"prober": planwords.TypeReview},
+	commits := roleCommits(planRolesFixture(podUpdateIssue,
 		map[claim.Role]planwords.Type{"critic": planwords.TypeReview, "prober": planwords.TypeTesting}, nil))
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 	for _, tc := range []struct {
@@ -146,7 +145,6 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 		{"critic", podUpdateIssue, true},
 		{"critic", other, false},
 		{"prober", podUpdateIssue, false},
-		{"prober", other, true},
 	} {
 		reviews, err := commits.ReviewsRecordedHead(t.Context(), tc.issue, tc.role)
 		if err != nil {
@@ -183,7 +181,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 			t.Fatalf("the custom review role's decision after %s's = %v, want the same wait", role, err)
 		}
 	}
-	const event = "supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role"
+	const event = "supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role"
 	if lines := loggedLines(t, logs.String(), event); len(lines) != 1 || lines[0]["pod"] != "pod-a" || lines[0]["issue"] != review.Issue {
 		t.Fatalf("wait events = %+v, want one for pod-a of %s", lines, review.Issue)
 	}
@@ -215,7 +213,7 @@ func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*
 	return runner, sup, pool
 }
 
-// A message the daemon holds for a review role the deployment defines, here a merge forward's
+// A message the daemon holds for a review role an issue's plan defines, here a merge forward's
 // landed message, waits, published nowhere, while the role's pod lacks the role-init that prepares
 // its recorded review commits, and is published once, to the role at its recorded head, once the
 // pod that replaces it records the capability.

@@ -688,7 +688,7 @@ func statusPhase(previous, status string, line []string) (phase string, sendBack
 		// queue or out of parked, for every send-back to implementing, whatever phase the issue
 		// comes back from (workflow/table.go's TriggerTesterFailed, TriggerReviewRejected and
 		// TriggerBackward all write it, and before cybermonklabs/legion#4464 a conflict's move did
-		// too), and for every start of a step of a role of the deployment (`step`). Only a move out
+		// too), and for every start of a step of a role of the issue's plan (`step`). Only a move out
 		// of `testing`, `needs_review` or `retro` names a phase here, and it is read as a send-back;
 		// the start of such a step is told from it by the step's run (stepStatus), which its
 		// readers ask first.

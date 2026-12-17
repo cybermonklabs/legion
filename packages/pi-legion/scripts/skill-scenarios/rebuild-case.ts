@@ -7,9 +7,8 @@
 import { LEGION_PHASES } from "@legion/contracts/legion-api";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
-import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
-import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
+import { CapturedRead, ReadPath } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import {
@@ -179,11 +178,6 @@ const PlanningWorld = z.strictObject(
      * (rebuild.ts runStagedCase), while the owner still works in a checkout of `commit`. Absent,
      * both come from `commit`. */
     served: commitId.optional(),
-    /** The roles the deployment defines beyond Legion's own, each once by name: the one fact a
-     * case of B3 changes (owner-cases.ts), which `fact` names. The stage stages them with the rest
-     * of the world, and a run of owner-cases gives the owner's launch each role, its prompt in a
-     * file of the run's own (owner-cases-run.ts). */
-    roles: DeploymentRoles.optional(),
   },
   { error: memberRefusal }
 );
@@ -237,22 +231,6 @@ export const CaseWorld = z
         message: "world.wrote must hold no key of world.filed",
       });
     }
-    // A world names no set, so the rule of B3's roles and fact asks of it only that it give the
-    // fact wherever it gives roles (owner-cases-contracts.ts rolesAndFactFaults).
-    if (
-      world.moment === "planning" &&
-      rolesAndFactFaults(undefined, {
-        roles: world.roles !== undefined,
-        fact: world.fact !== undefined,
-      }).lacks.length > 0
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["fact"],
-        message:
-          "world.fact must name the one fact the case changed where world.roles gives the deployment's roles: each role, its type and the part of the issue it checks",
-      });
-    }
     // Acts go with a catch-up world alone, and every catch-up world names them, since its case
     // starts just before the earliest of them (refineActs holds them to the planned issues).
     if (world.moment === "planning" && world.acts !== undefined && world.task !== "catch-up") {
@@ -278,12 +256,6 @@ export type CaseWorld = z.infer<typeof CaseWorld>;
  * parser at; undefined where the world names none, and both come from the case's commit. */
 export function servedCommit(world: CaseWorld): string | undefined {
   return world.moment === "planning" ? world.served : undefined;
-}
-
-/** The roles the deployment defines beyond Legion's own, which only a planning world gives
- * (`roles`), or undefined where the world gives none. */
-export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined {
-  return world.moment === "planning" ? world.roles : undefined;
 }
 
 /** Why a case refuses its record of its base pull request (forward-world.ts, caseBaseProblem), as

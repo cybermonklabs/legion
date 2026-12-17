@@ -203,7 +203,7 @@ func neededIDs(tasks []Task) map[string]bool {
 
 // RoleDef is a role a step can name: its name, its type, for Legion's own roles of a step the
 // phase it runs as (RunsAs), and the model and the harness its agent starts on. How a step runs is
-// decided by its role's name alone, so a role of the deployment leaves Phase empty and runs as
+// decided by its role's name alone, so a role of an issue's plan leaves Phase empty and runs as
 // phase.Step.
 type RoleDef struct {
 	Name  string
@@ -365,7 +365,7 @@ func (d Deployment) Defines(role string) bool {
 // (nil where it defines none). The type of the role's definition decides, and the plan's role
 // decides over d's role of its name (Overrides), as RoleOf has it decide every other part of the
 // role; a name of Legion's is never the plan's. A step whose role is of type review — the
-// reviewer, any review role the deployment defines and any review role the issue's plan defines —
+// reviewer and any review role the issue's plan defines —
 // commits nothing in its phase, so its phase task adopts no working copy, though it works in that
 // checkout as every other role does and its turn still holds another claim's adoption. Every other
 // role that works the checkout commits in its phase: a role of any other type, of the plan or of
@@ -547,10 +547,10 @@ func LegionNames() []string {
 }
 
 // RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
-// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment or
-// the plan defines runs, where the role that works the step is the one the plan names for it. It
-// reads the role's name and nothing else, never its type or whether a deployment or a plan defines
-// it (Defines): a role of the deployment or of the plan whose type is review still runs as step.
+// builtinRoles gives it, and any other name the phase step, as a step of a role the issue's plan
+// defines runs, where the role that works the step is the one the plan names for it. It
+// reads the role's name and nothing else, never its type or who defines it (Defines): a role of
+// the plan whose type is review still runs as step.
 func RunsAs(role string) phase.Phase {
 	for _, builtin := range builtinRoles {
 		if builtin.Name == role {
@@ -648,7 +648,7 @@ func (p Plan) WriterOf(task string) Giver {
 }
 
 // Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, so
-// step for a role the deployment defines, then Legion's own retro and merge where the task
+// step for a role the issue's plan defines, then Legion's own retro and merge where the task
 // merges, which no plan names. Each step of a join has its phase too, so `tester+reviewer` is
 // testing then reviewing on the line, and no phase stands for the join: it stands at the phase of
 // its first step. The work of an issue merges once, at the end of the one task no task needs
@@ -672,9 +672,9 @@ func Line(steps []Step, merges bool) []phase.Phase {
 // of a deployment, so a later release whose checks take another line moves the set with them.
 // A join is no other line: the steps of one walk the phases they walk unjoined (Line), so the
 // joins Supported takes add no pair, and the set reads the steps unjoined. A step of a role the
-// deployment defines runs as step wherever it stands, whatever its name, so two such roles of the
+// issue's plan defines runs as step wherever it stands, whatever its name, so two such roles of the
 // type testing, which may stand before the implementer or after it, stand for every role a
-// deployment defines, and make the pairs of step, step-step among them. In this release it holds
+// plan defines, and make the pairs of step, step-step among them. In this release it holds
 // 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line: each step phase,
 // step among them, to retro or to merging, and retro to merging, since the retro and the merge end
 // every line that holds them; and implementing to testing, reviewing or accepting, since every

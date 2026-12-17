@@ -307,8 +307,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [experiment.sh](docs/experiment.md)
 
-## [roles.sh](docs/roles.md)
-
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
 ## [composed-workflows.sh](docs/composed-workflows.md)

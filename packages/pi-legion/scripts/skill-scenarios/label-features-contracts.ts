@@ -32,7 +32,6 @@ export const Features = z.strictObject({
       message:
         "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
     }),
-  roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
   // rule: the request and answer of the attestation capability probe (label-features.ts
   // UNATTESTED_PLAN), whose refusal alone makes attestation present. It is required, so that a
   // record read from a prompt's sentence, which holds no such answer, is refused, never reused.

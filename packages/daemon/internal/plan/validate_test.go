@@ -35,24 +35,24 @@ func TestListedUsesOnlyTheSafeModelList(t *testing.T) {
 	if !d.Lists(pasted) || !d.Lists("") {
 		t.Fatal("omitting the display list changed raw or default model membership")
 	}
-	d.ModelsShown = []string{"m-one", "roles.checker.model", "models entry 2"}
-	if got, want := d.Listed(), "it lists m-one, roles.checker.model, models entry 2"; got != want {
+	d.ModelsShown = []string{"m-one", "provider/gpt-4o", "models entry 2"}
+	if got, want := d.Listed(), "it lists m-one, provider/gpt-4o, models entry 2"; got != want {
 		t.Fatalf("Listed() = %q, want %q", got, want)
 	}
 }
 
-// What no release carries out, as this release checks it: a step that names a role neither the
-// deployment nor the plan defines is refused, naming the step, its task and the role. Validate
-// refuses no plan for a step that it lacks, so each plan of Legion's own roles passes it whatever
-// steps it leaves out; a task with no implementer step, and a tester, reviewer or acceptance step
-// with no implementer before it, are what this release does not carry out yet, and Supported
-// refuses them. The control is in the second half: a validator that also required a reviewer
-// step would refuse `implementer tester`, and one that required a tester would refuse
+// What no release carries out, as this release checks it: a step that names a role neither Legion,
+// the plan nor the repository's .legion/roles defines is refused, naming the step, its task and the
+// role. Validate refuses no plan for a step that it lacks, so each plan of Legion's own roles passes
+// it whatever steps it leaves out; a task with no implementer step, and a tester, reviewer or
+// acceptance step with no implementer before it, are what this release does not carry out yet, and
+// Supported refuses them. The control is in the second half: a validator that also required a
+// reviewer step would refuse `implementer tester`, and one that required a tester would refuse
 // `implementer reviewer`.
 func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	r := Validate(oneTask("a", "implementer prober"), d)
-	want := Refusal{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."}
+	want := Refusal{Task: "a", Reason: "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	if len(r) != 1 || r[0] != want {
 		t.Fatalf("got %+v, want %+v", r, want)
 	}
@@ -64,14 +64,14 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	// architect, merger and controller are no roles of a step: Legion's step roles are five, and a deployment adds its own.
 	for _, role := range []string{"architect", "merger", "controller"} {
 		r := Validate(oneTask("a", "implementer "+role), d)
-		want := Refusal{Task: "a", Reason: "step 2 of task a names the role " + role + ", which neither the deployment nor the plan defines."}
+		want := Refusal{Task: "a", Reason: "step 2 of task a names the role " + role + ", which neither Legion, the plan nor the repository's .legion/roles defines."}
 		if len(r) != 1 || r[0] != want {
 			t.Fatalf("Validate(implementer %s) = %+v, want %+v", role, r, want)
 		}
 	}
 	// A role named at two steps is one cause, refused once at its first step.
 	if r := Validate(oneTask("a", "prober implementer prober"), d); !reflect.DeepEqual(r, []Refusal{
-		{Task: "a", Reason: "step 1 of task a names the role prober, which neither the deployment nor the plan defines."},
+		{Task: "a", Reason: "step 1 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."},
 	}) {
 		t.Fatalf("Validate(prober implementer prober) = %+v", r)
 	}
@@ -99,7 +99,7 @@ func TestValidateRefusesAStepWhoseRoleIsTheArchitect(t *testing.T) {
 	}
 	undefined := oneTask("a", "implementer architect")
 	if got, want := Validate(undefined, builtin), []Refusal{{Task: "a",
-		Reason: "step 2 of task a names the role architect, which neither the deployment nor the plan defines."}}; !reflect.DeepEqual(got, want) {
+		Reason: "step 2 of task a names the role architect, which neither Legion, the plan nor the repository's .legion/roles defines."}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Validate(implementer architect) = %+v, want %+v", got, want)
 	}
 	defined := oneTask("a", "implementer architect")
@@ -320,7 +320,7 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	want := []Refusal{
 		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
 		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
-		{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."},
+		{Task: "a", Reason: "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("two tasks and prober =\n%+v\nwant\n%+v", got, want)

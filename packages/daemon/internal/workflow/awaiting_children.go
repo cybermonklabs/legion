@@ -55,7 +55,7 @@ const (
 // it came through.
 type childrenHold struct {
 	// Start is the phase whose start the move holds, one of planning through accepting or step,
-	// where a role the deployment defines works (record.OpenChildHolds).
+	// where a role the issue's plan defines works (record.OpenChildHolds).
 	Start phase.Phase
 	// Task is the task that start gives its worker, which the return carries
 	// (record.ChildrenWait.Task): the task a transition built, a retry's, or the task the run of
@@ -442,7 +442,7 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 // walk (entryRunOn). The role is that of the step at s's task's place (Walk.endingRole: the step at
 // the task's place on a task with plan rows, the phase's role on an issue with none), not the role
 // the phase alone names, the first step at that phase on the task's line, which at step, where
-// every role of the deployment runs, can be an earlier step's.
+// every role of the issue's plan runs, can be an earlier step's.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
 	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
 	if err != nil {
@@ -829,7 +829,7 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     keeps the status the return wrote; where another task runs, the issue stands where its tasks
 //     then put it, as after every stop_task. The task's owner is told once. Only a rebuilt return
 //     lands on such a step: a step that runs as a phase of its own is one of Legion's own roles,
-//     which every deployment defines, and a role of a deployment's own runs as step. Nothing below
+//     which every deployment defines, and a role of an issue's plan runs as step. Nothing below
 //     is made for that task (childrenBack.stopped): no task is built, no handoff cleared and no
 //     start sent, and a return that starts no task queues no news.
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
@@ -1232,7 +1232,7 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // place through the wait (awaitChildren): the place it starts, the phase that place runs as, and
 // whether the held start comes back past the implementer's step (record.ReturnsPastImplementing).
 // A held testing, reviewing, step or accepting whose place stands after the implementer's step
-// comes back as the first step after it, so a step of a role the deployment defines is read by its
+// comes back as the first step after it, so a step of a role the issue's plan defines is read by its
 // place and not by its phase, which several steps share. Every other held start comes back at its
 // own place. A walk that holds no place of start answers the zero place and start itself: a walk
 // with no plan rows moves no task (moveTask), and the return of a walk with plan rows whose task
@@ -1271,7 +1271,7 @@ type waitStart struct {
 }
 
 // named is how the texts of a wait on children name s: by the phase it runs as, and at step, where
-// every role the deployment defines runs as the one phase, by the role of its step ("the
+// every role the issue's plan defines runs as the one phase, by the role of its step ("the
 // checker's step"), which the phase alone does not name.
 func (s waitStart) named() string {
 	if s.At == phase.Step && s.Role != "" {
@@ -1308,7 +1308,7 @@ func (w Walk) childrenReturn(start phase.Phase) childrenReturn {
 }
 
 // startAt is the start at place on w, which runs as at (childrenReturn). At step its role is the
-// role of w's step at place, a role the deployment defines, by which the texts of the wait name it
+// role of w's step at place, a role the issue's plan defines, by which the texts of the wait name it
 // (waitStart.named); every other start names none, since the texts name it by its phase. It reads
 // the step's own role (record.StepRoleAt) and no phase's worker, so it answers no role for a phase
 // the architect works.

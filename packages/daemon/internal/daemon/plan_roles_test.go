@@ -1,19 +1,16 @@
-// The whole daemon runs a role an owner's plan defines with a role block: the plan's prompt, the
-// plan's model and a step record of the role's type. An issue that ran before a plan could define a
-// role goes on.
+// The whole daemon runs a role an owner's plan defines with a role block, and a role its issue's
+// repository defines with a role file: the role's prompt, its model and a step record of its type.
+// An issue that ran before a plan could define a role goes on.
 //
-// The file holds four tests. Three boot the whole daemon over the rig of an owner's plan
-// (newPlanRolesRig over newOwnerStepsRig, owner_steps_rig_test.go): the real store, the real outbox
-// and the real Dispatch of this package's tests, each role's agent over the worker stream, the
-// owner's plan given with register_plan. GitHub's REST API and the panes are stood in for, each pane
-// answering with the model its launch's spec named. Each sets the rig's settings its own way:
-// TestARoleThePlanDefinesRunsWithItsPromptAndModel defines no role and lists the model
-// prober-model; TestARoleOfTheDeploymentListsItsModel defines the deployment's roles of
-// deploymentRoles, whose checker names checker-model, and lists no `models`; and
-// TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName starts as the first does
-// and restarts with a deployment role prober. The fourth, TestAnIssueThatRanBeforePlanRolesGoesOn,
-// boots it over the rig of an earlier release's store (newEarlierReleaseRig,
-// deployment_roles_test.go), stopped below the migration of the roles a plan defines.
+// The file holds two tests. TestARoleThePlanDefinesRunsWithItsPromptAndModel boots the whole daemon
+// over the rig of an owner's plan (newPlanRolesRig over newOwnerStepsRig, owner_steps_rig_test.go):
+// the real store, the real outbox and the real Dispatch of this package's tests, each role's agent
+// over the worker stream, the owner's plan given with register_plan. GitHub's REST API and the
+// panes are stood in for, each pane answering with the model its launch's spec named; the GitHub
+// stand-in holds the repository's role file .legion/roles/fuzzer.md. It lists the model
+// prober-model. TestAnIssueThatRanBeforePlanRolesGoesOn boots it over the rig of an earlier
+// release's store (newEarlierReleaseRig, deployment_roles_test.go), stopped below the migration of
+// the roles a plan defines.
 //
 // Dispatch's block-schema manifest reads plan_role from version 13, its since, and creates it only
 // from its creatable_since, above the manifest's own version (pmdoc/schema/blocks.json), so the
@@ -34,10 +31,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"os"
-	"path/filepath"
-	"slices"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -58,6 +56,11 @@ const (
 	planProber       claim.Role = "prober"
 	planProberModel             = "prober-model"
 	planProberPrompt            = "# Prober\n\nProbe the change."
+	// planFuzzer is the role the issues' repository defines with its role file planFuzzerFile, of
+	// the type testing, on planProberModel, with the prompt planFuzzerPrompt.
+	planFuzzer       claim.Role = "fuzzer"
+	planFuzzerPrompt            = "# Fuzzer\n\nFuzz the change."
+	planFuzzerFile              = "---\ntype: testing\nmodel: " + planProberModel + "\n---\n" + planFuzzerPrompt + "\n"
 )
 
 // planRolesMigration ends the name of the migration of the roles a plan defines (plan_roles). It is
@@ -65,35 +68,37 @@ const (
 const planRolesMigration = "_plan_roles.up.sql"
 
 // planRolesRig is the walk's rig of an owner's plan (ownerStepsRig) under settings of the test's
-// own: the roles of the deployment and the listed models it is booted with.
+// own: the listed models it is booted with.
 type planRolesRig struct {
 	*ownerStepsRig
 }
 
-// newPlanRolesRig is the rig of an owner's plan over issues issues (newOwnerStepsRig), with the
-// settings of proof defining roles; each issue stands at admitted with no design gate and no pull
-// request until its owner gives its plan and its gate opens.
-func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, issues int) *planRolesRig {
+// newPlanRolesRig is the rig of an owner's plan over issues issues (newOwnerStepsRig); each issue
+// stands at admitted with no design gate and no pull request until its owner gives its plan and
+// its gate opens. configure runs before boot, as newOwnerStepsRig's does.
+func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, configure ...func(*ownerStepsRig)) *planRolesRig {
 	t.Helper()
-	proof.cfg.Roles = roles
-	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{})}
+	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, configure...)}
 }
 
-// restartWith stops and boots the daemon on the same store, Dispatch and ports with roles.
-// The step-record rig models panes as outliving the daemon; live claims reconnect below.
-// Every other claimant is forgotten because its issue is done.
-func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
-	r.t.Helper()
-	r.d.stop()
-	rebindHeldPorts(r.t, &r.cfg)
-	r.cfg.Roles = roles
-	r.boot()
-	for token, c := range r.claims {
-		if !slices.Contains(live, c.issue) {
-			delete(r.claims, token)
-			continue
+// servingRoleFile has the rig's GitHub hold text as liveRepo's role file for role at every commit,
+// in front of the walk's stand-in (newStepRecordsGitHub), which answers every other request. The
+// daemon reads GitHub at the stand-in's url as it stands when the daemon boots.
+func servingRoleFile(role claim.Role, text string) func(*ownerStepsRig) {
+	return func(r *ownerStepsRig) {
+		behind, err := url.Parse(r.github.url)
+		if err != nil {
+			r.t.Fatalf("parse the GitHub stand-in's address: %v", err)
 		}
-		c.reconnect()
+		proxy := httputil.NewSingleHostReverseProxy(behind)
+		path := "/repos/" + liveRepo + "/contents/" + repositoryRolePath(role)
+		r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
+			if request.Method == http.MethodGet && request.URL.Path == path {
+				_, _ = io.WriteString(w, text)
+				return
+			}
+			proxy.ServeHTTP(w, request)
+		}})
 	}
 }
 
@@ -220,16 +225,20 @@ func (served servedBlockSchema) planRoleCreatable() error {
 // pass and its commit, as a step of a role outside Legion's six does, and the read of the issue's
 // steps names step 2 prober, type testing, model prober-model, the model that answered, ended
 // passed. A plan that gives
-// prober another model is refused, naming the model and the list.
+// prober another model is refused, naming the model and the list. A plan whose task a names
+// `implementer fuzzer` with no role block is taken with the role the repository's file
+// .legion/roles/fuzzer.md defines, and walks as the prober's plan does: the fuzzer starts with the
+// file's prompt and its model, and its step record has the file's type.
 //
-// Control (the check's own): the plan without its role block is refused, naming prober, so no plan
-// is in force and the issue's gate opens at planning, which the walk's assertion fails on.
+// Control (the check's own): the plan without its role block is refused, naming prober and the
+// three places a role comes from, so no plan is in force and the issue's gate opens at planning,
+// which the walk's assertion fails on.
 func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
-	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil, 3)
-	runs, otherModel, noBlock := r.issues[0].key, r.issues[1].key, r.issues[2].key
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 4, servingRoleFile(planFuzzer, planFuzzerFile))
+	runs, otherModel, noBlock, fromFile := r.issues[0].key, r.issues[1].key, r.issues[2].key, r.issues[3].key
 
 	r.on(runs)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
@@ -254,111 +263,28 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 		t.Fatalf("register_plan of prober on other-model = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
 	}
 
+	r.on(fromFile)
+	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))), 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's plan `implementer fuzzer`, with fuzzer's role file in the repository = %d %s, want 200", fromFile, status, body)
+	}
+	if err := r.walkImplementerThen(planFuzzer, planProberModel, planFuzzerPrompt); err != nil {
+		t.Fatal(err)
+	}
+	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 2, role: string(planFuzzer), typ: "testing", model: planProberModel},
+		{kind: "retro", role: "implementer"},
+		{kind: "merge", role: "merger"},
+	})
+
 	r.on(noBlock)
 	status, body = r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
-	want = "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
+	want = "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."
 	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
 		t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
 	}
 	if err := r.walkImplementerProber(); err == nil || !strings.Contains(err.Error(), noBlock+"'s gate opened and its first step is planning") {
 		t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, noBlock+"'s gate opened and its first step is planning")
-	}
-}
-
-// A deployment that lists no `models` and whose role checker names checker-model lists that one
-// model (config.Config.ListedModels). The whole daemon tells the owner checker-model as the model a
-// role of its plan can name, takes a plan whose own role critic names it, and refuses a plan whose
-// critic names another model, with checker-model as the list. `legion config check` and the served
-// settings print the same list (TestCheckConfigPrintsTheListedModels,
-// TestSettingsOfServesTheListedModels).
-func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
-	t.Parallel()
-	r := newPlanRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), deploymentRoles(t), 2)
-	listed, other := r.issues[0].key, r.issues[1].key
-	critic := func(model string) string {
-		return ":::plan_role{#critic type=\"testing\" model=\"" + model + "\"}\n# Critic\n\nCriticise the change.\n:::\n\n" +
-			deploymentPlanOf("implementer", "critic")
-	}
-
-	r.on(listed)
-	r.planRoleRefused("plan.md", critic(deploymentCheckerModel))
-	r.makePlanRoleCreatable()
-	addressing := lastLaunch(t, r.rt, r.token(claim.RoleArchitect)).Prompt.Addressing
-	if want := ModelsFragment([]string{deploymentCheckerModel}); !strings.Contains(addressing, want) {
-		t.Errorf("the architect of %s is told %q, want it to hold %q", listed, addressing, want)
-	}
-	if status, body := r.registerPlan(r.document("plan.md", critic(deploymentCheckerModel)), 1); status != http.StatusOK {
-		t.Errorf("register_plan of critic on %s, the model of the role checker = %d %s, want 200", deploymentCheckerModel, status, body)
-	}
-
-	r.on(other)
-	status, body := r.registerPlan(r.document("plan.md", critic("other-model")), 1)
-	want := "step 2 of task a names the role critic, whose model other-model the deployment does not list; it lists checker-model."
-	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
-		t.Errorf("register_plan of critic on other-model = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
-	}
-}
-
-// The plan in force of issue A defines prober, and A's implementer is at work, when the operator
-// adds a role prober to the deployment and restarts: the deployment's prober has a prompt of its
-// own, the model deployment-prober-model and the implement App. A's plan keeps its definition for
-// A: once A's implementer passes, A's prober launches with the plan's prompt, the plan's model and
-// the review App of the plan's type testing, and its spawn spec says it is the plan's role, so the
-// runtime gives it none of the deployment role's own settings. Issue B, whose plan defines no
-// role, takes the deployment's prober: its prompt, its model and the implement App, and a spawn
-// spec that says it is no role of a plan. The boot logs one line naming prober and A, and not B.
-//
-// The control is the deployment's role read before the plan's for every issue, run by hand
-// (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on the deployment's model,
-// and the check of A's launch fails.
-func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *testing.T) {
-	t.Parallel()
-	const deploymentProberModel = "deployment-prober-model"
-	const deploymentProberPrompt = "You are the deployment's prober: probe the deployed service and report pass or fail."
-	proof := newLiveProofOn(t, workflowNATS(t))
-	proof.cfg.Models = []string{planProberModel}
-	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil, 2)
-	kept, other := r.issues[0].key, r.issues[1].key
-
-	r.on(kept)
-	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	r.makePlanRoleCreatable()
-	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", kept, status, body)
-	}
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-
-	prompt := filepath.Join(t.TempDir(), "prober.md")
-	if err := os.WriteFile(prompt, []byte(deploymentProberPrompt+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	logs := &syncBuffer{}
-	r.logTo = logs
-	r.restartWith([]config.Role{{Name: planProber, Type: "testing", PromptFile: prompt, Model: deploymentProberModel, GitHubApp: config.RoleAppImplement}},
-		kept, other)
-	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
-	implementer.ownTurn()
-	// The implementer's completion is the first moment GitHub lists the issue's pull request
-	// (ownerStepsRig.runStep).
-	r.github.open("legion/"+r.key, r.number)
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
-	if err := r.proberLaunched(planProberModel, planProberPrompt, "legion-review[bot]", true); err != nil {
-		t.Fatalf("%s, whose plan in force defines prober: %v", kept, err)
-	}
-
-	r.on(other)
-	r.givePlan("implementer", string(planProber))
-	r.openGate(phase.Implementing)
-	r.runStep("implementer", answerPass, phase.Step)
-	if err := r.proberLaunched(deploymentProberModel, deploymentProberPrompt, "legion-implement[bot]", false); err != nil {
-		t.Fatalf("%s, whose plan defines no role: %v", other, err)
-	}
-
-	lines := textLines(logs.String(), "has the name of a role the plan in force")
-	if len(lines) != 1 || !strings.Contains(lines[0], "role=prober") || !strings.Contains(lines[0], kept) || strings.Contains(lines[0], other) {
-		t.Fatalf("the boot logged %q, want one line naming the role prober and %s alone", lines, kept)
 	}
 }
 
@@ -423,31 +349,37 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	}
 }
 
-// walkImplementerProber is the walk of `implementer prober` on the walk's issue: its gate opens at
-// implementing, the implementer works its step, the prober launches with the plan's model and a
-// prompt that holds the plan's prompt between the two parts Legion puts around the prompt of a role
-// the deployment defines (prompts.Composer.ComposeStep), its task names the issue, the
-// task's text and the implementer's report, and its completion, the verdict pass with its commit,
-// as every role outside Legion's six reports its step, moves the issue to merging with the retro
-// beside the merge (lastStepInto), and the retro and the merge then run to done. The error names
-// the first thing that does not hold.
+// walkImplementerProber is the walk of `implementer prober` on the walk's issue, with the role
+// block's model and prompt (walkImplementerThen).
 func (r *planRolesRig) walkImplementerProber() error {
+	r.t.Helper()
+	return r.walkImplementerThen(planProber, planProberModel, planProberPrompt)
+}
+
+// walkImplementerThen is the walk of `implementer <role>` on the walk's issue: its gate opens at
+// implementing, the implementer works its step, role launches with model and a prompt that holds
+// prompt between the two parts Legion puts around the prompt of a role outside Legion's six
+// (prompts.Composer.ComposeStep), its task names the issue, the task's text and the implementer's
+// report, and its completion, the verdict pass with its commit, as every role outside Legion's six
+// reports its step, moves the issue to merging with the retro beside the merge (lastStepInto), and
+// the retro and the merge then run to done. The error names the first thing that does not hold.
+func (r *planRolesRig) walkImplementerThen(role claim.Role, model, prompt string) error {
 	r.t.Helper()
 	if first := r.firstStep(); first != phase.Implementing {
 		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing, the first step of its plan", r.key, first)
 	}
 	r.runStep("implementer", answerPass, phase.Step)
-	prober := r.worker(planProber)
-	spec := lastLaunch(r.t, r.rt, prober.token)
-	if spec.Model != planProberModel {
-		return fmt.Errorf("the prober's spawn spec names the model %q, want %s", spec.Model, planProberModel)
+	worker := r.worker(role)
+	spec := lastLaunch(r.t, r.rt, worker.token)
+	if spec.Model != model {
+		return fmt.Errorf("the %s's spawn spec names the model %q, want %s", role, spec.Model, model)
 	}
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	composed, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
-		return fmt.Errorf("compose the prober's launch prompt: %w", err)
+		return fmt.Errorf("compose the %s's launch prompt: %w", role, err)
 	}
-	if !strings.Contains(prompt, planProberPrompt) {
-		return fmt.Errorf("the prober's launch prompt lacks %q:\n%s", planProberPrompt, prompt)
+	if !strings.Contains(composed, prompt) {
+		return fmt.Errorf("the %s's launch prompt lacks %q:\n%s", role, prompt, composed)
 	}
 	// The part ComposeStep puts before a role's prompt and the part it puts after it, in the
 	// snapshot the daemon booted from below its state directory, which this read leaves as it is
@@ -459,15 +391,15 @@ func (r *planRolesRig) walkImplementerProber() error {
 	around := composer.ComposeStep("").RolePromptPaths
 	before, after := around[0], around[len(around)-1]
 	if paths := spec.Prompt.RolePromptPaths; len(paths) < 3 || paths[0] != before || paths[len(paths)-1] != after {
-		return fmt.Errorf("the prober's role prompt paths = %q, want %s first and %s last, the parts Legion puts around a role's prompt", paths, before, after)
+		return fmt.Errorf("the %s's role prompt paths = %q, want %s first and %s last, the parts Legion puts around a role's prompt", role, paths, before, after)
 	}
-	task := takeTask(prober)
+	task := takeTask(worker)
 	for _, want := range []string{r.key, deploymentTaskText, " Step 1 (implementer) reported:"} {
 		if !strings.Contains(task, want) {
-			return fmt.Errorf("the prober's task lacks %q:\n%s", want, task)
+			return fmt.Errorf("the %s's task lacks %q:\n%s", role, want, task)
 		}
 	}
-	r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+	r.finish(worker, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
 	r.retro()
 	r.merge()
 	return nil

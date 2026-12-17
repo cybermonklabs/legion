@@ -617,8 +617,8 @@ type sessionTitle struct {
 }
 
 // isIssueRole is whether role is a role a session can work an issue as: one of Legion's own, or
-// a role the deployment defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
-// letter, at most 32 characters" (the deployment guide's "Roles the deployment defines"). Legion's
+// a role an issue's plan defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
+// letter, at most 32 characters" (the deployment guide's "Roles beyond Legion's own"). Legion's
 // own names are words of that shape too, the owner's `acceptance` among them, so the shape alone
 // is the rule, but for `controller`: a controller's title names a project and no issue, so that
 // word is no role of an issue. It is written out here, byte by byte, rather than taken from the

@@ -27,15 +27,14 @@ var (
 // the pod lacks, an exchange identity its roles are still served a credential under and the roles
 // a pod was built without (every role it was built with keeps working in it) drain. The account,
 // the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
-// the pod is refused
-// for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,
-// a repository the issue's record has left and a pod made below the workspace-merged-heads entry
-// whose issue's record names a merged head break. The roles a pod was built without (a role of
-// the deployment defined since cannot start in the pod, nor can a start on a task's own branch in
-// a pod that lacks task-branch adoption, whose reason is of this kind too) are the kind a start
-// waits on, so they open a round (DriftReasons.OpensRound) though they drain, and that round's read
-// keeps a pod that holds work. A kind no declaration names breaks, and no start waits on it, since
-// nothing shows its roles can keep working under it.
+// the pod is refused for, the session store, a recorded shape that cannot be read, the floor, a
+// repository the issue's record has left and a pod made below the workspace-merged-heads entry
+// whose issue's record names a merged head break. The roles a pod was built without (an agent the
+// issue's plan named since under a name no role has cannot start in the pod, nor can a start on a
+// task's own branch in a pod that lacks task-branch adoption, whose reason is of this kind too) are
+// the kind a start waits on, so they open a round (DriftReasons.OpensRound) though they drain, and
+// that round's read keeps a pod that holds work. A kind no declaration names breaks, and no start
+// waits on it, since nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {
@@ -124,7 +123,7 @@ func TestDriftReasonsAreReadByKind(t *testing.T) {
 			mixed.String(), Breaks(mixed.String()), draining.String(), Breaks(draining.String()))
 	}
 	if BreakingDrift != "[breaks the pod] " {
-		t.Errorf("BreakingDrift = %q, want the marker INFRA-3271's R7 reads, %q", BreakingDrift, "[breaks the pod] ")
+		t.Errorf("BreakingDrift = %q, want the marker the round's terms read, %q", BreakingDrift, "[breaks the pod] ")
 	}
 }
 

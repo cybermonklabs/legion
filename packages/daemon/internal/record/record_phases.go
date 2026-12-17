@@ -169,8 +169,8 @@ type PhaseRow struct {
 	// approved or requested changes, submitted as the review App from the session the claims
 	// record holds for the claim the daemon starts the reviewer under (workflow's review,
 	// byReviewer and reviewersClaim), in the first round as in every later one. Only the
-	// reviewer's row holds it, beside the row of a role of the deployment or of the plan whose
-	// step is of the type review: a deployment role's row holds the commit its step's newest run
+	// reviewer's row holds it, beside the row of a role outside Legion's six whose step is of the
+	// type review: the row of a role the plan does not define holds the commit its step's newest run
 	// read, and a plan role's row holds its agent's newest review whose commit is spelled as a
 	// head (workflow's recordStepReview). A person's review does not move it, since the reviewer
 	// did not read that commit; neither does another review-App session's review or a review that

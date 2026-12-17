@@ -127,7 +127,7 @@ func (p *reviewRolePods) hold(issue, pod string, key reviewHoldKey, reason runti
 	if !first {
 		return
 	}
-	p.log.Info("supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role",
+	p.log.Info("supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role",
 		"issue", issue, "pod", pod, "reason", reason.Text)
 }
 

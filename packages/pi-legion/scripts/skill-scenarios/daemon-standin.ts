@@ -41,10 +41,9 @@
  * claim's tree (the claim's issue, and each issue of `--issues` in its tree), and 404
  * `ARTIFACT_NOT_ON_ISSUE` for a document Dispatch does not hold, holds on no issue, or holds on
  * another issue than the request's. Neither runs the entry. An entry that exits non-zero is
- * answered 500, naming its exit and one line of its stderr: the first line that names the plan
- * request's field `roles` as unknown (`unknown field "roles"`, a label whose plan-check takes no
- * deployment roles), else its last line, else that it printed nothing. So is an entry that leaves
- * no answer, an answer whose status no response carries (below 200, or a body on a status that
+ * answered 500, naming its exit and the last line of its stderr, else that it printed nothing. So
+ * is an entry that leaves no answer, an answer whose status no response carries (below 200, or a
+ * body on a status that
  * has none), and a stand-in started without `--label` or `--dispatch`: it never answers a plan on
  * its own. A read of the run's Dispatch that fails, and a version whose blocks cannot be read, are
  * answered 502. A version Dispatch answers with a stored file's bytes, a 2xx whose
@@ -63,7 +62,7 @@
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>]
- * [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]
+ * [--label <checkout>] [--dispatch <url> [<token file>]] [--agent-file <file>]
  * [--dispatch-writes <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
@@ -99,10 +98,6 @@
  * - `--label` is the run's label checkout: the `Legion-Daemon-Contract` header states the contract
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
- * - `--roles` is the file of the case's deployment roles, the JSON list of `{name, type,
- *   promptFile}` that an owner's launch request takes as `roles` (deployment-roles.ts
- *   LaunchRoles), which owner-cases-run.ts writes for a case of B3. `register_plan` sends them in
- *   each plan request. Without it a plan request names no role but Legion's.
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
  *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
  *   is its case's replay stand-in (rebuild.ts), which takes none.
@@ -111,7 +106,7 @@
  *   on the next poll or the precision of timestamps from two processes.
  *
  * A command line it cannot serve exits 2, naming what is wrong: a file of it (the boot token file,
- * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file) that it cannot
+ * `--issues`, `--label`'s plugin manifest, `--dispatch`'s token file) that it cannot
  * read or decode among them, with the option and the file. `--agent-file` is read at each
  * `claims/register`, after the launch writes it, so it is answered 500 there, as above. Prints
  * `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's pick).
@@ -148,7 +143,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
-import { type LaunchRole, LaunchRoles } from "./deployment-roles";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
@@ -163,7 +157,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
@@ -188,7 +182,6 @@ const options: {
   agentFile?: string;
   notices?: string;
   label?: string;
-  roles?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
   dispatchWrites?: string;
@@ -222,9 +215,6 @@ while (optionWords.length > 0) {
     }
     case "--label":
       options.label = take(option);
-      break;
-    case "--roles":
-      options.roles = take(option);
       break;
     case "--agent-file":
       options.agentFile = take(option);
@@ -324,17 +314,6 @@ function labelContract(checkout: string): number {
 
 /** The label checkout whose entry answers `register_plan`. */
 const LABEL = options.label;
-/** The same role context the case gives its owner and sub-owner launches. */
-const DEPLOYMENT_ROLES = options.roles === undefined ? undefined : deploymentRoles(options.roles);
-
-function deploymentRoles(file: string): LaunchRole[] {
-  try {
-    return LaunchRoles.parse(JSON.parse(readFileSync(file, "utf8")));
-  } catch (error) {
-    refuse(`--roles ${file}: ${error}`);
-  }
-}
-
 /** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
 interface StandinDispatch {
   readonly url: string;
@@ -675,21 +654,12 @@ async function planCheck(request: {
   }
   return runEntry(
     LABEL,
-    PlanRequest.parse({
-      artifactId,
-      version: request.version,
-      latestVersion,
-      blocks,
-      ...(DEPLOYMENT_ROLES === undefined ? {} : { roles: DEPLOYMENT_ROLES }),
-    })
+    PlanRequest.parse({ artifactId, version: request.version, latestVersion, blocks })
   );
 }
 
 /** The entry's answer to one plan request: its status and its body, or the 500 naming its exit and
- * one line of its stderr, the first that names the plan request's field `roles` as unknown, where a
- * line does (a label whose plan-check takes no deployment roles, which a later line of the test's
- * output would hide), else its last line. Its output goes to this process's stderr, the rig's log
- * of it. */
+ * the last line of its stderr. Its output goes to this process's stderr, the rig's log of it. */
 async function runEntry(label: string, request: PlanRequest): Promise<Response> {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-standin-plan-"));
   try {
@@ -703,10 +673,7 @@ async function runEntry(label: string, request: PlanRequest): Promise<Response> 
     const [exit, stderr] = await Promise.all([entry.exited, new Response(entry.stderr).text()]);
     process.stderr.write(stderr);
     if (exit !== 0) {
-      const last =
-        stderr.split("\n").find((line) => line.includes('unknown field "roles"')) ||
-        stderr.trimEnd().split("\n").at(-1)?.trim() ||
-        "nothing on stderr";
+      const last = stderr.trimEnd().split("\n").at(-1)?.trim() || "nothing on stderr";
       const reason = `label-texts.sh plan-check exited ${exit}: ${last}`;
       console.error(`daemon-standin: register_plan answered 500: ${reason}`);
       return failure(500, "PLAN_CHECK_FAILED", reason);

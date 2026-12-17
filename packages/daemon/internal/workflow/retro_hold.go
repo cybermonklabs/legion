@@ -289,7 +289,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// stands at its retro, the implementer's place 0, so the engine's row of the implementer where
 	// the task stands is the retro's own, which no start has raised yet, and a last step of the
 	// implementer's would give the retro no report. The role is the one the stored step names
-	// (acceptedRoleOn reads a step's role so too): a step of a role the deployment or the plan
+	// (acceptedRoleOn reads a step's role so too): a step of a role the issue's plan
 	// defines runs as step, whose phase names no role of its own, and its report names its role.
 	rows, err := e.store.Phases(ctx, tx, parent.Key)
 	if err != nil {

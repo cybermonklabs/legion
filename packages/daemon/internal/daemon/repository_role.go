@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -46,7 +47,9 @@ func repositoryRolePath(role claim.Role) string {
 // it, the launch asks GitHub nothing, since a file at a commit never changes. It is never read at
 // an issue's branch, so a change cannot set the rules it is reviewed by. Each read GitHub answers
 // logs one INFO line naming the repository, the role, the path and the commit, and so does each
-// launch the copy answers, so what a launch was given can be told from the log.
+// launch the copy answers, so what a launch was given can be told from the log. A file for a name
+// none of Legion's defines a role of its own, which register_plan reads by the same path from the
+// issue's repository at the default branch a launch of the issue works (definitions).
 //
 // The daemon learns the commit a branch a launch read stands at from the pushes of that branch,
 // which reach it as facts (pushed). A push names that commit only where it moved the branch on
@@ -291,6 +294,55 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 	return file.role, err
 }
 
+// definitions is the role each of names, a name none of Legion's, that repo's role file for it
+// defines at the commit branch stands at: register_plan's read (api.Options.RepositoryRoles,
+// workflowRuntime.repositoryRoleDefinitions). Each file is read as a launch reads a role file
+// (readFile), so a read that fails is answered from the copy kept, and read as the role it defines
+// (prompts.ParseRepositoryRoleDefinition), whose type is one of types. A name whose file GitHub
+// answers missing, or whose file holds no text, defines nothing. A file that defines no role is one
+// refusal of the plan, naming the file, the repository, the commit and what is wrong. A read that
+// fails with no copy kept fails, and so does a 404 that says neither that the commit holds no such
+// file nor that GitHub knows no such commit, since the plan would then be judged on a guess.
+func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string,
+	types []stepplan.Type) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
+	var defined []stepplan.PlanRole
+	var refused []stepplan.Refusal
+	for _, name := range names {
+		role := claim.Role(name)
+		file, err := r.readFile(ctx, repo, branch, role)
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case file.unsure:
+			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 says neither that the commit holds no such file nor that GitHub knows no such commit",
+				repositoryRolePath(role), repo, file.commit)
+		case file.text == "":
+			continue
+		}
+		definition, err := prompts.ParseRepositoryRoleDefinition(name, file.text, types)
+		if err != nil {
+			refused = append(refused, stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: %v.", repositoryRolePath(role), repo, file.commit, err)})
+			continue
+		}
+		defined = append(defined, definition)
+	}
+	return defined, refused, nil
+}
+
+// repositoryRoleDefinitions is register_plan's read of the roles an issue's repository defines
+// (api.Options.RepositoryRoles), each of a type of types: the repository and the default branch
+// a launch of the issue works (issueRepository, which reads Dispatch for an issue the workflow does
+// not record yet), and each name's role file there (repositoryRoles.definitions).
+func (w *workflowRuntime) repositoryRoleDefinitions(types []stepplan.Type) func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
+	return func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, []stepplan.Refusal, error) {
+		repo, branch, err := w.issueRepository(ctx, issue)
+		if err != nil {
+			return nil, nil, err
+		}
+		return w.roleFiles.definitions(ctx, repo, branch, names, types)
+	}
+}
+
 // readFile is read's answer with the commit it was read at: the copy kept from an earlier read
 // where the daemon holds the commit branch stands at and the copy was read at it, else GitHub's,
 // logged and kept (keep), or that copy where GitHub's read fails (fallBack).
@@ -389,8 +441,10 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 // fetch is GitHub's answer for repo's role file for role at commit, the commit branch stands at as
 // the daemon holds it, or, where commit is "", as GitHub names branch's head first
 // (readCurrentHead): the file at it (readRoleFileAt), with no text for a file the commit does not
-// hold (roleFileMissing), read as a launch composes it (prompts.ParseRepositoryRole), whose refusal
-// fails the read; and, for the controller, its repository's skills at the same commit: those of the
+// hold (roleFileMissing). A file for a name of Legion's is read as a launch composes it
+// (prompts.ParseRepositoryRole), whose refusal fails the read; a file for any other name is kept
+// as its text alone, since it defines a role whose refusal register_plan answers (definitions).
+// For the controller, the answer holds its repository's skills at the same commit: those of the
 // copy readFile keeps where that copy was read at the commit, else GitHub's (fetchSkills), taking
 // each blob that copy holds. GitHub's answer, asked again, that it knows no such commit
 // (commitUnknown) fails the read; at a held commit it first has the daemon stop holding that
@@ -435,8 +489,10 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 	case err != nil:
 		return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
 	default:
-		if file.role, err = prompts.ParseRepositoryRole(text); err != nil {
-			return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+		if stepplan.IsLegionName(string(role)) {
+			if file.role, err = prompts.ParseRepositoryRole(text); err != nil {
+				return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+			}
 		}
 		file.text = text
 	}

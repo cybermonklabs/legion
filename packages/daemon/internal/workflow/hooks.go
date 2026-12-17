@@ -85,8 +85,8 @@ func hookCount(hook Hook, counts map[string]int) int {
 // hears the words for its round before the return starts its next run. A row naming no claim
 // goes to the role's own token (record.ClaimOrOwn). A firing that reaches no role writes nothing.
 //
-// A hook names deployment roles. A role the plan defines takes none of the deployment's settings
-// for that name (plan.Overrides), including a hook's prompt, so the firing passes it over.
+// A hook names Legion's roles alone, which no role of a plan takes (plan.Overrides), so a firing
+// reaches no role a plan defines.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's

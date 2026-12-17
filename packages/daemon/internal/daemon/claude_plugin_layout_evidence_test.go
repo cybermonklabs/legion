@@ -58,7 +58,7 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 		}
 	}
 	for _, arm := range []string{"head", "control"} {
-		for _, name := range []string{"A-new-older", "B-deployment-older", "A-resumed-older", "C-new-head", "D-deployment-head"} {
+		for _, name := range []string{"A-new-older", "A-resumed-older", "C-new-head"} {
 			t.Run(arm+"/"+name, func(t *testing.T) {
 				files, image, first := fixture(t, arm)
 				var previous *layoutLaunchCapture
@@ -66,7 +66,7 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 					previous = first
 				}
 				got := readLayoutEvidence(files, name, image, previous)
-				if arm == "control" && name != "C-new-head" && name != "D-deployment-head" {
+				if arm == "control" && name != "C-new-head" {
 					assert(t, got, "argv/layout", "hooks/load", "hooks/Stop", "activity/API", "activity/store")
 				} else {
 					assert(t, got)
@@ -118,9 +118,6 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 		}, []string{"hooks/load"}},
 		{"extra-root-plugin", "C-new-head", "argv.nul", func(b []byte) []byte {
 			return append(b, []byte("--plugin-dir\x00/opt/legion/claude-envoy/legion\x00")...)
-		}, []string{"argv/layout"}},
-		{"deployment-community-plugin", "D-deployment-head", "argv.nul", func(b []byte) []byte {
-			return append(b, []byte("--plugin-dir\x00/opt/legion/claude-envoy/legion/roles/implementer/superpowers\x00")...)
 		}, []string{"argv/layout"}},
 		{"reordered-current-plugins", "C-new-head", "argv.nul", func(b []byte) []byte {
 			a := []byte("/opt/legion/claude-envoy/legion/roles/implementer/superpowers\x00--plugin-dir\x00/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering")
@@ -185,12 +182,12 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 			}
 			return out
 		}, []string{"metadata"}},
-		{"wrong-wrapper-role", "D-deployment-head", "metadata.json", func(b []byte) []byte {
+		{"wrong-wrapper-role", "C-new-head", "metadata.json", func(b []byte) []byte {
 			var m layoutWrapperCapture
 			if err := json.Unmarshal(b, &m); err != nil {
 				t.Fatal(err)
 			}
-			m.Env["LEGION_ROLE"] = "implementer"
+			m.Env["LEGION_ROLE"] = string(claim.RoleReviewer)
 			out, err := json.Marshal(m)
 			if err != nil {
 				t.Fatal(err)
@@ -222,9 +219,9 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 		want         []string
 	}{
 		{"incomplete-capture", "C-new-head", func(c *layoutLaunchCapture) { c.Complete = false }, []string{"launch"}},
-		{"wrong-captured-role", "D-deployment-head", func(c *layoutLaunchCapture) { c.Role = claim.RoleImplementer }, []string{"launch"}},
-		{"wrong-claim-role", "D-deployment-head", func(c *layoutLaunchCapture) {
-			c.Claim = claim.Token(c.Pod.Name + "-implementer")
+		{"wrong-captured-role", "C-new-head", func(c *layoutLaunchCapture) { c.Role = claim.RoleReviewer }, []string{"launch"}},
+		{"wrong-claim-role", "C-new-head", func(c *layoutLaunchCapture) {
+			c.Claim = claim.Token(c.Pod.Name + "-" + string(claim.RoleReviewer))
 			for i := range c.API {
 				c.API[i].Claim = c.Claim
 			}
@@ -491,7 +488,7 @@ func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunch
 		add("read/"+file, err)
 	}
 	arm := "older"
-	if name == "C-new-head" || name == "D-deployment-head" {
+	if name == "C-new-head" {
 		arm = "head"
 	}
 	imageFile := "images/" + arm + "/cri-identity.json"
@@ -513,8 +510,6 @@ func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunch
 	switch name {
 	case "A-new-older", "A-resumed-older", "C-new-head":
 		role = "implementer"
-	case "B-deployment-older", "D-deployment-head":
-		role = "checker"
 	}
 	require("launch", role != "" && c.Role == role && c.Claim == claim.Token(c.Pod.Name+"-"+string(role)) &&
 		c.Name == name && c.Complete && c.Claim != "" && c.Generation > 0 && c.Session != "" &&
@@ -622,10 +617,10 @@ func layoutEvidenceDigest(image string) bool {
 
 func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *layoutLaunchCapture, identity layoutImageIdentity) bool {
 	image, configured := layoutOlderImage, headImage
-	if name == "A-new-older" || name == "B-deployment-older" {
+	if name == "A-new-older" {
 		configured = layoutOlderImage
 	}
-	if name == "C-new-head" || name == "D-deployment-head" {
+	if name == "C-new-head" {
 		image = headImage
 	}
 	p := c.Pod
@@ -649,7 +644,7 @@ func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *lay
 		return first != nil && c.Claim == first.Claim && c.Session == first.Session && c.Generation > first.Generation &&
 			p.Name == first.Pod.Name && p.UID == first.Pod.UID && p.Created.Equal(first.Pod.Created) &&
 			layoutImageDigest(p.ImageID) == layoutImageDigest(first.Pod.ImageID) && c.DeliveredAt.After(first.CapturedAt)
-	case "B-deployment-older", "C-new-head", "D-deployment-head":
+	case "C-new-head":
 		return first != nil && c.Claim != first.Claim && c.Session != first.Session && p.Name != first.Pod.Name && p.UID != first.Pod.UID
 	}
 	return false
@@ -730,8 +725,6 @@ func layoutEvidenceArgv(body []byte, c layoutLaunchCapture) error {
 	if c.Name == "C-new-head" {
 		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion",
 			"/opt/legion/claude-envoy/legion/roles/implementer/superpowers", "/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering"}
-	} else if c.Name == "D-deployment-head" {
-		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion"}
 	}
 	if !slices.Equal(plugins, expected) || sessionFlags != 1 || mcpFlags != 1 || promptFlags != 1 {
 		return fmt.Errorf("plugin directories %q, want exactly %q in order; session/MCP/prompt counts %d/%d/%d", plugins, expected, sessionFlags, mcpFlags, promptFlags)
@@ -806,7 +799,7 @@ func layoutEvidenceHooks(body []byte, c layoutLaunchCapture, m layoutWrapperCapt
 	var epochErr error
 	loads, expectedLoads := 0, 0
 	plugin := "/opt/legion/claude-envoy/legion"
-	if c.Name == "C-new-head" || c.Name == "D-deployment-head" {
+	if c.Name == "C-new-head" {
 		plugin += "/roles/implementer/legion"
 	}
 	expected := "[DEBUG] Read hooks.json for plugin legion (enabled=true): " + plugin + "/hooks/hooks.json"

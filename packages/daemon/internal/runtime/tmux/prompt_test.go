@@ -55,8 +55,8 @@ func TestInnerCommand(t *testing.T) {
 }
 
 // A launch whose spec names the model of its role names that model where every other launch names
-// @default, quoted for the pane's shell as one word, so a role of the deployment runs the model
-// its settings give it.
+// @default, quoted for the pane's shell as one word, so a role of a plan runs the model its block
+// names.
 func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 	const promptFile = "/state/secrets/legion-omp-legion-42-checker-system-prompt.md"
 	got := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "checker-model"}, promptFile)
