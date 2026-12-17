@@ -360,9 +360,8 @@ fi
 # and (i) hold their Define until the row lets it go, which must come before the bound too. So the
 # bound is the least whole second five times the slowest real time from the first press to the
 # answer of any of these rows, which each reports as the annotation define-answer-after-real-ms:
-# of 470 results, 310 from 42 runs of CI's browser lane (merge groups of 2026-12-14 and 15) and 160
-# from a build Job of the eight rows 20 times on four workers, the slowest was 1,817 ms, (d) in a
-# merge group, so 10 s. A CI run whose slowest such time passes a fifth of the bound sets it anew.
+# the slowest of 470 recorded in CI's browser lane and on four workers was 1,817 ms, so 10 s. A CI
+# run whose slowest such time passes a fifth of the bound sets it anew.
 # No other row's Define comes near the bound: the stand-in answers every Define at once unless a
 # row holds it. A caller that set the variable itself keeps its own value, as it does for the
 # settle delay below.

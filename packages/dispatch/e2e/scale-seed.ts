@@ -7,8 +7,8 @@
  * thousands of comments with (`writeCommentsWithEvents`, `awaitBlockIndexCursor`,
  * `awaitBlockIndexDrained`).
  *
- * The copy is of INFRA-3149, row 1 of the census's "Top 10 by parts": 69 documents of 45,738
- * blocks, the largest of 5,600, 39 files, 113 comments, 5 asks, 0 messages. It is written as a load
+ * The copy is of row 1 of the census's "Top 10 by parts": 69 documents of 45,738 blocks, the
+ * largest of 5,600, 39 files, 113 comments, 5 asks, 0 messages. It is written as a load
  * of the issue page reads it, in a project of its own, with a second person who never read it
  * signed in (`SCALE_READER`). The load reads the blocks of the spec, the plan and the Verification
  * document alone (`treeDocumentIds`, `web/src/features/issue-page/useIssueTree.ts`) and lists the
@@ -16,10 +16,10 @@
  * documents beside them, 69 in all, and the census's blocks are none of it. Only the census's
  * counts are copied: every name and every word is generated here, and none of the text says an
  * issue key, which the server would read as a reference. The census records no children, threads,
- * things that wait on the reader or replies, so R21's floors (dispatch://INFRA-3940 R21, check
- * `c-scale-whole`) are added where a count is below them (`FLOORS`): 25 messages a session writes,
- * each a thread of its own; 25 children; six questions asked of the reader, the census's 5 raised
- * to 6; and 60 replies on the oldest comment, which are among its comments. Every record is written
+ * things that wait on the reader or replies, so R21's floors (check `c-scale-whole`) are added
+ * where a count is below them (`FLOORS`): 25 messages a session writes, each a thread of its own;
+ * 25 children; six questions asked of the reader, the census's 5 raised to 6; and 60 replies on
+ * the oldest comment, which are among its comments. Every record is written
  * through the API (`e2e/api.ts`), as a person or a session writes it, ten at a time where they are
  * many, its comments among them (`writeCommentsThroughApi`): each comment's write indexes its
  * blocks in its own request, so the block index owes the copy nothing.
@@ -414,7 +414,7 @@ async function expectCopyWritten(key: string): Promise<void> {
 }
 
 /**
- * Writes the copy of INFRA-3149 into a project of its own as a load of the issue page reads it
+ * Writes the copy into a project of its own as a load of the issue page reads it
  * (the file's head says how), for the header's reading of its labels (the plan's g24, check
  * `c-header-labels`). It reads once that the block index owes the copy nothing
  * (`awaitBlockIndexDrained`) and every count back through the API (`expectCopyWritten`) before

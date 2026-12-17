@@ -32,8 +32,8 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
+import type { Drawn } from "./ask-header-geometry";
 import {
-  type Drawn,
   drawnField,
   expectNarrowCard,
   firstLine,

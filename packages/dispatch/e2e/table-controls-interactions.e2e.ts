@@ -4889,8 +4889,8 @@ test("Change answer opens the answer form with its first choice whole in the win
 // 20f534c5 made the Status that list (features/issue/IssueHeader.tsx:538-563). The rule: a list
 // the reader walks with the arrows shows the option it marks active, as the select it replaced
 // did (the round's item 6: every option of an open list can be reached).
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 test("the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -5012,8 +5012,8 @@ test("the issue header's Status list keeps the option its arrows mark active who
 // cause (components/focus-place.ts:744-747), and a shared control whose own press takes the
 // focused control away and drops the focus onto the body, where its code arms a hand-off, fails
 // (the architect's ruling of 2026-11-23 21:2xZ, open-items.md, "#3729 sheds the rescue").
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 test("a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @webkit", async ({
   page,
 }) => {
@@ -5149,9 +5149,9 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 // alone (`shownOf`), so a chip cut at the panel's bottom passes it.
 // On a narrow bar the removal controls are in Filter. Seed enough chips to require vertical
 // scrolling so the test catches clipping below the panel's visible edge.
-// Its engine: the clause of the `firefox` project that names the rows INFRA-3135's round-25
-// tester pinned (e2e/README.md, "The Playwright configuration"): Firefox alone leaves the last
-// chip cut; Chromium and WebKit scroll it whole.
+// Its engine: the clause of the `firefox` project that names this row (e2e/README.md, "The
+// Playwright configuration"): Firefox alone leaves the last chip cut; Chromium and WebKit scroll
+// it whole.
 // SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
 test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox", async ({
   page,
@@ -5284,8 +5284,8 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // beside the anchor's, so the row runs in WebKit as well as Chromium; Firefox moves as Chromium does.
 // The panel stays open after its last chip is removed. Check its first field after the list's
 // scroll settles so a later scroll cannot leave the focused control out of view.
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-25
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
 test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @webkit", async ({
   page,
@@ -5420,8 +5420,8 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
 // arrows and a single pick's open scroll the box to the option they mark (`showOption`). The rule
 // (the architect's ruling of 2026-11-24 08:07Z on round 25's Status row): the shared list shows the
 // option it marks active, on every list it draws.
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-26
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 test("the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -5577,8 +5577,8 @@ test("the shared list keeps the option it marks active wholly inside its box whe
 // (components/focus-place.ts:528, through `landWhole` from components/SelectionBar.tsx:314), and
 // the engine keeps clear of the root's `scroll-padding-bottom: 5rem`, which main sets below
 // 1280 px for the review sheet at the foot of the screen (web/src/styles.css:415).
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-27
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): forty issues and thirty asks seeded, and three Clear selection presses read once the window settles.
 test("at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @webkit", async ({
   page,
@@ -5751,8 +5751,8 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
 // over 8 or more WebKit repeats (the architect, 2026-11-25 21:20Z).
 // Clip the row rather than its checkbox. The next row itself takes focus, so its box
 // determines the least scroll needed after the marked rows leave.
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
@@ -5888,8 +5888,8 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
 // shown whole by a scroll of the cut (11 px). In WebKit it leaves the focus on the page body.
 // Measure the cut and landing with the full rows. A visible checkbox does not establish
 // that the focused row is visible.
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
 test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
@@ -6008,9 +6008,8 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // that outlives the write neither holds the landing back nor moves it once the read that ends it
 // is adopted. The row waits for those answers themselves, since a read the route lets go is not
 // yet a read the page has: two frames after the route let go can come before the answer arrives,
-// and would read the page as the
-// held read left it. `@webkit`: WebKit drew a snoozed row in its band in a commit after its write
-// had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in that engine.
+// and would read the page as the held read left it. `@webkit`: WebKit drew a snoozed row in its
+// band in a commit after its write had settled, so the row runs in that engine.
 // Hold only Inbox reads, not the Snooze write. Focus can move as soon as the rows leave.
 // SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held until the landing is read.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @webkit", async ({
@@ -6088,8 +6087,8 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 // is the row above; this one is its deeper cut, where the rows the press takes away free the most
 // space above the place.
 // Measure the next row itself. A visible checkbox would not catch a cut at the row's foot.
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-28
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
 test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
@@ -6569,8 +6568,8 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 // act's own check (:199) answers only a focus left on the parked checkbox itself. The bar's Snooze
 // is the second case, one bar and one rule on both (the architect, 14:10Z); it ends on the body at
 // both heads.
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-29
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): thirty threads and thirty asks seeded, and four bar presses with a `j` while the rows
 // the press took are still drawn.
 test("a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @webkit", async ({
@@ -6712,8 +6711,8 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
 // is out (`snoozing.has(id) || bulkSnoozing.has(id)`, features/inbox/Inbox.tsx:2757-2764), where the
 // hand-off reads the Snooze name, which lasts until the row has gone (`snoozedHere`). At 53f87411
 // the same scroll-back happens and the focus is lost to the body (infra-3135-i-b5-fkz95).
-// Its engine: the clause of the `webkit` project that names the rows INFRA-3135's round-29
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
+// Playwright configuration").
 // SLOW(>=2s): sixty asks seeded, and one bar Snooze read for two seconds after its landing.
 test("after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @webkit", async ({
   page,

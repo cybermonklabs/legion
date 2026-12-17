@@ -1,8 +1,8 @@
 /** @stack real the pane draws each document from its live room with the comment's mark lit in it,
  *  and the anchor the server orphans when another session deletes the quoted words is what the pane
  *  falls back to */
-import { readFileSync } from "node:fs";
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { DOCUMENT_SETTLE_MS } from "../web/src/features/inbox/column-limit";
 import {
   createArtifactComment,
   createComment,
@@ -51,22 +51,6 @@ const LONG_PARAGRAPH = [
 /** The project document's one paragraph. */
 const DOCUMENT_QUOTE = "three attempts per lease";
 const DOCUMENT_LINE = `The replay budget is ${DOCUMENT_QUOTE}, and then the mirror gives up.`;
-
-/** How long the pane waits for the selection to stand still before it reads a document
- *  (`DOCUMENT_SETTLE_MS`), read from the module that declares it. The spec cannot import that
- *  module, which loads the document editor and its schema's JSON, and keeps no copy of the number
- *  that could drift from it. */
-const DOCUMENT_SETTLE_MS = ((): number => {
-  const source = readFileSync(
-    new URL("../web/src/features/inbox/PaneDocument.tsx", import.meta.url),
-    "utf8"
-  );
-  const declared = /^export const DOCUMENT_SETTLE_MS = (\d+);$/mu.exec(source)?.[1];
-  if (declared === undefined) {
-    throw new Error("web/src/features/inbox/PaneDocument.tsx declares no DOCUMENT_SETTLE_MS");
-  }
-  return Number(declared);
-})();
 
 /** Where the mark stands against the box the pane scrolls in, as the reader sees it: `inside`
  *  says whether it stands wholly inside, and the numbers say where each edge is, for a failure

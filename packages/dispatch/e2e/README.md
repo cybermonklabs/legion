@@ -284,7 +284,7 @@ There the name and a session's attribution truncate when the line has insufficie
 Then only the name's width and the time's horizontal position change.
 When the line has enough room, the name and time stay fixed.
 Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
-The header sweeps check these ordered groups geometrically at every sampled width (`readHeader`, `e2e/ask-header-reader.ts`).
+The header sweeps check these ordered groups geometrically at every sampled width (`e2e/ask-header-reader.ts`, over the readings of `readHeader` in `e2e/ask-header-geometry.ts`).
 All requested widths are sampled in one browser call, which sizes the header to each width, reads it there and then restores its original style.
 Headers a page draws side by side, each in a card or block of its own, are swept in that one call together (`holdsTogether`): each step sizes every one of them to its next width and reads each, since a header's layout reads its own box's width and no other's.
 A range sweep reads the host width separately to set its upper bound.

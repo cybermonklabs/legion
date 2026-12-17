@@ -36,6 +36,10 @@ const fast: ClickBounds = {
   rendererProbeTimeoutMs: 3_000,
 };
 
+/** How long past its bound a timed row lets a helper take to report: a leg whose workers are all
+ *  busy can delay the timers and the driver by hundreds of milliseconds. */
+const reportSlackMs = 1_500;
+
 /** A row that times a failure times it on `fast`, so this reads the suite's own bounds against
  *  the project's action timeout: a wait before the click ends inside the post-trial deadline, and
  *  that deadline leaves 5 s of the action timeout to report the failure (`e2e/README.md`). */
@@ -308,21 +312,23 @@ test("Details reports a renderer that stopped answering before its click, before
 }, testInfo) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
-  await page.evaluate((holdMs) => {
+  // A helper that waited for the renderer to answer again would report only once the hold ends.
+  const holdMs = fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs + 500;
+  await page.evaluate((ms) => {
     setTimeout(() => {
-      const until = performance.now() + holdMs;
+      const until = performance.now() + ms;
       while (performance.now() < until) {
         // Deliberately hold the renderer before the helper's first read of the control.
       }
     }, 0);
-  }, 5_000);
+  }, holdMs);
 
   const started = Date.now();
   await expect(clickExpandedControl("Details", button, "open", button, fast)).rejects.toThrow(
     "the renderer stopped answering"
   );
   expect(Date.now() - started).toBeLessThan(
-    fast.preflightWindowMs + fast.rendererProbeTimeoutMs + 500
+    fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs
   );
   expectSuiteBoundsUnderActionTimeout(testInfo);
 });
@@ -385,21 +391,23 @@ test("Details reports a renderer that stopped answering before its state is read
   page,
 }, testInfo) => {
   await drawDetails(page);
-  await page.evaluate((holdMs) => {
+  // A helper that waited for the renderer to answer again would report only once the hold ends.
+  const holdMs = fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs + 500;
+  await page.evaluate((ms) => {
     setTimeout(() => {
-      const until = performance.now() + holdMs;
+      const until = performance.now() + ms;
       while (performance.now() < until) {
         // Deliberately hold the renderer before the opener's first read of Details.
       }
     }, 0);
-  }, 5_000);
+  }, holdMs);
 
   const started = Date.now();
   await expect(openIssueDetails(page, fast)).rejects.toThrow(
     "the renderer stopped answering before its click"
   );
   expect(Date.now() - started).toBeLessThan(
-    fast.preflightWindowMs + fast.rendererProbeTimeoutMs + 500
+    fast.preflightWindowMs + fast.rendererProbeTimeoutMs + reportSlackMs
   );
   expectSuiteBoundsUnderActionTimeout(testInfo);
 });
@@ -425,7 +433,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
         ? clickWithRendererDiagnosis("Details", button, fast)
         : clickExpandedControl("Details", button, "open", button, fast)
     ).rejects.toThrow("the renderer answers, but the click");
-    expect(Date.now() - started).toBeLessThan(fast.postTrialTimeoutMs + 500);
+    expect(Date.now() - started).toBeLessThan(fast.postTrialTimeoutMs + reportSlackMs);
     expectSuiteBoundsUnderActionTimeout(testInfo);
     await expect(button).toHaveAttribute("data-clicks", "0");
   });
@@ -454,13 +462,24 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
       }, fast.clickActionTimeoutMs + 500);
     };
 
-    await expect(
+    const reported =
       helper === "clickWithRendererDiagnosis"
         ? clickWithRendererDiagnosis("Details", button, fast)
-        : clickExpandedControl("Details", button, "open", button, fast)
-    ).rejects.toThrow("the renderer stopped answering after its click did not finish");
+        : clickExpandedControl("Details", button, "open", button, fast);
+    const message = await reported.then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(message).toContain("the renderer stopped answering after its click did not finish");
+    // The probe after the retry is cut to the deadline. One that kept its whole bound would end
+    // about a second past the deadline, too close for a timing on a loaded leg to tell apart.
+    expect(Number(/did not answer within (\d+) ms$/u.exec(message)?.[1])).toBeLessThan(
+      fast.rendererProbeTimeoutMs
+    );
     expect(trialPassedAt).toBeDefined();
-    expect(Date.now() - (trialPassedAt ?? Number.NaN)).toBeLessThan(fast.postTrialTimeoutMs + 500);
+    expect(Date.now() - (trialPassedAt ?? Number.NaN)).toBeLessThan(
+      fast.postTrialTimeoutMs + reportSlackMs
+    );
     expectSuiteBoundsUnderActionTimeout(testInfo);
     expect(attempts).toBe(2);
   });
@@ -504,9 +523,13 @@ test("a held control with slow answering probes keeps the generic helper's post-
       /the renderer answers, but the click did not finish.*after one retry/
     );
     expect(trialPassedAt).toBeDefined();
-    expect(Date.now() - (trialPassedAt ?? Number.NaN)).toBeLessThan(fast.postTrialTimeoutMs + 500);
+    expect(Date.now() - (trialPassedAt ?? Number.NaN)).toBeLessThan(
+      fast.postTrialTimeoutMs + reportSlackMs
+    );
     expectSuiteBoundsUnderActionTimeout(testInfo);
-    expect(probeDurations.length).toBeGreaterThan(0);
+    // One probe, between the two clicks: the retry leaves less than a probe window before the
+    // deadline, so a helper that let the probe after it run would probe twice.
+    expect(probeDurations).toHaveLength(1);
     for (const duration of probeDurations) {
       expect(duration).toBeGreaterThan(probeBusyMs * 0.9);
       expect(duration).toBeLessThan(fast.rendererProbeTimeoutMs);

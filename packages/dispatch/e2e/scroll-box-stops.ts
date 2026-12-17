@@ -335,7 +335,7 @@ function askIn<K extends PageRequest>(
     // The browser's own frames, timeouts and clock. A page clock (`page.clock`) puts its own
     // `requestAnimationFrame`, `setTimeout` and `performance` in the page's, and none of them runs
     // while it is paused, so a wait on them would never end. Playwright 1.64.1 keeps the browser's,
-    // bound, in `__pwClock.builtins`, where `readHeader` (`e2e/ask-header-reader.ts`) reads its
+    // bound, in `__pwClock.builtins`, where `readHeader` (`e2e/ask-header-geometry.ts`) reads its
     // frames. Read only by a reading that settles, so a request that waits on nothing never
     // refuses a clock.
     const browserTimers = () => {

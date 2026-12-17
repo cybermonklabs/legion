@@ -185,16 +185,14 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // `issue-header-labels` measure. The row sums them all over one cold load of Conversation's
 // address, `/issues/<key>/conversation`, the outline, where production's reading of about 1.1 s
 // was measured; the bare address opens Dashboard, a smaller page, on which the merge-base's
-// reading took 17.3 ms (builds Job e2e-rows-p6qk7) against 125.6 ms at Conversation
-// (e2e-rows-5ldfv). The load is of the copy of INFRA-3149, the issue with the most parts that
-// `e2e/scale-seed.ts` copies, written alone (`seedLargestScaleCopy`) with 20 labels, signed in as
-// its reader, who never read it: at 1440 px under chromium and at 390 px under iphone, each
-// project seeding a copy of its own. The copy is written as its load reads it: the load lists
-// its 66 documents beyond the spec, the plan and the Verification document by the issue read and
-// reads the blocks of none of them, so they are written small, and its 113 comments go through
-// the API, which indexes each in its own request, so the block index owes the copy nothing (the
-// census's 45,738 blocks, and the drain the SQL-written comments waited for, cost no reading of
-// the load). The sum is read at network idle (`expectLoadSettled`) and one
+// reading took 17.3 ms against 125.6 ms at Conversation. The load is of the copy
+// `e2e/scale-seed.ts` writes of the issue with the most parts (`seedLargestScaleCopy`), alone,
+// with 20 labels, signed in as its reader, who never read it: at 1440 px under chromium and at
+// 390 px under iphone, each project seeding a copy of its own. The copy is written as its load
+// reads it: the load lists its 66 documents beyond the spec, the plan and the Verification
+// document by the issue read and reads the blocks of none of them, so they are written small,
+// and its 113 comments go through the API, which indexes each in its own request, so the block
+// index owes the copy nothing. The sum is read at network idle (`expectLoadSettled`) and one
 // second more, and printed; then the line, at rest, holds no chip past its first line or its end,
 // and its count names every chip it leaves out.
 // The row slows Chromium's CPU four times (`Emulation.setCPUThrottlingRate`) from before the
@@ -203,13 +201,13 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // 50 ms still proves R21 at full speed. It also widens the gap between this reading and the
 // merge-base's. At full speed on `main`'s page, the merge-base's reading takes 32 to 74 ms,
 // so it does not fail the row every time.
-// SLOW(>=2s): the copy of INFRA-3149 written as its load reads it - 69 documents, 39 files and
+// SLOW(>=2s): the scale copy written as its load reads it - 69 documents, 39 files and
 // 113 comments, each kind ten writes at a time - then one cold load with the CPU slowed four
 // times.
 test("the header fits its labels within 50 ms of a load @phone", async ({ browser }) => {
-  // Measured in builds Job infra-legion-pwjob-z8k7g, four workers, with the cold load at
-  // Conversation's address: 11.3 s on chromium and 11.1 s on iphone, each the copy written as its
-  // load reads it, then one cold load; the bound is about five times the longer, for a slow leg.
+  // With the cold load at Conversation's address the row takes 11.3 s on chromium and 11.1 s on
+  // iphone with four workers: the copy written as its load reads it, then one cold load. The
+  // bound is about five times the longer, for a slow leg.
   test.setTimeout(60_000);
   const viewport = test.info().project.name === "iphone" ? IPHONE_13 : DESKTOP;
   const { copy, reader } = await seedLargestScaleCopy();
