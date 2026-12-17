@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -403,7 +404,7 @@ func sample(args []string) error {
 			servers = append(servers, server)
 		}
 		row["nats"] = servers
-		row["ci_events"] = readStream(js, bus.CIEventsStream)
+		row["ci_events"] = readStream(js, topology.CIEventsStream)
 		row["notifications"] = readStream(js, bus.Stream)
 		row["ci_state"] = readStream(js, "KV_"+bus.CIStateBucket)
 		line, _ := json.Marshal(row)
@@ -505,7 +506,7 @@ func verifyCmd(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
-	stream, err := js.Stream(ctx, bus.CIEventsStream)
+	stream, err := js.Stream(ctx, topology.CIEventsStream)
 	if err != nil {
 		return err
 	}
@@ -528,7 +529,7 @@ func verifyCmd(args []string) error {
 		for {
 			msg, err := iter.Next()
 			if err != nil {
-				return fmt.Errorf("read %s after %d messages: %w", bus.CIEventsStream, read, err)
+				return fmt.Errorf("read %s after %d messages: %w", topology.CIEventsStream, read, err)
 			}
 			meta, _ := msg.Metadata()
 			read++
