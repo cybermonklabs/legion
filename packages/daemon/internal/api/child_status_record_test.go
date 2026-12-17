@@ -145,16 +145,19 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 }
 
 // An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with the
-// rule for ending a child (record.EndChildRule), so the older plugin's tool shows its agent what to
-// do instead. The refusal reads no body, so a call with no body or with a body that does not decode
-// gets the same answer. It changes nothing: no Dispatch write, no change to the child's record, no
-// outbox row and no fact applied.
-func TestTheRemovedChildRouteAnswersWithTheEndChildRule(t *testing.T) {
+// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with what
+// the agent does instead, so the older plugin's tool shows its agent that. Dispatch alone holds the
+// writer rights on a child: the managing architect writes todo on its child itself, which Dispatch
+// takes only while the child has not started and no person or the controller paused it, and only a
+// person or the controller reopens a closed child. The refusal reads no body, so a call with no
+// body or with a body that does not decode gets the same answer. It changes nothing: no Dispatch
+// write, no change to the child's record, no outbox row and no fact applied.
+func TestTheRemovedChildRoutesAnswerWithWhatTheArchitectDoesInstead(t *testing.T) {
+	const writeTodoYourself = "This route is removed. Write todo on the child in Dispatch yourself: Dispatch lets the architect that manages a child " +
+		"set it todo while the child has not started and no person or the controller paused it."
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int
@@ -165,17 +168,26 @@ func TestTheRemovedChildRouteAnswersWithTheEndChildRule(t *testing.T) {
 	}
 	child, outbox, facts := recordedChild(t, h, statusChild), count("outbox"), count("processed_events")
 
-	for _, tc := range []struct {
-		name string
-		body any
-	}{
-		{name: "an architect's request for its running child", body: map[string]any{"grantId": grant, "issue": statusChild}},
-		{name: "no body"},
-		{name: "a body that does not decode", body: `{"grantId":`},
+	for _, route := range []struct{ path, reason string }{
+		{path: "/legion/v1/children/park", reason: "This route is removed. " + record.EndChildRule},
+		{path: "/legion/v1/waves/release", reason: writeTodoYourself},
+		{path: "/legion/v1/children/todo", reason: writeTodoYourself},
+		{path: "/legion/v1/children/rerun", reason: "This route is removed. Only a person or the controller reopens a closed child. " +
+			"Add a task to your plan for the new work, or ask a person to file a new child."},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/children/park", tc.body, nil), http.StatusGone, "ROUTE_REMOVED", reason)
-		})
+		for _, tc := range []struct {
+			name string
+			body any
+		}{
+			{name: "an architect's request for its child", body: map[string]any{"grantId": grant, "issue": statusChild}},
+			{name: "a release's request", body: map[string]any{"grantId": grant, "issues": []string{statusChild}}},
+			{name: "no body"},
+			{name: "a body that does not decode", body: `{"grantId":`},
+		} {
+			t.Run(route.path+" "+tc.name, func(t *testing.T) {
+				refusedSaying(t, h.request(http.MethodPost, route.path, tc.body, nil), http.StatusGone, "ROUTE_REMOVED", route.reason)
+			})
+		}
 	}
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none", statuses.writes)
