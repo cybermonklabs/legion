@@ -20,8 +20,9 @@ const silentCutBound = 5 * time.Second
 // disconnectLine finds the bus lifecycle record for exactly the named client. A close without
 // an error is not evidence that the listener detected the loss of a connection. The listener
 // leaves internal/bus on the default logger, which writes the name as a `name=...` field, and
-// the listener's main client's name carries the pod's instance after a space, which slog's text
-// handler quotes, so the field is matched whole, quoted where slog quotes it.
+// each client's name carries the pod's instance after a space, which slog's text handler quotes,
+// so the field is matched whole, quoted where slog quotes it: "envoy-listener <instance>" is a
+// prefix of "envoy-listener-lease <instance>", the delivery lease's own connection.
 func disconnectLine(output, name string) string {
 	field := "name=" + name
 	if strings.ContainsRune(name, ' ') {

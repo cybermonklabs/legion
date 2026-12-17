@@ -191,14 +191,11 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 			} else if len(exceptions) != 0 {
 				t.Fatalf("the exception lane carried %d exceptions, want none", len(exceptions))
 			}
-			if harness.config.dedupeCache.Seen(item.DedupeKey, sessionID) {
-				t.Fatalf("the fan-out recorded %s as having taken a message it was refused", sessionID)
-			}
 			if logs := harness.logs.String(); !strings.Contains(logs, tc.wantLog) {
 				t.Fatalf("the fan-out never logged %q:\n%s", tc.wantLog, logs)
 			}
-			if got := harness.config.attemptCache.Seen(item.DedupeKey, sessionID); got != tc.wantAttempt {
-				t.Fatalf("an attempt record of %s is there: %t, want %t", sessionID, got, tc.wantAttempt)
+			if got := ledgerAttempted(t, harness.config, item.DedupeKey, sessionID); got != tc.wantAttempt {
+				t.Fatalf("an attempt of %s stands in the delivery ledger: %t, want %t", sessionID, got, tc.wantAttempt)
 			}
 		})
 	}
@@ -208,7 +205,7 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 // its own holding the message (session.ErrNoSessionRecord), the record a build before
 // dispatch://INFRA-771 left for a session on the core path -- has its attempt recorded before
 // the exception of its refusal is published, so a redelivery of the identical message inside the
-// attempt window is the attempt-dedupe skip judgeFollowedTopic makes of it and raises no second
+// attempt window is the attempt-dedupe skip ledgerAttempt makes of it and raises no second
 // exception. This path is that recipient's one report (fanoutDelivery), so without the record
 // each stored copy of one event, and each redelivery of every copy, would raise an exception of
 // its own.
@@ -248,7 +245,8 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	message := marshalListenerEnvelope(t, item)
 	harness.coreHandler(&natsgo.Msg{Data: message})
 	requireFanoutException(t, exceptionFramesThroughMarker(t, harness.client, probe, topic), item, sessionID)
-	if !harness.config.attemptCache.Seen(item.DedupeKey, sessionID) {
+	// The refusal's attempt stands in the ledger, kept beside its exception (fanoutRefusalOutcome).
+	if !ledgerAttempted(t, harness.config, item.DedupeKey, sessionID) {
 		t.Fatalf("the fan-out published the exception of %s and recorded no attempt for it: every redelivery inside the window raises another", sessionID)
 	}
 
@@ -269,11 +267,13 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 //
 // A session's relay publishes every frame unjudged (sessionRelays.relayNATS) and the plugin drops
 // a frame whose delivery mode it cannot read without a word, so a refusal left to that relay
-// would be reported by nobody. The fan-out records no attempt for it: it hands the message to
-// nobody, so a record would have the relay's own copy of the next event under that key skipped as
-// one already on its way (INFRA-594).
+// would be reported by nobody. The fan-out takes no ledger attempt for it: it hands the message
+// to nobody, so a record would have the relay's own copy of the next event under that key
+// skipped as one already on its way.
 func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its read of the delivery ledger (ledgerAttempted) is two JetStream requests, each
+	// under the handle's 2 s wait (listenerStateRequestWait), which the -race run of the whole
+	// package outlasted beside its other rows.
 	for _, tc := range []struct {
 		name string
 		// payload is what the publisher sends.
@@ -319,8 +319,8 @@ func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 			if reasons := deliveryExceptionsFor(t, rig.harness.client, exceptions, topic, relayed); len(reasons) != 1 || reasons[0] != "delivery_failed" {
 				t.Fatalf("the exception lanes carried %v for the session on consumer delivery, want one delivery_failed: its relay judges nothing, so the fan-out reports the refusal", reasons)
 			}
-			if rig.harness.config.attemptCache.Seen(item.DedupeKey, relayed) {
-				t.Fatalf("the fan-out recorded an attempt for %s, which it handed the message to nobody for", relayed)
+			if ledgerAttempted(t, rig.harness.config, item.DedupeKey, relayed) {
+				t.Fatalf("the fan-out left an attempt for %s in the delivery ledger, which it handed the message to nobody for", relayed)
 			}
 		})
 	}
@@ -354,20 +354,20 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 		t.Fatalf("store the message: %v", err)
 	}
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
-	if rig.harness.config.attemptCache.Seen(item.DedupeKey, relayed) || rig.harness.config.dedupeCache.Seen(item.DedupeKey, relayed) {
+	if ledgerAttempted(t, rig.harness.config, item.DedupeKey, relayed) || ledgerDelivered(t, rig.harness.config, item.DedupeKey, relayed) {
 		t.Fatalf("the fan-out recorded the message for %s, which it never sent it", relayed)
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, relayed)
 }
 
 // A message on a topic the session that published it follows is skipped for that session as an
-// echo: the fan-out hands it back to nobody, reports no failure of it, and records neither a
-// dedupe key nor an attempt for it, so the next event under that key still reaches it. Every
-// other session following the topic is given the message as usual, by the relay of its own
-// consumer, which the fan-out records nothing for either (INFRA-594).
+// echo: the fan-out hands it back to nobody, reports no failure of it, and writes no ledger
+// record for it, so the next event under that key still reaches it. Every other session
+// following the topic is given the message as usual, by the relay of its own consumer, which
+// the fan-out records nothing for either.
 //
 // Both sessions are on consumer delivery, the shape every live registration has, and the message
 // is stored, so the durable path's fan-out is the lane that reads it: the listener's core
@@ -404,8 +404,11 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 	}
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
 
+	// Neither session has a ledger record: the echo is disposed of before the ledger is asked, and
+	// the other session's own consumer relays the message, which the fan-out asks the ledger
+	// nothing for (fanoutDelivery).
 	for _, sessionID := range []string{sender, other} {
-		if rig.harness.config.dedupeCache.Seen(item.DedupeKey, sessionID) || rig.harness.config.attemptCache.Seen(item.DedupeKey, sessionID) {
+		if ledgerDelivered(t, rig.harness.config, item.DedupeKey, sessionID) || ledgerAttempted(t, rig.harness.config, item.DedupeKey, sessionID) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)
 		}
 	}
@@ -424,7 +427,7 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 
 	// The message the fan-out handed to nobody is still the other session's to receive: the
 	// relay of its own consumer is what sends it.
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, other)
 }

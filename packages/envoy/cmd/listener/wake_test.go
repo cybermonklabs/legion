@@ -742,7 +742,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		handler := jetStreamDeliveryHandler(cfg)
 		released := make(chan struct{})
 		delivered := make(chan uint64, consumerMaxDeliver)
-		run := startEnvelopeDeliveryThrough(t, rig.harness, func(msg *nats.Msg) {
+		run := startEnvelopeDeliveryThrough(t, rig.harness, func(ctx context.Context, msg *nats.Msg) {
 			meta, err := msg.Metadata()
 			if err != nil {
 				t.Errorf("read the delivery's metadata: %v", err)
@@ -751,11 +751,11 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			if meta.NumDelivered > 1 {
 				select {
 				case <-released:
-				case <-t.Context().Done():
+				case <-ctx.Done():
 					return
 				}
 			}
-			handler(msg)
+			handler(ctx, msg)
 			delivered <- meta.NumDelivered
 		}, consumerOf, item)
 		endHeldAttempt(t, attemptClock, withheld, func() bool { return len(delivered) > 0 })

@@ -424,7 +424,6 @@ func dropLookupAndKeepHold(relay *listenerRelay) {
 		}
 	}
 	relay.links = nil
-	relay.heldBy = nil
 }
 
 // discoveryDeadlineClock records when a caller reads DeadlineExceeded on its discovery context.

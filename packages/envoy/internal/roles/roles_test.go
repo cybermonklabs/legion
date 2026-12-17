@@ -59,7 +59,7 @@ func (s sessions) Holder(_ context.Context, sessionID string) (session.SessionEn
 	return entry, nil
 }
 
-func (s sessions) LastSeen(sessionID string) int64 { return s.remembered[sessionID] }
+func (s sessions) LastSeen(_ context.Context, sessionID string) int64 { return s.remembered[sessionID] }
 
 // judgedMoment is the moment every record of these tests is registered against and judged at
 // (Windows.Now), so a record's state follows its age alone and no reading of the wall clock.

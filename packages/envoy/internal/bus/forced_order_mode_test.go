@@ -66,7 +66,7 @@ func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, 
 	if err := awaitPullReady(t, ctx, consumers.client.Connection, start.Name, read); err != nil {
 		return nil, err
 	}
-	return consumers.Pull(ctx, sessionID, start.Name)
+	return consumers.Pull(ctx, sessionID, start.Name, nil)
 }
 
 // forcedLostState reports whether err refuses a call for lost selection state.
@@ -98,7 +98,7 @@ func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current
 // sorted, as the listener's sweep lists them (SessionConsumerSets).
 func forcedSessionNames(t *testing.T, consumers *SessionConsumers, sessionID string) []string {
 	t.Helper()
-	sets, err := consumers.SessionConsumerSets(context.Background())
+	sets, _, err := consumers.SessionConsumerSets(context.Background())
 	if err != nil {
 		t.Fatalf("list the session consumers: %v", err)
 	}

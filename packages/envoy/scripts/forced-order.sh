@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-run <pattern>] [-count <n>] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -40,6 +40,13 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -run <pattern>   go test's -run in place of ^TestForcedOrder: the forced-order tests, or
+#                    their subtests, it selects, as a stress step runs one of them many times. It
+#                    must start with ^TestForcedOrder, so it selects forced-order tests alone, and
+#                    an empty one is refused. A package where it selects no test fails as one
+#                    whose forced-order tests all skipped does.
+#   -count <n>       go test's -count, in place of 1: how many times each selected test runs, a
+#                    whole number of 1 or more. Any other value is refused.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -65,13 +72,15 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-run <pattern>] [-count <n>] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+run='^TestForcedOrder'
+count=1
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -95,6 +104,24 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
+      shift 2
+      ;;
+    -run)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-run '' selects no test: give a pattern that starts with ^TestForcedOrder, or leave -run out for every forced-order test"
+      case "$2" in
+        '^TestForcedOrder'*) ;;
+        *) die "-run $2 does not start with ^TestForcedOrder, so it could select a test that holds nothing" ;;
+      esac
+      run="$2"
+      shift 2
+      ;;
+    -count)
+      [ $# -ge 2 ] || usage
+      case "$2" in
+        '' | *[!0-9]* | 0*) die "-count '$2' is no whole number of 1 or more" ;;
+      esac
+      count="$2"
       shift 2
       ;;
     -h | --help) usage ;;
@@ -252,7 +279,17 @@ empty="$(awk '
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
 # Every package named must also run one. A package whose forced-order tests all skip would end
-# in `ok`: the script prints a FAIL line instead and fails the run.
+# in `ok`: the script prints a FAIL line instead and fails the run. Under a -run that names a
+# subtest (a pattern with a /), a top-level test that runs none of its subtests passes, so only
+# a subtest's own pass or fail counts as a run: a pattern that matches no subtest fails too.
+ran_test='^TestForcedOrder[^/]*$'
+not_ran='every TestForcedOrder test of the package skipped, so none ran'
+if [ "$run" != '^TestForcedOrder' ]; then
+  not_ran="-run $run selected no test of the package that ran"
+  case "$run" in
+    */*) ran_test='^TestForcedOrder[^/]*/' ;;
+  esac
+fi
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
@@ -261,7 +298,7 @@ fi
 # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count="$count" -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run "$run" "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.
@@ -269,7 +306,7 @@ run_forced_order_tests() {
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
-    jq --unbuffered -nRj '
+    jq --unbuffered -nRj --arg ran_test "$ran_test" --arg not_ran "$not_ran" '
       def start_line: if .open_source == null then "" else "\n" end;
 
       # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -294,12 +331,12 @@ run_forced_order_tests() {
               | ($event.Output // "") as $output
               | if $package == "" then emit($output; $package)
                 elif ($event.Action == "pass" or $event.Action == "fail")
-                  and ($event.Test // "" | test("^TestForcedOrder[^/]*$")) then
+                  and ($event.Test // "" | test($ran_test)) then
                   .ran[$package] = true | emit($output; $package)
                 elif $event.Action == "output" and $event.Test == null
                   and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                   .refused += [$package]
-                  | emit("FAIL\t\($package)\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)\n"; null)
+                  | emit("FAIL\t\($package)\t(forced-order.sh: \($not_ran))\n"; null)
                 else emit($output; $package) end
             end
         end;

@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -107,17 +108,22 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 //
 // A copy this listener has not held yet is held: it takes a slot in the capped deferral set and
 // is NAKed for the hold (copyHold, consumerCopyHold in every deployed build), counted NAKed, with
-// nothing recorded of it and no line written. A copy it held is decided on one read of the
-// session's consumer (consumerTookCopy): a consumer that took it is answered with the
-// acknowledgement this path always gave, counted as a skip, and no wake; a consumer that did not
-// take it has the session's wake reported under the copy's own key (reportNoRecordWake,
-// agentWakeID), the key the gone path and the send route report that message under, so the
-// stream keeps one report of it whichever path reports it and whichever listener decides it. A
-// report the stream did not store sends the copy back for the agent wait with its mark standing,
-// so its next delivery decides it again. At the stream's last delivery a report the stream did not
-// store is logged (WARN `listener agent wake not stored`) and the copy acknowledged, and that wake
-// is lost, as the gone path's is there (reportNoRecordWake): the stream delivers the copy no more.
-// A held copy reaches that only after every earlier delivery's report failed or was sent back.
+// nothing recorded of it, no line written and nothing asked of the delivery ledger. A copy it held
+// is decided on one read of the session's consumer (consumerTookCopy): a consumer that took it is
+// answered with the acknowledgement this path always gave, counted as a skip, and no wake; a
+// consumer that did not take it has the session's wake reported under the copy's own key
+// (reportConsumerCopyWake, agentWakeID), the key the gone path and the send route report that
+// message under, so the stream keeps one report of it whichever path reports it and whichever
+// listener decides it. That report asks the delivery ledger first, under the copy's own key for
+// the session, as the gone path does before its own (decideAgentMessage), so a copy another pod
+// of the machine already reported the wake of, or is reporting it now, is not reported again
+// here, and the report is recorded delivered once stored. A report the stream did not store sends
+// the copy back for the agent wait with its mark standing and its ledger attempt given up, so its
+// next delivery decides it again. At the stream's last delivery a report the stream did not store
+// is logged (WARN `listener agent wake not stored`), its attempt kept, and the copy acknowledged,
+// and that wake is lost, as the gone path's is there (reportNoRecordWake): the stream delivers the
+// copy no more. A held copy reaches that only after every earlier delivery's report failed or was
+// sent back.
 //
 // Three cases are decided with no hold, since a hold would lose the wake outright:
 //   - the stream's last delivery (consumerMaxDeliver), after which the server sends the copy no
@@ -165,36 +171,33 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
 	metadata := message.metadata
 	if metadata == nil {
-		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 		return
 	}
 	reads := readsSessionConsumers(cfg)
 	if !message.heldForConsumer {
 		if !reads {
-			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 			return
 		}
 		if metadata.NumDelivered >= consumerMaxDeliver {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
-			// The attempt agentSubjectDelivery recorded goes first, or the copy's next delivery,
-			// should it reach that path, would be skipped as one already on its way.
-			cfg.attemptCache.Clear(item.DedupeKey, sessionID)
 			cfg.messagesNAKed.Inc()
-			message.finalizeAfter(cfg.copyHold())
+			message.retryAfter(cfg.copyHold())
 			return
 		} else {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
 				slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
-			reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+			reportConsumerCopyWake(cfg, message, item, sessionID)
 			return
 		}
 	}
 	if !reads {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener can no longer read the session's consumer, so the copy it holds reports the session's wake",
 			sessionID, item.Topic, item.EventID, "consumer_unreadable")
-		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+		reportConsumerCopyWake(cfg, message, item, sessionID)
 		return
 	}
 	took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
@@ -203,10 +206,31 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
 	}
 	if took {
-		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+	reportConsumerCopyWake(cfg, message, item, sessionID)
+}
+
+// reportConsumerCopyWake reports the wake of sessionID for a copy its consumer holds that this
+// listener held and the consumer did not take, or could not hold (decideConsumerCopy). It asks
+// the delivery ledger for the pair first (ledgerAttempt), under the copy's own key for the
+// session, as the gone path does before its own report (decideAgentMessage): a copy whose wake
+// another pod of the machine reported and recorded, or this process reported and kept, is a
+// dedupe skip, acknowledged with no second report; one another pod is reporting now is sent back
+// until that attempt can be taken over, its mark standing; and a ledger that cannot be read sends
+// the copy back for durableRetryDelay. The report then settles the attempt it took
+// (reportNoRecordWake): recorded delivered once stored, given up when the copy is sent back, and
+// kept at the stream's last delivery. The hold and a copy the consumer took ask the ledger
+// nothing, since this path handed the copy to nobody, so a session that reads its messages costs
+// the ledger no write.
+func reportConsumerCopyWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	attempt, deliver, retryIn := ledgerAttempt(cfg, message, item, sessionID)
+	if !deliver {
+		message.finish(cfg, retryIn)
+		return
+	}
+	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{}, attempt)
 }
 
 // consumerCopyUnheldLine is the WARN a copy that could not be held writes before it is decided:
@@ -216,17 +240,21 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 // and the hold bear together.
 const consumerCopyUnheldLine = "listener could not hold a copy for its session's consumer"
 
-// acknowledgeConsumerCopy ends a copy the session's consumer has - took it, or is an edge
-// listener's to leave to the shared ones - as this path always ended one: counted as a skipped
-// delivery, with no dedupe key written and the attempt rolled back, since it handed the message
-// to nobody and a record of it would have the next copy of the same event, or a redelivery of
-// this one, skipped as already taken or already on its way.
-func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
+// acknowledgeConsumerCopy ends a copy the session's consumer has - took it, or is left to the
+// listeners that may read that consumer - as this path always ended one: counted as a skipped
+// delivery, with nothing recorded in the delivery ledger. The hold and its consumer's read ask
+// the ledger nothing, so attempt is the zero Attempt there, which settles nothing; the attempt the
+// gone path took for a copy whose consumer took it before the session went
+// (decideNoRecordAgentMessage) is given up (settleClear). This path handed the message to nobody,
+// and a record of it would have the next copy of the same event, or a redelivery of this one,
+// skipped as already taken or already on its way.
+func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer, attempt dedupe.Attempt) {
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
 		sessionID:    sessionID,
+		attempt:      attempt,
 		metricStatus: "skipped",
 		duration:     timer,
-		clearAttempt: true,
+		settle:       settleClear,
 	})
 	message.finalize(false)
 }

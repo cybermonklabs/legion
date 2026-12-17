@@ -307,11 +307,11 @@ func busRecords(output string, msgs ...string) []map[string]string {
 // build when the binary records one (connectionName). cmdtest builds the listener with none
 // (-buildvcs=false, no stamped commit), so the field is `envoy-listener <instance>` alone, which
 // slog quotes for its space. It is compared whole, since the listener's other clients write the
-// same lines under names of their own: the role lane's `envoy-role-lane`, the session consumers'
-// `envoy-session-consumers` and the relay sockets' `envoy-relay-sockets`. lostAtDrain: a
-// disconnect carrying the error that ended the connection came after its last reconnect, so the
-// connection was still lost when the shutdown drained it. A disconnect with no error is a close,
-// which leaves a lost connection lost:
+// same lines under names of their own: the delivery lease's `envoy-listener-lease <instance>`, the
+// role lane's `envoy-role-lane`, the session consumers' `envoy-session-consumers` and the relay
+// sockets' `envoy-relay-sockets`. lostAtDrain: a disconnect carrying the error that ended the
+// connection came after its last reconnect, so the connection was still lost when the shutdown
+// drained it. A disconnect with no error is a close, which leaves a lost connection lost:
 // nats.go's close reports one whenever the connection has a socket (nats.go v1.55.0 nats.go,
 // close), and a reconnect to a frozen server has one, since the kernel still accepts the dial, so
 // the drain's close of a connection still reconnecting can log one after the loss. remade: it

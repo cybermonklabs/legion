@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -333,8 +334,9 @@ func startUnplaceableDelivery(t *testing.T, harness listenerDeliveryHarness, cfg
 }
 
 // startDeliveryThrough is startUnplaceableDelivery with the subscription's handler given whole,
-// for a run that must put something in front of the listener's own handler.
-func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string) unplaceableDeliveryRun {
+// for a run that must put something in front of the listener's own handler. The handler runs each
+// message under context.Background(), as a durable message nothing cancels.
+func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, target string) unplaceableDeliveryRun {
 	t.Helper()
 	return startEnvelopeDeliveryThrough(t, harness, handler, target, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "unplaceable-"+target))
 }
@@ -343,7 +345,7 @@ func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler
 // whose envelope must carry something the default one does not; item.Topic is target's subject.
 // Its exception probe's control: an exception published on the envelope's own lane before the
 // run reaches the probe, so a run that reads none there reads the listener's silence.
-func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
+func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
 	t.Helper()
 	return startStoredDeliveryThrough(t, harness, handler, target, item.Topic, item)
 }
@@ -351,7 +353,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 // startStoredDeliveryThrough is startEnvelopeDeliveryThrough with item stored on subject, which
 // need not be its topic: a role forward's copy keeps the role's topic on its holder's agent
 // subject (consumer_hold_test.go). The exception probe and the run's durable are on subject.
-func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string, item contracts.Envelope) unplaceableDeliveryRun {
+func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, target, subject string, item contracts.Envelope) unplaceableDeliveryRun {
 	t.Helper()
 	exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + subject)
 	if err != nil {
@@ -386,7 +388,7 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	}
 
 	inbox := natsgo.NewInbox()
-	subscription, err := harness.client.Conn.Subscribe(inbox, handler)
+	subscription, err := harness.client.Conn.Subscribe(inbox, func(msg *natsgo.Msg) { handler(context.Background(), msg) })
 	if err != nil {
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
@@ -404,7 +406,8 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	// (.github/workflows/ci-job-envoy-go-race.yaml), to which envoy-go's legs leave the package's
 	// untagged tests; a guard raised to reach the value moves the value.
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
-	applyListenerConsumerPolicy(&config, []string{subject})
+	applyListenerConsumerPolicy(&config)
+	config.FilterSubject = subject
 	config.AckWait = time.Hour
 	if _, err := harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
@@ -802,14 +805,14 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 		handler := jetStreamDeliveryHandler(cfg)
 		acks := watchHarnessAcks(t)
 		var firstTaken atomic.Bool
-		run := startDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+		run := startDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 			if firstTaken.CompareAndSwap(false, true) {
 				if err := msg.Nak(); err != nil {
 					t.Errorf("NAK the first delivery of %s: %v", target, err)
 				}
 				return
 			}
-			handler(msg)
+			handler(ctx, msg)
 		}, target)
 		return run, held, acks
 	}

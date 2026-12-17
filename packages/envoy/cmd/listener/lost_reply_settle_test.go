@@ -36,6 +36,12 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	// The restart below acts under a live term, as a relay of the loop's acts under the receive
+	// term's; the row holds that term without electing the relays (setOwned), so the loop starts no
+	// run of the session itself (relayRigOver holds one so too).
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 

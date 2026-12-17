@@ -31,6 +31,12 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	// The restarts below act under a live term, as a relay of the loop's acts under the receive
+	// term's; the row holds that term without electing the relays (setOwned), so the loop starts no
+	// run of the session itself (relayRigOver holds one so too).
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	fake := clocktest.New(time.Unix(0, 0))
 	relays.clock = fake
 	// One turn, which the row can hold whole: a restart waiting for it waits in its select.

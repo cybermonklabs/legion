@@ -558,7 +558,8 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	s.outcome.waiting = result.waiting
 	// A walk the listener's shutdown ended on its own failure is as quiet as a read it ended
 	// (retry), unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
-	// next walk forwards or sends again.
+	// next walk sends the dead letter of again, or forwards again where the delivery ledger holds
+	// no record of this walk's forward (walkKeptRole).
 	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
 		if shutdownOwnFailure(failure) {
 			s.err = nil
@@ -611,6 +612,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		return false
 	case roleKeepLaneBusy:
 		s.pause = bus.KeptRoleClaimWindow
+		if faults := cfg.takeoverFaults.faults(); faults.laneBusyPause > 0 {
+			s.pause = faults.laneBusyPause
+		}
 	case roleKeepWorkLeft, roleKeepHolderMoved:
 		s.pause = 0
 	}

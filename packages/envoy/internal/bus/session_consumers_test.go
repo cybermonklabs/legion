@@ -211,7 +211,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 		return &nats.Msg{Subject: DeliverSubject("ses_abc"), Reply: "_INBOX.relay.token", Header: header, Data: make([]byte, data)}
 	}
 
-	err := consumers.Publish(context.Background(), frame(limit-headerBytes+1))
+	err := consumers.Publish(context.Background(), frame(limit-headerBytes+1), nil)
 	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("publish of a frame one byte past the max payload = %v, want ErrTooLarge, an ErrRefused", err)
 	}
@@ -221,7 +221,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	if !consumers.client.Connection().IsConnected() {
 		t.Fatalf("the refusal left the connection %v, want it connected", consumers.client.Connection().Status())
 	}
-	if err := consumers.Publish(context.Background(), frame(limit-headerBytes)); err != nil {
+	if err := consumers.Publish(context.Background(), frame(limit-headerBytes), nil); err != nil {
 		t.Fatalf("publish of a frame at the max payload: %v", err)
 	}
 }
@@ -286,7 +286,7 @@ func streamIDOf(t *testing.T, consumers *SessionConsumers) string {
 // run in, stopped when the test ends.
 func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
 	t.Helper()
-	pull, err := consumers.Pull(context.Background(), sessionID, fixedName(t, sessionID))
+	pull, err := consumers.Pull(context.Background(), sessionID, fixedName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", sessionID, err)
 	}
@@ -1281,6 +1281,37 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	}
 }
 
+// A pull on a held pull clock still ends at its bound (PullBound): the bound is its caller's
+// reading, and take times its wait for it on the real clock, while the stall alone waits on the
+// pull clock. Here the pull clock is a fake nothing moves, the server sends the pull nothing, and
+// the pull request's expiry is an hour and its idle heartbeat 20 minutes, so neither an expiry
+// status nor a heartbeat wakes Next to read the bound again: only the bound's own wait can end
+// Next, 300 ms after the pull starts on the real clock. A pull that timed that wait on its pull
+// clock waits to the test's give-up.
+func TestAPullOnAHeldPullClockStillEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	consumers.pullClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	consumers.pullExpires, consumers.pullHeartbeat = time.Hour, 20*time.Minute
+	ctx := context.Background()
+	const session = "ses_pull_bound_on_held_clock"
+	if _, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", session, err)
+	}
+	deadline := time.Now().Add(300 * time.Millisecond)
+	pull, err := consumers.Pull(ctx, session, fixedName(t, session), func() time.Duration { return time.Until(deadline) })
+	if err != nil {
+		t.Fatalf("pull %s: %v", session, err)
+	}
+	t.Cleanup(func() { pull.Stop() })
+	if _, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullBound) {
+		t.Fatalf("Next of the pull on a held pull clock answered %v, want ErrSessionPullBound once its bound passed", err)
+	}
+	if time.Now().Before(deadline) {
+		t.Fatalf("Next of the pull ended with ErrSessionPullBound before its bound passed")
+	}
+}
+
 // A pull whose connection reconnected ends at once: the pull sends nothing more for its request,
 // which the server drops once it reads the old connection's close, so a pull that waited for it
 // could hand its caller nothing until twice the idle heartbeat of silence ended it
@@ -1772,7 +1803,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
 	}
 	t.Cleanup(mine.Close)
-	pull, err := mine.Pull(ctx, session, fixedName(t, session))
+	pull, err := mine.Pull(ctx, session, fixedName(t, session), nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", session, err)
 	}
@@ -2148,7 +2179,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 		t.Fatalf("Ensure without the create grant = %v, want ErrConsumerNotGranted", err)
 	}
 	testwait.Returns(t, "ListSessionConsumers without the list grant to return the server's refusal", func() {
-		_, err = consumers.ListSessionConsumers(day)
+		_, _, err = consumers.ListSessionConsumers(day)
 	})
 	if !errors.Is(err, ErrConsumerNotGranted) {
 		t.Fatalf("ListSessionConsumers without the list grant = %v, want ErrConsumerNotGranted", err)
@@ -2269,7 +2300,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	}
 	heldPull.Stop()
 
-	listed, err := consumers.ListSessionConsumers(ctx)
+	listed, _, err := consumers.ListSessionConsumers(ctx)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -2312,7 +2343,8 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
 	}
 	for _, tc := range []struct {
-		name string
+		name     string
+		complete bool
 		// total is the list's total, which every page reports, and held the number of positions
 		// the list holds, total unless the row says otherwise.
 		total, held int
@@ -2356,7 +2388,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		}},
 		// Position 0 is a listener's durable, no session consumer: it is a position of its page,
 		// so the second page starts at 256, and it is not listed.
-		{name: "non_session_position", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		{name: "non_session_position", complete: true, total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
 			if i == 0 {
 				return shapes.listener(t, i)
 			}
@@ -2407,7 +2439,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// its two records are one position, so the first page holds 256 positions and the read asks
 		// for the page at 256 next; a read that counted every record would ask for the page at 257
 		// and never list ses_256.
-		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+		{name: "repeated_record", complete: true, total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				return shapes.answeredTwice(t, i)
 			}
@@ -2422,7 +2454,23 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		// the consumers it listed closed between its listing and their info: it reports such a
 		// consumer in no field, its info being nil (server/jetstream_api.go:5532 and
 		// server/consumer.go:3546-3548), and still counts it in its total.
-		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
+		{name: "empty_terminal", complete: true, total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
+		{name: "empty_complete_list", complete: true, offsets: []int{0}, at: shapes.session},
+		{name: "unnamed_record", total: 260, held: 260, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				p := shapes.standIn(t, i)
+				p.missing = false
+				return p
+			}
+			return shapes.session(t, i)
+		}},
+		{name: "nil_record", total: 260, held: 260, offsets: []int{0, 255}, at: func(t *testing.T, i int) listPosition {
+			p := shapes.session(t, i)
+			if i == 100 {
+				p.record, p.listed = json.RawMessage("null"), ""
+			}
+			return p
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2442,9 +2490,12 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			t.Cleanup(consumers.Close)
 
-			listed, err := consumers.ListSessionConsumers(testwait.Context(t))
+			listed, complete, err := consumers.ListSessionConsumers(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			if complete != tc.complete {
+				t.Errorf("the scan is complete: %t, want %t", complete, tc.complete)
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -3211,7 +3262,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, acked)
 
-	listed, err := consumers.ListSessionConsumers(ctx)
+	listed, _, err := consumers.ListSessionConsumers(ctx)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

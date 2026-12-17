@@ -22,20 +22,20 @@ import (
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
-// and for the durable under it, on the hold's clock (heldDurable.holdClock). It is
-// cmd/listener/durable.go's interval: a standby polls every two seconds, so it starts to take the
-// durable over within one interval of the holder releasing its hold. A release wakes no standby
-// here (the intake listens on no duty.HoldReleasedChannel), and the take-over's own statements and
-// JetStream calls come after that start. When the holder dies it starts to take the durable over
-// at the hold's lapse (intakeHoldTTL) rather than at the poll after it, which comes up to one
-// interval later: a poll that finds the hold live arms a timer to the lapse it read
-// (heldDurable.run).
+// and for the durable under it, on the hold's clock (heldDurable.holdClock). A standby polls every
+// two seconds, so it starts to take the durable over within one interval of the holder releasing
+// its hold. A release wakes no standby here (the intake listens on no duty.HoldReleasedChannel),
+// and the take-over's own statements and JetStream calls come after that start. When the holder
+// dies it starts to take the durable over at the hold's lapse (intakeHoldTTL) rather than at the
+// poll after it, which comes up to one interval later: a poll that finds the hold live arms a
+// timer to the lapse it read (heldDurable.run).
 //
-// Unlike the listener, which gives up at its durableBindDeadline and exits so the runtime starts
-// it again, Dispatch's standby polls for the life of the process: there is no deadline and no
-// exit. A durable another envoy-dispatch process holds is not a failed start but the ordinary
-// state of every process but one, which has every other thing a Dispatch server does to get on
-// with meanwhile.
+// Dispatch's standby polls for the life of the process: there is no deadline and no exit. The
+// listener's standby waits for the machine's delivery lease for as long as it runs, reading the
+// lease record every half second, and takes the lease over within seconds of its holder's stop
+// (cmd/listener/lease.go). A durable another envoy-dispatch process holds is not
+// a failed start but the ordinary state of every process but one, which has every other thing a
+// Dispatch server does to get on with meanwhile.
 const durableBindInterval = 2 * time.Second
 
 // standbyLogEvery bounds how often one intake says it is standing by for its durable. The first

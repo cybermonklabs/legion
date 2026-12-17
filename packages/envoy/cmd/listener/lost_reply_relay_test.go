@@ -68,14 +68,14 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_restart"
-	// Registered while the listener holds no durable binding, so no relay restarts the
+	// Registered while the listener serves no receive term, so no relay restarts the
 	// session's consumer until the hold is in place.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	// The interest row read is a KV direct get, which sends no flush behind it: it waits for its
 	// reply from the moment the hold withholds it.
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the relay restart to read an interest row (the hold to withhold its reply)", held.Withheld())
 
 	// The restart holds the session's lock over the read whose reply the hold keeps from it; a

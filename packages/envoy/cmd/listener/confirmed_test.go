@@ -69,17 +69,19 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // withRoleClaimDrain gives d what POST /v1/roles/set needs beyond its stores, as main wires it.
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
-// the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
-// kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
-// it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
-// listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
-// handovers it starts - a granted claim's, for the role it took (runTakenRoleDrain), and one for
-// each other role of a claimant it read not live before its refresh (runKeptRoleDrain) - and so
-// does POST /v1/interests/subscribe for a registration that makes its session live again while
-// its row or the role claim copy names a role for it (runKeptRoleDrain), so a test that claims a
-// role through the one route, or registers a role lane or a session that holds a claim through
-// the other, needs it.
+// the delivery ledger the drain takes its forward's attempt from (walkKeptRole),
+// startRoleForward over d's client on the real clock as the forward, a logger, a delivered
+// counter, the drain's kept-expired, dead-letter and undecodable counters, the dead letter's
+// publish as main.go sets it (client.PublishStoredAs), the guards two drains of one role take
+// (roleKeepGuards) and the
+// listener's clock, time.Now as main.go sets it. The ledger is this process's own (dedupe.Memory),
+// as a listener without the listener state bucket keeps it. POST /v1/roles/set hands this config
+// to the handovers it starts - a granted claim's, for the role it took (runTakenRoleDrain), and
+// one for each other role of a claimant it read not live before its refresh (runKeptRoleDrain) -
+// and so does POST /v1/interests/subscribe for a registration that makes its session live again
+// while its row or the role claim copy names a role for it (runKeptRoleDrain), so a test that
+// claims a role through the one route, or registers a role lane or a session that holds a claim
+// through the other, needs it.
 //
 // Neither route needs anything of the live window here: each reads that window from d's own
 // session registry, the claim route when it weighs a standing claim's renewal (roleSetHandler,
@@ -88,10 +90,6 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // one window with nothing to keep in step by hand.
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
-	cache := dedupe.New(10 * time.Minute)
-	t.Cleanup(cache.Stop)
-	attempts := dedupe.New(5 * time.Minute)
-	t.Cleanup(attempts.Stop)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -103,8 +101,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
-		dedupeCache:         cache,
-		attemptCache:        attempts,
+		ledger:              dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin),
 		logger:              logging.NewWithWriter("test", logs),
 		messagesDelivered:   metrics.New().NewCounter("test_messages_delivered", "test"),
 		roleKeptExpired:     metrics.New().NewCounter("test_role_kept_expired", "test"),
@@ -586,11 +583,15 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 }
 
 // A forward copy the stream stored on a session's agent subject reaches every listener's durable,
-// which decides it as a message on that agent subject (storedForwardDelivery) and delivers it to
-// nobody, so a session subscribed to the copy's own topic is not given the message a second time.
-// The copy's session here has no record, so the durable waits once and then reports its wake,
-// which takes two deliveries. A durable that acknowledged every stored forward copy at its first
-// delivery, whatever its holder's state, left a holder whose process had ended never woken for it.
+// which decides it as a message on that agent subject (agentSubjectDelivery, by the session the
+// subject names) and delivers it to nobody, so a session subscribed to the copy's own topic is not
+// given the message a second time, nor recorded in the delivery ledger for it. The copy's session
+// here has no record, so the durable waits once and then reports its wake, which takes two
+// deliveries, and records that report in the ledger under the copy's own key, so a redelivery on
+// this pod or the one that takes delivery over reports no second wake. A durable that acknowledged
+// every stored forward copy at its first delivery, whatever its holder's state, left a holder whose
+// process had ended never woken for it. The copy's key is the row's own: the ledger is the
+// machine's, shared by every row and every -count run of this package against the test server.
 func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -603,7 +604,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
+	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy-"+id.New())
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
@@ -613,10 +614,13 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 		}
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if harness.config.dedupeCache.Seen(forwardCopy.DedupeKey, "ses_subscriber") {
-		t.Fatalf("the durable delivered the stored copy to the topic's subscriber, which is sent nothing for it")
+	if ledgerAttempted(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") || ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") {
+		t.Fatalf("the durable recorded an attempt or delivery of the stored copy to the topic's subscriber, which is sent nothing for it")
 	}
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
 		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
+	}
+	if !ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_self_subscribed") {
+		t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to ses_self_subscribed: another pod would report it again")
 	}
 }

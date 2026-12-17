@@ -68,9 +68,9 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listenerwire.ServiceStarting, Code: listenerwire.CodeRoleClaimNotWritten})
 	} else {
-		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+		writeJSONError(w, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
 	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)
@@ -122,11 +122,11 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 // address with no Ready check (pkg/neg/syncers/utils.go:254). So a replica whose /healthz answers
 // 503 for a cut bus stays in the NEG, and only this answer stops the balancer sending it /v1
 // requests. /healthz does not serve here: while the start waits for a required copied bucket it
-// answers 503 "waiting" naming the bucket in "missing_buckets" (waitingForBuckets); otherwise, in
-// the fixed naming mode it answers 200 "starting" from the listener's first answer
-// (healthzHandler), since the probes that read it must not take a starting listener out of
-// service, and so does the fresh mode once its selection state admits calls; a fresh start whose
-// selection state refuses every call answers 503 "not_ready" instead (startingSelectionHealth).
+// answers 503 "waiting" naming the bucket in "missing_buckets" (waitingForBuckets), otherwise 503
+// "starting" until the pod can serve (listenerHealth), or in the fresh naming mode 503 "not_ready"
+// while the pod's selection state refuses every call (startingHealth). It is the pod's readiness
+// probe and reads more than /v1 needs, the active pod's durable consumer among them, so a fault of
+// those would take a pod that serves /v1 out of the balancer's backends.
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()

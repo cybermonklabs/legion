@@ -197,20 +197,22 @@ type SessionConsumers struct {
 	// pull's later requests shortens them, and a test that needs each pull's one request waiting at
 	// the server while it runs sets the expiry past the test binary's deadline.
 	pullExpires, pullHeartbeat time.Duration
-	// pullClock is the clock every pull it starts marks the server heard on, times its stall by
-	// (SessionPull.take), measures how long ago it last heard the server on
+	// pullClock is the clock every pull it starts marks the server heard on, times its stall's
+	// wait by (SessionPull.take), measures how long ago it last heard the server on
 	// (SessionPull.HeardServer) and reads the minute of its line for a dropped message on
-	// (SessionPull.drop): the client's (WithPullClock), where nil, production's, is the real clock.
-	// A test that holds a pull waiting across heartbeats, or moves past that minute, sets a fake it
-	// moves itself, and a test of a program over this package a fake nothing moves, so how long the
-	// machine takes decides nothing.
+	// (SessionPull.drop): the client's (WithPullClock), where nil, production's, is the real
+	// clock. The bound (PullBound) is its caller's reading, and take times its wait for that bound
+	// on the real clock, so a fake here holds no pull past its bound. A test that holds a pull
+	// waiting across heartbeats, or moves past that minute, sets a fake it moves itself, and a
+	// test of a program over this package a fake nothing moves, so how long the machine takes
+	// decides nothing.
 	pullClock clock.Clock
 	// logger is the logger the connection was opened with (ConnectSessionConsumers), the client's
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.
 	logger *slog.Logger
 	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded and drainBegun.
+	// recordFault, flushEnded, drainBegun and readWaiting.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -236,10 +238,13 @@ type SessionConsumers struct {
 	recordFault func(sessionID string) error
 	// flushEnded, when not nil, is told how each pull started after it was set ended the flush
 	// its Detach sends. drainBegun, when not nil, is called by each pull started after it was set
-	// once its Detach has begun the drain and before it waits for it. Both are nil outside tests
-	// (SetFlushObserver, SetDrainObserver).
-	flushEnded func(SessionPullFlushEnd)
-	drainBegun func()
+	// once its Detach has begun the drain and before it waits for it. readWaiting, when not nil, is
+	// called by each ReadDelivered once it has queued its barrier and before it waits for the
+	// handlers to reach it. All three are nil outside tests (SetFlushObserver, SetDrainObserver,
+	// SetReadObserver).
+	flushEnded  func(SessionPullFlushEnd)
+	drainBegun  func()
+	readWaiting func()
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -306,8 +311,9 @@ type SessionConsumers struct {
 // decides on a version the connection reports and waits out one that reports none): every session
 // consumer filters on its agent subject in both forms, notifications.agent.<session> beside
 // notifications.agent.*.<session>, and on such a server it would lose the session's old-form
-// messages behind other sessions' traffic with no error. The listener calls this at its start and
-// ends the process on the error, so it refuses to start against such a server.
+// messages behind other sessions' traffic with no error. The listener calls this at its start and,
+// on the refusal (natsversion.RefusedRelease), stays unready and tries again, serving nothing, so
+// it never delivers from such a server.
 func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, logger *slog.Logger, options ...ConnectOption) (*SessionConsumers, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-session-consumers"), withLossAtOnce()}, options...)...)
 	if err != nil {
@@ -416,6 +422,15 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.drainBegun = observe
 }
 
+// SetReadObserver has every ReadDelivered call observe once it has queued its barrier, and before
+// it waits for the subscriptions' handlers to reach it; nil removes it. It is a seam for tests,
+// which let go a reply handler they hold only once a read waits for it; nothing else sets it.
+func (s *SessionConsumers) SetReadObserver(observe func()) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.readWaiting = observe
+}
+
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
 // session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
 // listener holds its sessions' frames in flight to what a relay socket buffers for a client
@@ -432,13 +447,21 @@ func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.
 // replacing until ctx ends: a relay frame on a session's DeliverSubject, which the stream does not
 // store, so it travels on the connection the frame's message was pulled and is answered on.
 //
+// bound, nil for none, is the bound of the pull that handed out the frame's message (PullBound).
+// It is read once the connection is usable, and a frame past it is not sent: Publish returns
+// ErrSessionPullBound. So a frame whose wait for the connection outlasts the bound sends nothing
+// once the connection is back, as a message that arrives past the bound is not handed out.
+//
 // A frame whose headers and data together are past the server's max payload is refused before it
 // is sent, as ErrTooLarge naming both sizes: a stored message that fits the limit alone can still
 // make such a frame once the relay adds its headers, and every send of it is refused again. A
 // frame the connection dropped under after the wait is refused as ErrReconnecting (Reconnecting).
-func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
+func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg, bound PullBound) error {
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
+	}
+	if bound != nil && bound() <= 0 {
+		return ErrSessionPullBound
 	}
 	conn := s.client.Connection()
 	err := conn.PublishMsg(msg)
@@ -460,12 +483,80 @@ func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewI
 // replace a closed one (Client.SubscribeCore). It is the connection's one core subscription: a
 // second call on another subject is refused with ErrSubscriptionHeld. It returns once the server
 // holds the subscription: its flush waits up to the client's request wait, nats.go's 10 s for a
-// client that set none (flushWithinRequestWait).
+// client that set none (flushWithinRequestWait). A subscription the server refuses under the NATS
+// user's grant is refused before the flush's PONG and recorded only as the connection's last
+// error, so a last error that changed across the flush to a refusal of subject is returned,
+// wrapping the server's violation (nats.ErrPermissionViolation); the listener's start then tries
+// it again on a new connection (cmd/listener startSessionRelays).
 func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHandler) error {
+	before := s.client.Connection().LastError()
 	if _, err := s.client.SubscribeCore(subject, handler); err != nil {
 		return err
 	}
-	return s.client.flushWithinRequestWait(s.client.Connection(), "the reply subscription to "+subject)
+	conn := s.client.Connection()
+	if err := s.client.flushWithinRequestWait(conn, "the reply subscription to "+subject); err != nil {
+		return err
+	}
+	if after := conn.LastError(); !sameError(after, before) {
+		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject {
+			return fmt.Errorf("bus: NATS refused the reply subscription %q: %w", subject, after)
+		}
+	}
+	return nil
+}
+
+// ReadDelivered returns once every message the server had delivered to the connection when it was
+// called has been read and handed to its subscription's handler, and that handler has returned:
+// a reply to a relay frame that reached the connection while its process was not scheduled is
+// then handled, not left behind a decision made on the process's clock. A flush's round trip has
+// the client read everything the server sent before its PONG, and a barrier (nats.Conn.Barrier)
+// waits for every asynchronous subscription of the connection to handle what it had queued
+// before it. A connection that is not connected skips the flush, since nothing more reaches it
+// until it is back, and still waits for what it holds. A link that drops while the flush waits
+// does the same: nats.go answers that flush nats.ErrConnectionClosed, since its read loop clears
+// the pending flushes at the drop (processOpErr in v1.55.0), and reconnects the same connection,
+// whose subscriptions still hold what it read before the drop, so the read goes on to the barrier.
+// A flush that failed otherwise, or once ctx had ended, is the read's answer. A closed connection's
+// barrier answers nats.ErrConnectionClosed, which is returned.
+//
+// It returns ctx's error once ctx ends, whatever nats.go is doing then. Each step of the read (the
+// status read, the flush's PING and the barrier's queueing) waits for nats.go's connection lock,
+// which nats.go holds through a reconnect's dial and handshake, so the read runs on a goroutine of
+// its own and is waited for within ctx (Bounded): a relay's pause or hand-back (cmd/listener
+// readReplies) waits no longer than the bound it gives the read. A read left running ends once
+// nats.go lets the lock go, at its flush, which then finds ctx ended, or at its wait for the
+// barrier, and changes nothing. ctx must carry a deadline: nats.go refuses a flush under a ctx
+// with none (nats.ErrNoDeadlineContext), and the read then answers that error.
+func (s *SessionConsumers) ReadDelivered(ctx context.Context) error {
+	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.readDelivered(ctx) })
+	return err
+}
+
+// readDelivered is ReadDelivered's read, on the goroutine Bounded runs it on.
+func (s *SessionConsumers) readDelivered(ctx context.Context) error {
+	conn := s.client.Connection()
+	if conn.IsConnected() {
+		err := conn.FlushWithContext(ctx)
+		if err != nil && (ctx.Err() != nil || !errors.Is(err, nats.ErrConnectionClosed)) {
+			return err
+		}
+	}
+	handled := make(chan struct{})
+	if err := conn.Barrier(func() { close(handled) }); err != nil {
+		return err
+	}
+	s.pendingMu.Lock()
+	waiting := s.readWaiting
+	s.pendingMu.Unlock()
+	if waiting != nil {
+		waiting()
+	}
+	select {
+	case <-handled:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // SessionConsumerStart is what Ensure or RestartAtFloor did to a session's consumer.
@@ -1207,24 +1298,23 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 // names it passed before the 256th), so a listener that starts relaying every session at once
 // reads them in a few requests rather than one info each (KeepListed). A consumer a page reports
 // missing or offline (eachListedConsumer) is not listed: a relay restarts such a session's consumer
-// with its own read (RestartAtFloor), and the listener's sweep reaches it only at a pass whose list
-// the server answers it in, which never comes for a consumer a server reports offline for a config
-// it does not support (server/jetstream.go:1354-1367). A list the NATS user may not make is
-// ErrConsumerNotGranted.
-func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
+// with its own read (RestartAtFloor). complete is false if any page names missing or offline
+// consumers or answers an unusable record, so the usable entries of a partial list cannot prove
+// that an unlisted consumer is absent. A list the NATS user may not make is ErrConsumerNotGranted.
+func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (listed map[string]*jetstream.ConsumerInfo, complete bool, err error) {
 	if s.fresh != nil {
 		return s.freshList(ctx)
 	}
-	listed := map[string]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	listed = map[string]*jetstream.ConsumerInfo{}
+	complete, err = s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
 		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
 			listed[sessionID] = info
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return listed, nil
+	return listed, complete, nil
 }
 
 // eachListedConsumer hands each consumer of the stream to each, in the order the paged consumer
@@ -1241,14 +1331,19 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // clustered server's empty page reports a total of 0, server/jetstream_cluster.go:12049-12053, and
 // a single server clamps the offset to the total it reports, server/jetstream_api.go:5517-5520), or
 // at a page that names no consumer at all, which a single server answers when every consumer of the
-// page closed between its listing and their info, while its total still counts them. A list the
-// NATS user may not make is ErrConsumerNotGranted (consumerRequest).
-func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
+// page closed between its listing and their info, while its total still counts them. complete is
+// false if any page reports missing or offline consumers or an unusable record, or a request
+// fails. A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
+func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) (complete bool, err error) {
+	complete = true
 	positions := map[string]struct{}{}
 	for offset := 0; ; {
 		page, err := s.listConsumerPage(ctx, offset)
 		if err != nil {
-			return err
+			return false, err
+		}
+		if len(page.Missing) > 0 || len(page.Offline) > 0 {
+			complete = false
 		}
 		clear(positions)
 		for _, name := range page.Missing {
@@ -1263,6 +1358,7 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 		}
 		for _, info := range page.Consumers {
 			if info == nil || info.Name == "" {
+				complete = false
 				continue
 			}
 			if _, counted := positions[info.Name]; counted {
@@ -1273,7 +1369,7 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 		}
 		offset += len(positions)
 		if len(positions) == 0 || offset >= page.Total {
-			return nil
+			return complete, nil
 		}
 	}
 }

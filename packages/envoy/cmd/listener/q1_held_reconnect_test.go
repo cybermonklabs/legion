@@ -162,9 +162,9 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	l.awaitConnections(t, ctx)
 	// The relays start afresh, as at a listener's start: the trial before's are stopped first, so
 	// the restart whose read the hold keeps is the only one of its session.
-	l.relays.setOwned(false)
+	l.relays.setOwned(nil)
 	if !l.relays.runs.wait(ctx) {
-		t.Fatal("the session relays still ran at the test's deadline after they gave the durable binding up")
+		t.Fatal("the session relays still ran at the test's deadline after their receive term ended")
 	}
 
 	// 1. A shared stream read, as a session consumer call makes it (SessionConsumers.StreamID),
@@ -184,7 +184,7 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	// reads it by a KV direct get, which sends no flush behind it: it waits for its reply from the
 	// moment the hold withholds it.
 	interest := l.hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "." + held)
-	l.relays.setOwned(true)
+	l.relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the hold to withhold the reply to the relay restart's read of "+held+"'s interests", interest.Withheld())
 	if users := lockUsers(&l.rig.deps.consumers.locks, held); users != 1 {
 		t.Fatalf("%d callers hold or wait for %s's lock while its relay restart waits for its read's reply, want the restart alone", users, held)

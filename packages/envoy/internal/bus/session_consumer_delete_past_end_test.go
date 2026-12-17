@@ -210,7 +210,7 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		ctx := context.Background()
-		listed, err := consumers.ListSessionConsumers(ctx)
+		listed, _, err := consumers.ListSessionConsumers(ctx)
 		if err != nil {
 			t.Fatalf("list the session consumers, as the sweep reads them: %v", err)
 		}

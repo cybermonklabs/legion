@@ -80,6 +80,15 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	return startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, sweep) })
 }
 
+// keptSweepConfig is cfg as the kept lane's sweep runs on the lease holder (holderLoops, main.go):
+// each write of the takeover passes it runs is held to the receive term relays serve and to the
+// lease's loss deadline for it (takeoverTerm, sessionRelays.termContext), so none is sent once the
+// term is over or another pod may hold the lease.
+func keptSweepConfig(cfg listenerDeliveryHandlerConfig, relays *sessionRelays) listenerDeliveryHandlerConfig {
+	cfg.takeoverTerm = relays.termContext
+	return cfg
+}
+
 // keptRoleSweep is one sweep loop's own state, kept across its passes and read by nothing else
 // (startKeptRoleSweep): the pool of its handovers and where its next walk of the kept copies
 // starts. A process starts with none of it, so the first pass of its loop walks every kept copy the
@@ -247,9 +256,9 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			<-sweep.slots
 			continue
 		}
-		// The handover runs under the sweep's context, which the listener's stop ends with the
-		// sweep's loop (listenerLoops.stop); run counts it for the stop's join too. It gives the
-		// role's guard back itself (handOverSweptRole).
+		// The handover runs under the sweep's context, which the listener's receive stop ends with
+		// the sweep's loop (durableReceiver.Stop); run counts it for the stop's join too. It gives
+		// the role's guard back itself (handOverSweptRole).
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
 			waiting := handOverSweptRole(ctx, cfg, role, records, left, guard.release)
 			if len(waiting) != 0 {

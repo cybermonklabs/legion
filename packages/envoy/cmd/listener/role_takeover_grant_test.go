@@ -214,7 +214,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 		}
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
-	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
+	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}, nil) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
@@ -250,7 +250,7 @@ func readGrantCache(m *sessionDelivery) grantCacheState {
 // countDelivery puts the wire's mark on the connection whose consumer requests it counts.
 func (w *takeoverWire) countDelivery(m *sessionDelivery) takeoverReads {
 	return w.countAfter(func() error {
-		return m.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: w.mark})
+		return m.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: w.mark}, nil)
 	})
 }
 

@@ -107,6 +107,55 @@ func TestCopiedAndKeptBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
 	}
 }
 
+// TestKeptBucketRefusalsRemainTrackedDuringConcurrentBucketAdds adds buckets to the client's kept
+// list (KeepBucket) while refusals of a bucket it already keeps are looked up, backed off and
+// cleared. Each refusal stays tracked and each answer clears it, and every added bucket is tracked
+// once the adds return. Under -race it catches a lookup that reads the kept list outside c.mu.
+func TestKeptBucketRefusalsRemainTrackedDuringConcurrentBucketAdds(t *testing.T) {
+	t.Parallel()
+	const kept, adds = "kept", 200
+	clk := keeperTestClock()
+	c := &Client{reconnectErrClock: clk.Now, keptBuckets: []string{kept}}
+	info := bucketOpenSubject(kept)
+	infoKey := bucketRequestKey{kept, bucketStreamInfo}
+	write := "$KV." + kept + ".key"
+	writeKey := bucketRequestKey{kept, "KV"}
+	start, added := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(added)
+		<-start
+		for i := range adds {
+			c.KeepBucket("added_" + strconv.Itoa(i))
+		}
+	}()
+	close(start)
+	for i := range adds {
+		c.backOffBucketRefusal(grantRefusalOf(info))
+		if wait := c.bucketGrantWait(infoKey); wait != CopiedBucketNoGrantBackoff {
+			t.Fatalf("round %d: backoff after a refused read of the kept bucket = %s, want %s", i, wait, CopiedBucketNoGrantBackoff)
+		}
+		if key, ok := c.bucketSubjectKey(write); !ok || key != writeKey {
+			t.Fatalf("round %d: key for %q = %v, %t, want %v", i, write, key, ok, writeKey)
+		}
+		if !c.logBucketRefusal(writeKey) {
+			t.Fatalf("round %d: a write refusal of the kept bucket was still logged after its answer", i)
+		}
+		c.clearBucketRefusals([]string{info, write})
+		if wait := c.bucketGrantWait(infoKey); wait != 0 {
+			t.Fatalf("round %d: backoff after the kept bucket's read was answered = %s, want none", i, wait)
+		}
+		if c.hasBucketRefusalLog.Load() {
+			t.Fatalf("round %d: the answered write left its refusal logged", i)
+		}
+	}
+	<-added
+	for i := range adds {
+		if bucket := "added_" + strconv.Itoa(i); !c.tracksBucket(bucket) {
+			t.Errorf("bucket %s, added while refusals were looked up, is not tracked", bucket)
+		}
+	}
+}
+
 func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	t.Parallel()
 	c := &Client{}

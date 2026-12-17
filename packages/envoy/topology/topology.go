@@ -1,7 +1,9 @@
-// Package topology declares JetStream stores of Envoy's hub that no serving program makes for
-// itself, each with its consumers and the source of its settings (Declared): the CI revisions
-// stream with Dispatch's durable, the listener state bucket, the measurement job's stream and the
-// Legion task bucket. Each call to Declared returns fresh values that callers may change.
+// Package topology declares selected JetStream stores of Envoy's hub, each with its consumers and
+// the source of its settings (Declared): the CI revisions stream with Dispatch's durable, the
+// listener state bucket, the measurement job's stream and the Legion task bucket. A topology
+// identity can provision them independently of serving programs. The listener also ensures its
+// state bucket on a hub that has not been provisioned. Each call to Declared returns fresh values
+// that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology

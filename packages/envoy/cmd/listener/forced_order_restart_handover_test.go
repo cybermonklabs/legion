@@ -36,7 +36,7 @@ const nextOwnerConnection = "next-owner-session-consumers"
 // owner whose pull request already waits at the server when the naks arrive.
 //
 // The session's relay moves to a second listener of its machine. That listener gains the durable
-// binding (setOwned(true)), so its relay starts through sessionRelays.restart, which restarts the
+// binding (setOwned with a term), so its relay starts through sessionRelays.restart, which restarts the
 // session's consumer while the first listener still holds every frame, and then sends its pull
 // request. The first listener then lets the binding go, and its run hands every frame back with a
 // nak (handOver). The hook holds the next owner's pull request where the server reads it off that
@@ -96,7 +96,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
 			return strings.HasPrefix(e.Client, nextOwnerConnection)
 		}))
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	reached := pullRequest.Reached(t)
 	restarted, err := old.consumers.Info(ctx, sessionID)
 	if err != nil {
@@ -108,7 +108,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	// The first listener lets the binding go, so its run hands over every frame it holds while the
 	// next owner's pull request is held.
 	mark := hooks.Mark()
-	old.relays.setOwned(false)
+	old.relays.setOwned(nil)
 	requireWholeRelayHandOver(t, old, sessionID, framesAtOneInstant)
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	for _, seq := range stored {
