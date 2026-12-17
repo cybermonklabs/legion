@@ -1442,9 +1442,16 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     (sent.pathname === `${api}/references` &&
       sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
       !sent.searchParams.has("kind"));
-  const allowed = (path: string) => {
+  const allowed = (path: string): boolean => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
+    // Main sends the reads a text's references make in one request, a `read` for each
+    // (`/api/v1/reference-reads`), so a batch is a read of this surface where each read it names
+    // is one.
+    if (sent.pathname === `${api}/reference-reads`) {
+      const reads = sent.searchParams.getAll("read");
+      return reads.length > 0 && reads.every((read) => allowed(read));
+    }
     // A decision block's card drawn outside its block - a row of the drawer, a turn of the
     // Conversation, the Decisions tab - reads the block's question with its writer's marks from
     // the block's document (`useBlockQuestion`), and draws the picture that question holds.

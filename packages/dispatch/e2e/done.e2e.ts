@@ -1049,7 +1049,15 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/Inbox.tsx:3910-3925",
       reach: async () => {
         await done();
+        const loaded = async () =>
+          Number(
+            await inboxList(page).locator("[data-inbox-row]").first().getAttribute("aria-setsize")
+          );
         for (const next of ["answers", "dismissed"] as const) {
+          // The press goes to the read that is behind once the page before it is drawn. Pressed
+          // sooner, Show more is still the button of that page: it reads the same read again,
+          // or holds the press while that read is out, and the next read is never sent.
+          const before = await settledValue("Done's loaded row count", loaded);
           const read = page.waitForRequest((request) => {
             const url = new URL(request.url());
             return next === "answers"
@@ -1064,6 +1072,9 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
           await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
           await page.keyboard.press("Enter");
           await read;
+          await expect
+            .poll(loaded, { message: `Done drew the ${next} page` })
+            .toBeGreaterThan(before);
         }
         expect(await loadedDoneIds(page, seed.total)).toHaveLength(seed.total);
         await expect(showMore).toHaveCount(0);
