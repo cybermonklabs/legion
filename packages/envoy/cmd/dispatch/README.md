@@ -2448,7 +2448,9 @@ What the two processes share, and what each keeps to itself:
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/startup_application.go`).
   So the process takes no write, and no loop writes, until the fix ends.
-  One process takes the lease `parent-status-fix` and runs the fix: it reopens each necessary ancestor in place and keeps every parent link. A `done` ancestor of an open issue is reopened — to `in_progress` where an in-work issue sits under it, else to `backlog` — and a not-started ancestor of an in-work issue is moved to `in_progress`, the highest first. It unlinks no issue, closes none and promotes none to a root; an issue with no open issue under it keeps `done`.
+  One process takes the lease `parent-status-fix` and runs the fix: it reopens each necessary ancestor in place and keeps every parent link.
+  A `done` ancestor of an open issue is reopened — to `in_progress` where an in-work issue sits under it, else to `backlog` — and a not-started ancestor of an in-work issue is moved to `in_progress`, the highest first.
+  It unlinks no issue, closes none and promotes none to a root; an issue with no open issue under it keeps `done`.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes, and a reopen of a `done` issue also clears `closed_at`.
   That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
   A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
