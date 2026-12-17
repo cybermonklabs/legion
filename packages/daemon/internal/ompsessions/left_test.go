@@ -319,6 +319,15 @@ func leftCases(has, timed map[string]bool, pooled bool) (cases []leftCase, lacks
 	return cases, lacks, resets
 }
 
+// requireTimed fails a run in which no case waits: a userSettings that read no parameter as a
+// duration would otherwise pass every timeout case without the waits that prove it.
+func requireTimed(t testing.TB, run string, cases []leftCase) {
+	t.Helper()
+	if !slices.ContainsFunc(cases, func(c leftCase) bool { return c.timed }) {
+		t.Fatalf("the %s run of LeftSettings has no timed case: userSettings read no parameter of context user as a duration", run)
+	}
+}
+
 // userSettings are the names of the server's parameters of context user, read on conn, a
 // connection that loaded no library: a DO block would load PL/pgSQL, whose four parameters of that
 // context then show in its backend alone. A name LeftSettings lacks fails the test here, before any
@@ -1470,6 +1479,7 @@ func runLeftSettings(t *testing.T, server leftServer) {
 	has, timed := userSettings(t, maintenance)
 	for _, r := range []*leftRun{direct, pooled} {
 		cases, lacks, resets := leftCases(has, timed, r.pooled)
+		requireTimed(t, r.name, cases)
 		fixed := r.fixedCases()
 		t.Run(r.name, func(t *testing.T) {
 			for _, name := range lacks {
