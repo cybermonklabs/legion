@@ -1581,17 +1581,19 @@ func grantName(edge *edgeGrant) string {
 // that a later attempt can get past: no server answered the dial or closed it during the
 // handshake, the server ended the handshake for a CONNECT it did not take within its auth_timeout
 // (errAuthenticationTimeout), a request ran out of time, found no responder or was lost with its
-// connection (bus.ErrRequestLostWithConnection), the connection closed or is reconnecting, or
-// JetStream answered that it is not available yet. Any other error, a credential or configuration
-// the connect refuses before it dials among them, is not one. Each start step asks
-// bus.ClusterStateAnswer first, so JetStream's "temporarily unavailable" there is waited out as
-// the cluster's state it is (cmd/listener/README.md, "Start").
+// connection (bus.ErrRequestLostWithConnection), the connection closed or is reconnecting, nats.go's
+// errors for those or the bus's name for a request sent while nats.go reconnects
+// (bus.ErrReconnecting), whose own error can be nats.go's words that say nothing true, such as a KV
+// lookup's that the server is too old for KV, or JetStream answered that it is not available yet.
+// Any other error, a credential or configuration the connect refuses before it dials among them, is
+// not one. Each start step asks bus.ClusterStateAnswer first, so JetStream's "temporarily
+// unavailable" there is waited out as the cluster's state it is (cmd/listener/README.md, "Start").
 func natsConnectionError(err error) bool {
 	for _, transient := range []error{
 		io.EOF, io.ErrUnexpectedEOF, syscall.ECONNREFUSED, syscall.ECONNRESET, context.DeadlineExceeded,
 		nats.ErrNoServers, nats.ErrTimeout, nats.ErrNoResponders, nats.ErrNoStreamResponse,
 		nats.ErrConnectionClosed, nats.ErrDisconnected, nats.ErrConnectionReconnecting, nats.ErrStaleConnection,
-		bus.ErrRequestLostWithConnection, errAuthenticationTimeout,
+		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, errAuthenticationTimeout,
 	} {
 		if errors.Is(err, transient) {
 			return true
@@ -1986,8 +1988,11 @@ func bucketSubject(subject, bucket string) bool {
 // the connection detects one as every other connection of the listener does. A bus client would
 // replace its connection after a close, and a handle on the replaced one would never renew the
 // lease again; this connection is the lease's to dial again instead: once nats.go has closed it
-// for good, or the bucket is gone, the lease opens the bucket again, on a connection dialled again
-// when the old one has closed (lease.SetReopen, lease.bucketLost). It follows the start rule
+// for good, or the bucket's stream is gone, the lease opens the bucket again, on a connection
+// dialled again when the old one has closed (lease.SetReopen, lease.bucketLost). The start dials it
+// again too: a connection nats.go closes for good while a try fails, as it closes one whose nkey
+// the server refused twice in a row, answers no open again, so the next try dials anew and meets
+// the refusal as a dial, which the wait below waits out. It follows the start rule
 // (cmd/listener/README.md, "Start"), and each try that fails is judged by its own error:
 //   - an open the NATS user's grant refuses (errListenerStateRefused) returns no lease, and closes
 //     the connection, after one ERROR naming the bucket and the missing grant: the listener then
@@ -1999,8 +2004,9 @@ func bucketSubject(subject, bucket string) bool {
 //     start's wait out of a refused credential lasts (natsStart.waitLeft), as the start's other
 //     connects wait it out, each try logging listenerStateCredentialRefusedLine at WARN and the
 //     start's /healthz naming the refusal (natsStart.refused); a refusal that outlasts that wait
-//     ends the start, its ERROR naming the credential (natsStart.stepFailed), exit 1. bus.Dial
-//     takes no credential wait of its own, so the wait is read here between its tries;
+//     ends the start, its ERROR naming the credential (natsStart.stepFailed), exit 1.
+//     bus.DialContext takes no credential wait of its own, so the wait is read here between its
+//     tries;
 //   - a dial a connection limit refuses, the server's own or the account's (connectionLimitRefusal),
 //     is tried again after the wait a grant's refusal makes, logging listenerStateOpenFailedLine at
 //     ERROR;
@@ -2013,15 +2019,18 @@ func bucketSubject(subject, bucket string) bool {
 //     the connect refuses before it dials among them, and ends the start after one ERROR naming
 //     it, exit 1.
 //
-// ctx is the start's (openListenerState).
+// ctx is the start's (openListenerState, dialLease).
 func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart) *lease {
 	var conn *nats.Conn
 	clusterWait := clusterStateWait{next: durableBindPoll}
 	credentialWait, limitWait, stateWait := durableBindPoll, durableBindPoll, durableBindPoll
 	for {
 		var err error
+		if conn != nil && conn.IsClosed() {
+			conn = nil
+		}
 		if conn == nil {
-			if conn, err = dialLease(urls, instance); err == nil {
+			if conn, err = dialLease(ctx, urls, instance); err == nil {
 				start.admitted()
 			}
 		}
@@ -2033,7 +2042,7 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 				// returned, so conn needs no lock of its own.
 				l.SetReopen(func(ctx context.Context) (bus.KeyValue, error) {
 					if conn.IsClosed() {
-						redialled, err := dialLease(urls, instance)
+						redialled, err := dialLease(ctx, urls, instance)
 						if err != nil {
 							return bus.KeyValue{}, err
 						}
@@ -2100,14 +2109,16 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 }
 
 // dialLease dials the delivery lease's own NATS connection for instance (openDeliveryLease), as
-// the user and through the proxy the environment names (bus.Dial), with the rules of every other
-// NATS connection of the listener: silent-cut detection (bus.WithSilentCutDetection), without
-// which a link whose packets stop reads connected for four to six minutes while every renewal of
-// the lease times out (listenerStreamOptions), and the test build's switches
-// (listenerBuildDialOptions).
-func dialLease(urls []string, instance string) (*nats.Conn, error) {
+// the user and through the proxy the environment names, with the rules of every other NATS
+// connection of the listener: silent-cut detection (bus.WithSilentCutDetection), without which a
+// link whose packets stop reads connected for four to six minutes while every renewal of the lease
+// times out (listenerStreamOptions), and the test build's switches (listenerBuildDialOptions). The
+// dial runs under ctx (bus.DialContext): one still trying when ctx ends returns ctx's error, and a
+// connection it makes after that is closed, so a reopen's dial, under the lease's run, ends with
+// the lease's Release rather than run its ten tries out past it.
+func dialLease(ctx context.Context, urls []string, instance string) (*nats.Conn, error) {
 	options := append([]bus.DialOption{bus.WithSilentCutDetection()}, listenerBuildDialOptions()...)
-	return bus.Dial("envoy-listener-lease "+instance, urls, os.LookupEnv, options...)
+	return bus.DialContext(ctx, "envoy-listener-lease "+instance, urls, os.LookupEnv, options...)
 }
 
 // The lines the start logs as it opens the listener state bucket (openDeliveryLease), each with the

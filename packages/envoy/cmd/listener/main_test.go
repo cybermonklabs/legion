@@ -238,7 +238,10 @@ func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 // dials would fail every attempt the same way. A server that ended the handshake because the
 // CONNECT came after its auth_timeout, a slow link's doing, is one a later dial gets past, and so
 // is the version read an owning client's ensure makes finding its connection closed
-// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there).
+// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there), and a request the bus
+// names as sent while nats.go reconnects its connection (bus.ErrReconnecting), whatever nats.go's
+// own words for it: a KV lookup's is that the server is too old for KV, since a connection that is
+// reconnecting reports no server version.
 func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 	t.Parallel()
 	closed := testnats.Connect(t, testnats.URL(t))
@@ -257,6 +260,7 @@ func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
 		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
 		{name: "the version read found the connection closed", err: closedVersion, retry: true},
+		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, errors.New("nats: key-value requires at least server version 2.6.2")), retry: true},
 		{name: "a refused credential", err: natsgo.ErrAuthorization},
 		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
 		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
