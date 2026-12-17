@@ -663,6 +663,52 @@ test("the notice's Reload keeps a page whose save reports input not saved, and a
   }
 });
 
+// Input a closed connection left - a 4409 or 4410 close, or the switch to the deleted page, while
+// the store refused its write - shows as not saved, and no open session holds it. The notice's
+// Reload holds for it as for an open one's: the first press reloads nothing, and a second reloads.
+test("the notice's Reload holds while a closed connection's input shows as not saved", async () => {
+  const user = userEvent.setup();
+  const artifactId = "artifact-closed-refused";
+  const save = heldSession(artifactId);
+  save.close();
+  await act(async () =>
+    save.answer({ unsaved: [{ from: 1, text: "refused before the close", to: 1 }] })
+  );
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <UnsavedInput artifactId={artifactId} />
+    </>
+  );
+  let ended = false;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    if (ended) return;
+    ended = true;
+    view.unmount();
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+        "not saved"
+      )
+    );
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+    const unsaved = screen.getByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("refused before the close")).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    if (!ended) view.unmount();
+    window.dispatchEvent(new Event("pageshow"));
+    reload.mockRestore();
+  }
+});
+
 // A retired build's own reload of a hidden page waits for the same save.
 test("a retired build's reload of a hidden page waits for the open document's save", async () => {
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);

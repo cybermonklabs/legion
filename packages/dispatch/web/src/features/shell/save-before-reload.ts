@@ -1,4 +1,7 @@
-import { saveEverySessionBeforeUnload } from "@legion/proof-editor/editing-session";
+import {
+  anyUnsavedInput,
+  saveEverySessionBeforeUnload,
+} from "@legion/proof-editor/editing-session";
 import type { SaveOutcome } from "@legion/proof-editor/transport";
 
 /** How long a reload the page starts waits for the stores of its open documents. A store that has
@@ -30,19 +33,18 @@ export function reloadAfterSave(): Promise<void> {
 }
 
 /**
- * The reload a person asks for: as `reloadAfterSave`, except that where a store refused some of
- * the input it does not reload, since the reload would end the page and the only place that input
- * shows (`UnsavedInput`); it answers whether it reloaded.
+ * The reload a person asks for: as `reloadAfterSave`, except that it does not reload while the
+ * page shows unsaved input of any document (`anyUnsavedInput`), an open connection's or one a
+ * closed connection left, since the reload would end the page and the only place that input shows
+ * (`UnsavedInput`); it answers whether it reloaded.
  */
 export function reloadUnlessUnsaved(): Promise<boolean> {
-  const saving = saveEverySessionBeforeUnload();
-  if (saving === undefined) {
-    window.location.reload();
-    return Promise.resolve(true);
-  }
-  return answeredWithinBound(saving).then((outcomes) => {
-    if (outcomes?.some((outcome) => outcome.unsaved.length > 0)) return false;
+  const reloadUnlessShown = (): boolean => {
+    if (anyUnsavedInput()) return false;
     window.location.reload();
     return true;
-  });
+  };
+  const saving = saveEverySessionBeforeUnload();
+  if (saving === undefined) return Promise.resolve(reloadUnlessShown());
+  return answeredWithinBound(saving).then(reloadUnlessShown);
 }

@@ -11,8 +11,9 @@ body: |-
   input is a saved row or shows as not saved. A page left by a reload, a navigation away or a tab
   close also keeps the input no store is known to hold in localStorage, and the next load makes it
   a saved row before the document opens, or before any list of kept edits reads, so it shows on a
-  deleted document's page too. A Reload a person presses does not reload while a store refused some
-  input: the input stays shown with Copy text, and a second press reloads. Kept input the store
+  deleted document's page too. A Reload a person presses does not reload while the page shows input
+  not saved, input a closed connection left included: the input stays shown with Copy text, and a
+  second press reloads. Leaving the page keeps that input in localStorage too. Kept input the store
   refuses at the next load shows as not saved on its document's page and stays kept.
 time: 2026-12-16T08:41:15.000000000Z
 custom:

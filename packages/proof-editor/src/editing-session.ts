@@ -99,6 +99,21 @@ export function onUnsavedInput(listener: () => void): () => void {
   };
 }
 
+/** Whether the page shows unsaved input of any document: what a reload a person asks for holds
+ *  for, since the reload would end the only place that input shows. */
+export function anyUnsavedInput(): boolean {
+  return shown.size > 0;
+}
+
+/** Forgets every document's unsaved input and every closed connection that held some, as a new
+ *  page load starts with none: for a test row, which draws a page of its own. */
+export function resetUnsavedInput(): void {
+  answers.clear();
+  shown.clear();
+  closedConnections.clear();
+  for (const listener of listeners) listener();
+}
+
 /** What the page's reload and its `pagehide` ask of each session with an open connection. */
 interface OpenSession {
   save(): Promise<SaveOutcome>;
@@ -106,6 +121,11 @@ interface OpenSession {
 }
 
 const openSessions = new Set<OpenSession>();
+
+/** Each connection a session closed, by its number, until an answer for it holds no unsaved
+ *  input: a socket close or the switch to the deleted page can leave input the store refused,
+ *  which only the closed connection's edits hold, and the page's `pagehide` keeps it too. */
+const closedConnections = new Map<number, SessionConnection>();
 
 /** Has the view of every session with an open connection take its unread input, and settles once
  *  each store has answered of it, with what each answered: what a reload the page starts waits
@@ -116,13 +136,18 @@ export function saveEverySessionBeforeUnload(): Promise<SaveOutcome[]> | undefin
 }
 
 /** Has the view of every session with an open connection take its unread input and starts its
- *  write, which nothing waits for, and answers in this task each edit of theirs no store is known
- *  to hold: what a page being left keeps elsewhere (`./unload-fallback.ts`). */
+ *  write, which nothing waits for, and answers in this task each edit no store is known to hold,
+ *  of those sessions and of each closed connection that left unsaved input: what a page being
+ *  left keeps elsewhere (`./unload-fallback.ts`). */
 export function startEverySessionSave(): UnloadRow[] {
-  return Array.from(openSessions).flatMap((session) => {
+  const open = Array.from(openSessions).flatMap((session) => {
     void session.save();
     return session.unsavedRows();
   });
+  return [
+    ...open,
+    ...Array.from(closedConnections.values()).flatMap((closed) => closed.unsavedRows()),
+  ];
 }
 
 /** A session of document `artifactId`, holding no connection and no view yet. */
@@ -144,6 +169,7 @@ export function createEditingSession(artifactId: string): EditingSession {
       if ((recordedSave.get(current.id) ?? 0) > save) return;
       recordedSave.set(current.id, save);
       answered(artifactId, current.id, outcome.unsaved);
+      if (outcome.unsaved.length === 0) closedConnections.delete(current.id);
     };
     return (view === undefined ? record() : view.saveInputBeforeTeardown(record)).then(
       () => outcome,
@@ -177,6 +203,9 @@ export function createEditingSession(artifactId: string): EditingSession {
       const closing = { connection, view };
       connection = undefined;
       view = undefined;
+      if (closing.connection !== undefined) {
+        closedConnections.set(closing.connection.id, closing.connection.open);
+      }
       void closing.view?.destroy();
       closing.connection?.open.destroy();
     },

@@ -12,6 +12,7 @@ import {
   createEditingSession,
   type EditingSession,
   onUnsavedInput,
+  resetUnsavedInput,
   type SessionConnection,
   unsavedInputOf,
 } from "../src/editing-session";
@@ -31,6 +32,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   closeStores();
+  resetUnsavedInput();
 });
 
 /** The text of every entry of `entries`, in order. */
@@ -402,4 +404,35 @@ test("on pagehide with the localStorage copy off the session still starts the wr
       )
     ).toBe("Alpha typed Bravo");
   });
+});
+
+// A socket close, or the switch to the deleted page, closes the connection while the store refuses
+// its input: the page shows that input as not saved, and nothing but the page holds it. As the page
+// goes, that input is kept in `localStorage` too, though its connection is closed.
+test("on pagehide the input a closed connection left as not saved is kept in localStorage", async () => {
+  const artifact = artifactId();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+  cleanups.push(() => setPageHiding(false));
+  const store = refusingOnceAnswered(Promise.resolve());
+
+  await withUnreadInput(
+    artifact,
+    "lost ",
+    async ({ session }) => {
+      withDomGlobals(["getComputedStyle"], () => session.close());
+      await until(
+        "the refused input shows as not saved",
+        () => unsavedInputOf(artifact).length > 0
+      );
+
+      withDomGlobals(["getComputedStyle"], () => saveOnPagehide());
+
+      expect(
+        keptUnloadKeys(),
+        "the input shown as not saved is kept as the page goes"
+      ).toHaveLength(1);
+    },
+    store.wrap
+  );
 });
