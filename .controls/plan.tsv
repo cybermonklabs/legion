@@ -1,0 +1,2 @@
+head-rc-w17b	.controls/W17b-row-change.patch	pass	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'let go after the reader moved to a live decision draws nothing'
+ctl-W17-readiness-key-unscoped	.controls/W17-readiness-key-unscoped+row.patch	fail	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'let go after the reader moved to a live decision draws nothing'
