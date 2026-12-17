@@ -745,7 +745,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 // same transaction (SignInRule's WriteVerifiedSignIn), answering the binding's run for the
 // principal cookie. It answers no run where People keeps none, and for a token naming no issuer or
 // subject, so such a sign-in issues a session cookie alone, and the person has no GitHub principal.
-func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
+func (r *router) writeSignIn(ctx context.Context, email, subject string, session idtoken.Session) (string, error) {
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
 	if r.ctx.principals == nil || !verified {
 		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
