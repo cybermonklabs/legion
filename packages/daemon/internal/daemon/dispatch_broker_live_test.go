@@ -2037,8 +2037,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
 // ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its clear of P's
 // controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears it;
-// its join and end of P's outage are refused 403 ROLE_HOLDER_FORBIDDEN, because only P's proven
-// daemon writes them; and its step handoff, which names a step's session, is refused 403
+// its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
+// takes a token of P alone; and its step handoff, which names a step's session, is refused 403
 // HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one (#9774). The
 // table names each request that names no issue, which this control cannot tell apart: the
 // conversation file's upload to the caller's own session among them. Its upload to the role of P's
@@ -2194,8 +2194,10 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
 			dispatch.DaemonSession(rigP), other.session)},
-		"OutageJoin": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's proven daemon writes %s's outage, and %s is not it", rigP, rigP, other.session)},
-		"OutageEnd":  {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's proven daemon writes %s's outage, and %s is not it", rigP, rigP, other.session)},
+		// The outage route is a /api/v2 project route, where a token of another project is refused
+		// by its scope before the route reads whether the caller is the project's proven daemon.
+		"OutageJoin": {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 	}
 	for _, write := range withQ {
 		if write.read {
