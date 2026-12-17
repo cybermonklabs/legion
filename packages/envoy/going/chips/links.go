@@ -30,7 +30,7 @@ func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, w
 	out.Grow(len(markdown))
 	from := 0
 	for _, code := range dispatchtext.CodeRanges(markdown) {
-		if !code.Block || code.Start < from {
+		if !code.Block {
 			continue
 		}
 		rewriteInline(&out, markdown[from:code.Start], link, text)
@@ -129,14 +129,15 @@ func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
 	return out.String()
 }
 
-// rewriteInline writes markdown text that holds no fenced code block, each link in it as link
-// writes it and each run of plain text between them as text writes it: code spans and escaped
-// characters as written, and a picture whole.
+// rewriteInline writes markdown text that holds no code block, each link in it as link writes it
+// and each run of plain text between them as text writes it: code spans (as text reads them,
+// text.CodeRanges) and escaped characters as written, and a picture whole.
 func rewriteInline(out *strings.Builder, markdown string, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) {
 	// plain is where the run of plain text that the next code span, escaped character, picture or
 	// link ends starts.
 	plain := 0
-	closes := bracketCloses(markdown)
+	spans := codeSpans(markdown)
+	closes := bracketCloses(markdown, spans)
 	// endText writes the run of plain text that ends at at with text, before what stands from at,
 	// and starts the next run at end, after it.
 	endText := func(at, end int) {
@@ -152,7 +153,10 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 			out.WriteString(markdown[at : at+2])
 			at += 2
 		case c == '`':
-			end := codeSpanEnd(markdown, at)
+			end, code := spans[at]
+			if !code {
+				end = backtickRunEnd(markdown, at)
+			}
 			endText(at, end)
 			out.WriteString(markdown[at:end])
 			at = end
@@ -193,35 +197,33 @@ func rewriteInline(out *strings.Builder, markdown string, link func(out *strings
 // autolink is the inside of a markdown autolink: a scheme, a colon and no space or angle bracket.
 var autolink = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*$`)
 
-// codeSpanEnd is where the code span that the run of backticks at start opens ends: after the next
-// run of as many backticks, or after the run itself, which is then text, where none follows.
-func codeSpanEnd(markdown string, start int) int {
-	run := start
-	for run < len(markdown) && markdown[run] == '`' {
-		run++
+// codeSpans is where each code span of markdown, as text reads it (text.CodeRanges), ends, by
+// where it starts.
+func codeSpans(markdown string) map[int]int {
+	spans := map[int]int{}
+	for _, code := range dispatchtext.CodeRanges(markdown) {
+		if !code.Block {
+			spans[code.Start] = code.End
+		}
 	}
-	width := run - start
-	for at := run; at < len(markdown); {
-		if markdown[at] != '`' {
-			at++
-			continue
-		}
-		closing := at
-		for closing < len(markdown) && markdown[closing] == '`' {
-			closing++
-		}
-		if closing-at == width {
-			return closing
-		}
-		at = closing
+	return spans
+}
+
+// backtickRunEnd is where the run of backticks at start ends: a run that opens no code span is
+// text.
+func backtickRunEnd(markdown string, start int) int {
+	end := start
+	for end < len(markdown) && markdown[end] == '`' {
+		end++
 	}
-	return run
+	return end
 }
 
 // bracketCloses is, for each '[' of markdown that a ']' closes, where that ']' stands: brackets
-// nest, and an escaped one or one in a code span counts for nothing. It reads markdown once, so a
-// text of many '[' that nothing closes costs no more than its length.
-func bracketCloses(markdown string) map[int]int {
+// nest, and an escaped one, one in a code span (spans, codeSpans of markdown) or one in an
+// autolink counts for nothing, as rewriteInline reads them. It reads markdown once, so a text of
+// many '[' that nothing closes costs no more than its length.
+func bracketCloses(markdown string, spans map[int]int) map[int]int {
 	closes := map[int]int{}
 	var open []int
 	for at := 0; at < len(markdown); at++ {
@@ -229,7 +231,15 @@ func bracketCloses(markdown string) map[int]int {
 		case '\\':
 			at++
 		case '`':
-			at = codeSpanEnd(markdown, at) - 1
+			if end, code := spans[at]; code {
+				at = end - 1
+			} else {
+				at = backtickRunEnd(markdown, at) - 1
+			}
+		case '<':
+			if end := strings.IndexByte(markdown[at:], '>'); end > 0 && autolink.MatchString(markdown[at+1:at+end]) {
+				at += end
+			}
 		case '[':
 			open = append(open, at)
 		case ']':

@@ -485,6 +485,11 @@ func TestAStreamThatEndsBeforeItsStopEventIsAFault(t *testing.T) {
 			anthropicTexts("The deploy finished and every check passed, except the", " migration, which failed.")), `"content_block_stop"`)},
 		{"anthropic whole object", AnthropicMessages, json.RawMessage(proseSchema), upTo(anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5},
 			anthropicTexts(`{"prose":"The deploy `, `finished."}`)), `"content_block_stop"`)},
+		{"anthropic cut after the stop's event line", AnthropicMessages, nil, func() reply {
+			whole := anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicTexts("The deploy finished."))
+			at := bytes.Index(whole.body, []byte("event: message_stop\n"))
+			return reply{body: whole.body[:at+len("event: message_stop\n")]}
+		}()},
 		{"chat free text", OpenAIChat, nil, upTo(chatStream("stop", chatUsage{Prompt: 10, Completion: 5},
 			"The deploy finished and every check passed, except the", " migration, which failed."), `"finish_reason":"stop"`)},
 	} {
