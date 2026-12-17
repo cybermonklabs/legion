@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -471,7 +472,7 @@ func TestAGiveUpWhoseSecondReleaseEventFailsLeavesNoWakeForTheFirst(t *testing.T
 		if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
 			return err
 		}
-		OnCommit(ctx, func() { woken.Add(1) })
+		pg.OnCommit(ctx, func() { woken.Add(1) })
 		if queued.Add(1) == 2 {
 			return errors.New("the second release event could not be queued")
 		}

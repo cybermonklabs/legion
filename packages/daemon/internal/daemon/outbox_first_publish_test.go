@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -391,7 +392,7 @@ func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
 	ctx := context.Background()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.RoleMessage{Role: "legion-legion-legion-1-implementer", Body: "CI settled at head"}, time.Now()))
-	locked, err := pool.BeginTx(store.WithoutWriteBound(ctx), pgx.TxOptions{})
+	locked, err := pool.BeginTx(pg.WithoutWriteBound(ctx), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +407,7 @@ func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
 	go func() {
 		done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head", record.OutboxKey(row.ID))
 	}()
-	bound := firstPublishWrite + store.CommitSettleBound + 5*time.Second
+	bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.DeadlineExceeded) {

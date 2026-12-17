@@ -371,6 +371,14 @@ exports_files(
     ],
 )
 
+# The cut of a stored body the Dispatch server's model package writes (event_body_test.go) and
+# src/agent-stream.test.ts reads.
+# keep
+exports_files(
+    ["fixtures/dispatch-event-body.json"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(

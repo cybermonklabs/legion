@@ -60,7 +60,7 @@ A draft pull request skips `targets` and its dependent test jobs; `ci-ok` runs a
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 There is no push trigger because the merge queue tests the tree it merges.
 The bypass checker dispatches main with `migration-base` when a push has no passing merge-group verdict.
-The daily schedule tests main's tip, including tests no recent change reached, with the same ordinary run and verdict as every other route.
+The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
@@ -104,7 +104,7 @@ Each test leg logs its predicted serial test work, its actual uncached test-atte
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, the test jobs the route starts (`started`), completeness and each leg's exact labels. Every test job keeps a partition entry, an empty leg where the route selected none of its tests, so `started` is what says which legs run and owe their evidence: a named dispatch starts the job it names, the release route `test-x86_64` alone, every other route all three.
 The browser file records each selected browser target's lane and shard or project identity.
-Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces and earlier Dispatch builds; the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
+Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and the daily set, the labels not tagged `external` and not withheld, with the withheld ones and why ([The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)); the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
 Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
 `targets` has two job outputs, `legs` and `timeouts`; each test job's `strategy.matrix` reads `legs` and each leg's `timeout-minutes` reads `timeouts`, and no condition reads either.
 A measured family limit includes setup, and a longer target deadline plus setup raises that leg's limit within GitHub's cap.
@@ -153,7 +153,7 @@ The command runs three checks, each to its end and each under its own ceiling, a
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
-Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; and the tree aggregates are whole.
+Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; some CI unit runs each test target; and the tree aggregates are whole.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
 
@@ -240,7 +240,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
+The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.

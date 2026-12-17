@@ -364,6 +364,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
 				value.Op, value.Role, value.Phase)
 		}
+		if value.FirstMessage && !firstMessageStart(value) {
+			return fmt.Errorf("a supervise %s of the %s is marked as a first message's start; only a start of a role message's wake that names its detail, with no phase, no task and no entry, for neither news nor a slot nor a fresh session nor a retro's wake nor a sign-off, is marked so",
+				value.Op, value.Role)
+		}
 	case RoleMessage:
 		if value.Role == "" {
 			return fmt.Errorf("role message requires role")

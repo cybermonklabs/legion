@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // check_states_former_heads_test.go holds the former heads of an issue's open pull requests
@@ -125,7 +126,7 @@ func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 // at it or that were at it.
 func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
-	computed, err := r.settler.compute(store.WithTransactionTracking(t.Context()), issue)
+	computed, err := r.settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}

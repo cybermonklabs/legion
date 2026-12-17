@@ -177,6 +177,7 @@ type wakeReport struct {
 	Session string `json:"session,omitempty"`
 	Topic   string `json:"topic,omitempty"`
 	At      int64  `json:"at"`
+	Kept    bool   `json:"kept,omitempty"`
 }
 
 // roleWakeInterval is the interval the sweep's repeated wake report of a role is named by
@@ -595,7 +596,7 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 		return
 	}
 	key := sweptRoleWakeID(role, now)
-	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli()}
+	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
 	project := roleWakeProject(role)
 	project.count(withoutProject, wakeKindRole)
 	if err := storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
@@ -694,13 +695,16 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 // reportRoleWake reports that a message was published to role, no live session held it, and no
 // daemon took it. The role is the claim token a Legion role topic is named by, which is what the
 // daemon matches its own released claims on, and which names the report's project
-// (roleWakeProject). Each publish is a report of its own, under a key of its own (freshWakeID).
-func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
+// (roleWakeProject). Each publish raises one report, under a key of its own (freshWakeID): kept
+// says the listener stored the message's copy before it reported, which is what lets the daemon
+// start a role that has no claim (wakeReport.Kept); a report of a send that kept nothing still
+// wakes a released claim.
+func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool) {
 	if d == nil || role == "" {
 		return
 	}
 	project := roleWakeProject(role)
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role}, freshWakeID(),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 
