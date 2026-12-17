@@ -105,7 +105,9 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 // merge queue from the last read of it recorded. The approval check is the read's, and each pull
 // request's approval check is read only where the repository is in check mode for it
 // (mergewindow.ApprovalCheck.CheckMode): in review mode, and with no approval check, no approval
-// check is read, and a pull request holds none and no mark of one unread (windowPullRequest).
+// check is read, and a pull request holds none and no mark of one unread (windowPullRequest). Each
+// pull request holds what its base requires of its reviews, and its code owners where that is a
+// code owner's review (windowReviewsOf).
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
@@ -115,8 +117,9 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 			check = read.ApprovalCheck
 		}
 	}
+	reviews := windowReviewsOf(read)
 	for _, p := range read.PullRequests {
-		pull := windowPullRequest(p)
+		pull := reviews(windowPullRequest(p), p)
 		if check.Name != "" {
 			pull = withWindowApprovalCheck(pull, p, check)
 		}
