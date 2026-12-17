@@ -514,32 +514,28 @@ type cancelRequest struct {
 // that Claude Code holds no final state of, started or not, and the frames p cancels. p's interrupt
 // may abort a turn before any model response reaches the capture, and Claude Code may drop a queued
 // frame unrun, so a restart decides such a frame by that record (recoverAttempt). p cancels each
-// person's Send Claude Code has not started (unstarted) with a cancel_async_message (writeCancel):
-// Claude Code keeps a queued input through a plain interrupt and runs it after the stopped turn,
-// and a cancel written after the interrupt comes too late, the next turn having taken the input, so
-// each cancel goes before p's interrupt (pressStop). Claude Code may coalesce queued prompts into
-// one batch, and a cancel of the batch's representative drops the whole batch and is answered
-// false (Claude Code 2.1.310's still_queued description, @239919526); the bridge cannot see a batch
-// form, so p cancels only where no other frame it handed over is unstarted. A record names its
-// Send's message, p's intent to withdraw it, for every person's Send, started or not, and for each
-// a restart left owed, its read having failed (owedSends); an agent's message, which a stop never
-// withdraws (sendOf), names none, and its own evidence decides it. A cancelled frame stays p's
-// until Claude Code drops it unrun, which withdraws it (withdrawCancelled), or reports it started
-// or ended otherwise (frameLifecycle); p waits only for each cancel's answer (cancelAnswered).
+// person's Send Claude Code has not started (unstarted), however many there are, each with a
+// cancel_async_message of its own (writeCancel): Claude Code keeps a queued input through a plain
+// interrupt and runs it after the stopped turn, so a Send p left uncancelled would run after the
+// person's Stop, and a cancel written after the interrupt comes too late, the next turn having
+// taken the input, so each cancel goes before p's interrupt (pressStop). Each cancel's answer
+// decides its own frame alone (cancelAnswered): Claude Code may coalesce queued prompts into one
+// batch, whose representative's cancel drops the whole batch and is answered false (Claude Code
+// 2.1.310's still_queued description, @239919526), so a false answer withdraws nothing, and each
+// frame of the batch is decided by its own evidence, its cancelled state among it. A record names
+// its Send's message, p's intent to withdraw it, for every person's Send, started or not, and for
+// each a restart left owed, its read having failed (owedSends); p makes those records durable
+// before its cancels (recordAndPress). An agent's message, which a stop never withdraws (sendOf),
+// names none and gets no cancel, and its own evidence decides it. A cancelled frame stays p's until
+// Claude Code drops it unrun, which withdraws it (withdrawCancelled), or reports it started or ended
+// otherwise (frameLifecycle); p waits only for each cancel's answer (cancelAnswered).
 func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 	if b.claudeExited || b.toClaude.closed {
 		return nil, nil
 	}
-	uuids := b.handedUUIDs()
-	unstarted := 0
-	for _, uuid := range uuids {
-		if h := b.handed[uuid]; !h.final && b.unstarted(h) {
-			unstarted++
-		}
-	}
 	var records []JournalRecord
 	var cancels []string
-	for _, uuid := range uuids {
+	for _, uuid := range b.handedUUIDs() {
 		h := b.handed[uuid]
 		d, ok := b.handedDelivery(uuid)
 		if h.final || !ok {
@@ -548,12 +544,8 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 		record := JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, Stop: p.id, Reason: stopReason(p)}
 		if send, person := b.handedSendOf(d); person {
 			record.DispatchMessageID = send.message
-			switch {
-			case !b.unstarted(h) || h.stop != nil:
-			case unstarted == 1:
+			if b.unstarted(h) && h.stop == nil {
 				cancels = append(cancels, uuid)
-			default:
-				b.log.Printf("stop %s cancels no frame of %s: another frame the bridge handed over is unstarted too, and Claude Code may have coalesced them into one batch", p.requests[0].id, uuid)
 			}
 		}
 		records = append(records, record)

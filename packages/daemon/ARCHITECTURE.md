@@ -284,6 +284,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   claude-envoy 7.3.0 to 10.0.6 post no error reply for a Send Claude Code drops, so the bridge counts the lasting drops of a person's Send, its line and that client's cards of it together as one frame: at the third it hands nothing of the Send over again, also after a restart, and posts that drop's error reply as the session on the one attempt it accepted that nothing settled, which settles that attempt failed and ends its hold.
   A Stop's cancel counts toward no give-up, and a Send never accepted keeps its sent line.
 
+- A person's Stop leaves none of their Sends queued in Claude Code to run after it: Claude Code keeps a queued input through a plain interrupt, so before its interrupt the Stop sends a `cancel_async_message` for each person's Send it handed over that Claude Code has not started, however many there are.
+  The journal holds the Stop's intent to withdraw each of them before the cancels go, unless those records miss the Stop's 1 s wait for them, when it presses with them pending.
+  Each cancel's answer decides its own frame: `cancelled: true` withdraws the Send, which the Stop names once the withdrawal is durable, and any other answer leaves the frame to its own evidence, its `cancelled` state among it, since Claude Code answers false for a batch's representative whose cancel drops the whole batch.
+  An agent's message gets no cancel, since a Stop withdraws no agent's message.
+
 - A Stop pending at a result that names its step's frame alone, with no turn and a prompt check's error, settles on that result alone: Claude Code never runs such a line again, so no read of the transcript, which may keep failing, holds the Stop back.
   A person's Send is withdrawn, and the Stop names it once the withdrawal is durable, rather than answered not taken, which would have Envoy deliver it again after the person's Stop.
   Any other result of that step leaves its frame to a read of the transcript, since a Stop that ends without the echo shows no drop.

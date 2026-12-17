@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A person's Stop cancels each of their Sends that the Claude Code bridge handed over and Claude
+    Code has not started, each with a cancel of its own sent once the Stop's intent to withdraw it
+    is durable. Before, the Stop cancelled a Send only where no other frame it handed over was
+    unstarted. So a Stop pressed after a Send went undecided at its 30 s bound, which let the next
+    Send go to Claude Code past it, sent no cancel at all, and Claude Code kept the later Send
+    queued through the interrupt and could run it after the Stop. Each cancel's answer decides its
+    own Send: a removal withdraws it, and the Stop's answer names it once that is durable; any other
+    answer leaves the Send to its own evidence. An agent's message still gets no cancel.
+time: 2026-12-17T23:40:00Z
+custom:
+    Issue: LINUX-2471

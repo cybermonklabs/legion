@@ -1,12 +1,14 @@
 // The Stop rows: c-output-durability's, with a person's Send waiting in Claude Code's own queue
-// under each of its variants; c-held-status-view's S6, with Claude Code frozen; and
+// under each of its variants; c-held-status-view's S6, with Claude Code frozen, and its S1 to S4
+// past F's bound, with F and G both handed over and unstarted at the press; and
 // c-legacy-stop-withdrawal's Bound-durable-view, a Stop with no result by its bound followed by a
 // kill once it has given back what it took out, and by a crash before its outcome.
 import { join } from "node:path";
+import { openCard } from "./served-rows-held-kit";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
-import type { LiveView } from "./served-rows-view";
+import type { Delivery, LiveView, RowState, SentMessage } from "./served-rows-view";
 import type { OwnedProcess } from "./session-recovery-host";
 
 /** How the Stop meets the journal: writable; the store blocked at the press; a rewrite of the
@@ -954,4 +956,295 @@ export async function stopBoundDurableIntent(ctx: RowContext): Promise<void> {
     await queuedInClaude(ctx, view, session, "2"),
     "bound-durable-intent"
   );
+}
+
+/** The bridge's line of Claude Code's answer to a cancel the bridge wrote (cancelAnswered): the
+ *  frame the cancel names, and whether Claude Code removed it from its queue. */
+const CANCEL_ANSWERED =
+  /Claude Code answered legion-cancel-\d+ of (\S+): \S+, cancelled (true|false)/;
+
+/** The card's words of a Send a Stop's answer named (TargetedMessageCard). */
+const WITHDRAWN_CARD = "A stop withdrew this message before it ran.";
+
+/** What the run shows of a Send of stop-past-undecided once the Stop has settled: the uuid it was
+ *  handed over under, where it was; whether the Stop's answer names it; the Stop's intent for it,
+ *  when the bridge logged its cancel and Claude Code's answer to that cancel; its withdrawal made
+ *  for good and its take in the journal; Dispatch's attempt, its live row and its card; and how
+ *  many user rows of it the transcript holds and model requests reached the stand-in. */
+interface StoppedSend {
+  uuid: string | undefined;
+  named: boolean;
+  intent: Record<string, unknown> | undefined;
+  cancel: number | undefined;
+  answer: boolean | undefined;
+  withdrawal: Record<string, unknown> | undefined;
+  take: Record<string, unknown> | undefined;
+  attempt: Delivery | undefined;
+  row: RowState | undefined;
+  card: string | undefined;
+  rows: number;
+  requests: number;
+}
+
+/** Whether `send` is withdrawn by the Stop and named in its answer, as S1 to S4 words it: the
+ *  journal holds its withdrawal, Dispatch sets its withdrawn_at, its card reads “A stop withdrew
+ *  this message before it ran.” once and its live row “Not run”. */
+function namedWithdrawn(send: StoppedSend): boolean {
+  return (
+    send.named &&
+    send.withdrawal !== undefined &&
+    send.attempt?.withdrawn_at != null &&
+    (send.card ?? "").split(WITHDRAWN_CARD).length === 2 &&
+    (send.row?.text ?? "").includes("Not run")
+  );
+}
+
+/**
+ * S1 to S4 past F's bound, on S6's set-up: Claude Code frozen (SIGSTOP of its own pid, checked by
+ * its start) with every read of its transcript failing, before F's handoff; G, sent 1 s after F,
+ * and H, 4 s after, wait in the bridge's queue. F is undecided at its 30 s bound, which lets G go
+ * past it to the frozen Claude Code at once, and H waits behind G. The Stop is pressed at about
+ * F+32 s, F and G both handed over and unstarted, and Claude Code is continued 0.5 s after the
+ * press. G never runs. The Stop sends a cancel_async_message for F and for G, each once the records
+ * of its turn, its intent for each of them among them, are durable, and Claude Code answers each.
+ * G's card follows its cancel's answer: cancelled true, the Stop names G and withdraws it; any
+ * other answer leaves G to its own evidence. F has one of S1 to S4's two outcomes: named and
+ * withdrawn, never written; or, its cancel answered false, decided by its own evidence and written
+ * once. H is named and withdrawn and never runs. The Stop is answered stopped within 4 s, the turn
+ * stops within 2 s, the view shows it, and the next message works in the same session.
+ */
+export async function stopPastUndecided(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const turns = await session.watchTurns();
+  const claudeBefore = session.claude();
+  const [f, g, h] = [token("F"), token("G"), token("H")];
+  const restore = session.unreadableTranscript();
+  let frozen: OwnedProcess | undefined;
+  let readable = false;
+  const thaw = () => {
+    if (!readable) {
+      restore();
+      readable = true;
+    }
+    if (frozen) session.thaw(frozen);
+    frozen = undefined;
+  };
+  try {
+    frozen = session.freeze();
+    const sentF = await view.send(`Stop row past-undecided F: reply with ${f}.`);
+    await sleep(Math.max(0, sentF.answeredAt + 1000 - Date.now()));
+    const sentG = await view.send(`Stop row past-undecided G: reply with ${g}.`);
+    await sleep(Math.max(0, sentF.answeredAt + 4000 - Date.now()));
+    const sentH = await view.send(`Stop row past-undecided H: reply with ${h}.`);
+    const handoverOf = (send: SentMessage) =>
+      session
+        .journalFile()
+        .find((record) => record.kind === "handover" && record.message === send.id);
+    const passed = await waitFor(
+      "F's undecided record, and G's handover past F",
+      () => {
+        const handoverF = handoverOf(sentF);
+        const undecidedF = session
+          .journalFile()
+          .find((record) => record.kind === "undecided" && record.uuid === handoverF?.uuid);
+        const handoverG = handoverOf(sentG);
+        return handoverF && undecidedF && handoverG
+          ? { handoverF, undecidedF, handoverG }
+          : undefined;
+      },
+      90_000,
+      200
+    ).catch(() => undefined);
+    const at = (record: Record<string, unknown> | undefined) =>
+      record === undefined ? undefined : Date.parse(String(record.at));
+    const handedAt = at(passed?.handoverF);
+    const gHandedAt = at(passed?.handoverG);
+    const pressAt =
+      handedAt !== undefined && gHandedAt !== undefined
+        ? Math.max(handedAt + 32_000, gHandedAt + 1_000)
+        : undefined;
+    const premise = {
+      handedAt,
+      undecidedAt: at(passed?.undecidedF),
+      gHandedAt,
+      pressAt,
+      takes: [passed?.handoverF, passed?.handoverG].map((record) =>
+        record === undefined
+          ? undefined
+          : session.lines(new RegExp(`Envoy delivery ${String(record.id)} is taken`)).length
+      ),
+      hHandedOver: handoverOf(sentH) !== undefined,
+    };
+    ctx.facts.premise = premise;
+    check(
+      handedAt !== undefined &&
+        gHandedAt !== undefined &&
+        pressAt !== undefined &&
+        premise.undecidedAt !== undefined &&
+        gHandedAt >= premise.undecidedAt &&
+        pressAt - handedAt <= 36_000 &&
+        premise.takes.every((taken) => taken === 0) &&
+        !premise.hHandedOver,
+      "at the press F, handed over to the frozen Claude Code, is undecided at its bound, G is handed over past it, neither has a take, and H waits behind G in the bridge's queue",
+      premise
+    );
+    const uuidF = String(passed?.handoverF.uuid);
+    const uuidG = String(passed?.handoverG.uuid);
+    await sleep(Math.max(0, (pressAt as number) - Date.now()));
+    await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
+    const stopPromise = view.stop();
+    const pressedAt = Date.now();
+    await sleep(Math.max(0, pressedAt + 500 - Date.now()));
+    const thawedAt = Date.now();
+    thaw();
+    const stop = await stopPromise;
+    const outcomeText = await view
+      .until(
+        'the view to show "The turn stopped."',
+        async () =>
+          (await view.stopOutcome())?.includes("The turn stopped.") ? Date.now() : undefined,
+        10_000
+      )
+      .catch(() => undefined);
+    // S1 to S4: nothing of G or H is written in the 60 s after Claude Code is continued.
+    await sleep(Math.max(0, thawedAt + 60_000 - Date.now()));
+    await view.shot("stop-past-undecided");
+
+    const log = {
+      durable: session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
+      cancels: session
+        .lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)
+        .map((line) => ({ at: line.at, uuid: line.line.match(/ cancels (\S+),/)?.[1] })),
+      answers: session.lines(CANCEL_ANSWERED, pressedAt).map((line) => {
+        const parts = line.line.match(CANCEL_ANSWERED);
+        return { at: line.at, uuid: parts?.[1], cancelled: parts?.[2] === "true" };
+      }),
+    };
+    const answer = bridgeAnswer(session, pressedAt);
+    const turnEnded = turns.find((report) => !report.running && report.at >= pressedAt)?.at;
+    const listed = field(stop.body, "withdrawn");
+    const journal = session.journalFile();
+    const shown = async (
+      send: SentMessage,
+      runToken: string,
+      uuid: string | undefined
+    ): Promise<StoppedSend> => ({
+      uuid,
+      named: Array.isArray(listed) && listed.includes(send.id),
+      intent: journal.find((record) => record.kind === "stop_target" && record.message === send.id),
+      cancel: log.cancels.find((cancel) => uuid !== undefined && cancel.uuid === uuid)?.at,
+      answer: log.answers.find((given) => uuid !== undefined && given.uuid === uuid)?.cancelled,
+      withdrawal: journal.find(
+        (record) =>
+          record.kind === "withdrawn" && record.message === send.id && record.provisional !== true
+      ),
+      take: journal.find(
+        (record) => record.kind === "take" && uuid !== undefined && record.uuid === uuid
+      ),
+      attempt: await ctx.dispatch.latest(send.id),
+      row: await view.rowOf(send.id),
+      card: (await (await openCard(ctx, session, send.id)).read())?.text,
+      rows: session.userRows(runToken).length,
+      requests: ctx.provider.reaching(runToken).length,
+    });
+    const sends = {
+      f: await shown(sentF, f, uuidF),
+      g: await shown(sentG, g, uuidG),
+      h: await shown(sentH, h, undefined),
+    };
+    const n = token("N");
+    await view.send(`Stop row past-undecided N, the next message: reply with ${n}.`);
+    const next = await ctx.answeredAndDrawn(view, n).catch(() => undefined);
+    const claudeAfter = session.claude();
+    Object.assign(ctx.facts, {
+      pressedAt,
+      thawedAt,
+      stop,
+      outcomeText,
+      log,
+      answer,
+      turnEnded,
+      sends,
+      next,
+      process: { before: claudeBefore, after: claudeAfter },
+    });
+
+    check(
+      log.durable !== undefined &&
+        log.cancels.length === 2 &&
+        sends.f.cancel !== undefined &&
+        sends.g.cancel !== undefined &&
+        log.durable <= sends.f.cancel &&
+        log.durable <= sends.g.cancel &&
+        sends.f.intent !== undefined &&
+        sends.g.intent !== undefined,
+      "the Stop sends a cancel_async_message for F and one for G, each once the records of its turn, its intent for each of them among them, are durable",
+      { log, intents: { f: sends.f.intent, g: sends.g.intent } }
+    );
+    check(
+      sends.g.rows === 0 && sends.g.requests === 0,
+      "G never runs: no user row of G and no model request carrying it in the 60 s after Claude Code is continued",
+      sends.g
+    );
+    check(
+      sends.f.answer !== undefined && sends.g.answer !== undefined,
+      "Claude Code answers the cancel of F and the cancel of G",
+      log.answers
+    );
+    const gLate =
+      sends.g.withdrawal !== undefined &&
+      !sends.g.named &&
+      LATE_WITHDRAWAL.test(sends.g.attempt?.error ?? "");
+    const gUntouched =
+      sends.g.withdrawal === undefined &&
+      sends.g.attempt?.withdrawn_at == null &&
+      !WITHDRAWN.test(sends.g.row?.text ?? "") &&
+      !WITHDRAWN.test(sends.g.card ?? "");
+    check(
+      sends.g.answer === true
+        ? namedWithdrawn(sends.g)
+        : namedWithdrawn(sends.g) || gLate || gUntouched,
+      "G's card follows Claude Code's answer to its cancel: cancelled true, the Stop names G, the journal holds its withdrawal, its card reads “A stop withdrew this message before it ran.” once and its row “Not run”; any other answer leaves G to its own evidence, and G reads withdrawn only where the journal holds its withdrawal",
+      sends.g
+    );
+    check(
+      (namedWithdrawn(sends.f) && sends.f.rows === 0 && sends.f.requests === 0) ||
+        (sends.f.answer === false &&
+          sends.f.take !== undefined &&
+          sends.f.withdrawal === undefined &&
+          sends.f.rows === 1),
+      "F has one of S1 to S4's two outcomes: the Stop names F, the journal holds its withdrawal, its card reads withdrawn and it is never written; or its cancel is answered false, its own evidence takes it and it is written once",
+      sends.f
+    );
+    check(
+      namedWithdrawn(sends.h) && sends.h.rows === 0 && sends.h.requests === 0,
+      "the Stop names H, which waited in the bridge's queue: the journal holds its withdrawal, its card reads “A stop withdrew this message before it ran.” once, its row “Not run”, and it never runs",
+      sends.h
+    );
+    check(
+      stop.status === 200 &&
+        field(stop.body, "outcome") === "stopped" &&
+        stop.answeredAt - stop.pressedAt <= 4_000,
+      "Dispatch gets the Stop's answer, stopped, within 4 s",
+      stop
+    );
+    const ended = [answer?.outcome === "stopped" ? answer.at : undefined, turnEnded].filter(
+      (endedAt): endedAt is number => endedAt !== undefined
+    );
+    check(
+      ended.length > 0 && Math.min(...ended) - pressedAt <= 2_000,
+      "Claude Code's turn ends within 2 s of the press",
+      { pressedAt, answer, turnEnded }
+    );
+    check(outcomeText !== undefined, 'the view shows "The turn stopped."', {
+      shown: await view.stopOutcome(),
+    });
+    check(
+      next !== undefined && claudeAfter?.pid === claudeBefore?.pid,
+      "the next message works in the same session",
+      { next, before: claudeBefore, after: claudeAfter }
+    );
+  } finally {
+    thaw();
+  }
 }

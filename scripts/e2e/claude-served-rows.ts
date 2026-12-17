@@ -91,6 +91,7 @@ import {
   stopBoundDurable,
   stopBoundDurableIntent,
   stopFrozen,
+  stopPastUndecided,
   stopRestart,
   stopRewrite,
   stopStall,
@@ -359,6 +360,14 @@ const ROWS: Row[] = [
     run: stopFrozen,
   },
   {
+    name: "stop-past-undecided",
+    check: "c-held-status-view",
+    procedure:
+      "S1 to S4 past F's bound: a Stop at about F+32 s, F undecided and G handed over past it, both unstarted, with a cancel for each, Claude Code continued 0.5 s after the press",
+    hooks: "no: Claude Code is frozen from before F's handoff to 0.5 s after the press",
+    run: stopPastUndecided,
+  },
+  {
     name: "stop-bound-durable",
     check: "c-legacy-stop-withdrawal",
     procedure:
@@ -578,6 +587,7 @@ const CONTROLS: Record<string, string[]> = {
   "undecided-unreasoned": ["held-undecided-behind"],
   "count-leaves-undecided": ["held-undecided-behind"],
   "stop-keeps-what-it-took": ["stop-frozen"],
+  "stop-cancels-only-one": ["stop-past-undecided"],
   "stop-targets-nothing": ["stop-bound-durable", "stop-bound-durable-intent"],
   "not-taken-withdraws-queue": ["stop-bound-durable", "stop-bound-durable-intent"],
   "not-taken-plugin-withdraws": ["stop-bound-durable", "stop-bound-durable-intent"],

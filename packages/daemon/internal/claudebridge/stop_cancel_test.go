@@ -49,12 +49,22 @@ const (
 // the first time Claude Code reads msg's message, steps, ";" between them, the second time where it
 // names any, and a plain turn of msg each later time, as a frame the bridge hands over again under
 // a row id of its own runs; and again:<steps> plays the rest of the script the first time and steps
-// each later time.
+// each later time. Three steps more are about other frames, which Claude Code reads while msg's
+// script holds it: readline:<uuid> reads the next input, which must be the user line of uuid, and
+// writes nothing of it; cancels:<uuid>=<true|false>[+<uuid>=<true|false>...] reads one
+// cancel_async_message naming each uuid, in whichever order they come, and answers each as cancel:
+// does; and dropped:<uuid> writes the cancelled state of uuid, as Claude Code drops at its dispatch
+// a line whose cancel it answered false.
 func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	held := ""
-	answer := func(id string, cancelled bool) {
-		if cancelled && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == "" {
-			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "cancelled"})
+	dropped := func(uuid string) {
+		if os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == "" {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": uuid, "state": "cancelled"})
+		}
+	}
+	answer := func(id, uuid string, cancelled bool) {
+		if cancelled {
+			dropped(uuid)
 		}
 		emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": id,
 			"response": map[string]any{"cancelled": cancelled}}})
@@ -100,12 +110,39 @@ func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released
 			case "hold":
 				held = input.RequestID
 			case "true", "false":
-				answer(input.RequestID, arg == "true")
+				answer(input.RequestID, msg.UUID, arg == "true")
 			default:
 				return false
 			}
 		case "answercancel":
-			answer(held, true)
+			answer(held, msg.UUID, true)
+		case "readline":
+			input, err := read()
+			if err != nil || input.Type != "user" || input.UUID != arg {
+				_ = fakeRecord(fmt.Sprintf("expected the user line of %s, read %+v (%v)", arg, input, err))
+				return false
+			}
+		case "cancels":
+			want := make(map[string]bool)
+			for _, pair := range strings.Split(arg, "+") {
+				uuid, word, ok := strings.Cut(pair, "=")
+				if !ok || word != "true" && word != "false" {
+					return false
+				}
+				want[uuid] = word == "true"
+			}
+			for len(want) > 0 {
+				input, err := read()
+				cancelled, named := want[input.Request.MessageUUID]
+				if err != nil || input.Type != "control_request" || input.Request.Subtype != "cancel_async_message" || !named {
+					_ = fakeRecord(fmt.Sprintf("expected a cancel_async_message of one of %s, read %+v (%v)", arg, input, err))
+					return false
+				}
+				delete(want, input.Request.MessageUUID)
+				answer(input.RequestID, input.Request.MessageUUID, cancelled)
+			}
+		case "dropped":
+			dropped(arg)
 		case "aborted":
 			line := map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
 				"terminal_reason": "aborted_streaming", "num_turns": 2}
@@ -788,6 +825,130 @@ func TestAStopCancelsNoStartedFrame(t *testing.T) {
 func testwaitAnswer(c *inboxClient) bool {
 	_, answered := c.answerWithin(300 * time.Millisecond)
 	return answered
+}
+
+// A person's Stop leaves no Send of theirs queued in Claude Code to run after it, however many of
+// the frames it handed over Claude Code has not started. Claude Code, frozen since F was handed
+// over, reports nothing of F, of the agent's message A or of G: F is undecided at its bound, its
+// person told that whether it arrived cannot be told, and A goes past it, with G saved behind A; A
+// is undecided at its own bound, which lets G past at once. The Stop, pressed two seconds later,
+// records its intent for each frame of its turn and, once those records are durable, sends a
+// cancel_async_message for F and one for G, each a person's Send Claude Code has not started, and
+// none for A, an agent's message. Claude Code, thawed, answers F's cancel true, which withdraws F,
+// and G's true, or false, as for a line it had not queued yet, and then drops G at its dispatch:
+// the false answer alone withdraws nothing, and G's cancelled state withdraws it. The Stop ends the
+// step no turn ran on and is answered stopped naming F and G, and the client of each, which holds
+// its line on its undecided answer, gets one refused line that says the Stop withdrew it. A bridge
+// that cancels only where a single frame is unstarted sends no cancel here: its interrupt alone
+// leaves G queued in Claude Code, to run after the Stop.
+func TestAStopCancelsEachSendClaudeCodeHasNotStarted(t *testing.T) {
+	for _, gRemoved := range []bool{true, false} {
+		t.Run(map[bool]string{true: "G's cancel answered true", false: "G's cancel answered false, G dropped at its dispatch"}[gRemoved], func(t *testing.T) {
+			files, clock := &journalFiles{}, &advanceClock{}
+			files.holdSyncs(t)
+			holding(files, false)
+			r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+			t.Cleanup(func() { freeHeldSyncs(files) })
+			script := fmt.Sprintf("cancelscript gate:thaw,readline:%s,readline:%s,cancels:%s=true+%s=%t,", agentUUID, cancelG, cancelF, cancelG, gRemoved)
+			if !gRemoved {
+				script += "gate:g-drop,dropped:" + cancelG + ","
+			}
+			f := r.dialInbox()
+			f.writeLine(marked("f", cancelF, script+"waitinterrupt"))
+			r.waitFor("Claude Code to read F", func() bool { return r.writes(cancelF) == 1 })
+			a := r.dialInbox()
+			a.writeLine(map[string]any{"id": "a", "uuid": agentUUID, "content": "say must not run", "take_receipts": true})
+			r.logged("Envoy delivery a waits")
+			g := r.dialInbox()
+			g.writeLine(marked("g", cancelG, "say must not run"))
+			r.logged("Envoy delivery g waits")
+			clock.advance(unreadBound)
+			f.undecidedAnswer("f")
+			a.undecidedAnswer("a")
+			g.undecidedAnswer("g")
+			r.waitFor("A to go past F at F's bound", func() bool { return handedOver(r, agentUUID) })
+			boundStarted(r, clock)
+			clock.advance(unreadBound)
+			r.waitFor("G to go past A at A's bound", func() bool { return handedOver(r, cancelG) })
+			boundStarted(r, clock)
+			clock.advance(2 * time.Second)
+			// F's turn may have ended at F's pass bound while A's saved frame was still being
+			// recorded, so the turn the Stop names is read now.
+			turn := r.watch("turns").turnState("turns", true)
+
+			holding(files, true)
+			stop := r.requestStop("stop", turn)
+			records := heldSyncOf(t, r, files, JournalStopTarget, cancelG)
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(r.log.String(), "stop stop cancels") }) {
+				t.Fatalf("the stop cancelled a frame before the records of its turn were durable; the bridge logged:\n%s", r.log)
+			}
+			for uuid, message := range map[string]string{cancelF: "dispatch-f", cancelG: "dispatch-g", agentUUID: ""} {
+				if intent := r.journalHolds(JournalStopTarget, uuid); intent == nil || intent.DispatchMessageID != message {
+					t.Fatalf("the stop's record of %s is %+v, want one naming the Send %q:\n%+v", uuid, intent, message, r.journal())
+				}
+			}
+			holding(files, false)
+			records.free()
+			within(t, r, "the stop's cancel of F and its cancel of G", func() bool {
+				log := r.log.String()
+				return strings.Contains(log, "stop stop cancels "+cancelF) && strings.Contains(log, "stop stop cancels "+cancelG)
+			})
+			if strings.Contains(r.log.String(), "stop stop cancels "+agentUUID) {
+				t.Fatalf("the stop cancelled the agent's message A; the bridge logged:\n%s", r.log)
+			}
+
+			r.release("thaw")
+			if !gRemoved {
+				loggedWithin(t, r, "of "+cancelG+": success, cancelled false")
+				stop.noAnswer()
+				if r.journalHolds(JournalWithdrawn, cancelG) != nil {
+					t.Fatalf("the bridge withdrew G on its cancel's false answer alone:\n%+v", r.journal())
+				}
+				r.release("g-drop")
+			}
+			stop.stopAnswerNaming("stop", "stopped", "dispatch-f", "dispatch-g")
+			withdrawn := "withdrawn by a stop of turn " + turn
+			receipts := r.receiptClient("receipts")
+			want := map[string]receiptLine{
+				"f": {Kind: JournalAckRefused, ID: "f", UUID: cancelF, Error: withdrawn, Count: 1, Withdrawn: true},
+				"g": {Kind: JournalAckRefused, ID: "g", UUID: cancelG, Error: withdrawn, Count: 1, Withdrawn: true},
+			}
+			for range len(want) {
+				var got receiptLine
+				receipts.readLine(&got)
+				if w, ok := want[got.ID]; !ok || got != w {
+					t.Fatalf("receipt %+v, want one each of %+v", got, want)
+				}
+				delete(want, got.ID)
+			}
+			receipts.noAnswer()
+			within(t, r, "the journal to hold F and G withdrawn for good", func() bool {
+				return withdrawnForGood(r, cancelF) && withdrawnForGood(r, cancelG)
+			})
+			r.waitInterrupts(1)
+			cancelledBeforeInterrupt(t, r, cancelF)
+			cancelledBeforeInterrupt(t, r, cancelG)
+			recorded := r.recorded()
+			for uuid, want := range map[string]int{cancelF: 1, cancelG: 1, agentUUID: 0} {
+				if n := strings.Count(recorded, `"message_uuid":"`+uuid+`"`); n != want {
+					t.Fatalf("Claude Code read %d cancels of %s, want %d:\n%s", n, uuid, want, claudeRead(recorded))
+				}
+			}
+			for _, uuid := range []string{agentUUID, cancelF, cancelG} {
+				if n := r.writes(uuid); n != 1 {
+					t.Fatalf("the bridge wrote %s %d times, want once:\n%s", uuid, n, claudeRead(recorded))
+				}
+			}
+		})
+	}
+}
+
+// withdrawnForGood is whether the journal's file holds a withdrawal of uuid that is not
+// provisional: the stop that made it took.
+func withdrawnForGood(r *rig, uuid string) bool {
+	return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
+		return record.Kind == JournalWithdrawn && record.UUID == uuid && !record.Provisional
+	})
 }
 
 // stopAnswerNaming is stopAnswer for a stop that names several Sends: their withdrawals take
