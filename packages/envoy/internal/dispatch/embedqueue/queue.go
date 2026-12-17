@@ -1782,7 +1782,7 @@ func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgt
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
 		renewal.renew(ctx, statementDeadline)
 		var wrote, refused []string
-		err := runWithin(ctx, deps.Store.Pool, owedWriteBound, func(results pgx.BatchResults) error {
+		err := runWithin(ctx, deps.Store.Pool, transactionWriteBound, func(results pgx.BatchResults) error {
 			return results.QueryRow().Scan(&wrote, &refused)
 		}, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end], deps.Embedder.Identity())
 		logOwedRefusals("owed", refused)
