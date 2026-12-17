@@ -61,6 +61,8 @@ TEST_JOBS = ("test-arm64", "test-x86_64", "test-browser")
 
 
 def targets_module():
+    # targets.py imports packing.py from beside it, as a run of it as a script finds it.
+    sys.path.insert(0, str(SCRIPTS / "ci-targets"))
     spec = importlib.util.spec_from_file_location("ci_targets", SCRIPTS / "ci-targets/targets.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

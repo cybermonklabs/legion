@@ -58,12 +58,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
      names it; without the table, 60 seconds each. Bazel runs a leg's tests at once up to its
-     runner (RUNNER_CPUS and RUNNER_MEMORY_MB), each holding what its tags reserve (needs: cpu:<n>,
-     resources:cpu:<n>, resources:memory:<MB>, else one CPU and its size's memory), and its
-     exclusive tests one at a time after the rest, so a leg's expected seconds (leg_seconds) are
-     Bazel's admission played over its tests. A class takes the fewest legs the packing below finds
-     in which no leg's expected seconds run past LEG_SECONDS, or past the leg's own longest test
-     where that is longer (partition): at least one, never more legs than tests, and never more
+     runner, each holding what its tags reserve (needs: cpu:<n>, resources:cpu:<n>,
+     resources:memory:<MB>, else one CPU and its size's memory, and at least the cores its row
+     measured), and its exclusive tests one at a time after the rest, so a leg's expected seconds
+     are Bazel's admission played over its tests (packing.py). A class takes the fewest legs the
+     packing finds in which no leg's expected seconds run past ten minutes, or past the leg's own
+     longest test where that is longer: at least one, never more legs than tests, and never more
      than its job's maximum in JOBS. Its tests pack onto those legs
      longest first, each onto the leg it would end soonest, which spreads the tests that cannot run
      beside each other and, with every estimate equal, deals the sorted labels to the legs in turn.
@@ -121,7 +121,6 @@ Actions sets them, and CI_DAILY_PAIR. A refusal prints an
 """
 
 import argparse
-import heapq
 import json
 import math
 import os
@@ -129,8 +128,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from packing import TEST_MEMORY_MB, leg_seconds, partition
 
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
@@ -141,22 +143,6 @@ from pathlib import Path
 # slowest (test-browser 3 of run 49956005393: 1,738 s). .github/scripts/ci-route.test.sh counts the
 # jobs each route starts at these.
 JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 16)}
-# The most a leg's tests should take, its own longest test aside: ten minutes, developing-ci's bar
-# for a pull-request job. A class takes the fewest legs that keep each leg's expected seconds within
-# it, since each leg pays its setup (about four minutes before its first test: runs 49969365392 to
-# 49969380027) whatever its tests take. A 20-minute bound would start about a third as many legs on
-# the last 50 pull requests and lengthen a medium one's run by up to 10 minutes.
-LEG_SECONDS = 600
-# What Bazel hands a leg's local actions, which it runs at once up to these: every test job's
-# runner (ubuntu-24.04 and ubuntu-24.04-arm) has 4 CPUs, and .bazelrc's build:ci
-# --local_resources=memory=8000 caps memory. Bazel 8.9.0's ResourceManager grants each resource
-# when the action requests none of it, none of it is in use, or the use plus the request fits, the
-# CPU request counted at CPU_ADMISSION (fits); a test that names no memory reserves its size's
-# TEST_MEMORY_MB (TestTargetProperties).
-RUNNER_CPUS = 4
-RUNNER_MEMORY_MB = 8000
-CPU_ADMISSION = 0.6
-TEST_MEMORY_MB = {"small": 20, "medium": 100, "large": 300, "enormous": 800}
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -557,10 +543,12 @@ def estimates(labels, table, job):
     return times
 
 
-def needs(label, tags, size="medium"):
-    """What a test holds of its leg's runner while it runs, as Bazel 8.9.0's TestTargetProperties
-    reserves it: its CPUs (cpu:<n> or resources:cpu:<n>, else one) and its memory in MB
-    (resources:memory:<MB>, else its size's TEST_MEMORY_MB)."""
+def needs(label, tags, size="medium", cores=None):
+    """What a test holds of its leg's runner while it runs: as Bazel 8.9.0's TestTargetProperties
+    reserves it, its CPUs (cpu:<n> or resources:cpu:<n>, else one) and its memory in MB
+    (resources:memory:<MB>, else its size's TEST_MEMORY_MB); and at least the cores its table row
+    measured (cores, tools/bazelci/cmd/test-times), since a test that uses more CPUs than it reserves
+    slows the tests Bazel starts beside it, so a new measurement corrects the packing without a tag."""
     cpus, memory = 1.0, TEST_MEMORY_MB.get(size, TEST_MEMORY_MB["medium"])
     for tag in tags:
         if not tag.startswith(("cpu:", "resources:cpu:", "resources:memory:")):
@@ -573,87 +561,7 @@ def needs(label, tags, size="medium"):
             memory = amount
         else:
             cpus = amount
-    return cpus, memory
-
-
-def share(held):
-    """The part of the runner a test holds, by the resource it holds most of: the packer's tie
-    break spreads the tests that fill the runner first."""
-    cpus, memory = held
-    return min(1.0, max(cpus / RUNNER_CPUS, memory / RUNNER_MEMORY_MB))
-
-
-def fits(used, requested, available, ratio):
-    """Whether Bazel 8.9.0's ResourceManager.isAvailable grants one resource: nothing requested,
-    nothing in use, or the use plus ratio of the request within what it hands out."""
-    return requested == 0 or used < 1e-9 or used + ratio * requested <= available
-
-
-def leg_seconds(times, held, exclusive):
-    """A leg's expected test seconds, as Bazel's local resource manager would run its tests: the
-    longest first, each started as soon as its CPUs and its memory each fit beside the tests running
-    (fits: CPUs at CPU_ADMISSION of the request against RUNNER_CPUS, memory whole against
-    RUNNER_MEMORY_MB), then its exclusive tests one at a time after every other test has ended."""
-    waiting = sorted((label for label in times if label not in exclusive), key=lambda label: (-times[label], label))
-    clock, running, cpus, memory = 0.0, [], 0.0, 0.0
-    while waiting or running:
-        for label in list(waiting):
-            cpu, mem = held[label]
-            if fits(cpus, cpu, RUNNER_CPUS, CPU_ADMISSION) and fits(memory, mem, RUNNER_MEMORY_MB, 1.0):
-                waiting.remove(label)
-                heapq.heappush(running, (clock + times[label], label))
-                cpus, memory = cpus + cpu, memory + mem
-        clock, label = heapq.heappop(running)
-        cpu, mem = held[label]
-        cpus, memory = (cpus - cpu, memory - mem) if running else (0.0, 0.0)
-    return clock + sum(times[label] for label in times if label in exclusive)
-
-
-def partition(times, held, exclusive, most, target=LEG_SECONDS):
-    """The tests on the fewest legs, as far as the longest-first packing finds them, in which no
-    leg's expected seconds (leg_seconds) run past the target, or past the leg's own longest test
-    where that is longer, since no leg ends before its longest test. A leg's setup (checkout,
-    restores, Bazel's start) is paid once a leg, so a small selection takes a leg or two, not one for
-    each LEG_SECONDS of its tests' summed seconds while Bazel runs them several at a time. The search
-    starts at a count no packing can beat: a leg runs its exclusive tests alone, after the rest, and
-    the memory its other tests hold at once stays within RUNNER_MEMORY_MB, so the exclusive seconds
-    plus the memory-seconds over RUNNER_MEMORY_MB fill at most the longest allowance a leg (CPUs give
-    no such bound: CPU_ADMISSION lets their use pass RUNNER_CPUS). Never more
-    than most legs, or than the tests: at most legs, a leg may run past the target. Returns the parts
-    and their expected seconds, no part for no test."""
-    if not times:
-        return [], []
-    allowance = max(target, max(times.values()))
-    serial = sum(seconds for label, seconds in times.items() if label in exclusive)
-    memory = sum(seconds * min(held[label][1], RUNNER_MEMORY_MB) for label, seconds in times.items()
-                 if label not in exclusive) / RUNNER_MEMORY_MB
-    ceiling = min(most, len(times))
-    for legs in range(min(ceiling, max(1, math.ceil((serial + memory) / allowance))), ceiling + 1):
-        parts, predicted = pack(times, held, exclusive, legs)
-        if all(seconds <= max(target, *(times[label] for label in part)) for part, seconds in zip(parts, predicted) if part):
-            break
-    kept = [(part, seconds) for part, seconds in zip(parts, predicted) if part]
-    return [part for part, _ in kept], [seconds for _, seconds in kept]
-
-
-def pack(times, held, exclusive, legs):
-    """Longest processing time first: each test, the longest first, onto the leg whose expected
-    seconds (leg_seconds) would be least with it, on a tie the leg whose work (each test's seconds
-    times its share of the runner, an exclusive test's whole) would be least, then the lower leg.
-    So tests that cannot run beside each other spread across the legs, and the ones that fit fill
-    in beside them. With every estimate and reservation equal, as before a table exists, that deals
-    the sorted labels to the legs in turn. Returns the parts and their expected seconds."""
-    parts = [{} for _ in range(legs)]
-
-    def work(part):
-        return sum(seconds * (1.0 if label in exclusive else share(held[label])) for label, seconds in part.items())
-
-    for label in sorted(times, key=lambda label: (-times[label], label)):
-        def placed(leg):
-            part = {**parts[leg], label: times[label]}
-            return leg_seconds(part, held, exclusive), work(part), leg
-        parts[min(range(legs), key=placed)][label] = times[label]
-    return [sorted(part) for part in parts], [leg_seconds(part, held, exclusive) for part in parts]
+    return max(cpus, float(cores)) if is_seconds(cores) else cpus, memory
 
 
 def data_reach(labels, rules):
@@ -808,15 +716,19 @@ def select(args):
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
-    legs, timeouts = {}, {}
+    legs, timeouts, packing = {}, {}, {}
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
         times = estimates(chosen[job], table, job)
-        held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium")) for label in times}
+        rows = table["targets"] if table is not None else {}
+        held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium"),
+                             (rows.get(label) or {}).get("cores")) for label in times}
         exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
+        started = time.perf_counter()
         parts, predicted = partition(others, held, exclusive, most - 1 if image else most)
+        packing[job] = time.perf_counter() - started
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
@@ -893,8 +805,8 @@ def select(args):
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
-        print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
-              file=sys.stderr)
+        print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes}), "
+              f"packed in {packing[job] * 1000:.0f} ms", file=sys.stderr)
     print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
           file=sys.stderr)
 

@@ -47,6 +47,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,8 @@ import unittest
 HERE = Path(sys.argv[1])
 TARGETS = HERE / "targets.py"
 IMPACTED = HERE / "impacted.sh"
+# targets.py imports packing.py from beside it, as a run of it as a script finds it.
+sys.path.insert(0, str(HERE))
 
 FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
@@ -988,6 +991,49 @@ class Partition(unittest.TestCase):
             self.assertEqual(len(set(entry["labels"]) & set(whole)), 1, entry)
             self.assertEqual(len(set(entry["labels"]) & set(light)), 3, entry)
             self.assertEqual(entry["predicted_test_seconds"], 500)
+
+    def test_a_cpu_request_counts_at_six_tenths_beside_a_running_test(self):
+        # Bazel counts a CPU request at 0.6 against the CPUs in use (MIN_NECESSARY_RATIO): beside a
+        # running one-CPU test, a cpu:4 test starts, since 1 + 0.6 x 4 <= 4, so a 300 s and a 200 s
+        # test end together at 300 s on one leg. A strict sum, 1 + 4 > 4, would run them one after the
+        # other, 500 s.
+        fixture = {"//c:one_test": {"kind": "sh_test"}, "//c:four_test": {"kind": "sh_test", "tags": ["cpu:4"]}}
+        rows = {"//c:one_test": {"uncached_seconds": 300}, "//c:four_test": {"uncached_seconds": 200}}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, {"1": 300})
+
+    def test_a_rows_measured_cores_count_where_they_pass_the_tag(self):
+        # Two tests that reserve one CPU each run side by side: one leg of 600 s. Where the table
+        # measured each at 3 cores, the second waits for the first (3 + 0.6 x 3 > 4), 1,100 s, past
+        # the bound, so each takes a leg. Cores below the tag change nothing.
+        fixture = {"//m:a_test": {"kind": "sh_test"}, "//m:b_test": {"kind": "sh_test", "tags": ["cpu:2"]}}
+        for cores, expected in ((None, {"1": 600}), (3, {"1": 600, "2": 500}), (0.5, {"1": 600})):
+            with self.subTest(cores=cores):
+                rows = {"//m:a_test": {"uncached_seconds": 600}, "//m:b_test": {"uncached_seconds": 500}}
+                if cores is not None:
+                    for row in rows.values():
+                        row["cores"] = cores
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, expected)
+
+    def test_a_full_selection_packs_in_well_under_a_second(self):
+        # 760 one-CPU tests and a dozen that reserve more, as a full arm64 selection holds: packing
+        # them took about 10 s when each leg was simulated again for each test at each count
+        # (targets job 154358720476); the targets job logs each class's packing time.
+        heavy = {f"//h:t{n}_test": tags for n, tags in enumerate(
+            [["cpu:4"]] * 3 + [["cpu:8"]] * 3 + [["resources:memory:5000"]] * 2 + [["cpu:3", "resources:memory:7500"]] * 2)}
+        fixture = {label: {"kind": "sh_test", "tags": tags} for label, tags in heavy.items()}
+        fixture.update({f"//p:t{n:03d}_test": {"kind": "sh_test"} for n in range(760)})
+        rows = {label: {"uncached_seconds": 50 + (n * 37) % 700} for n, label in enumerate(sorted(fixture))}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        packed = re.search(r"test-arm64: 770 tests over 12 leg\(s\) of at most 12 \(.*\), packed in (\d+) ms", graph.stderr)
+        self.assertIsNotNone(packed, graph.stderr)
+        self.assertLess(int(packed.group(1)), 2000)
 
     def test_an_untagged_tests_memory_follows_its_size(self):
         # Bazel reserves 20 MB for a small test and 100 MB for a medium one (TestTargetProperties):

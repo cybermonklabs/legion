@@ -108,6 +108,7 @@ The largest actions now reserve what they were measured to use:
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
+Beside it, `.github/scripts/proc_sampler.py` writes `ordinary/proc-samples.jsonl` every 2 s, which the leg's artifact keeps: the machine's busy cores, CPU pressure, available memory and free swap, and each running test's cores, resident and proportional memory, its processes counted the same way. The test-times table takes each test's `cores` from it ([the targets job's packing](ci-job-targets.md)).
 
 ## The daily pair: the cacheable tests again from nothing
 

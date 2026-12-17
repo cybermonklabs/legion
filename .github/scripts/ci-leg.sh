@@ -175,8 +175,10 @@
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
-#             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
-#             Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
+#             the run. Beside the run it keeps each test's cores and memory every 2 s in
+#             leg/ordinary/proc-samples.jsonl (proc_sampler.py). Before Bazel starts,
+#             `leg-evidence.sh ledger` writes the run's pre-execution Go ledger, which
+#             tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
@@ -845,13 +847,19 @@ cmd_ordinary() {
   # its end is not held until the sleep after the kill ends.
   (while sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1; do machine_line || true; done) &
   local watch=$! status=0 started=$SECONDS
+  # Each test's cores and memory every 2 s, which the leg's artifact keeps: the test-times table
+  # takes each test's cores from them (tools/bazelci/cmd/test-times), and the targets job reserves
+  # at least those when it packs legs.
+  python3 "$script_dir/proc_sampler.py" "$legdir/ordinary/proc-samples.jsonl" < /dev/null > /dev/null 2>&1 &
+  local sampler=$!
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
-  kill "$watch" 2> /dev/null || true
+  kill "$watch" "$sampler" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
+  wait "$sampler" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"

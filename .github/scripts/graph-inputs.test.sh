@@ -68,7 +68,7 @@ make_tree() {
   mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
-  cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
+  cp "$script_dir/ci-targets/targets.py" "$script_dir/ci-targets/packing.py" "$tree/.github/scripts/ci-targets/"
   cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
   # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
   printf '#!/usr/bin/env bash\n[ ! -e "$STUB_DIR/aggregates-fail" ] || { echo "the stand-in aggregates lack a package" >&2; exit 1; }\n' \
@@ -202,7 +202,8 @@ case_dir() {
   printf '%s\n' "$NOTES //.dispatch/architecture:a.md" "$GUARD //.github/workflows:ci.yaml" \
     "$GUARD //.github/actions:a/action.yml" "$GUARD //.github/scripts:s.sh" "$GUARD //.github/scripts:s.test.sh" \
     "$GUARD //.github/scripts:graph_inputs.py" "$GUARD //.github/scripts:BUILD.bazel" "$GUARD //scripts:t.sh" \
-    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-leg.sh" \
+    "$GUARD //.github/scripts:ci-targets/targets.py" "$GUARD //.github/scripts:ci-targets/packing.py" \
+    "$GUARD //.github/scripts:ci-leg.sh" \
     "$GUARD //.github/scripts:graph-checks.sh" > "$dir/sources"
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"

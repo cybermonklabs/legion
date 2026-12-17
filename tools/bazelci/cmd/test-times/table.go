@@ -27,9 +27,13 @@ type tableRuns struct {
 	Pair     []string `json:"pair"`
 }
 
+// row is a target's measurement: the largest uncached seconds of a pack run, and, where a pack
+// run's leg kept process samples, the most cores a pack run measured it holding (the selector
+// reserves at least that many for it when it packs legs).
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
 	UncachedRuns    []string `json:"uncached_runs"`
+	Cores           *float64 `json:"cores,omitempty"`
 }
 
 type limit struct {
@@ -45,6 +49,7 @@ type options struct {
 
 type packed struct {
 	seconds float64
+	cores   float64
 	runs    []string
 }
 
@@ -171,6 +176,7 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 				pack[label] = p
 			}
 			p.seconds = max(p.seconds, sample.pack)
+			p.cores = max(p.cores, sample.cores)
 			p.runs = append(p.runs, id)
 		}
 	}
@@ -209,7 +215,11 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	}
 	t := &table{Head: head, Runs: tableRuns{Pack: nonNil(o.pack), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
 	for label, p := range pack {
-		t.Targets[label] = &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
+		r := &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
+		if p.cores > 0 {
+			r.Cores = new(math.Round(p.cores*100) / 100)
+		}
+		t.Targets[label] = r
 	}
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)
 	if err != nil {
