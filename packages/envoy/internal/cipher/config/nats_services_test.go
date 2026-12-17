@@ -313,8 +313,6 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 // A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
 // user service, and is refused at the broker's start, naming the entry, when it names a machine id
 // or holds the job to its exchange projects (-), which its grant cannot be held to.
-//
-// It fails on a build with no consumer-age kind, which refuses the first entry for its form.
 func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-age"
 	services, err := ParseNATSServices("consumer-age/-/*="+account, noIssuers)

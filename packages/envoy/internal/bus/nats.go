@@ -51,7 +51,6 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	keptBuckets                 []string
-	clickHouseDurable           bool
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -276,15 +275,6 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 // until the program creates it.
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
-}
-
-// WithClickHouseDurable has the keeper of a ConnectOwningStream client ensure ClickHouse's durable
-// at each pass (ensureClickHouseDurable): create it when it is absent and add each declared filter
-// the stream now carries, so a filter an ensure failed to add reaches the durable within one
-// period. The program's grant must hold the stream's info and the durable's info, create and
-// update: the listener sets it, other than a host's, whose grant holds no consumer call.
-func WithClickHouseDurable() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.clickHouseDurable = true })
 }
 
 // WithEnvironment names where a connect reads ENVOY_ALLOW_REMOTE_NATS (AllowRemoteEnvVar),
@@ -845,7 +835,6 @@ type Client struct {
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
 	keptBuckets                []string // immutable after construction
-	clickHouseDurable          bool     // immutable after construction: WithClickHouseDurable
 	copiedBucketNoGrantBackoff time.Duration
 	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
 	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
@@ -1305,7 +1294,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		jetStreamDefaultTimeout:     opts.jetStreamDefaultTimeout,
 		keepClock:                   opts.keepClock,
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
-		clickHouseDurable:           opts.clickHouseDurable,
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,

@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -66,11 +67,10 @@ func main() {
 
 // run starts the service on the servers -nats names with the keys in -keys, admitting the services
 // -services lists by the tokens of -service-tokens and ClickHouse's user JWTs -clickhouse-issuer
-// signed, placing each client in the account -account names, prints "calloutd: ready" once its
+// signed, placing every client in the account -account names, prints "calloutd: ready" once its
 // subscription has reached the server, and returns once a signal has stopped it. -clickhouse-grant
 // names a JSON file of a natsgrant.Permissions that ClickHouse's reader is answered with in place
-// of natsgrant.ClickHouse: the negative control of the ClickHouse identity rig, which gives the
-// reader another identity's grant.
+// of natsgrant.ClickHouse, for a negative control that gives the reader another identity's grant.
 func run(args []string) error {
 	flags := flag.NewFlagSet("calloutd", flag.ContinueOnError)
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
@@ -79,7 +79,7 @@ func run(args []string) error {
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after the ready line every service is refused")
-	account := flags.String("account", "", "the hub account every client but ClickHouse's reader is placed in, as BROKER_NATS_ACCOUNT names it")
+	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
 	if err := flags.Parse(args); err != nil {
@@ -142,8 +142,8 @@ func run(args []string) error {
 
 // clickHouseDecision is natscallout.Decide, or, when path names a file, Decide with the grant that
 // file holds (a natsgrant.Permissions in JSON) in place of the one it answers ClickHouse's reader
-// with, its decision named clickhouse/<user key>.
-func clickHouseDecision(path string) (func(context.Context, natscallout.Deps, []config.NATSService, natscallout.Request) (natscallout.Decision, error), error) {
+// with: a request of the CONNECT user natscred.ClickHouseUser that Decide admitted.
+func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 	if path == "" {
 		return natscallout.Decide, nil
 	}
@@ -157,7 +157,7 @@ func clickHouseDecision(path string) (func(context.Context, natscallout.Deps, []
 	}
 	return func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
 		decision, err := natscallout.Decide(ctx, deps, services, req)
-		if err == nil && strings.HasPrefix(decision.Name, "clickhouse/") {
+		if err == nil && req.User == natscred.ClickHouseUser {
 			decision.Grant = grant
 		}
 		return decision, err

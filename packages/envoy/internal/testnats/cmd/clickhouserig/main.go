@@ -9,8 +9,11 @@
 //	jwt      issues ClickHouse's user JWT, signed by its issuer, and writes it in place of the old
 //	         one in one rename
 //	config   writes each cluster member's nats-server configuration, every client in the global
-//	         account as the hub keeps them, or the password-user server's (-global)
-//	setup    creates the two streams and the durables the readers bind
+//	         account behind the auth callout as the hub keeps them, or the password-user server's
+//	         (-global)
+//	setup    makes the notification stream (testnatsstream.Provision), ClickHouse's durable as the
+//	         listener makes it (bus.Client.EnsureClickHouseDurable), then the lane of the listener's
+//	         record of a refused message's end, and the CI stream with the durables no code here makes
 //	recreate deletes a durable and creates it again from the stream's first message
 //	publish  publishes numbered messages until it is stopped, and writes the id of each one a
 //	         stream acknowledged
@@ -18,7 +21,7 @@
 //	         same subject by another identity, and which of them the subscriber received
 //	pull     a pull from one durable as one identity, and the messages it drew
 //	subjects the subjects ClickHouse's own connections published and subscribed, read from the
-//	         servers' trace logs
+//	         servers' trace logs, judged against natsgrant.ClickHouse
 //
 // It is a test fixture, not a product, and lives under internal/testnats so nothing outside this
 // module can import it. Every key it makes is the rig's own and lives as long as the rig's work
@@ -50,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func main() {
@@ -72,13 +76,12 @@ func main() {
 	}
 }
 
-// The static users of the rig, each an nkey seed file of the keys directory, in the global account
-// as every client of the hub is: admin with every subject, and other, the second identity, with the
-// stream subjects, the JetStream API, acknowledgements and replies.
-var staticUsers = []string{"admin", "other"}
-
 // otherDurable is the second identity's durable of the notification stream.
 const otherDurable = "other-durable"
+
+// refusedMessageEndLane is the lane of the listener's record of a refused message's end, which
+// ClickHouse's durable filters and which the stream comes to carry with legion#10030.
+const refusedMessageEndLane = "notifications.envoy.refused_message_end.>"
 
 // keys makes every key of the rig in dir.
 func keys(args []string) error {
@@ -128,6 +131,43 @@ func readPair(path string) (nkeys.KeyPair, error) {
 	return nkeys.FromSeed([]byte(strings.TrimSpace(string(seed))))
 }
 
+// publicOf is the public key of the seed file name in dir.
+func publicOf(dir, name string) (string, error) {
+	pair, err := readPair(filepath.Join(dir, name+".seed"))
+	if err != nil {
+		return "", err
+	}
+	return pair.PublicKey()
+}
+
+// calloutKeys reads back the three keys keys wrote (testnats.CalloutKeys.WriteSeeds).
+func calloutKeys(dir string) (testnats.CalloutKeys, error) {
+	var keys testnats.CalloutKeys
+	for _, key := range []struct {
+		file         string
+		seed, public *string
+	}{
+		{"service.seed", &keys.ServiceSeed, &keys.ServicePublic},
+		{"issuer.seed", &keys.IssuerSeed, &keys.IssuerPublic},
+		{"xkey.seed", &keys.XKeySeed, &keys.XKeyPublic},
+	} {
+		pair, err := readPair(filepath.Join(dir, key.file))
+		if err != nil {
+			return testnats.CalloutKeys{}, err
+		}
+		seed, err := pair.Seed()
+		if err != nil {
+			return testnats.CalloutKeys{}, err
+		}
+		public, err := pair.PublicKey()
+		if err != nil {
+			return testnats.CalloutKeys{}, err
+		}
+		*key.seed, *key.public = string(seed), public
+	}
+	return keys, nil
+}
+
 // mint issues ClickHouse's user JWT for the user seed, signed by the issuer seed, expiring -life
 // after now, and writes it, the password ClickHouse presents, to -out by a rename, so a reader never
 // sees half a file.
@@ -167,30 +207,18 @@ func mint(args []string) error {
 	return nil
 }
 
-// quoted is subjects as a nats-server configuration list.
-func quoted(subjects []string) string {
-	items := make([]string, len(subjects))
-	for i, subject := range subjects {
-		items[i] = fmt.Sprintf("%q", subject)
-	}
-	return "[" + strings.Join(items, ", ") + "]"
-}
-
-// publicOf is the public key of the seed file name in dir.
-func publicOf(dir, name string) (string, error) {
-	pair, err := readPair(filepath.Join(dir, name+".seed"))
-	if err != nil {
-		return "", err
-	}
-	return pair.PublicKey()
+// configList is subjects as a nats-server configuration list, which takes a JSON array.
+func configList(subjects []string) string {
+	list, _ := json.Marshal(subjects)
+	return string(list)
 }
 
 // writeConfig writes each member's configuration into -dir, n1.conf to n<servers>.conf, as the
 // clustered hub keeps its clients: no accounts block, so every user and stream is in the global
-// account; the auth service's user and the static users admin and other configured, and every
-// other client sent to the auth callout. With -global it writes global.conf instead: one server
-// with every user in $G, users by name and password from -passwords, which ClickHouse's engine and
-// Redpanda Connect each take.
+// account, and the authorization block testnats.CalloutAuthorization renders, which configures the
+// auth service's user and the static users admin and other and sends every other client to the
+// auth callout. It also writes the second identity's grant to second-grant.json. With -global it
+// writes global.conf instead (writeGlobalConfig).
 func writeConfig(args []string) error {
 	flags := flag.NewFlagSet("config", flag.ContinueOnError)
 	dir := flags.String("dir", "", "where the configurations go")
@@ -207,32 +235,22 @@ func writeConfig(args []string) error {
 	if *global {
 		return writeGlobalConfig(*dir, *passwords, *clientPort, *monitorPort)
 	}
-	keyEnv := map[string]string{}
-	for _, name := range append([]string{"service"}, staticUsers...) {
-		public, err := publicOf(*keyDir, name)
-		if err != nil {
-			return err
-		}
-		keyEnv[name] = public
-	}
-	issuer, err := publicOf(*keyDir, "issuer")
+	keys, err := calloutKeys(*keyDir)
 	if err != nil {
 		return err
 	}
-	xkey, err := readPair(filepath.Join(*keyDir, "xkey.seed"))
+	admin, err := publicOf(*keyDir, "admin")
 	if err != nil {
 		return err
 	}
-	xkeyPublic, _ := xkey.PublicKey()
-	user := func(name string, publish, subscribe []string) string {
-		return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }", keyEnv[name], quoted(publish), quoted(subscribe))
+	other, err := publicOf(*keyDir, "other")
+	if err != nil {
+		return err
 	}
 	second := secondIdentityGrant()
-	users := []string{
-		user("service", []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
-		user("admin", []string{">"}, []string{">"}),
-		user("other", second.Publish, second.Subscribe),
-	}
+	authorization := testnats.CalloutAuthorization(keys,
+		testnats.StaticUser{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: other, Publish: second.Publish, Subscribe: second.Subscribe})
 	grantJSON, err := json.Marshal(second)
 	if err != nil {
 		return err
@@ -240,15 +258,11 @@ func writeConfig(args []string) error {
 	if err := os.WriteFile(filepath.Join(*dir, "second-grant.json"), grantJSON, 0o600); err != nil {
 		return err
 	}
-	authUsers := []string{}
-	for _, name := range append([]string{"service"}, staticUsers...) {
-		authUsers = append(authUsers, fmt.Sprintf("%q", keyEnv[name]))
-	}
 	for n := 1; n <= *servers; n++ {
 		var routes []string
-		for other := 1; other <= *servers; other++ {
-			if other != n {
-				routes = append(routes, fmt.Sprintf("nats://127.0.0.1:%d", *clusterPort+other-1))
+		for peer := 1; peer <= *servers; peer++ {
+			if peer != n {
+				routes = append(routes, fmt.Sprintf("nats://127.0.0.1:%d", *clusterPort+peer-1))
 			}
 		}
 		conf := fmt.Sprintf(`server_name: n%d
@@ -263,19 +277,8 @@ cluster {
   listen: 127.0.0.1:%d
   routes: %s
 }
-authorization {
-  timeout: 2
-  users: [
-    %s
-  ]
-  auth_callout {
-    issuer: %q
-    auth_users: [ %s ]
-    xkey: %q
-  }
-}
-`, n, *clientPort+n-1, *monitorPort+n-1, filepath.Join(*dir, fmt.Sprintf("n%d.log", n)), filepath.Join(*dir, fmt.Sprintf("n%d", n)),
-			*clusterPort+n-1, quoted(routes), strings.Join(users, "\n    "), issuer, strings.Join(authUsers, ", "), xkeyPublic)
+%s`, n, *clientPort+n-1, *monitorPort+n-1, filepath.Join(*dir, fmt.Sprintf("n%d.log", n)), filepath.Join(*dir, fmt.Sprintf("n%d", n)),
+			*clusterPort+n-1, configList(routes), authorization)
 		if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("n%d.conf", n)), []byte(conf), 0o600); err != nil {
 			return err
 		}
@@ -294,19 +297,12 @@ func secondIdentityGrant() natsgrant.Permissions {
 	}
 }
 
-// streamSubjects is every subject the rig's notification stream carries: the stream's own
-// (bus.StreamCarriedSubjects), and the listener's record of a refused message's end, which
-// ClickHouse's durable filters once the stream carries it.
-func streamSubjects() []string {
-	return append(bus.StreamCarriedSubjects(), "notifications.envoy.refused_message_end.>")
-}
-
 // writeGlobalConfig writes global.conf into dir: one server with JetStream and every user in $G,
-// by name and password: rigadmin with every subject; chprefix and chinbox, each with ClickHouse's
-// pulls of its two durables in this server (clickhouse-notifications for ClickHouse's engine and
-// rp-reader for Redpanda Connect), chprefix subscribing only its own inbox prefix,
-// _INBOX_clickhouse.>, and chinbox every reply inbox, _INBOX.>; and other, which publishes and
-// subscribes replies.
+// by name and password, since ClickHouse's engine and Redpanda Connect take a user and password and
+// no nkey: rigadmin with every subject; chprefix and chinbox, each with the pulls of ClickHouse's
+// durable and of Redpanda Connect's rp-reader, chprefix subscribing only an inbox prefix of its
+// own, _INBOX_clickhouse.>, and chinbox every reply inbox, _INBOX.>; and other, which publishes
+// and subscribes replies.
 func writeGlobalConfig(dir, passwordFile string, clientPort, monitorPort int) error {
 	raw, err := os.ReadFile(passwordFile)
 	if err != nil {
@@ -322,7 +318,7 @@ func writeGlobalConfig(dir, passwordFile string, clientPort, monitorPort int) er
 		pulls = append(pulls, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+durable, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+durable, "$JS.ACK."+bus.Stream+"."+durable+".>")
 	}
 	user := func(name string, publish, subscribe []string) string {
-		return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }", name, passwords[name], quoted(publish), quoted(subscribe))
+		return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }", name, passwords[name], configList(publish), configList(subscribe))
 	}
 	conf := fmt.Sprintf(`server_name: global
 listen: 127.0.0.1:%d
@@ -345,14 +341,13 @@ authorization {
 	return os.WriteFile(filepath.Join(dir, "global.conf"), []byte(conf), 0o600)
 }
 
-// authFlags are the ways a subcommand's connection presents itself: a credentials file, an nkey
-// seed file, or a user and password.
+// authFlags are the ways a subcommand's connection presents itself: an nkey seed file, or a user
+// and password.
 type authFlags struct {
-	credsFile, seedFile, user, password string
+	seedFile, user, password string
 }
 
 func (a *authFlags) register(flags *flag.FlagSet, prefix string) {
-	flags.StringVar(&a.credsFile, prefix+"creds", "", "a credentials file")
 	flags.StringVar(&a.seedFile, prefix+"seed", "", "an nkey seed file")
 	flags.StringVar(&a.user, prefix+"user", "", "a user name")
 	flags.StringVar(&a.password, prefix+"password", "", "the user's password")
@@ -363,8 +358,6 @@ func (a *authFlags) register(flags *flag.FlagSet, prefix string) {
 func (a authFlags) connect(urls, name string, errs chan<- error) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name(name), nats.MaxReconnects(-1), nats.ReconnectWait(200 * time.Millisecond), nats.Timeout(5 * time.Second)}
 	switch {
-	case a.credsFile != "":
-		options = append(options, nats.UserCredentials(a.credsFile))
 	case a.seedFile != "":
 		option, err := nats.NkeyOptionFromSeed(a.seedFile)
 		if err != nil {
@@ -374,7 +367,7 @@ func (a authFlags) connect(urls, name string, errs chan<- error) (*nats.Conn, er
 	case a.user != "":
 		options = append(options, nats.UserInfo(a.user, a.password))
 	default:
-		return nil, errors.New("no credential: give a credentials file, a seed file, or a user and password")
+		return nil, errors.New("no credential: give a seed file, or a user and password")
 	}
 	if errs != nil {
 		options = append(options, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -385,6 +378,27 @@ func (a authFlags) connect(urls, name string, errs chan<- error) (*nats.Conn, er
 		}))
 	}
 	return nats.Connect(urls, options...)
+}
+
+// busServers are urls as the bus connects to them as a: each with a's user and password, when a
+// names no seed file.
+func (a authFlags) busServers(urls string) []string {
+	servers := strings.Split(urls, ",")
+	if a.seedFile == "" {
+		for i, server := range servers {
+			servers[i] = strings.Replace(server, "://", "://"+a.user+":"+a.password+"@", 1)
+		}
+	}
+	return servers
+}
+
+// busEnvironment is the environment the bus reads a's nkey seed file from (NATS_NKEY_SEED_FILE),
+// and nothing else.
+func (a authFlags) busEnvironment(name string) (string, bool) {
+	if name == "NATS_NKEY_SEED_FILE" && a.seedFile != "" {
+		return a.seedFile, true
+	}
+	return "", false
 }
 
 // durableConfig is the pull durable named durable over filters, as ClickHouse's durable is
@@ -400,10 +414,20 @@ func durableConfig(durable string, filters []string) *nats.ConsumerConfig {
 	return &cfg
 }
 
-// setup creates the notification stream over streamSubjects and, unless -global, the CI stream over
-// notifications.ci.>, each at -replicas copies, then ClickHouse's durable of each with every filter
-// of bus.ClickHouseFilters, the second identity's durable over the whole notification stream, and
-// on the global server Redpanda Connect's durable rp-reader with ClickHouse's filters.
+// streamDurable is a durable setup makes by hand, and the stream it reads.
+type streamDurable struct {
+	stream string
+	cfg    *nats.ConsumerConfig
+}
+
+// setup makes the notification stream as a test fixture does (testnatsstream.Provision), at
+// -replicas copies, then ClickHouse's durable on it as the listener makes it
+// (bus.Client.EnsureClickHouseDurable), with every declared filter while the stream does not carry
+// the lane of a refused message's end yet, and only then adds that lane to the stream, as
+// legion#10030's stream will. Unless -global, it then makes by hand what no code of this module
+// makes yet: the CI stream over notifications.ci.> and ClickHouse's durable of it
+// (natsgrant.ClickHouseCIDurable), and the second identity's durable over the whole notification
+// stream. On the global server it makes Redpanda Connect's durable rp-reader instead.
 func setup(args []string) error {
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")
@@ -414,6 +438,21 @@ func setup(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	servers := auth.busServers(*urls)
+	stream, err := testnatsstream.Provision(servers, testnatsstream.Settings{Replicas: *replicas, Environment: auth.busEnvironment})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("setup: stream %s provisioned, %d copies\n", bus.Stream, stream.Replicas)
+	owner, err := bus.ConnectOwningStream(servers, bus.WithReplicas(*replicas), bus.WithEnvironment(auth.busEnvironment), bus.WithName("rig-setup"))
+	if err != nil {
+		return err
+	}
+	err = owner.EnsureClickHouseDurable(context.Background())
+	owner.Close()
+	if err != nil {
+		return fmt.Errorf("create ClickHouse's durable as the listener does: %w", err)
+	}
 	nc, err := auth.connect(*urls, "rig-setup", nil)
 	if err != nil {
 		return err
@@ -423,42 +462,45 @@ func setup(args []string) error {
 	if err != nil {
 		return err
 	}
-	streams := []nats.StreamConfig{{Name: bus.Stream, Subjects: streamSubjects(), Storage: nats.FileStorage, Replicas: *replicas, MaxAge: 72 * time.Hour, Discard: nats.DiscardNew, Duplicates: 2 * time.Minute}}
-	durables := []struct {
-		stream string
-		cfg    *nats.ConsumerConfig
-	}{{bus.Stream, durableConfig(bus.ClickHouseDurable, bus.ClickHouseFilters())}}
-	if *global {
-		durables = append(durables, struct {
-			stream string
-			cfg    *nats.ConsumerConfig
-		}{bus.Stream, durableConfig("rp-reader", []string{bus.DispatchTopicPrefix + ">"})})
-	} else {
-		streams = append(streams, nats.StreamConfig{Name: natsgrant.CIEventsStream, Subjects: []string{"notifications.ci.>"}, Storage: nats.FileStorage, Replicas: *replicas, MaxAge: 72 * time.Hour, Discard: nats.DiscardOld, Duplicates: 2 * time.Minute})
-		durables = append(durables,
-			struct {
-				stream string
-				cfg    *nats.ConsumerConfig
-			}{natsgrant.CIEventsStream, durableConfig(natsgrant.ClickHouseCIDurable, []string{"notifications.ci.>"})},
-			struct {
-				stream string
-				cfg    *nats.ConsumerConfig
-			}{bus.Stream, &nats.ConsumerConfig{Durable: otherDurable, AckPolicy: nats.AckExplicitPolicy, DeliverPolicy: nats.DeliverAllPolicy}})
+	info, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
+	if err != nil {
+		return err
 	}
-	for i := range streams {
-		if _, err := js.AddStream(&streams[i]); err != nil {
-			return fmt.Errorf("create stream %s: %w", streams[i].Name, err)
+	fmt.Printf("setup: durable %s on %s created by bus.Client.EnsureClickHouseDurable, filters %v, while the stream carries %s: %t\n",
+		info.Name, bus.Stream, info.Config.FilterSubjects, refusedMessageEndLane, carries(stream.Subjects, refusedMessageEndLane))
+	if !carries(stream.Subjects, refusedMessageEndLane) {
+		stream.Subjects = append(stream.Subjects, refusedMessageEndLane)
+		if _, err := js.UpdateStream(&stream); err != nil {
+			return fmt.Errorf("add %s to the stream: %w", refusedMessageEndLane, err)
 		}
-		fmt.Printf("setup: stream %s, %d copies, subjects %v\n", streams[i].Name, streams[i].Replicas, streams[i].Subjects)
+		fmt.Printf("setup: the stream now carries %s\n", refusedMessageEndLane)
+	}
+	var durables []streamDurable
+	if *global {
+		durables = append(durables, streamDurable{bus.Stream, durableConfig("rp-reader", []string{bus.DispatchTopicPrefix + ">"})})
+	} else {
+		ci := nats.StreamConfig{Name: natsgrant.CIEventsStream, Subjects: []string{"notifications.ci.>"}, Storage: nats.FileStorage, Replicas: *replicas, MaxAge: 72 * time.Hour, Discard: nats.DiscardOld, Duplicates: 2 * time.Minute}
+		if _, err := js.AddStream(&ci); err != nil {
+			return fmt.Errorf("create stream %s: %w", ci.Name, err)
+		}
+		fmt.Printf("setup: stream %s, %d copies, subjects %v, made by the rig: no code of this module makes it yet\n", ci.Name, ci.Replicas, ci.Subjects)
+		durables = append(durables,
+			streamDurable{natsgrant.CIEventsStream, durableConfig(natsgrant.ClickHouseCIDurable, []string{"notifications.ci.>"})},
+			streamDurable{bus.Stream, &nats.ConsumerConfig{Durable: otherDurable, AckPolicy: nats.AckExplicitPolicy, DeliverPolicy: nats.DeliverAllPolicy}})
 	}
 	for _, durable := range durables {
 		info, err := js.AddConsumer(durable.stream, durable.cfg)
 		if err != nil {
 			return fmt.Errorf("create durable %s on %s: %w", durable.cfg.Durable, durable.stream, err)
 		}
-		fmt.Printf("setup: durable %s on %s, filters %v%v\n", info.Name, durable.stream, info.Config.FilterSubjects, info.Config.FilterSubject)
+		fmt.Printf("setup: durable %s on %s made by the rig, filters %v%v\n", info.Name, durable.stream, info.Config.FilterSubjects, info.Config.FilterSubject)
 	}
 	return nil
+}
+
+// carries reports whether a subject of subjects holds filter.
+func carries(subjects []string, filter string) bool {
+	return slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(subject, filter) })
 }
 
 // recreate deletes -durable of -stream and creates it again with ClickHouse's filters
@@ -494,13 +536,16 @@ func recreate(args []string) error {
 	return nil
 }
 
-// publishSubjects are the subjects publish cycles through, each with whether ClickHouse's durables
-// read it: one of each filter of ClickHouse's notification durable, CI's subject, and an agent's
-// delivery copy, which no durable of ClickHouse's reads.
-var publishSubjects = []struct {
+// publishSubject is a subject publish cycles through, and whether ClickHouse's durables read it.
+type publishSubject struct {
 	subject string
 	read    bool
-}{
+}
+
+// publishSubjects are the subjects publish cycles through: one of each filter of ClickHouse's
+// notification durable, CI's subject, and an agent's delivery copy, which no durable of
+// ClickHouse's reads.
+var publishSubjects = []publishSubject{
 	{"notifications.dispatch.issue.RIG.RIG-1.updated", true},
 	{"notifications.legion.rig.state", true},
 	{"notifications.legion.rig.worker", true},
@@ -513,10 +558,10 @@ var publishSubjects = []struct {
 // publish publishes one message every -every to each subject of publishSubjects in turn, with a
 // message id (Nats-Msg-Id) the stream drops a repeat of, until -for has passed or a signal stops
 // it, and writes a line to -out for each message a stream acknowledged: its id, its subject,
-// whether ClickHouse reads it, and the stream and sequence that stored it. A publish the stream did
-// not acknowledge, during a member's restart, is sent again with the same id until it is, for at
-// most a minute, so each id is stored once. -global publishes only the notification stream's
-// subjects.
+// whether ClickHouse reads it, the stream and sequence that stored it, and the time. A publish the
+// stream did not acknowledge, during a member's restart, is sent again with the same id until it
+// is, for at most a minute, so each id is stored once. -global publishes only the notification
+// stream's subjects.
 func publish(args []string) error {
 	flags := flag.NewFlagSet("publish", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")
@@ -550,10 +595,7 @@ func publish(args []string) error {
 	defer cancel()
 	subjectsUsed := publishSubjects
 	if *global {
-		subjectsUsed = slices.DeleteFunc(slices.Clone(publishSubjects), func(s struct {
-			subject string
-			read    bool
-		}) bool {
+		subjectsUsed = slices.DeleteFunc(slices.Clone(publishSubjects), func(s publishSubject) bool {
 			return strings.HasPrefix(s.subject, "notifications.ci.")
 		})
 	}
@@ -648,10 +690,10 @@ func nonce(args []string) error {
 	return nil
 }
 
-// pull is step (4): as the identity given, it asks -durable of -stream for up to -batch messages,
-// waits -wait for them, gives each back (-NAK) so the durable's reader gets it again, and prints
-// how many it drew and every asynchronous error the server sent the connection, a permissions
-// violation among them.
+// pull is step (3) of the check: as the identity given, it asks -durable of -stream for up to
+// -batch messages, waits -wait for them, gives each back (-NAK) so the durable's reader gets it
+// again, and prints how many it drew and every asynchronous error the server sent the connection,
+// a permissions violation among them.
 func pull(args []string) error {
 	flags := flag.NewFlagSet("pull", flag.ContinueOnError)
 	urls := flags.String("urls", "", "the servers")
@@ -707,7 +749,8 @@ func pull(args []string) error {
 var traceLine = regexp.MustCompile(`- cid:(\d+) - .*<<- \[(CONNECT|PUB|HPUB|SUB) (.*)\]$`)
 
 // normalized is subject with the parts that differ between connections and messages written as a
-// wildcard: a reply inbox and an acknowledgement's tokens past its stream and durable.
+// wildcard, for the listing: a reply inbox and an acknowledgement's tokens past its stream and
+// durable.
 func normalized(subject string) string {
 	switch {
 	case strings.HasPrefix(subject, "_INBOX."):
@@ -722,17 +765,21 @@ func normalized(subject string) string {
 }
 
 // subjects reads the servers' trace logs and prints every subject ClickHouse's own connections
-// published or subscribed, each once, normalized: a connection is ClickHouse's when its CONNECT
-// names the C client (libnats, "lang":"C") and the user clickhouse. A connection's id is the
-// server's own and starts again with each start of the server, which appends to the same log, so
-// each log is read apart, a start forgets every id, and a CONNECT of anyone else takes its id from
-// ClickHouse.
+// published or subscribed, each once, normalized, and then its verdict against natsgrant.ClickHouse:
+// each subject as sent, published or subscribed, must be held by an entry of the grant's list for
+// its direction (bus.SubjectContains). A connection is ClickHouse's when its CONNECT names the C
+// client (libnats, "lang":"C") and the user clickhouse. A connection's id is the server's own and
+// starts again with each start of the server, which appends to the same log, so each log is read
+// apart, a start forgets every id, and a CONNECT of anyone else takes its id from ClickHouse. No
+// ClickHouse connection found is UNKNOWN.
 func subjects(args []string) error {
 	flags := flag.NewFlagSet("subjects", flag.ContinueOnError)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	grant := natsgrant.ClickHouse()
 	published, subscribed := map[string]bool{}, map[string]bool{}
+	outside := map[string]bool{}
 	connects := 0
 	for _, path := range flags.Args() {
 		file, err := os.Open(path)
@@ -760,17 +807,17 @@ func subjects(args []string) error {
 				}
 				continue
 			}
-			if !clickHouse[cid] {
-				continue
-			}
 			fields := strings.Fields(rest)
-			if len(fields) == 0 {
+			if !clickHouse[cid] || len(fields) == 0 {
 				continue
 			}
+			subject, allowed, seen := fields[0], grant.Publish, published
 			if verb == "SUB" {
-				subscribed[normalized(fields[0])] = true
-			} else {
-				published[normalized(fields[0])] = true
+				allowed, seen = grant.Subscribe, subscribed
+			}
+			seen[normalized(subject)] = true
+			if !slices.ContainsFunc(allowed, func(entry string) bool { return bus.SubjectContains(entry, subject) }) {
+				outside[verb+" "+subject] = true
 			}
 		}
 		file.Close()
@@ -789,5 +836,10 @@ func subjects(args []string) error {
 	for _, subject := range slices.Sorted(maps.Keys(subscribed)) {
 		fmt.Printf("subjects: SUB %s\n", subject)
 	}
+	if len(outside) > 0 {
+		fmt.Printf("subjects: FAIL outside natsgrant.ClickHouse: %s\n", strings.Join(slices.Sorted(maps.Keys(outside)), ", "))
+		return nil
+	}
+	fmt.Println("subjects: PASS every subject ClickHouse published and subscribed is in natsgrant.ClickHouse")
 	return nil
 }

@@ -31,11 +31,12 @@ func newIssuer(t *testing.T) (nkeys.KeyPair, string) {
 	return issuer, public
 }
 
-// clickHouseJWT is a user JWT for a new user key, signed by issuer, issued at issued and expiring
-// at expires (none when zero), and that user key's public key. jwt's Encode stamps the time of the
-// encoding as the issue time, so the payload is written again with issued's and signed again, as a
-// holder of the issuer's seed could.
-func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time) (string, string) {
+// clickHouseJWT is a user JWT for a new user key, signed by issuer, issued at issued (no issue time
+// when zero) and expiring at expires (none when zero), with each of edits applied to its claims
+// first, and that user key's public key. jwt's Encode stamps the time of the encoding as the issue
+// time, so the payload is written again with issued's and signed again, as a holder of the
+// issuer's seed could.
+func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time, edits ...func(*jwt.UserClaims)) (string, string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
@@ -46,6 +47,9 @@ func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time
 	if !expires.IsZero() {
 		claims.Expires = expires.Unix()
 	}
+	for _, edit := range edits {
+		edit(claims)
+	}
 	encoded, err := claims.Encode(issuer)
 	require.NoError(t, err)
 	chunks := strings.Split(encoded, ".")
@@ -54,7 +58,11 @@ func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time
 	require.NoError(t, err)
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(payload, &fields))
-	fields["iat"] = issued.Unix()
+	if issued.IsZero() {
+		delete(fields, "iat")
+	} else {
+		fields["iat"] = issued.Unix()
+	}
 	payload, err = json.Marshal(fields)
 	require.NoError(t, err)
 	signed := chunks[0] + "." + base64.RawURLEncoding.EncodeToString(payload)
@@ -68,9 +76,6 @@ func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time
 // until the JWT's expiry: the answer's user claims hold the grant's lists and no deny, and on the hub
 // the connection may ask for its durable's info, which its grant holds, and is refused a stream's
 // info, which it does not.
-//
-// It fails on a build with no ClickHouse credential (main), where the user clickhouse is no
-// credential the hub admits and the connection is refused.
 func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 	t.Parallel()
 	issuer, issuerPublic := newIssuer(t)
@@ -126,34 +131,57 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 	})
 }
 
+// The service refuses to start when BROKER_NATS_CLICKHOUSE_ISSUER names the public key of its own
+// issuer seed, which signs every answer, naming the setting; with another key it starts, the
+// control that the refusal is the key's.
+func TestTheServiceRefusesItsOwnIssuerAsClickHouses(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	service, err := Start(t.Context(), serviceSettings(t, url, keys), Deps{ClickHouseIssuer: keys.IssuerPublic})
+	if err == nil {
+		service.Close()
+	}
+	require.ErrorContains(t, err, "BROKER_NATS_CLICKHOUSE_ISSUER", "the service started with its own issuer as ClickHouse's")
+	_, other := newIssuer(t)
+	service, err = Start(t.Context(), serviceSettings(t, url, keys), Deps{ClickHouseIssuer: other})
+	require.NoError(t, err, "the service refused another key as ClickHouse's issuer")
+	service.Close()
+}
+
 // A ClickHouse credential is refused, under its own label and with a reason that names no part of
-// it, when the JWT was signed by another issuer, has expired, names no expiry, or lives longer than
-// 30 days, or is no JWT, and every JWT is refused while no issuer is configured. The first row is
-// the control: the same request, valid, is admitted, so each refusal is the row's own fault.
-//
-// It fails on a build with no ClickHouse credential (main), where every row, the first included, is
-// refused for presenting no credential the hub admits.
+// it, when the JWT was signed by another issuer or for another account (issuer_account), has
+// expired or is not live yet, names no expiry or no issue time, or lives longer than 30 days, or is
+// no JWT, and every JWT is refused while no issuer is configured. A refusal of a JWT that does not
+// decode keeps the decoder's error as its cause. The first row is the control: the same request,
+// valid, is admitted, so each refusal is the row's own fault.
 func TestClickHouseCredentialRefusals(t *testing.T) {
 	t.Parallel()
 	issuer, issuerPublic := newIssuer(t)
 	other, _ := newIssuer(t)
 	now := time.Now()
-	jwtOf := func(signer nkeys.KeyPair, issued, expires time.Time) string {
-		encoded, _ := clickHouseJWT(t, signer, issued, expires)
+	jwtOf := func(signer nkeys.KeyPair, issued, expires time.Time, edits ...func(*jwt.UserClaims)) string {
+		encoded, _ := clickHouseJWT(t, signer, issued, expires, edits...)
 		return encoded
 	}
+	forAccount := func(claims *jwt.UserClaims) { claims.IssuerAccount = issuerPublic }
+	notYet := func(claims *jwt.UserClaims) { claims.NotBefore = now.Add(time.Hour).Unix() }
 	for _, row := range []struct {
 		name, issuer, password, label string
+		cause                         bool
 	}{
-		{"a valid credential", issuerPublic, jwtOf(issuer, now, now.Add(time.Hour)), ""},
-		{"another issuer's JWT", issuerPublic, jwtOf(other, now, now.Add(time.Hour)), labelUserJWTInvalid},
-		{"an expired JWT", issuerPublic, jwtOf(issuer, now.Add(-2*time.Hour), now.Add(-time.Minute)), labelTokenNotLive},
-		{"a JWT with no expiry", issuerPublic, jwtOf(issuer, now, time.Time{}), labelNoExpiry},
-		{"a JWT living over 30 days", issuerPublic, jwtOf(issuer, now, now.Add(31*24*time.Hour)), labelTokenTooLong},
-		{"a JWT issued a year ahead, expiring 30 days after that", issuerPublic, jwtOf(issuer, now.Add(365*24*time.Hour), now.Add(395*24*time.Hour)), labelTokenTooLong},
-		{"a JWT issued 20 days ago, expiring in 9 days", issuerPublic, jwtOf(issuer, now.Add(-20*24*time.Hour), now.Add(9*24*time.Hour)), ""},
-		{"a password that is no JWT", issuerPublic, "a-platform-token", labelUserJWTInvalid},
-		{"no issuer configured", "", jwtOf(issuer, now, now.Add(time.Hour)), labelNoCredential},
+		{"a valid credential", issuerPublic, jwtOf(issuer, now, now.Add(time.Hour)), "", false},
+		{"another issuer's JWT", issuerPublic, jwtOf(other, now, now.Add(time.Hour)), labelUserJWTInvalid, false},
+		{"a JWT signed for an account (issuer_account)", issuerPublic, jwtOf(issuer, now, now.Add(time.Hour), forAccount), labelUserJWTInvalid, false},
+		{"an expired JWT", issuerPublic, jwtOf(issuer, now.Add(-2*time.Hour), now.Add(-time.Minute)), labelTokenNotLive, false},
+		{"a JWT not live for an hour (nbf)", issuerPublic, jwtOf(issuer, now, now.Add(2*time.Hour), notYet), labelTokenNotLive, false},
+		{"a JWT with no expiry", issuerPublic, jwtOf(issuer, now, time.Time{}), labelNoExpiry, false},
+		{"a JWT with no issue time", issuerPublic, jwtOf(issuer, time.Time{}, now.Add(time.Hour)), labelUserJWTInvalid, false},
+		{"a JWT living over 30 days", issuerPublic, jwtOf(issuer, now, now.Add(31*24*time.Hour)), labelTokenTooLong, false},
+		{"a JWT issued a year ahead, expiring 30 days after that", issuerPublic, jwtOf(issuer, now.Add(365*24*time.Hour), now.Add(395*24*time.Hour)), labelTokenTooLong, false},
+		{"a JWT issued 20 days ago, expiring in 9 days", issuerPublic, jwtOf(issuer, now.Add(-20*24*time.Hour), now.Add(9*24*time.Hour)), "", false},
+		{"a password that is no JWT", issuerPublic, "a-platform-token", labelUserJWTInvalid, true},
+		{"no issuer configured", "", jwtOf(issuer, now, now.Add(time.Hour)), labelNoCredential, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			req := Request{UserNkey: "UNKEY", ServerID: "server", User: natscred.ClickHouseUser, Password: row.password, Host: "127.0.0.1"}
@@ -167,6 +195,10 @@ func TestClickHouseCredentialRefusals(t *testing.T) {
 			require.NotNil(t, refused, "%s was admitted", row.name)
 			require.Equal(t, row.label, refused.Label)
 			require.NotContains(t, refused.Reason, row.password)
+			if row.cause {
+				require.Error(t, refused.Cause, "the refusal keeps no cause")
+				require.NotContains(t, refused.Cause.Error(), row.password)
+			}
 		})
 	}
 }

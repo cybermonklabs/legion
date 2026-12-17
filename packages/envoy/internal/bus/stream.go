@@ -305,7 +305,8 @@ const DispatchLegionStateDurable = "legion-state-events"
 // ClickHouseDurable is the stream's durable pull consumer ClickHouse's NATS table engine reads
 // (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
 // (ClickHouseDurableConfig). The engine reads only a durable that exists, and its grant creates
-// none, so the listener that owns the stream creates it (EnsureClickHouseDurable).
+// none, so the listener whose user holds the session consumers' calls creates it at its start when
+// it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID

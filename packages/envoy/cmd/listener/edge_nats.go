@@ -56,17 +56,11 @@ import (
 // storeRequestWaitBuild's wait as its request wait, its start's hang guard and its bucket reads'
 // bound, except that in a build whose route budget is above production,
 // listenerRequestWaitOptions' scaled request wait comes later in start.extra and wins for the
-// request wait; every deployed build keeps the bus's 10 s, 36 s and 10 s. The keeper of a stream
-// owner that is no host's listener also ensures ClickHouse's durable each period
-// (bus.WithClickHouseDurable), as its start does once (openListenerBus).
+// request wait; every deployed build keeps the bus's 10 s, 36 s and 10 s.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
-		options := slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())
-		if !cfg.HostListener {
-			options = append(options, bus.WithClickHouseDurable())
-		}
-		return bus.ConnectOwningStream(cfg.NATSURLs, options...)
+		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
 	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)

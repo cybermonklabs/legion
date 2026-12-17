@@ -7,25 +7,23 @@
 # throwaway hub beside a ClickHouse server the caller runs, and prints one line per fact, each
 # PASS, FAIL or UNKNOWN, then a count.
 #
-# Part A, the reply inbox. One nats-server keeps every user in $G, as the hub does, by name and
-# password. ClickHouse's engine reads its durable as a user whose grant subscribes only its own inbox
-# prefix, _INBOX_clickhouse.>: the engine's client takes no inbox prefix, so its subscription is
-# refused and it reads nothing. As a user that subscribes _INBOX.>, it reads every message, and a
-# reply another identity publishes on _INBOX.<x> reaches it: in the shared account the reader's
-# replies are no more its own than the listener's are. Part B runs the same two users through
-# Redpanda Connect's nats_jetstream input when RIG_REDPANDA_CONNECT names its binary.
-#
-# Part C, the identity. Three nats-servers in one cluster keep every client in $G behind the auth
+# The check, three nats-servers in one cluster that keep every client in $G behind the auth
 # callout, as the clustered hub does. The auth service is calloutd, the broker's own decision code
 # (natscallout), admitting the CONNECT user clickhouse with a user JWT the -clickhouse-issuer key
-# signed as its password. ClickHouse reads both streams with that user and password from a named
-# collection, while a second identity publishes:
-#   (1) each server restarts in turn;
+# signed as its password. The notification stream is made as a test fixture makes it
+# (testnatsstream.Provision), and ClickHouse's durable on it by the listener's own create
+# (bus.Client.EnsureClickHouseDurable), with every declared filter, before the stream carries the
+# lane of a refused message's end, which it gains afterwards. ClickHouse reads both streams with
+# that user and password from a named collection, while a second identity publishes:
+#   (1) each server restarts in turn, and the readers must read through the restarts before the
+#       reload, so a reader that stalled fails there and not at the count;
 #   (2) the credential rotates: the collection is rewritten with a JWT of another user key, the
 #       server's configuration reloaded, and the NATS tables detached and attached, after which the
 #       servers report ClickHouse's connections under the new key;
-#   then every message published before, during and after them is counted in the store, once each.
-#   Two controls must each fail that count or stop the reads: a reload that also recreates the
+#   then every message published before, during and after them is counted in the store, once each,
+#   and only once the durable's acknowledgement wait (60 s) has passed since the last id was stored,
+#   so a message whose acknowledgement a restart or the reload lost has come back by then. Two
+#   controls must each fail that count or stop the reads: a reload that also recreates the
 #   reader's durable, which hands it every message again, and a JWT left to expire in the
 #   collection, at whose expiry the servers close the reader's connection and refuse it again.
 #   (3) as ClickHouse, a pull from the second identity's durable draws nothing, and one from its own
@@ -33,8 +31,16 @@
 #       negative control is the one Verification writes: calloutd answers ClickHouse's identity with
 #       the second identity's grant (-clickhouse-grant), and the same pull from the second
 #       identity's durable then draws its messages, so the assertion fails.
-# Then it lists every subject ClickHouse's connections published and subscribed, read from the
-# servers' trace logs, and names any outside its grant.
+# Then it judges every subject ClickHouse's connections published and subscribed, read from the
+# servers' trace logs, against natsgrant.ClickHouse (clickhouserig subjects).
+#
+# The inbox inquiry, no step of the check, runs only with RIG_INBOX_INQUIRY=1. Part A: one
+# nats-server keeps every user in $G by name and password. ClickHouse's engine reads its durable as
+# a user whose grant subscribes only its own inbox prefix, _INBOX_clickhouse.>: the engine's client
+# takes no inbox prefix, so its subscription is refused and it reads nothing. As a user that
+# subscribes _INBOX.>, it reads every message, and a reply another identity publishes on
+# _INBOX.<x> reaches it. Part B runs the same two users through Redpanda Connect's nats_jetstream
+# input, whose binary RIG_REDPANDA_CONNECT names.
 #
 # Inputs, from the environment:
 #   RIG_DIR                the work directory, which the ClickHouse server must read at the same
@@ -46,10 +52,11 @@
 #   RIG_CALLOUTD           calloutd (internal/testnats/cmd/calloutd)
 #   RIG_CLICKHOUSERIG      clickhouserig (internal/testnats/cmd/clickhouserig)
 #   RIG_CLICKHOUSE_URL     the ClickHouse server's HTTP interface (default http://127.0.0.1:8123)
-#   RIG_REDPANDA_CONNECT   redpanda-connect, for part B; unset, part B reads UNKNOWN
+#   RIG_INBOX_INQUIRY      1 runs the inbox inquiry, parts A and B; unset skips both
+#   RIG_REDPANDA_CONNECT   redpanda-connect, for part B
 #   RIG_SECONDS            the seconds each read waits for its rows (default 60)
 #
-#   clickhouse-identity-rig.sh                     runs parts A, B and C
+#   clickhouse-identity-rig.sh                     runs the check, and the inquiry when asked
 #   clickhouse-identity-rig.sh judge <published> <stored>
 #                                                  judges a store's ids against a publisher's file
 #
@@ -93,6 +100,9 @@ CALLOUTD="${RIG_CALLOUTD:?RIG_CALLOUTD names calloutd}"
 RIG="${RIG_CLICKHOUSERIG:?RIG_CLICKHOUSERIG names clickhouserig}"
 CH_URL="${RIG_CLICKHOUSE_URL:-http://127.0.0.1:8123}"
 WAIT="${RIG_SECONDS:-60}"
+# ACK_WAIT is ClickHouse's durable's acknowledgement wait (bus.ClickHouseDurableConfig), in seconds,
+# and ACK_MARGIN what a count waits past it.
+ACK_WAIT=60 ACK_MARGIN=5
 KEYS="$RIG_DIR/keys" NATS_DIR="$RIG_DIR/nats" JWT="$RIG_DIR/creds/clickhouse.jwt"
 URLS="nats://127.0.0.1:4222,nats://127.0.0.1:4223,nats://127.0.0.1:4224"
 GLOBAL_URL="nats://127.0.0.1:4300"
@@ -214,8 +224,11 @@ ch "CREATE TABLE rig.bus (stream String, subject String, id String, body String,
     ENGINE = MergeTree ORDER BY (stream, id) SETTINGS fsync_after_insert = 1, fsync_part_directory = 1" >/dev/null
 CH_FILTERS="notifications.dispatch.>,notifications.legion.*.state,notifications.legion.*.worker,notifications.github.>,notifications.envoy.refused_message_end.>"
 
+# --- The inbox inquiry, parts A and B: no step of the check, run with RIG_INBOX_INQUIRY=1. ---
+
 # reader creates the NATS table $1 over durable $3 of stream $2 with subjects $4 and the
-# authentication $5 (SETTINGS-style key = value pairs), and its materialized view into rig.bus.
+# authentication $5 (SETTINGS-style key = value pairs), and its materialized view into rig.bus: the
+# inquiry's readers, each under a password user of its own.
 reader() {
   ch "CREATE TABLE rig.$1 (body String) ENGINE = NATS SETTINGS nats_stream = '$2', nats_consumer_name = '$3',
       nats_subjects = '$4', nats_format = 'RawBLOB', $5" >/dev/null
@@ -228,50 +241,54 @@ drop_reader() {
   ch "DROP TABLE IF EXISTS rig.$1 SYNC" >/dev/null
 }
 
-# --- Part A: the reply inbox in the global account. ---
-printf 'rigadmin=%s\nchprefix=%s\nchinbox=%s\nother=%s\n' "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" \
-  "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" \
-  "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" >"$KEYS/passwords"
 password() { sed -n "s/^$1=//p" "$KEYS/passwords"; }
-"$RIG" config -global -dir "$NATS_DIR" -passwords "$KEYS/passwords" -client-port 4300 -monitor-port 8300
-start_nats global "$NATS_DIR/global.conf"
-await_healthz 8300 || { echo "clickhouse-identity-rig: the global server never came up" >&2; exit 2; }
-"$RIG" setup -global -replicas 1 -urls "$GLOBAL_URL" -user rigadmin -password "$(password rigadmin)"
-"$RIG" publish -global -urls "$GLOBAL_URL" -user rigadmin -password "$(password rigadmin)" -run g -for 10s -every 20ms -out "$RIG_DIR/out/global.tsv"
-global_read="$(read_count "$RIG_DIR/out/global.tsv")"
-echo "part A: published $(wc -l <"$RIG_DIR/out/global.tsv" | tr -d ' ') messages, $global_read on subjects ClickHouse reads"
 
-reader global_prefix ENVOY_NOTIFICATIONS clickhouse-notifications "$CH_FILTERS" \
-  "nats_url = '127.0.0.1:4300', nats_username = 'chprefix', nats_password = '$(password chprefix)'"
-sleep 20
-got="$(ch "SELECT count() FROM rig.bus WHERE id LIKE 'g-%'")"
-violations="$(grep -c 'Permissions Violation for Subscription to "_INBOX\.' "$NATS_DIR/global.log" || true)"
-if [ "$got" -eq 0 ] && [ "$violations" -gt 0 ]; then
-  line PASS "A1 ClickHouse in \$G with a grant confined to _INBOX_clickhouse.>: read $got rows; the server refused $violations subscriptions under _INBOX. (the engine takes no inbox prefix)"
-else
-  line FAIL "A1 ClickHouse in \$G with a grant confined to _INBOX_clickhouse.>: read $got rows, $violations refused subscriptions under _INBOX."
-fi
-grep -m3 'Permissions Violation for Subscription to "_INBOX\.' "$NATS_DIR/global.log" | sed 's/^/  log: /' || true
-drop_reader global_prefix
-reader global_inbox ENVOY_NOTIFICATIONS clickhouse-notifications "$CH_FILTERS" \
-  "nats_url = '127.0.0.1:4300', nats_username = 'chinbox', nats_password = '$(password chinbox)'"
-got="$(await_rows "SELECT uniqExact(id) FROM rig.bus WHERE id LIKE 'g-%'" "$global_read")"
-if [ "$got" -eq "$global_read" ]; then
-  line PASS "A1 control: the same reader with a grant of _INBOX.> read $got of $global_read messages"
-else
-  line FAIL "A1 control: the same reader with a grant of _INBOX.> read $got of $global_read messages"
-fi
-drop_reader global_inbox
-leak="$("$RIG" nonce -urls "$GLOBAL_URL" -user chinbox -password "$(password chinbox)" \
-  -peer-user rigadmin -peer-password "$(password rigadmin)" -foreign-user other -foreign-password "$(password other)")"
-echo "  $leak"
-if [[ "$leak" == *"foreign nonce received 1"* ]]; then
-  line PASS "A2 in \$G, the reply another identity published on the reader's _INBOX. subject reached it: the shared account gives the reader no inbox of its own"
-else
-  line FAIL "A2 in \$G, a reply another identity published on _INBOX. did not reach the reader: $leak"
-fi
+# part_a is the reply inbox in the global account, through ClickHouse's engine.
+part_a() {
+  printf 'rigadmin=%s\nchprefix=%s\nchinbox=%s\nother=%s\n' "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" \
+    "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" \
+    "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" >"$KEYS/passwords"
+  "$RIG" config -global -dir "$NATS_DIR" -passwords "$KEYS/passwords" -client-port 4300 -monitor-port 8300
+  start_nats global "$NATS_DIR/global.conf"
+  await_healthz 8300 || { echo "clickhouse-identity-rig: the global server never came up" >&2; exit 2; }
+  "$RIG" setup -global -replicas 1 -urls "$GLOBAL_URL" -user rigadmin -password "$(password rigadmin)"
+  "$RIG" publish -global -urls "$GLOBAL_URL" -user rigadmin -password "$(password rigadmin)" -run g -for 10s -every 20ms -out "$RIG_DIR/out/global.tsv"
+  local global_read got violations leak
+  global_read="$(read_count "$RIG_DIR/out/global.tsv")"
+  echo "part A: published $(wc -l <"$RIG_DIR/out/global.tsv" | tr -d ' ') messages, $global_read on subjects ClickHouse reads"
+  reader global_prefix ENVOY_NOTIFICATIONS clickhouse-notifications "$CH_FILTERS" \
+    "nats_url = '127.0.0.1:4300', nats_username = 'chprefix', nats_password = '$(password chprefix)'"
+  sleep 20
+  got="$(ch "SELECT count() FROM rig.bus WHERE id LIKE 'g-%'")"
+  violations="$(grep -c 'Permissions Violation for Subscription to "_INBOX\.' "$NATS_DIR/global.log" || true)"
+  if [ "$got" -eq 0 ] && [ "$violations" -gt 0 ]; then
+    line PASS "A1 ClickHouse in \$G with a grant confined to _INBOX_clickhouse.>: read $got rows; the server refused $violations subscriptions under _INBOX. (the engine takes no inbox prefix)"
+  else
+    line FAIL "A1 ClickHouse in \$G with a grant confined to _INBOX_clickhouse.>: read $got rows, $violations refused subscriptions under _INBOX."
+  fi
+  grep -m3 'Permissions Violation for Subscription to "_INBOX\.' "$NATS_DIR/global.log" | sed 's/^/  log: /' || true
+  drop_reader global_prefix
+  reader global_inbox ENVOY_NOTIFICATIONS clickhouse-notifications "$CH_FILTERS" \
+    "nats_url = '127.0.0.1:4300', nats_username = 'chinbox', nats_password = '$(password chinbox)'"
+  got="$(await_rows "SELECT uniqExact(id) FROM rig.bus WHERE id LIKE 'g-%'" "$global_read")"
+  if [ "$got" -eq "$global_read" ]; then
+    line PASS "A1 control: the same reader with a grant of _INBOX.> read $got of $global_read messages"
+  else
+    line FAIL "A1 control: the same reader with a grant of _INBOX.> read $got of $global_read messages"
+  fi
+  drop_reader global_inbox
+  leak="$("$RIG" nonce -urls "$GLOBAL_URL" -user chinbox -password "$(password chinbox)" \
+    -peer-user rigadmin -peer-password "$(password rigadmin)" -foreign-user other -foreign-password "$(password other)")"
+  echo "  $leak"
+  if [[ "$leak" == *"foreign nonce received 1"* ]]; then
+    line PASS "A2 in \$G, the reply another identity published on the reader's _INBOX. subject reached it: the shared account gives the reader no inbox of its own"
+  else
+    line FAIL "A2 in \$G, a reply another identity published on _INBOX. did not reach the reader: $leak"
+  fi
+}
 
-# --- Part B: Redpanda Connect's nats_jetstream input in $G. ---
+# rp_run runs Redpanda Connect's nats_jetstream input on rp-reader as the user $1 for 25 s, and
+# prints how many messages it wrote out.
 rp_run() {
   cat >"$RIG_DIR/out/rp-$1.yaml" <<EOF
 input:
@@ -291,7 +308,14 @@ EOF
   timeout 25 "$RIG_REDPANDA_CONNECT" run "$RIG_DIR/out/rp-$1.yaml" >"$RIG_DIR/out/rp-$1.log" 2>&1 || true
   if [ -f "$RIG_DIR/out/rp-$1.out" ]; then sort -u "$RIG_DIR/out/rp-$1.out" | wc -l | tr -d ' '; else echo 0; fi
 }
-if [ -n "${RIG_REDPANDA_CONNECT:-}" ]; then
+
+# part_b is the same through Redpanda Connect's nats_jetstream input, on part A's server.
+part_b() {
+  if [ -z "${RIG_REDPANDA_CONNECT:-}" ]; then
+    line UNKNOWN "B the inquiry was asked for and RIG_REDPANDA_CONNECT is unset: Redpanda Connect was not run"
+    return
+  fi
+  local dispatch_count got
   dispatch_count="$(awk -F'\t' '$2 ~ /^notifications\.dispatch\./' "$RIG_DIR/out/global.tsv" | wc -l | tr -d ' ')"
   echo "part B: $("$RIG_REDPANDA_CONNECT" --version 2>&1 | head -1)"
   got="$(rp_run chprefix)"
@@ -307,13 +331,18 @@ if [ -n "${RIG_REDPANDA_CONNECT:-}" ]; then
   else
     line FAIL "B1 control: with a grant of _INBOX.> it read $got of $dispatch_count messages"
   fi
-else
-  line UNKNOWN "B RIG_REDPANDA_CONNECT is unset: Redpanda Connect was not run"
-fi
-kill "${PIDS[global]}" && wait "${PIDS[global]}" 2>/dev/null || true
-unset 'PIDS[global]'
+}
 
-# --- Part C: the identity, in the hub's one account, behind the broker's decision code. ---
+if [ "${RIG_INBOX_INQUIRY:-}" = 1 ]; then
+  part_a
+  part_b
+  kill "${PIDS[global]}" && wait "${PIDS[global]}" 2>/dev/null || true
+  unset 'PIDS[global]'
+else
+  echo "the inbox inquiry (parts A and B, no step of the check) is skipped: set RIG_INBOX_INQUIRY=1 to run it"
+fi
+
+# --- The check: the identity, in the hub's one account, behind the broker's decision code. ---
 "$RIG" config -dir "$NATS_DIR" -keys "$KEYS"
 for n in 1 2 3; do start_nats "n$n" "$NATS_DIR/n$n.conf"; done
 for port in 8222 8223 8224; do
@@ -347,32 +376,19 @@ stop_calloutd() {
 start_calloutd calloutd
 "$RIG" setup -urls "$URLS" -seed "$KEYS/admin.seed"
 
-# The table form: the named collection, with the durable and its subjects given beside it. The
-# collection holds the servers and the credential.
-CH_FORM=collection
-if ! ch "CREATE TABLE rig.notifications (body String) ENGINE = NATS(rig_nats, nats_stream = 'ENVOY_NOTIFICATIONS',
-      nats_consumer_name = 'clickhouse-notifications', nats_subjects = '$CH_FILTERS', nats_format = 'RawBLOB')" >"$RIG_DIR/out/create.txt" 2>&1; then
-  echo "  the collection form with overrides was refused: $(head -c 600 "$RIG_DIR/out/create.txt")"
-  CH_FORM=settings
-  if ! ch "CREATE TABLE rig.notifications (body String) ENGINE = NATS(rig_nats) SETTINGS nats_stream = 'ENVOY_NOTIFICATIONS',
-      nats_consumer_name = 'clickhouse-notifications', nats_subjects = '$CH_FILTERS', nats_format = 'RawBLOB'" >"$RIG_DIR/out/create.txt" 2>&1; then
-    echo "  the SETTINGS form was refused too: $(head -c 600 "$RIG_DIR/out/create.txt")"
-    tail -n 30 "$NATS_DIR/calloutd.log" | sed 's/^/  calloutd: /'
+# The tables: the named collection holds the servers and the credential, and each table names its
+# durable and its subjects beside it.
+for table in "notifications:ENVOY_NOTIFICATIONS:clickhouse-notifications:$CH_FILTERS" "ci:ENVOY_CI_EVENTS:clickhouse-ci:notifications.ci.>"; do
+  IFS=: read -r name stream durable subjects <<<"$table"
+  if ! ch "CREATE TABLE rig.$name (body String) ENGINE = NATS(rig_nats, nats_stream = '$stream',
+      nats_consumer_name = '$durable', nats_subjects = '$subjects', nats_format = 'RawBLOB')" >"$RIG_DIR/out/create.txt" 2>&1; then
+    echo "clickhouse-identity-rig: ClickHouse refused the table $name: $(head -c 600 "$RIG_DIR/out/create.txt")" >&2
     exit 2
   fi
-fi
-echo "part C: tables made in the $CH_FORM form, nats_subjects '$CH_FILTERS'"
-if [ "$CH_FORM" = collection ]; then
-  ch "CREATE TABLE rig.ci (body String) ENGINE = NATS(rig_nats, nats_stream = 'ENVOY_CI_EVENTS',
-      nats_consumer_name = 'clickhouse-ci', nats_subjects = 'notifications.ci.>', nats_format = 'RawBLOB')" >/dev/null
-else
-  ch "CREATE TABLE rig.ci (body String) ENGINE = NATS(rig_nats) SETTINGS nats_stream = 'ENVOY_CI_EVENTS',
-      nats_consumer_name = 'clickhouse-ci', nats_subjects = 'notifications.ci.>', nats_format = 'RawBLOB'" >/dev/null
-fi
-for table in notifications:ENVOY_NOTIFICATIONS ci:ENVOY_CI_EVENTS; do
-  ch "CREATE MATERIALIZED VIEW rig.${table%%:*}_mv TO rig.bus AS
-      SELECT '${table##*:}' AS stream, _subject AS subject, JSONExtractString(body, 'id') AS id, body FROM rig.${table%%:*}" >/dev/null
+  ch "CREATE MATERIALIZED VIEW rig.${name}_mv TO rig.bus AS
+      SELECT '$stream' AS stream, _subject AS subject, JSONExtractString(body, 'id') AS id, body FROM rig.$name" >/dev/null
 done
+echo "tables made from the named collection, nats_subjects '$CH_FILTERS' and 'notifications.ci.>'"
 
 # store_ids writes the ids rig.bus holds with prefix $1 and each one's row count to $2.
 store_ids() {
@@ -380,14 +396,21 @@ store_ids() {
 }
 
 # settle waits until rig.bus holds every message of the publisher's file $1 that ClickHouse reads,
-# or $WAIT seconds, and prints the judge's line for them.
+# or $WAIT seconds, then until the durable's acknowledgement wait and a margin have passed since
+# the last id was published, so a message whose acknowledgement was lost has been delivered again
+# by the count; it prints the judge's line for them, naming that wait.
 settle() {
-  local want
+  local want last waited
   want="$(read_count "$1")"
   await_rows "SELECT uniqExact(id) FROM rig.bus WHERE startsWith(id, '$2')" "$want" >/dev/null
-  sleep 5
+  last="$(date -d "$(tail -n 1 "$1" | cut -f 6)" +%s)"
+  waited=$(($(date +%s) - last))
+  if [ "$waited" -lt $((ACK_WAIT + ACK_MARGIN)) ]; then
+    sleep $((ACK_WAIT + ACK_MARGIN - waited))
+  fi
+  waited=$(($(date +%s) - last))
   store_ids "$2" "$RIG_DIR/out/stored-$2.tsv"
-  judge "$1" "$RIG_DIR/out/stored-$2.tsv"
+  echo "$(judge "$1" "$RIG_DIR/out/stored-$2.tsv"), counted ${waited} s after the last id (acknowledgement wait ${ACK_WAIT} s)"
 }
 
 # reader_users prints, once each, the user each member reports a connection of ClickHouse's
@@ -425,10 +448,11 @@ restart_member() {
   echo "  restarted n$n at $(date -u +%H:%M:%S)"
 }
 
-# A first read, before anything restarts.
+# A first read, before anything restarts: both streams, the lane the stream gained after the
+# durable was made among them.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c0- -for 5s -every 20ms -out "$RIG_DIR/out/c0.tsv"
 verdict="$(settle "$RIG_DIR/out/c0.tsv" c0-)"
-line "${verdict%% *}" "C0 ClickHouse admitted as clickhouse with its JWT read both streams through its durables: ${verdict#* }"
+line "${verdict%% *}" "C0 ClickHouse admitted as clickhouse with its JWT read both streams through its durables, the lane added after the durable included: ${verdict#* }"
 if [ "${verdict%% *}" != PASS ]; then
   grep -i 'nats' "$RIG_DIR/clickhouse/log/clickhouse-server.err.log" | tail -n 20 | sed 's/^/  clickhouse: /' || true
   tail -n 10 "$NATS_DIR/calloutd.log" | sed 's/^/  calloutd: /'
@@ -444,6 +468,16 @@ for port in 8222 8223 8224; do
   restart_member "$port"
   sleep 10
 done
+# The readers must have read through the restarts before the reload attaches them again: every id
+# published so far, in the store.
+cp "$RIG_DIR/out/c1.tsv" "$RIG_DIR/out/c1-restarts.tsv"
+want="$(read_count "$RIG_DIR/out/c1-restarts.tsv")"
+got="$(await_rows "SELECT uniqExact(id) FROM rig.bus WHERE id IN (SELECT arrayJoin(splitByChar(',', '$(awk -F'\t' '$3 == "true" {print $1}' "$RIG_DIR/out/c1-restarts.tsv" | paste -sd,)')))" "$want")"
+if [ "$got" -eq "$want" ] && [ "$want" -gt 0 ]; then
+  line PASS "C1 ClickHouse's readers read through the three restarts before the reload: $got of the $want ids published by then are stored"
+else
+  line FAIL "C1 ClickHouse's readers did not read through the restarts before the reload: $got of the $want ids published by then are stored"
+fi
 mint 720h clickhouse-user2
 write_collection
 reload_readers
@@ -532,16 +566,14 @@ ch 'ATTACH TABLE rig.notifications_mv' >/dev/null
 verdict="$(settle "$RIG_DIR/out/c4.tsv" c4-)"
 line "${verdict%% *}" "C4 the messages given back after the pulls reached the store: ${verdict#* }"
 
-# The subjects ClickHouse's connections sent, against its grant.
+# The subjects ClickHouse's connections sent, judged against natsgrant.ClickHouse.
 "$RIG" subjects "$NATS_DIR"/n1.log "$NATS_DIR"/n2.log "$NATS_DIR"/n3.log | tee "$RIG_DIR/out/subjects.txt"
-# shellcheck disable=SC2016 # the pattern's $ are subject characters, not expansions
-outside="$(awk '/^subjects: PUB /{print $3}' "$RIG_DIR/out/subjects.txt" | grep -v -E '^\$JS\.(API\.CONSUMER\.(INFO|MSG\.NEXT)\.(ENVOY_NOTIFICATIONS\.clickhouse-notifications|ENVOY_CI_EVENTS\.clickhouse-ci)|ACK\.(ENVOY_NOTIFICATIONS\.clickhouse-notifications|ENVOY_CI_EVENTS\.clickhouse-ci)\.>)$' || true)"
-if grep -q '^subjects: UNKNOWN' "$RIG_DIR/out/subjects.txt"; then
-  line UNKNOWN "C5 no ClickHouse connection was found in the trace logs"
-elif [ -z "$outside" ]; then
-  line PASS "C5 every subject ClickHouse published is in its grant"
+if grep -q '^subjects: PASS' "$RIG_DIR/out/subjects.txt"; then
+  line PASS "C5 every subject ClickHouse published and subscribed is in natsgrant.ClickHouse"
+elif grep -q '^subjects: FAIL' "$RIG_DIR/out/subjects.txt"; then
+  line FAIL "C5 $(sed -n 's/^subjects: FAIL //p' "$RIG_DIR/out/subjects.txt")"
 else
-  line FAIL "C5 ClickHouse published subjects outside its grant: $(echo "$outside" | tr '\n' ' ')"
+  line UNKNOWN "C5 no ClickHouse connection was found in the trace logs"
 fi
 violations="$(cat "$NATS_DIR"/n?.log | grep 'Permissions Violation' | grep -c 'clickhouse/' || true)"
 echo "  permissions violations of ClickHouse's user in the servers' logs: $violations (the foreign pull of C4 is one)"

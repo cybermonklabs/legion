@@ -1105,19 +1105,24 @@ func OSSVFindConsumers() Permissions {
 	}
 }
 
-// CIEventsStream is the stream of CI's job events, and ClickHouseCIDurable ClickHouse's durable
-// pull consumer of it, which its row of topology's table declares. ClickHouse's grant names both
-// whether or not a deployment runs the stream yet: a pull of a durable that does not exist draws no
-// message.
+// CIEventsStream is the stream of CI's job events, and ClickHouseCIDurable the name ClickHouse's
+// durable pull consumer of it will have. No code of this module creates that durable yet. The
+// names stay here until the change that declares the durable as a consumer on the stream's row of
+// topology's table, which cannot import this package: that change moves both names into topology,
+// and this package builds its grants from them there. ClickHouse's grant names the durable
+// already: a grant may name a durable that does not exist, and a pull of one draws no message.
 const (
 	CIEventsStream      = "ENVOY_CI_EVENTS"
 	ClickHouseCIDurable = "clickhouse-ci"
 )
 
-// clickHouseDurables are ClickHouse's two durable pull consumers, each <stream>.<durable>: the
-// notification stream's (bus.ClickHouseDurable) and the CI stream's.
-func clickHouseDurables() []string {
-	return []string{bus.Stream + "." + bus.ClickHouseDurable, CIEventsStream + "." + ClickHouseCIDurable}
+// clickHouseDurable is one of ClickHouse's durable pull consumers and the stream it reads.
+type clickHouseDurable struct{ stream, durable string }
+
+// clickHouseDurables are ClickHouse's two durable pull consumers: the notification stream's
+// (bus.ClickHouseDurable) and the CI stream's (ClickHouseCIDurable).
+func clickHouseDurables() []clickHouseDurable {
+	return []clickHouseDurable{{bus.Stream, bus.ClickHouseDurable}, {CIEventsStream, ClickHouseCIDurable}}
 }
 
 // ClickHouse is the grant of ClickHouse's NATS reader, admitted by its own credential
@@ -1128,9 +1133,10 @@ func clickHouseDurables() []string {
 // (CONSUMER.MSG.NEXT) and its acknowledgements ($JS.ACK.<stream>.<durable>.>). It names each
 // durable whole, so it reads no other consumer of either stream, and holds no consumer create: a
 // create carries any filter subject in its body, so a holder could read every message of the
-// stream, and the listener that owns each stream creates the durable. It holds no stream info, no
-// stored-message get (STREAM.MSG.GET), no direct get (DIRECT.GET), no consumer delete, and
-// publishes nothing outside the JetStream API.
+// stream. The listener whose user holds the session consumers' calls creates the notification
+// stream's durable at its start (bus.Client.EnsureClickHouseDurable); nothing creates the CI
+// stream's yet (CIEventsStream). It holds no stream info, no stored-message get (STREAM.MSG.GET),
+// no direct get (DIRECT.GET), no consumer delete, and publishes nothing outside the JetStream API.
 //
 // Subscribe: every reply inbox (_INBOX.>), since the engine's client takes no inbox prefix of its
 // own (ClickHouse sets none on libnats). In an account other clients share, that subscription
@@ -1144,7 +1150,8 @@ func clickHouseDurables() []string {
 // its choosing; operatorReleased's comment says what that reaches. It has no deny list.
 func ClickHouse() Permissions {
 	var publish []string
-	for _, durable := range clickHouseDurables() {
+	for _, d := range clickHouseDurables() {
+		durable := d.stream + "." + d.durable
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+durable,
 			jsAPI+"CONSUMER.MSG.NEXT."+durable,
@@ -1156,8 +1163,8 @@ func ClickHouse() Permissions {
 
 // ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of
 // the oldest message each of ClickHouse's durables has not acknowledged, the one subscribe of its
-// grant (ConsumerAge). It is one subject token of its own.
-const ConsumerAgeInbox = "_INBOX_consumer_age"
+// grant (ConsumerAge). It sits under ReplyRoot.
+const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
 
 // ConsumerAge is the grant of that job, a BROKER_NATS_SERVICES entry of kind consumer-age, which
 // reads each of ClickHouse's durables' info for its acknowledgement floor and the stored message
@@ -1172,10 +1179,10 @@ const ConsumerAgeInbox = "_INBOX_consumer_age"
 // has no deny list.
 func ConsumerAge() Permissions {
 	var publish []string
-	for _, s := range []struct{ stream, durable string }{{bus.Stream, bus.ClickHouseDurable}, {CIEventsStream, ClickHouseCIDurable}} {
+	for _, d := range clickHouseDurables() {
 		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+s.stream+"."+s.durable,
-			jsAPI+"STREAM.MSG.GET."+s.stream,
+			jsAPI+"CONSUMER.INFO."+d.stream+"."+d.durable,
+			jsAPI+"STREAM.MSG.GET."+d.stream,
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
@@ -1334,7 +1341,9 @@ func otherDeclaredStreams() []string {
 // can copy a listener lease message, with its headers, onto any captured subject, and Daemon can
 // have a notification it may pull stored, under the notification's own subject, in any stream that
 // captures the pull's reply subject. OSSVFind can the same with a notification its durable admits
-// (OSSVFind's comment). OSSVFindConsumers, while its durable is absent, can create it as a push
+// (OSSVFind's comment), and ClickHouse with a notification or CI event either of its durables
+// admits, its grant having OSSVFind's shape (ClickHouse's comment). OSSVFindConsumers, while its
+// durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
 // which deliver subjects each nats-server version takes and what such a delivery reaches). Edge

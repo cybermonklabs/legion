@@ -38,6 +38,6 @@ func TestConsumerAgeGrantReadsAlone(t *testing.T) {
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
 			"$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
 		},
-		Subscribe: []string{"_INBOX_consumer_age.>"},
+		Subscribe: []string{"_INBOX_envoy._consumer_age.>"},
 	}, natsgrant.ConsumerAge())
 }

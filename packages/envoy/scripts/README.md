@@ -846,19 +846,25 @@ Runs check `c-broker-identity`: ClickHouse's NATS table engine reading its own
 durables through the identity the NATS auth service admits it by, the CONNECT user `clickhouse`
 and an issuer-signed NATS user JWT as its password, on a throwaway three-server cluster that keeps
 every client in the global account behind the auth callout (`calloutd`, the broker's decision
-code). It counts in the store, once each, every message published across a restart of each server
-and a credential rotation (the named collection rewritten, `SYSTEM RELOAD CONFIG`, the NATS tables
-detached and attached), with two controls that must fail: a reload that recreates the durable, and
-a JWT left to expire. It also shows that the engine and Redpanda Connect take no inbox prefix, so
-their grant subscribes `_INBOX.>`, that a pull from another identity's durable draws nothing, and
-lists the subjects the engine sent from the servers' trace logs.
+code). The notification stream comes from `testnatsstream.Provision` and ClickHouse's durable from
+the listener's own create (`bus.Client.EnsureClickHouseDurable`). It checks that the readers read
+through a restart of each server before the reload, then counts in the store, once each and only
+once the durable's 60 s acknowledgement wait has passed since the last id, every message published
+across the restarts and a credential rotation (the named collection rewritten, `SYSTEM RELOAD
+CONFIG`, the NATS tables detached and attached), with two controls that must fail: a reload that
+recreates the durable, and a JWT left to expire. It shows that a pull from another identity's
+durable draws nothing, runs the negative control Verification writes (calloutd answering
+ClickHouse with the other identity's grant, `-clickhouse-grant`), and judges the subjects the
+engine sent, from the servers' trace logs, against `natsgrant.ClickHouse`. With
+`RIG_INBOX_INQUIRY=1` it also runs the inbox inquiry, no step of the check: the engine and
+Redpanda Connect take no inbox prefix, so their grant subscribes `_INBOX.>`.
 
 It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked into its own
 `config.d` once `$RIG_DIR/clickhouse/ready` exists) and stops at `$RIG_DIR/done`, so it runs as a
 build Job with ClickHouse beside it; `calloutd`, `clickhouserig` (`internal/testnats/cmd/`),
-`nats-server` and, for part B, `redpanda-connect` come from `RIG_*` variables. Each line is PASS,
-FAIL or UNKNOWN, and the last counts them. `clickhouse-identity-rig.test.sh` holds the store judge
-and the arguments to recorded files.
+`nats-server` and, for the inquiry's part B, `redpanda-connect` come from `RIG_*` variables. Each
+line is PASS, FAIL or UNKNOWN, and the last counts them. `clickhouse-identity-rig.test.sh` holds
+the store judge and the arguments to recorded files.
 
 ## backend-count.sh
 

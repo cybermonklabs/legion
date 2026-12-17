@@ -363,7 +363,10 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if !expires.After(now) || (user.NotBefore > 0 && time.Unix(user.NotBefore, 0).After(now.Add(ciphertoken.ProofClockSkew))) {
 		return Decision{}, refuse(labelTokenNotLive, "user JWT not live")
 	}
-	if user.IssuedAt <= 0 || expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
+	if user.IssuedAt <= 0 {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no issue time")
+	}
+	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
 	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
