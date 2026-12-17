@@ -19,7 +19,8 @@
  * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
  * of a role of the rig's deployment starts with.
  */
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
@@ -34,8 +35,49 @@ export const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
 
 const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 
-/** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`,
- * with `args`; for `test`, its test binary, built by `go test -c`, with `args`, the binary's flags
+/** This process's builds of `./cmd/daemon-pane` in DAEMON_MODULE, keyed by `overlayKey`. */
+const builtPrograms = new Map<string, string>();
+let programDirectory: string | undefined;
+
+/** The names `files` puts in the module and the bytes of each file it puts there. */
+function overlayKey(files: Record<string, string>): string {
+  const hash = createHash("sha256");
+  for (const [name, file] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    hash.update(name).update("\0").update(readFileSync(file)).update("\0");
+  }
+  return hash.digest("hex");
+}
+
+/** `./cmd/daemon-pane` built in DAEMON_MODULE with `files` as its overlay, once in this process
+ * for each overlay's bytes: `go run` loaded the daemon's packages and linked the program again at
+ * every call, about 5 s each on a 4-CPU runner. Only this checkout's module, whose files do not
+ * change under a running process, is built once; another checkout's runs `go run` as before. */
+function daemonPaneProgram(files: Record<string, string>): string {
+  const key = overlayKey(files);
+  const built = builtPrograms.get(key);
+  if (built !== undefined) return built;
+  if (programDirectory === undefined) {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-programs-"));
+    process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+    programDirectory = directory;
+  }
+  const binary = path.join(programDirectory, key);
+  const replace = Object.fromEntries(
+    Object.entries(files).map(([name, file]) => [path.join(DAEMON_MODULE, name), file])
+  );
+  withGoOverlay(replace, (overlay) =>
+    spawnOrThrow(
+      ["go", "build", "-overlay", overlay, "-o", binary, "./cmd/daemon-pane"],
+      DAEMON_MODULE
+    )
+  );
+  builtPrograms.set(key, binary);
+  return binary;
+}
+
+/** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`
+ * (in DAEMON_MODULE, its build `daemonPaneProgram` keeps), with `args`; for `test`, its test
+ * binary, built by `go test -c`, with `args`, the binary's flags
  * (`-test.run`, `-test.v`). `input` is its stdin, the caller's own when there is none. Each key of
  * `files` is a path of the module, and the overlay stands the rig's file its value names there:
  * `daemon-pane.go` as `cmd/daemon-pane/main.go`, for a test `daemon-pane_test.go` as
@@ -51,6 +93,9 @@ export function goInDaemonModule(
   args: readonly string[],
   input?: string
 ): string {
+  if (command === "run" && module === DAEMON_MODULE) {
+    return spawnOrThrow([daemonPaneProgram(files), ...args], module, input);
+  }
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-"));
   const replace = Object.fromEntries(
     Object.entries(files).map(([name, file]) => [path.join(module, name), file])

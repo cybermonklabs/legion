@@ -47,8 +47,7 @@ _COMPILED = [
 ]
 
 # The Go the suite runs with the host go, declared by the
-# go_srcs of the packages that own it: rebuild.test.ts's `go build` of the daemon's legion
-# (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
+# go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go and `go test -c -overlay` of daemon-pane_test.go in packages/daemon;
 # label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
 # (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
@@ -58,7 +57,6 @@ _COMPILED = [
 # (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
-    "//packages/daemon:legion_go_srcs",
     "//packages/daemon/internal/api:test_go_srcs",
     "//packages/daemon/internal/daemon:test_go_srcs",
     "//packages/daemon/internal/workflow:test_go_srcs",
@@ -108,8 +106,11 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # checkout, built here rather than by the host go at test time: the label's test binaries
 # (label-texts.sh) and rig.sh's listener, Dispatch server, NATS fixture tool, connections reader
 # and loopback host. The real-Dispatch rows of extensions/controller-start-omp-records.test.ts and
-# -handover.test.ts start the same Dispatch server (`useRecordsDispatchServer`). Each
-# SKILL_SCENARIOS_PREBUILT_ variable names one, and its
+# -handover.test.ts start the same Dispatch server (`useRecordsDispatchServer`), and
+# rebuild.test.ts's credential-scan rows run the legion of cmd/legion. Each
+# SKILL_SCENARIOS_PREBUILT_ variable names one, and its BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out
+# of the test's copy of the tree (bazel/bun/runner.sh), so label-texts.sh's tree key never reads
+# it. A label checkout of another commit builds its own.
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -117,6 +118,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_LEGION": "//packages/daemon/cmd/legion:legion",
 }
 
 _RIG_ENV = dict(

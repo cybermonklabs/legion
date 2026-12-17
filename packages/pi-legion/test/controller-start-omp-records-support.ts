@@ -35,6 +35,7 @@ import {
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
+import { prebuiltProgram } from "./prebuilt-program";
 
 const { setup } = ompNatsGuard();
 
@@ -140,12 +141,8 @@ interface RecordsFixture extends ControllerFixture {
  * inside its first row, which on a 4-CPU runner outlasted the row's own work several times over.
  */
 function useRecordsDispatchServer(): () => Promise<string> {
-  const { SKILL_SCENARIOS_PREBUILT_DISPATCH: prebuilt, TEST_SRCDIR } = process.env;
-  if (prebuilt === undefined || prebuilt === "") return useDispatchServerBuild();
-  const server =
-    path.isAbsolute(prebuilt) || TEST_SRCDIR === undefined
-      ? prebuilt
-      : path.join(TEST_SRCDIR, prebuilt);
+  const server = prebuiltProgram("SKILL_SCENARIOS_PREBUILT_DISPATCH");
+  if (server === undefined) return useDispatchServerBuild();
   return () => Promise.resolve(server);
 }
 

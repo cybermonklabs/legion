@@ -21,6 +21,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
+import { prebuiltProgram } from "../../test/prebuilt-program";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
 import { type Checkout, checkoutFrom, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { readCatchUpCard } from "./catch-up-capture";
@@ -6844,12 +6845,19 @@ const LEGION_BUILD: Wait = { part: "the go build of cmd/legion", boundMs: 600_00
 const withGo = hostGate({ programs: ["go"] });
 
 // The stand-in above answers as the credentials form answers; these rows hold that to the form of
-// a legion built from this checkout, once for the file. Their names hold no "rebuild", so a run
-// that selects the stage's rows by that word builds no binary.
+// a legion built from this checkout, once for the file: the cmd/legion Bazel builds where the run
+// names it in SKILL_SCENARIOS_PREBUILT_LEGION (//packages/pi-legion:bun_test does), else the host
+// go's build. Their names hold no "rebuild", so a run that selects the stage's rows by that word
+// builds no binary.
 withGo.describe("a legion built from this checkout", () => {
   const bin = temporaryDirectory("credentials-legion");
-  const legion = path.join(bin, "legion");
+  let legion = path.join(bin, "legion");
   beforeAll(async () => {
+    const prebuilt = prebuiltProgram("SKILL_SCENARIOS_PREBUILT_LEGION");
+    if (prebuilt !== undefined) {
+      legion = prebuilt;
+      return;
+    }
     if (withGo.missing) return;
     const build = await spawnWithinAsync(
       LEGION_BUILD,

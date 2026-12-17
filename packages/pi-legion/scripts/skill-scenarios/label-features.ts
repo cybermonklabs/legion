@@ -182,6 +182,22 @@ function command(label: string, argv: string[], env: Environment) {
     throw new Error(`${argv.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
   return result.stdout.toString().trimEnd();
 }
+
+let labelFeaturesBinary: string | undefined;
+
+/** label-features.go, built once in this process: it imports the standard library alone, so one
+ * build serves every label, where `go run` loaded and linked it again for each read, most of a
+ * second each on a 4-CPU runner. The directory goes as the process exits. */
+function labelFeaturesProgram(env: Environment): string {
+  if (labelFeaturesBinary !== undefined) return labelFeaturesBinary;
+  const dir = mkdtempSync(path.join(os.tmpdir(), "label-features-program-"));
+  process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+  const binary = path.join(dir, "label-features");
+  command(import.meta.dir, ["go", "build", "-o", binary, "label-features.go"], env);
+  labelFeaturesBinary = binary;
+  return binary;
+}
+
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
  * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
  * under: it checks each git step and the hash, so a failed one fails the key and no record is
@@ -278,11 +294,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(
-        JSON.parse(
-          command(label, ["go", "run", path.join(import.meta.dir, "label-features.go"), label], env)
-        )
-      );
+      .parse(JSON.parse(command(label, [labelFeaturesProgram(env), label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -386,19 +398,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       !attested && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
-            JSON.parse(
-              command(
-                label,
-                [
-                  "go",
-                  "run",
-                  path.join(import.meta.dir, "label-features.go"),
-                  "-step-roles",
-                  label,
-                ],
-                env
-              )
-            )
+            JSON.parse(command(label, [labelFeaturesProgram(env), "-step-roles", label], env))
           );
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
