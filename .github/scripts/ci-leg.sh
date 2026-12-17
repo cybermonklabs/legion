@@ -42,7 +42,10 @@
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
 #             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
 #             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
+#             build cache (about 1 GB, ci.yaml's test-x86_64); worker-image-cache=true where it
+#             holds //packages/daemon:worker_image, else worker-image-cache=false, so only the leg
+#             that builds the worker image restores the digest of the registry cache it reads
+#             (ci.yaml's test-x86_64); dispatch-build-cache, the entry's
 #             fact; and, for each tool an install step of ci.yaml puts at a path its tests read from
 #             a variable and puts on no PATH (so the runner's identity, LEGION_RUNNER_TOOLS, is the
 #             same with it or without it), <tool>=true where the entry's env_inherit (the variables
@@ -917,17 +920,19 @@ cmd_failed_targets() {
 VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false infra=false darwin_vet=false worker_image=false label pair tool variable wanted name tools=()
   [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
       //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/daemon:worker_image) worker_image=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
+  echo "worker-image-cache=$worker_image" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   for pair in "${VARIABLE_TOOLS[@]}"; do
     tool=${pair%%=*} variable=${pair#*=} wanted=false
@@ -940,7 +945,7 @@ cmd_restores() {
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet worker-image-cache=$worker_image ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

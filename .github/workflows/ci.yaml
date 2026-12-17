@@ -755,6 +755,31 @@ jobs:
       - name: Point the darwin vet at its build cache
         if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
         run: echo "LEGION_DARWIN_VET_GOCACHE=$RUNNER_TEMP/go-build-darwin" >> "$GITHUB_ENV"
+      # The digest of the registry cache //packages/daemon:worker_image reads, which
+      # worker-image.yaml's build on main saved: a restore finds it in this ref's own scope, which
+      # only this ref's runs write, or in main's, which only runs of main's own workflow files
+      # write. Only the leg whose part holds that target restores it (ci-leg.sh restores), and the
+      # target inherits it as WORKER_IMAGE_CACHE_DIGEST; with none, it builds every step.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
+      - id: worker-image-cache
+        if: steps.restores.outputs.worker-image-cache == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-image-cache-digest
+          key: worker-image-cache-digest
+          restore-keys: worker-image-cache-digest-
+      - name: Hand the worker image target the registry cache digest main saved
+        if: steps.worker-image-cache.outputs.cache-matched-key != ''
+        env:
+          MATCHED: ${{ steps.worker-image-cache.outputs.cache-matched-key }}
+        run: |
+          digest=$(<"$RUNNER_TEMP/worker-image-cache-digest")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::warning::$MATCHED holds no sha256 digest, so the worker image target builds every step"
+            exit 0
+          fi
+          echo "WORKER_IMAGE_CACHE_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "$MATCHED: the worker image target reads ghcr.io/cybermonklabs/legion/worker-image-cache@$digest"
       # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files

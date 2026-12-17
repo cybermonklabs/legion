@@ -6,9 +6,10 @@ body: >-
   `agent-secrets` and `legion-carry` with the commit, so a commit that changes no Go input
   compiles nothing. The binaries are byte for byte the ones the single go stage built. The
   published build on main also writes every stage's layers to the public registry cache
-  `ghcr.io/cybermonklabs/legion/worker-image-cache:main`, which it never reads itself, and CI's
-  image target `//packages/daemon:worker_image` reads that cache, so a merge group runs only the
-  stages its change reaches.
+  `ghcr.io/cybermonklabs/legion/worker-image-cache`, which it never reads itself, and saves the
+  digest of that export in main's Actions cache scope. CI's image target
+  `//packages/daemon:worker_image` reads the cache at that digest and never by a tag, so a merge
+  group runs only the stages its change reaches, and builds every step when no digest is saved.
 time: 2026-12-17T08:37:22Z
 custom:
     Issue: INFRA-6469
