@@ -141,7 +141,8 @@ const (
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
 // window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results.
+// acceptance and before_merge results. A parameter of the base's pull_request rules that the
+// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -150,6 +151,7 @@ const (
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
+	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
