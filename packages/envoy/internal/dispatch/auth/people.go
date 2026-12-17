@@ -38,7 +38,8 @@ type PersonMembership struct {
 	SignedOut    bool
 	SignedInAt   time.Time
 	HostedDomain string
-	// ReadAt is the database's now() of the read every other field rests on.
+	// ReadAt is the database's now() of the read every other field rests on, also for a read
+	// that found no row (PeopleStore.Membership).
 	ReadAt time.Time
 }
 
@@ -86,7 +87,8 @@ type PeopleStore interface {
 	// is yes or the question fails it records a hold for the earlier account in the same
 	// transaction, answering held true.
 	SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives OutlivingAsk) (held bool, err error)
-	// Membership reads email's membership; found is false for a person who never signed in.
+	// Membership reads email's membership; found is false for a person who never signed in, whose
+	// membership is empty but for ReadAt.
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
 	// Confirm records a refresh that confirmed email's Cognito-pool membership now, with the
 	// refresh token to use next.

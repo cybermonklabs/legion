@@ -907,7 +907,8 @@ func TestLockForShareOrdersAMintAndAnotherAccountsSignIn(t *testing.T) {
 
 // Membership tells a stored token that does not open (sealed under another key, or stored in
 // plain text) from no token, and answers with it the row's sign-in, hosted domain and the
-// database's time of the read, all from one statement.
+// database's time of the read, all from one statement. An address with no row is found false,
+// and its answer still carries that statement's time.
 func TestMembershipTellsATokenThatDoesNotOpenFromNoToken(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
@@ -948,5 +949,12 @@ func TestMembershipTellsATokenThatDoesNotOpenFromNoToken(t *testing.T) {
 	after := databaseNow(t, database.Pool)
 	if got.Unopenable || got.RefreshToken != "refresh-3" || got.TokenRead != *stored.RefreshToken || !got.SignedInAt.Equal(stored.SignedInAt) || got.HostedDomain != "example.com" || !within(&got.ReadAt, before, after) {
 		t.Fatalf("a token that opens: %#v; want refresh-3, the sealed value read, signed in at %s, example.com, read between %s and %s", got, stored.SignedInAt, before, after)
+	}
+
+	before = databaseNow(t, database.Pool)
+	none, found, err := people.Membership(ctx, "nobody@example.com")
+	after = databaseNow(t, database.Pool)
+	if err != nil || found || !within(&none.ReadAt, before, after) || none != (auth.PersonMembership{ReadAt: none.ReadAt}) {
+		t.Fatalf("an address with no row: %#v, found %t, %v; want not found, nothing but the read's time, between %s and %s", none, found, err, before, after)
 	}
 }

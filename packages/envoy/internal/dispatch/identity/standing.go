@@ -49,8 +49,9 @@ type Standing struct {
 	// Rule is what holds the person, and RuleNone where Held is false.
 	Rule HoldRule
 	// AsOf is the database's time of the read the answer rests on: the first read of the
-	// person's row, or the read after a refresh; zero when the person has no row. An answer read
-	// before a hold was recorded thus carries an earlier time than any answer read after it.
+	// person's row, which a person with no row is answered too, or the read after a refresh. An
+	// answer read before a hold was recorded thus carries an earlier time than any answer read
+	// after it.
 	AsOf time.Time
 }
 

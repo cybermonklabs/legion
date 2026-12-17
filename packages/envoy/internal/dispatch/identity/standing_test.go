@@ -656,7 +656,8 @@ func (r *holdRig) setToken(email, value string) {
 // Each answer carries the database time of the read it rests on. An answer from the row alone
 // carries that read's time. A not-held answer by the 24-hour rule carries the first read's, earlier
 // than the moment the refresh began, and a held answer after a refresh carries the read after it,
-// later than both.
+// later than both. An address with no people row is not held, as of the read that found none: on a
+// database whose now() is fixed, its answer and a row's carry that instant exactly.
 func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
@@ -688,5 +689,17 @@ func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 	held := r.standing(ada)
 	if !held.Held || !held.AsOf.After(asked) || !held.AsOf.After(notHeld.AsOf) {
 		t.Fatalf("the answer after the refused refresh = %+v, want held as of the read after the refresh began at %s, later than %s", held, asked, notHeld.AsOf)
+	}
+
+	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	fixed := &Membership{People: store.NewPgPeopleStore(fixedDatabaseClock(t, r.database, at), testSigningKey, nil), Sessions: r.sessions, SignIn: r.refresher, Rule: r.rule}
+	for _, tc := range []struct {
+		email string
+		held  bool
+	}{{"nobody@example.com", false}, {ada, true}} {
+		answer, err := fixed.Standing(context.Background(), tc.email)
+		if err != nil || answer.Held != tc.held || !answer.AsOf.Equal(at) {
+			t.Errorf("Standing of %s on a database whose now() is %s = %+v, %v; want held %t as of that instant", tc.email, at, answer, err, tc.held)
+		}
 	}
 }
