@@ -395,8 +395,10 @@ const (
 	searchBM25Wide searchBM25Path = iota
 	// searchBM25Narrow reads each kind's best matches through the kind's own index, whose scan
 	// walks only that kind's postings, and scores each candidate from its text on the index over
-	// every kind. A search of projects holding less than searchBM25WideShare, and every search
-	// narrowed by more than its projects, reads this way.
+	// every kind, or, while that index is missing, takes the scan's score on its kind's own
+	// statistics (searchBM25BodyScan). A search of projects holding less than searchBM25WideShare,
+	// every search narrowed by more than its projects, and every search while the index over every
+	// kind is missing reads this way.
 	searchBM25Narrow
 	// searchBM25Paths is how many paths there are.
 	searchBM25Paths
