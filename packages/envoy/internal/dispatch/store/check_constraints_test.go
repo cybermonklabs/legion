@@ -344,6 +344,7 @@ var checkKinds = map[string]checkClass{
 	"search_items_bm25_counts.search_items_bm25_counts_elements":                      rowInvariant,
 	"search_items_bm25_fill.search_items_bm25_fill_singleton_check":                   singleton,
 	"search_items_fill.search_items_fill_singleton_check":                             singleton,
+	"search_items_refresh.search_items_refresh_singleton_check":                       singleton,
 	"search_items_queue.search_items_queue_kind_check":                                onlySQL("search item triggers write the queue; Go reads and drains it"),
 	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,
 	"search_records.search_records_check":                                             rowInvariant,

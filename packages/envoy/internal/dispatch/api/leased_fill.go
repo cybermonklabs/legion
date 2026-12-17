@@ -13,9 +13,9 @@ import (
 
 // fillLoop is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/startup_store_loops.go) and that is over for good once the fill's
-// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn, runBM25CountsFillOn and
-// runMeaningVectorsFillOn each build one and hand it to runLeasedFill with its lease;
-// runUnleasedFill builds its own from a store.CursorFill and takes no lease.
+// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn, runBM25CountsFillOn,
+// runSearchItemsRefreshOn and runMeaningVectorsFillOn each build one and hand it to runLeasedFill
+// with its lease; runUnleasedFill builds its own from a store.CursorFill and takes no lease.
 type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
 	// failure line carries: the rows it wrote for a leased fill, the issues it processed for an

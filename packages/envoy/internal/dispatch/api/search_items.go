@@ -171,3 +171,56 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	}
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
 }
+
+// searchItemsRefreshPauseLines are the search items refresh's own words for the pause it shares
+// with the BM25 counts fill (sessionanswers.Pause).
+var searchItemsRefreshPauseLines = sessionanswers.PauseLines{
+	Paused:    "dispatch: the search items refresh paused for slow answers reads",
+	Continues: "dispatch: the search items refresh continues",
+}
+
+// RunSearchItemsRefresh makes the search items refresh's pass (store.RefreshSearchItemsWhen) under
+// searchItemsFillLease, pausing before each batch while the answers reads are slow and resting
+// after each as long as it took, as the BM25 counts fill does, since each row it rewrites costs the
+// database an entry in every index on search_items. The boot runs it on the search items fill's
+// goroutine once RunBM25CountsFill returns, so it holds the same reservation and lease. It waits
+// for serving first, as that fill does, since its pause reads the answers reads this process
+// serves. A search of the present never waits for it (searchItemsReady reads the fill alone).
+func RunSearchItemsRefresh(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-serving:
+	}
+	runSearchItemsRefreshOn(ctx, clock.Real(), database, leases, latency)
+}
+
+// runSearchItemsRefreshOn is RunSearchItemsRefresh once the process serves, with its wait between
+// tries and its pause on c; a nil latency pauses never. A finished refresh, the state of every
+// boot after the pass, takes no lease and writes no line.
+func runSearchItemsRefreshOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+	var pause func(context.Context) error
+	if latency != nil {
+		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), searchItemsRefreshPauseLines)
+	}
+	loop := fillLoop{
+		fill:           func(ctx context.Context) (int64, error) { return database.RefreshSearchItemsWhen(ctx, pause) },
+		done:           database.SearchItemsRefreshDone,
+		retry:          searchItemsFillRetry,
+		gone:           store.ErrSearchItemsRefreshGone,
+		table:          "search_items_refresh",
+		failedLine:     "dispatch: the search items refresh failed",
+		doneFailedLine: "dispatch: reading whether the search items refresh is finished failed",
+		goneLine:       "dispatch: the search items refresh has no record to keep its place in, so this process will not try to refresh again",
+	}
+	done, err := loop.done(ctx)
+	if err != nil {
+		if ctx.Err() != nil || loop.progressRowGone(err) {
+			return
+		}
+		slog.Error(loop.doneFailedLine, "error", err)
+	} else if done {
+		return
+	}
+	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
+}

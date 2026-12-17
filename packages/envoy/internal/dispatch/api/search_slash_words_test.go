@@ -1,0 +1,150 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+)
+
+// slashWordsFixture is a project whose items write words joined by slashes, which Postgres's
+// parser reads as one file token, beside items that hold the other words of the queries more often.
+type slashWordsFixture struct {
+	handler http.Handler
+	// titled is the issue titled `Write "The Spec" for Dispatch/Legion/Envoy`.
+	titled string
+	// comment holds `Dispatch/Legion/Envoy`, a GitHub repository written as `owner/name`, and a
+	// pull request's URL; document is the spec whose text holds a file path.
+	comment, document string
+}
+
+const (
+	slashWordsProject = "RSLASH"
+	slashWordsURL     = "https://" + slashWordsURLPath
+	// slashWordsURLPath is the URL without its scheme, the form a query of the URL reads whole.
+	slashWordsURLPath = "github.com/example/orrery/pull/42"
+	slashWordsPath    = "packages/orrery/internal/sextant.go"
+	// slashWordsLinkURL is the comment's second URL, scheme-less, which the comment writes inside a
+	// markdown link at the end of a sentence.
+	slashWordsLinkURL = "github.com/example/sextant/pull/7"
+)
+
+// seedSlashWords writes the fixture: the titled issue, eight issues whose titles and specs say
+// `write the spec` more often than it does and hold no `legion`, a comment on one of them, and an
+// issue whose spec names a file path.
+func seedSlashWords(t *testing.T) slashWordsFixture {
+	t.Helper()
+	handler := newTestHandler(t)
+	f := slashWordsFixture{handler: handler}
+	f.titled = createInteractionIssue(t, handler, slashWordsProject, `Write "The Spec" for Dispatch/Legion/Envoy`, "").Key
+	var noise []string
+	for i := range 8 {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": slashWordsProject, "title": fmt.Sprintf("Write the spec for gateway %d", i), "force": true,
+			"spec": "Write the spec first. The spec is the contract, so write the spec before the code.",
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create noise issue %d: status=%d body=%s", i, response.Code, response.Body.String())
+		}
+		noise = append(noise, decodeBody[struct {
+			Key string `json:"key"`
+		}](t, response).Key)
+	}
+	commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+noise[0]+"/comments", map[string]any{
+		"body": "Moved the notes to Dispatch/Legion/Envoy, next to cybermonklabs/legion; the patch is " + slashWordsURL +
+			" for review, and [the fix](https://" + slashWordsLinkURL + ").",
+	}, "bob")
+	if commented.Code != http.StatusCreated {
+		t.Fatalf("create comment: status=%d body=%s", commented.Code, commented.Body.String())
+	}
+	f.comment = decodeBody[struct {
+		ID string `json:"id"`
+	}](t, commented).ID
+	pathed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": slashWordsProject, "title": "Reader notes", "force": true,
+		"spec": "# Reader\n\nThe reader lives in " + slashWordsPath + " beside its tests.\n",
+	}, "alice")
+	if pathed.Code != http.StatusCreated {
+		t.Fatalf("create the issue with a path: status=%d body=%s", pathed.Code, pathed.Body.String())
+	}
+	f.document = decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, pathed).PrimaryArtifactID
+	return f
+}
+
+// search answers q in the fixture's project, narrowed to kind, with keywords_only set to mode.
+func (f slashWordsFixture) search(t *testing.T, q, kind, mode string) displaymodel.SearchResponse {
+	t.Helper()
+	return searchResponse(t, f.handler, url.Values{"q": {q}, "kind": {kind}, "project": {slashWordsProject}, "keywords_only": {mode}}.Encode())
+}
+
+func searchResultIDs(body displaymodel.SearchResponse) []string {
+	ids := make([]string, 0, len(body.Results))
+	for _, result := range body.Results {
+		ids = append(ids, result.ID)
+	}
+	return ids
+}
+
+// A word joined to others by slashes is found as a word of its own: the issue titled
+// `Write "The Spec" for Dispatch/Legion/Envoy` leads `write the spec for legion` above eight issues
+// that say `write the spec` more often and hold no `legion`, since its name now holds every word
+// of the query (the title list) and its text holds `legion` (the body list). `legion` alone finds
+// it, `envoy` finds the comment that writes the same three words, and `orrery` finds the spec
+// that names `packages/orrery/internal/sextant.go`. The file name's own `sextant.go` stays one
+// word, as Postgres reads it written alone.
+//
+// Negative control: with the words of slash-joined tokens taken out of the upsert's text and
+// vector (store's upsertSearchItemsQuery) and `/` taken out of store.SearchNameWords' breaks, every
+// row fails: the titled issue is not first for the sentence and absent for `legion`, and the
+// comment and the spec are absent; seen failing so on main.
+func TestAWordJoinedBySlashesIsFoundByEachOfItsWords(t *testing.T) {
+	t.Parallel()
+	f := seedSlashWords(t)
+	for _, mode := range []string{"true", "false"} {
+		if body := f.search(t, "write the spec for legion", "issue", mode); len(body.Results) == 0 || body.Results[0].ID != f.titled {
+			t.Errorf("keywords_only=%s: q=\"write the spec for legion\" answers %v; want %s first", mode, searchResultIDs(body), f.titled)
+		}
+		for _, row := range []struct{ q, kind, id string }{
+			{"legion", "issue", f.titled},
+			{"Dispatch Legion Envoy", "issue", f.titled},
+			{"envoy", "comment", f.comment},
+			{"orrery", "document", f.document},
+			// A URL that closes a markdown link, which Postgres stores with its `).` attached; quoted, so
+			// a match by its host alone, which every github.com URL shares, does not count.
+			{`"` + slashWordsLinkURL + `"`, "comment", f.comment},
+		} {
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
+				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			}
+		}
+	}
+}
+
+// A slash-joined token, a path and a URL written whole still find what writes them whole: the
+// parts are added beside the token, never in its place.
+//
+// Negative control: with the parts written in place of the token (search_items' text and vector
+// built from the parts alone), `Dispatch/Legion/Envoy`, `cybermonklabs/legion` and the path find
+// nothing, since Postgres reads each query as the one file token no row then holds.
+func TestASlashJoinedTokenAPathAndAURLStillMatchWhole(t *testing.T) {
+	t.Parallel()
+	f := seedSlashWords(t)
+	for _, mode := range []string{"true", "false"} {
+		for _, row := range []struct{ q, kind, id string }{
+			{"Dispatch/Legion/Envoy", "issue", f.titled},
+			{"cybermonklabs/legion", "comment", f.comment},
+			{slashWordsURLPath, "comment", f.comment},
+			{slashWordsPath, "document", f.document},
+			{`"` + slashWordsPath + `"`, "document", f.document},
+		} {
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
+				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			}
+		}
+	}
+}

@@ -99,12 +99,16 @@ func (startup *startupState) startStoreLoops() {
 	// costs one take of the lease and one read of the record.
 	//
 	// Once that fill's pass returns, the same goroutine makes the BM25 counts fill's pass, the
-	// counts of each long search item, under the same lease and the same reservation, so at most one
-	// process makes either pass at a time (api.RunBM25CountsFill). That pass waits for serving
-	// first, as the keyword fill does, since its pause reads the answers reads this process serves.
+	// counts of each long search item, and then the search items refresh's, which writes every row
+	// again after a change to what a row holds, under the same lease and the same reservation, so
+	// at most one process makes any of the three passes at a time (api.RunBM25CountsFill,
+	// api.RunSearchItemsRefresh). Those two wait for serving first, as the keyword fill does, since
+	// their pause reads the answers reads this process serves. The refresh comes last: the count
+	// triggers keep the counts of every row it rewrites, and a search never waits for it.
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
+		api.RunSearchItemsRefresh(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 	}()
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
