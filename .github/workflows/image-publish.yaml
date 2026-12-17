@@ -12,8 +12,10 @@ name: Image Publish
 #   ci-images                  copies every row of .github/ci-images.yaml and every tool asset of
 #                              .github/ci-tools.yaml that the package does not hold yet
 #                              (.github/scripts/mirror-ci-images.sh, .github/scripts/mirror-ci-tools.sh).
-#   browser-image,             build and push the browser image (linux/amd64) and the
-#   pgvector-textsearch-image  pgvector-textsearch image (an index of linux/amd64 and linux/arm64)
+#   browser-image,             build and push the browser image (linux/amd64), the
+#   pgvector-textsearch-image, pgvector-textsearch image (an index of linux/amd64 and linux/arm64)
+#   tar-build-image            and the tar-build image (linux/amd64), in which the worker image's
+#                              tar stage builds GNU tar,
 #                              through .github/workflows/ci-image-build.yaml, which pushes only
 #                              where the image the row pins was built from another recipe than
 #                              this tree's: its prepare job compares the published image's recipe
@@ -106,3 +108,10 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
+
+  tar-build-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions: *image-build
+    with:
+      dockerfile: .github/tar-build/tar-build.Dockerfile
+      context: .github/tar-build

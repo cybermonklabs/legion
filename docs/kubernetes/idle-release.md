@@ -200,7 +200,7 @@ The wakes are these:
     A listener of an earlier release kept the message on the role's kept lane for the role's next holder, and the row ended there.
 
   - A kept prompt to an agent of a task is published with keep and names no source session as a hook prompt is, to the claim of the worker on that agent's step, so the listener that refuses such a keep answers it `404` too.
-    The workflow writes one for the review round cap, which asks an agent of a task's planning, implementation, testing or review step to revise the plan and finish it with the task's other agents on Envoy.
+    The workflow writes one for the review round cap, which asks an agent of a task's planning, implementation, testing or review step to stop the rounds, agree one new plan at the root cause and work through it with the task's other agents in one pass on Envoy.
     It writes one for an attestation too: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
     Its row waits the same way and for the same hour, and reaches a session that holds the role inside it.
     It holds the pod from idle release only while the claim it carries runs, is starting, or was suspended by an idle release, which the row's own first attempt wakes.

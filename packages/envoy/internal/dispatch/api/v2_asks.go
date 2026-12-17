@@ -286,6 +286,12 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
+	return scanAskV2Rows(rows, read.markOf != "")
+}
+
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByID's named
+// statements select too; marked is whether it selects the caller's snooze.
+func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
 	for rows.Next() {
@@ -304,7 +310,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if read.markOf != "" {
+		if marked {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -447,12 +453,35 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
+// askV2ByIDRead and askV2MarkedByIDRead are the statement askV2Rows builds for the one ask $1
+// names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
+// named so the static guards read its text where askV2ByID sends it.
+var (
+	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
+		` + askReadFrom + askScopeJoin + `
+		where a.id = $1
+		order by a.id`
+	askV2MarkedByIDRead = `select ` + askReadColumns + askV2Columns + `, sn.snoozed_until
+		` + askReadFrom + askScopeJoin + `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
+		where a.id = $1
+		order by a.id`
+)
+
 // askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
 // one, or 404 ASK_NOT_FOUND.
 func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf}
-	read.where("a.id = " + read.argument(id))
-	rows, err := s.askV2Rows(ctx, q, read, nil)
+	var held pgx.Rows
+	var err error
+	if markOf == "" {
+		held, err = q.Query(ctx, askV2ByIDRead, id)
+	} else {
+		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the asks: %w", err)
+	}
+	rows, err := scanAskV2Rows(held, markOf != "")
 	if err != nil {
 		return nil, err
 	}

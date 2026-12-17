@@ -168,6 +168,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
+	if readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")); len(readers) > 0 {
+		boot.ProjectRepositoryReaders = readers
+	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {

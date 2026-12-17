@@ -27,18 +27,18 @@ work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# stage <shape> <runner temp> <run> [<jq edit>]: the shape's BEP as <runner temp>/leg/<run>/bep.json,
+# stage <shape> <runner temp> [<jq edit>]: the shape's BEP as <runner temp>/leg/ordinary/bep.json,
 # its URIs pointed at a copy of its testlogs under <runner temp>/bazel-out/k8-fastbuild/testlogs.
 stage() {
-  local shape=$1 temp=$2 run=$3 edit=${4:-.}
+  local shape=$1 temp=$2 edit=${3:-.}
   local testlogs="$temp/bazel-out/k8-fastbuild/testlogs"
-  mkdir -p "$testlogs" "$temp/leg/$run"
+  mkdir -p "$testlogs" "$temp/leg/ordinary"
   cp -R "$shapes/$shape/testlogs/." "$testlogs/"
   local uri root data
   uri=$(jq -r -n 'first(inputs | select(.id.testResult) | .testResult.testActionOutput[] | select(.name == "test.log") | .uri)' "$shapes/$shape/bep.json")
   root=${uri%%/testlogs/*}/testlogs/
   data=$(< "$shapes/$shape/bep.json")
-  printf '%s\n' "${data//"$root"/"file://$testlogs/"}" | jq -c "$edit" > "$temp/leg/$run/bep.json"
+  printf '%s\n' "${data//"$root"/"file://$testlogs/"}" | jq -c "$edit" > "$temp/leg/ordinary/bep.json"
 }
 
 # run_tool <runner temp> <argument>...: runs the script, its stdout in $out, stderr in $err, exit
@@ -53,8 +53,8 @@ run_tool() {
 
 echo "case: a retried test's results and its whole testlogs directory are kept"
 temp="$work/flaky"
-stage flaky "$temp" ordinary
-run_tool "$temp" test-arm64 1 ordinary
+stage flaky "$temp"
+run_tool "$temp" test-arm64 1
 kept="$temp/leg/ordinary"
 check "exits 0" "$(is "$status" 0)"
 check "one line per attempt" "$(is "$(wc -l < "$kept/test-results.jsonl" | tr -d ' ')" 2)"
@@ -66,27 +66,26 @@ for file in test.log test.xml test.outputs/try.txt test_attempts/attempt_1.log t
   check "keeps $file as Bazel wrote it" \
     "$(cmp -s "$shapes/flaky/testlogs/flaky_test/$file" "$kept/testlogs/flaky_test/$file" && echo true || echo false)"
 done
-check "says what it kept" "$(contains "$out" "kept 2 ordinary test result(s)")"
+check "says what it kept" "$(contains "$out" "kept 2 test result(s)")"
 
-echo "case: the fresh run's evidence goes to its own directory, an external repository's under external/"
+echo "case: an external repository's testlogs keep their path under external/"
 temp="$work/cold"
-stage cold "$temp" fresh
-run_tool "$temp" test-arm64 2 fresh
-kept="$temp/leg/fresh"
+stage cold "$temp"
+run_tool "$temp" test-arm64 2
+kept="$temp/leg/ordinary"
 check "exits 0" "$(is "$status" 0)"
 check "three results" "$(is "$(wc -l < "$kept/test-results.jsonl" | tr -d ' ')" 3)"
 check "an external repository's target keeps its path" "$(is "$(cat "$kept/testlogs/external/ext+/ext_test/test.log")" "$(cat "$shapes/cold/testlogs/external/ext+/ext_test/test.log")")"
 check "a target's test outputs are kept unzipped" \
   "$(cmp -s "$shapes/cold/testlogs/reports_test/test.outputs/screens/note.txt" "$kept/testlogs/reports_test/test.outputs/screens/note.txt" && echo true || echo false)"
-check "nothing is written for the ordinary run" "$(is "$(ls "$temp/leg")" fresh)"
 
 echo "case: a result the cache served says which cache"
 temp="$work/cached"
-stage cold "$temp" ordinary '
+stage cold "$temp" '
   if .id.testResult["label"] == "//:pass_test" then .testResult.cachedLocally = true
   elif .id.testResult["label"] == "//:reports_test" then .testResult.executionInfo.cachedRemotely = true
   else . end'
-run_tool "$temp" test-x86_64 1 ordinary
+run_tool "$temp" test-x86_64 1
 results="$temp/leg/ordinary/test-results.jsonl"
 check "exits 0" "$(is "$status" 0)"
 check "a local hit is reused-local" "$(is "$(jq -r 'select(.id["label"] == "//:pass_test") | .execution' "$results")" reused-local)"
@@ -95,10 +94,10 @@ check "a run is executed" "$(is "$(jq -r 'select(.id["label"] == "@@ext+//:ext_t
 
 echo "case: a directory that is gone and a URI that is no file path are named and left out"
 temp="$work/gone"
-stage cold "$temp" ordinary '
+stage cold "$temp" '
   if .id.testResult["label"] == "//:reports_test" then .testResult.testActionOutput |= map(if .name == "test.log" then .uri = "bytestream://cache/blobs/0/1" else . end) else . end'
 rm -rf "$temp/bazel-out/k8-fastbuild/testlogs/pass_test"
-run_tool "$temp" test-browser 1 ordinary
+run_tool "$temp" test-browser 1
 check "exits 0" "$(is "$status" 0)"
 check "names the directory that is gone" "$(contains "$err" "pass_test is not on this runner; not copied")"
 check "names the URI that is no file path" "$(contains "$err" "bytestream://cache/blobs/0/1 is no file:// path; not copied")"
@@ -107,12 +106,12 @@ check "still lists every result" "$(is "$(wc -l < "$temp/leg/ordinary/test-resul
 
 echo "case: a BEP cut off inside its last event keeps the events before it"
 temp="$work/cut"
-stage flaky "$temp" ordinary
+stage flaky "$temp"
 bep="$temp/leg/ordinary/bep.json"
 last=$(grep -m 1 -n '^{"id":{"testSummary"' "$bep" | cut -d: -f1)
 { head -n "$((last - 1))" "$bep"; sed -n "${last}p" "$bep" | cut -c 1-80; } > "$work/cut.json"
 mv "$work/cut.json" "$bep"
-run_tool "$temp" test-arm64 3 ordinary
+run_tool "$temp" test-arm64 3
 check "exits 0" "$(is "$status" 0)"
 check "keeps both attempts written before the cut" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 2)"
 check "still copies the directory" "$(is "$(test -f "$temp/leg/ordinary/testlogs/flaky_test/test.log" && echo yes)" yes)"
@@ -128,7 +127,7 @@ cp "$tool" "$checkout/.github/scripts/"
 printf 'module example.com/m/pkg\n' > "$checkout/pkg/go.mod"
 # stage_go <runner temp> [<jq edit>]: the cold shape so changed, and leg/go-tests.
 stage_go() {
-  stage cold "$1" ordinary "if .id.testResult[\"label\"] == \"//:pass_test\" then .id.testResult[\"label\"] = \"//pkg:wrapped_test\" else . end | ${2:-.}"
+  stage cold "$1" "if .id.testResult[\"label\"] == \"//:pass_test\" then .id.testResult[\"label\"] = \"//pkg:wrapped_test\" else . end | ${2:-.}"
   printf '%s\n' 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1' 'Executing tests from //pkg:wrapped_test' \
     '-----------------------------------------------------------------------------' \
     '=== RUN   TestOne' '--- PASS: TestOne (0.01s)' 'PASS' > "$1/bazel-out/k8-fastbuild/testlogs/pass_test/test.log"
@@ -143,7 +142,7 @@ run_copy() {
 echo "case: an executed result of a wrapped Go test becomes its test2json events, and a shell harness's none"
 temp="$work/go"
 stage_go "$temp"
-run_copy "$temp" test-arm64 1 ordinary
+run_copy "$temp" test-arm64 1
 events="$temp/leg/ordinary/go-test-events"
 file=bazel-test-arm64-1-pkg-wrapped_test-1-1-1.jsonl
 check "exits 0" "$(is "$status" 0)"
@@ -162,7 +161,7 @@ check "says it kept one" "$(contains "$out" "and 1 Go test events file(s)")"
 echo "case: a reused result of a Go test has no events"
 temp="$work/go-cached"
 stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testResult.cachedLocally = true else . end'
-run_copy "$temp" test-arm64 1 ordinary
+run_copy "$temp" test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes no events" "$(is "$(test -e "$temp/leg/ordinary/go-test-events" && echo yes || echo no)" no)"
 
@@ -170,7 +169,7 @@ echo "case: a leg with no list of its Go tests says so and converts nothing"
 temp="$work/go-unlisted"
 stage_go "$temp"
 rm "$temp/leg/go-tests"
-run_copy "$temp" test-arm64 1 ordinary
+run_copy "$temp" test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "names the missing list" "$(contains "$err" "no $temp/leg/go-tests (ci-leg.sh prepare writes it)")"
 check "writes no events" "$(is "$(test -e "$temp/leg/ordinary/go-test-events" && echo yes || echo no)" no)"
@@ -179,7 +178,7 @@ check "still keeps every result" "$(is "$(wc -l < "$temp/leg/ordinary/test-resul
 echo "case: a run that left no BEP has nothing to keep"
 temp="$work/none"
 mkdir -p "$temp"
-run_tool "$temp" test-arm64 1 ordinary
+run_tool "$temp" test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says the BEP is missing" "$(contains "$out" "the ordinary run left no $temp/leg/ordinary/bep.json")"
 check "writes nothing" "$(is "$(find "$temp" -type f | wc -l | tr -d ' ')" 0)"
@@ -188,7 +187,7 @@ echo "case: the ledger before Bazel starts, and the rest of it the evidence adds
 temp="$work/ledger"
 mkdir -p "$temp/leg"
 printf '%s\n' //pkg:wrapped_test //:pass_test > "$work/requested.txt"
-run_tool "$temp" ledger test-arm64 1 ordinary "$work/requested.txt"
+run_tool "$temp" ledger test-arm64 1 "$work/requested.txt"
 ledger="$temp/leg/ordinary/go-test-events/bazel"
 check "ledger exits 0" "$(is "$status" 0)"
 check "it names the one invocation" "$(is "$(cat "$ledger/invocations.jsonl")" '{"name":"test-arm64-1"}')"
@@ -197,7 +196,7 @@ check "its executed.jsonl starts empty" "$(is "$(wc -c < "$ledger/test-arm64-1/e
 check "it writes no bep.json and no go-targets.txt" \
   "$(is "$(test -e "$ledger/test-arm64-1/bep.json" && echo bep)$(test -e "$ledger/test-arm64-1/go-targets.txt" && echo go)" "")"
 stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testResult.cachedLocally = true else . end | if .id.targetConfigured["label"] == "//:pass_test" then .id.targetConfigured["label"] = "//pkg:wrapped_test" else . end'
-run_copy "$temp" test-arm64 1 ordinary
+run_copy "$temp" test-arm64 1
 check "the evidence exits 0" "$(is "$status" 0)"
 check "it keeps the run's BEP beside the ledger" \
   "$(cmp -s "$temp/leg/ordinary/bep.json" "$ledger/test-arm64-1/bep.json" && echo true || echo false)"
@@ -208,18 +207,18 @@ check "the reused result adds no line to executed.jsonl" "$(is "$(wc -c < "$ledg
 echo "case: a run with no ledger gets none from the evidence"
 temp="$work/no-ledger"
 stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then .testResult.cachedLocally = true else . end'
-run_copy "$temp" test-arm64 1 ordinary
+run_copy "$temp" test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes no ledger" "$(is "$(test -e "$temp/leg/ordinary/go-test-events/bazel" && echo yes || echo no)" no)"
 
-echo "case: a run it does not know, or a missing argument, is a usage error"
-run_tool "$temp" test-arm64 1 cached
-check "an unknown run exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <ordinary|fresh>")"
-run_tool "$temp" test-arm64 1
-check "two arguments exit 2" "$(is "$status" 2)"
-run_tool "$temp" ledger test-arm64 1 ordinary
+echo "case: a missing or extra argument is a usage error"
+run_tool "$temp" test-arm64 1 ordinary
+check "three arguments exit 2" "$(is "$status" 2)"
+check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg>")"
+run_tool "$temp" test-arm64
+check "one argument exits 2" "$(is "$status" 2)"
+run_tool "$temp" ledger test-arm64 1
 check "a ledger with no labels file exits 2" "$(is "$status" 2)"
-check "names the ledger usage" "$(contains "$err" "leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>")"
+check "names the ledger usage" "$(contains "$err" "leg-evidence.sh ledger <job> <leg> <labels file>")"
 
 summary "leg-evidence.sh keeps each result's provenance, each target's testlogs and each executed Go test result's test2json events beside a run's BEP"
