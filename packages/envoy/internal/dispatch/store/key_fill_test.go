@@ -574,6 +574,90 @@ func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 	checkCensus(t, ctx, database, "after PUB-1 moved to MOVE")
 }
 
+// TestTheIssueSessionsFillAndAnIssueMoveDoNotDeadlock: the release before this one fills
+// issue_sessions by taking EXCLUSIVE on the table and then inserting a batch of rows, whose key
+// trigger locks each row's issue (`for key share`); a move holds its issue's row and re-keys the
+// same table. Taken in that order the two would deadlock, so a move takes the ROW EXCLUSIVE lock of
+// every table its re-key writes before it locks any issue row (issues_move_lock_order,
+// 20261217063012). This holds the fill's two table locks in one transaction, starts a move in
+// another, waits until the move is blocked on the table lock rather than holding an issue row, runs
+// the fill's own multi-row batch statement (fillIssueSessionsFirstBatchQuery), commits, and reads
+// both ends: no deadlock, and the fill's rows keyed by the issue's new project.
+//
+// Control: the statement trigger dropped. The move takes the issue row first, the batch's insert
+// waits for that row, and Postgres aborts one of the two with 40P01.
+func TestTheIssueSessionsFillAndAnIssueMoveDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openMigratedTestStore(t, latestVersion)
+	keyExec(t, ctx, database.Pool, "seed the projects, the issue and its events",
+		`insert into projects (key, name, default_assignee) values ('LOCK', 'Locked', 'alice'), ('MOVE', 'Moved', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('LOCK-1', 'LOCK', 1, 'Locked', '{"kind":"user","id":"alice"}', 'U0001')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+			('LOCK-1', 1, 'comment.created', '{"kind":"session","id":"ses_one"}'::jsonb, '{}', false, '2026-10-01T09:00:00Z'),
+			('LOCK-1', 2, 'comment.created', '{"kind":"session","id":"ses_two"}'::jsonb, '{}', false, '2026-10-01T09:05:00Z')`,
+		`delete from issue_sessions where issue_key = 'LOCK-1'`)
+
+	fill, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fill's batch: %v", err)
+	}
+	defer func() { _ = fill.Rollback(context.Background()) }()
+	var fillPID int
+	if err := fill.QueryRow(ctx, `select pg_backend_pid()`).Scan(&fillPID); err != nil {
+		t.Fatalf("read the fill's backend: %v", err)
+	}
+	// The locks the release before's batch takes, in its own order
+	// (store/issue_sessions_fill.go, tryFillIssueSessionsBatch).
+	keyExec(t, ctx, fill, "take the fill's table locks",
+		`lock table events in access share mode`, `lock table issue_sessions in exclusive mode`)
+
+	moved := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(ctx, `update issues set project_key = 'MOVE' where key = 'LOCK-1'`)
+		moved <- err
+	}()
+	received := false
+	waitErr := testwait.Until(t, "the move to wait for the fill's table lock, or to finish", func() (error, bool) {
+		select {
+		case err := <-moved:
+			received = true
+			return err, true
+		default:
+		}
+		var waiting bool
+		err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid)))`, fillPID).Scan(&waiting)
+		return err, err != nil || waiting
+	})
+	if waitErr != nil {
+		t.Fatalf("the move, or the read of what it waits on: %v", waitErr)
+	}
+	if received {
+		t.Fatal("the move finished while the fill held EXCLUSIVE on issue_sessions, so this test read no lock order")
+	}
+
+	var written int64
+	var lastIssue *string
+	var lastSeq *int32
+	if err := fill.QueryRow(ctx, fillIssueSessionsFirstBatchQuery, 10).Scan(&written, &lastIssue, &lastSeq); err != nil {
+		t.Fatalf("the fill's batch, with a move waiting for its table: %v", err)
+	}
+	if err := fill.Commit(ctx); err != nil {
+		t.Fatalf("commit the fill's batch: %v", err)
+	}
+	if err := testwait.Receive(t, "the move to finish once the fill commits", moved); err != nil {
+		t.Fatalf("the move: %v", err)
+	}
+	if written != 2 {
+		t.Errorf("the fill's batch wrote %d rows, want 2", written)
+	}
+	for _, session := range []string{"ses_one", "ses_two"} {
+		if got := readKeys(t, ctx, database.Pool, "issue_sessions", `issue_key = 'LOCK-1' and session_id = '`+session+`'`, []string{"project_key"}); !slices.Equal(got, []string{"MOVE"}) {
+			t.Errorf("the fill's row for %s holds the keys %v, want [MOVE], the project its issue moved to", session, got)
+		}
+	}
+}
+
 // TestAFirstInsertRacingAnIssueMoveTakesTheNewProject: the first row of a table whose key only its
 // trigger holds, inserted and held open while another transaction moves its issue to another
 // project, commits keyed by the new project. The key trigger reads the issue `for key share`, and

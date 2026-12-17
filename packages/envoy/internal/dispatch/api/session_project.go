@@ -38,17 +38,17 @@ func newSessionProjectMemory() *bytelru.Cache[string, string] {
 // recordSessionProjectQuery writes the session's own row (agent_sessions) for a proven broker
 // token: $1 the session, $2 the one project the token is held to (empty for none), $3 the token's
 // project list as the broker answered it, $4 the person it acts for (empty for none), $5 when the
-// token expires (null where the broker named no expiry). The token holds the session to one
-// project where it is scoped to one named project ($2), or where it is a limited member's token
-// whose list names exactly one project. project_key is set once, by the first such token, and
-// never changed after.
+// broker minted the token (null where its answer carries no iat), $6 the token's digest. The token
+// holds the session to one project where it is scoped to one named project ($2), or where it is a
+// limited member's token whose list names exactly one project. project_key is set once, by the
+// first such token, and never changed after.
 //
-// listed_projects, listed_at and listed_until are the newest token's: a token writes them only
-// where it expires no earlier than the token that wrote them (listed_until), or where that token
-// named no expiry. The broker's answer carries no issue time, and a session's tokens of one kind
-// live alike, so the token issued later expires later; a token issued earlier that reaches a
-// server late, after a newer one was written by any server, changes none of them. A token that
-// names no expiry writes them only over a row whose token named none either.
+// listed_projects, listed_at, listed_iat and listed_token are the newest token's. A token writes
+// them where the row holds no list yet, or where its own (iat, digest) sorts after the pair that
+// wrote them: the digest decides an exact tie, and decides it the same way on every server, so two
+// servers that each served some of a session's tokens end at one row whatever order the tokens
+// reached them in. A token whose answer carries no iat writes them only over a row with no list,
+// so Dispatch guesses no order where the broker named none.
 //
 // It answers the project this token holds the session to and the project the row keeps, so a
 // token that names another is logged.
@@ -61,28 +61,32 @@ const recordSessionProjectQuery = `
 				then ($3::text[])[1]
 		end as project_key
 	), written as (
-		insert into public.agent_sessions as a (id, project_key, listed_projects, listed_at, listed_until)
-		select $1::text, token.project_key, $3::text[], now(), $5::timestamptz from token
+		insert into public.agent_sessions as a (id, project_key, listed_projects, listed_at, listed_iat, listed_token)
+		select $1::text, token.project_key, $3::text[], now(), $5::timestamptz, $6::text from token
 		on conflict (id) do update set project_key = coalesce(a.project_key, excluded.project_key),
-			listed_projects = case when a.listed_until is null or excluded.listed_until >= a.listed_until
+			listed_projects = case when public.dispatch_session_token_is_newer(a.listed_at, a.listed_iat, a.listed_token, excluded.listed_iat, excluded.listed_token)
 				then excluded.listed_projects else a.listed_projects end,
-			listed_at = case when a.listed_until is null or excluded.listed_until >= a.listed_until
+			listed_at = case when public.dispatch_session_token_is_newer(a.listed_at, a.listed_iat, a.listed_token, excluded.listed_iat, excluded.listed_token)
 				then excluded.listed_at else a.listed_at end,
-			listed_until = case when a.listed_until is null or excluded.listed_until >= a.listed_until
-				then excluded.listed_until else a.listed_until end
+			listed_iat = case when public.dispatch_session_token_is_newer(a.listed_at, a.listed_iat, a.listed_token, excluded.listed_iat, excluded.listed_token)
+				then excluded.listed_iat else a.listed_iat end,
+			listed_token = case when public.dispatch_session_token_is_newer(a.listed_at, a.listed_iat, a.listed_token, excluded.listed_iat, excluded.listed_token)
+				then excluded.listed_token else a.listed_token end
 		returning a.project_key
 	)
 	select (select project_key from token), (select project_key from written)`
 
 // recordSessionProject writes the session's own row for actor, a session a proven broker token
-// names (brokerTokenActor) on the request r, whose token expires at expires (the zero time where
-// the broker named none): the one project the token holds the session to, and the token's list.
+// names (brokerTokenActor) on the request r, which the broker minted at minted (the zero time
+// where its answer carries no iat): the one project the token holds the session to, and the
+// token's list.
 //
 // A process remembers each token it wrote a session's row for, by the session and a digest of the
 // token r presents, so a token's later requests write nothing; a new token writes again, whatever
 // its list. Whether the write changes the list is the database's to decide: the row keeps the
-// newest token's (recordSessionProjectQuery), so two processes that each wrote some of a session's
-// tokens agree on the row whatever order the tokens reached them in.
+// token whose (iat, digest) sorts last (recordSessionProjectQuery), so two servers that each
+// served some of a session's tokens agree on the row whatever order the tokens reached them in,
+// and a token the broker minted earlier that arrives late changes nothing.
 //
 // A read-only credential, a credential that names a cut, and a request that names as_of write
 // nothing: each reads at a past time, or may not write at all, and such a read writes no table but
@@ -94,7 +98,7 @@ const recordSessionProjectQuery = `
 // refuses until that project exists). The request it rides on is answered without it, and waits
 // for it at most sessionProjectWriteTimeout. A token naming a project other than the one the row
 // keeps is logged, and the row keeps its first.
-func (s *server) recordSessionProject(r *http.Request, actor model.Actor, expires time.Time) {
+func (s *server) recordSessionProject(r *http.Request, actor model.Actor, minted time.Time) {
 	credential := actor.Credential
 	if s.deps.Store == nil || credential == nil || credential.Session == "" {
 		return
@@ -114,22 +118,25 @@ func (s *server) recordSessionProject(r *http.Request, actor model.Actor, expire
 	if listed == nil {
 		listed = []string{}
 	}
-	var until *time.Time
-	if !expires.IsZero() {
-		until = &expires
+	var iat *time.Time
+	if !minted.IsZero() {
+		iat = &minted
 	}
-	key := ""
-	if token, presented := ciphertoken.Presented(r); presented && s.sessionProjects != nil {
-		digest := sha256.Sum256([]byte(token))
-		key = credential.Session + "\x00" + hex.EncodeToString(digest[:16])
-		if _, written := s.sessionProjects.Get(key); written {
-			return
+	digest, key := "", ""
+	if token, presented := ciphertoken.Presented(r); presented {
+		sum := sha256.Sum256([]byte(token))
+		digest = hex.EncodeToString(sum[:])
+		key = credential.Session + "\x00" + digest
+		if s.sessionProjects != nil {
+			if _, written := s.sessionProjects.Get(key); written {
+				return
+			}
 		}
 	}
 	writeCtx, done := context.WithTimeout(ctx, sessionProjectWriteTimeout)
 	defer done()
 	var held, kept *string
-	if err := s.deps.Store.Pool.QueryRow(writeCtx, recordSessionProjectQuery, credential.Session, project, listed, person, until).
+	if err := s.deps.Store.Pool.QueryRow(writeCtx, recordSessionProjectQuery, credential.Session, project, listed, person, iat, digest).
 		Scan(&held, &kept); err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: the session's own project was not recorded; the next request writes it",
@@ -141,7 +148,7 @@ func (s *server) recordSessionProject(r *http.Request, actor model.Actor, expire
 		slog.Warn("dispatch: a session's token names a project other than the one the session keeps; the session keeps its first",
 			"session_id", credential.Session, "token_project", *held, "session_project", *kept)
 	}
-	if key != "" {
+	if key != "" && s.sessionProjects != nil {
 		s.sessionProjects.PutSize(key, "", int64(max(len(key), sessionProjectEntryBytes)))
 	}
 }

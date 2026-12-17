@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -213,15 +215,20 @@ func TestASessionKeepsItsFirstProject(t *testing.T) {
 }
 
 // TestTheNewestTokenListsTheSessionAcrossServers: two servers on one store record one session's
-// tokens, each token on the server its turn names. Server A records a narrow token (one project),
-// server B a wide token the broker issued later (two projects), and server A a narrow token issued
-// later still: the row then lists the newest token's narrow list, though server A had already
-// written that list once, and each server's memory names only its own tokens. A token issued
-// before the newest, reaching server B last, changes nothing. And a token's second request, on the
-// server that wrote it, writes nothing.
+// tokens, each on the server its turn names, and the row keeps the token the broker minted last,
+// by the `iat` its answer carries (`oauthwire.Introspection.IssuedAt`). Server A records a narrow
+// token (one project), server B a wide token minted a minute later, and server A a narrow token
+// minted later still: the row then lists the newest token's narrow list, though server A had
+// written that list once already and each server's memory names only its own tokens. A token
+// minted before the newest, reaching server B last, changes nothing. A token's second request, on
+// the server that wrote it, writes nothing.
 //
-// Control: the row's write without its newest-token condition lets the late older token's wide
-// list replace the newest token's.
+// Each token here expires an hour after the same instant, so none of it turns on the expiry; the
+// cases that the expiry would read wrong are TestTheSessionsListIgnoresTheTokensExpiry's.
+//
+// Control: the row's write without its newest-token condition
+// (public.dispatch_session_token_is_newer) lets the late older token's wide list replace the
+// newest token's.
 func TestTheNewestTokenListsTheSessionAcrossServers(t *testing.T) {
 	t.Parallel()
 	first := newBrokerTokenRig(t)
@@ -229,10 +236,11 @@ func TestTheNewestTokenListsTheSessionAcrossServers(t *testing.T) {
 	secondHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: first.database, brokerTokens: stubBrokerTokens(t, first.broker)})
 	second := &brokerTokenRig{handler: secondHandler, database: first.database, broker: first.broker}
 	caller := newBrokerCaller(t)
-	issued := time.Now()
-	token := func(name string, at time.Duration, projects ...string) string {
-		answer := liveNamedTokenAt(caller.jkt, issued.Add(at))
+	lives := time.Now()
+	token := func(name string, minted time.Duration, projects ...string) string {
+		answer := liveNamedTokenAt(caller.jkt, lives)
 		answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, projects
+		answer.IssuedAt = brokerIssuedAt(lives.Add(minted))
 		first.broker.Says(name, answer)
 		return name
 	}
@@ -246,9 +254,9 @@ func TestTheNewestTokenListsTheSessionAcrossServers(t *testing.T) {
 	presentWhoami(t, first, caller, token("narrow-1", 0, brokerTestProject))
 	listed("server A's first narrow token", brokerTestProject)
 	presentWhoami(t, second, caller, token("wide", time.Minute, brokerTestProject, "SOLO"))
-	listed("server B's later wide token", brokerTestProject, "SOLO")
+	listed("server B's token, minted later", brokerTestProject, "SOLO")
 	presentWhoami(t, first, caller, token("narrow-2", 2*time.Minute, brokerTestProject))
-	listed("server A's newest narrow token, a list server A had written before", brokerTestProject)
+	listed("server A's newest token, whose list server A had written before", brokerTestProject)
 
 	// The newest token's second request, on the server that wrote it, writes nothing.
 	setAside := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -261,5 +269,108 @@ func TestTheNewestTokenListsTheSessionAcrossServers(t *testing.T) {
 	}
 
 	presentWhoami(t, second, caller, token("late-older", 30*time.Second, brokerTestProject, "SOLO"))
-	listed("a token issued before the newest, reaching server B last", brokerTestProject)
+	listed("a token minted before the newest, reaching server B last", brokerTestProject)
+}
+
+// brokerIssuedAt is an answer's `iat` for a token the broker minted at that instant: seconds since
+// the epoch to the millisecond, as cipher/oauth's introspect writes it.
+func brokerIssuedAt(minted time.Time) float64 {
+	return float64(minted.UTC().UnixMilli()) / 1000
+}
+
+// TestTheSessionsListIgnoresTheTokensExpiry: the row keeps the token minted last whatever the
+// tokens' expiries say, which an order by expiry would read wrong, and it keeps a token's list
+// through an exact tie and an answer with no `iat` the same way on every server.
+//
+//   - Two tokens expiring within one second of each other, minted a millisecond apart: the row
+//     takes the one minted second, which an order by whole-second expiry could not tell apart.
+//   - A token minted later that lives a minute, after one minted earlier that lives an hour: the
+//     row takes the newer one, where an order by expiry would keep the older.
+//   - Two tokens with the same `iat`: the digest of the token decides, so both servers keep the
+//     same one whichever order they see them in.
+//   - A token whose answer carries no `iat`, which a broker built before
+//     `oauthwire.Introspection.IssuedAt` sends: it fills a row with no list, and over a row that
+//     holds one it writes nothing, so no order is guessed.
+//
+// Control: the row's write without its newest-token condition: the first case keeps the token
+// minted first, and the last lets the token with no `iat` replace a list.
+func TestTheSessionsListIgnoresTheTokensExpiry(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	seedSessionProjects(t, rig.database, brokerTestProject, "SOLO")
+	secondHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database, brokerTokens: stubBrokerTokens(t, rig.broker)})
+	second := &brokerTokenRig{handler: secondHandler, database: rig.database, broker: rig.broker}
+	caller := newBrokerCaller(t)
+	base := time.Now().Truncate(time.Second)
+	// A token named, minted at an instant, living for a while, listing projects.
+	token := func(name string, minted time.Time, lives time.Duration, projects ...string) string {
+		answer := liveNamedTokenAt(caller.jkt, base)
+		answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, projects
+		answer.ExpiresAt = minted.Add(lives).Unix()
+		answer.IssuedAt = brokerIssuedAt(minted)
+		rig.broker.Says(name, answer)
+		return name
+	}
+	listed := func(after string, want ...string) {
+		t.Helper()
+		if row, ok := readSessionRow(t, rig.database, brokerTestSession); !ok || !slices.Equal(row.listed, want) {
+			t.Errorf("after %s the session's row lists %v (a row: %t), want %v", after, row.listed, ok, want)
+		}
+	}
+	forget := func() {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(context.Background(), `delete from agent_sessions where id = $1`, brokerTestSession); err != nil {
+			t.Fatalf("clear the session's row: %v", err)
+		}
+	}
+
+	// Two tokens whose expiries fall in one second, minted a millisecond apart.
+	presentWhoami(t, rig, caller, token("same-second-first", base, time.Hour, brokerTestProject, "SOLO"))
+	presentWhoami(t, rig, caller, token("same-second-second", base.Add(time.Millisecond), time.Hour-time.Millisecond, brokerTestProject))
+	listed("two tokens expiring in one second, minted a millisecond apart", brokerTestProject)
+
+	// A token minted later that lives a minute, after one minted earlier that lives an hour.
+	forget()
+	presentWhoami(t, rig, caller, token("long-lived", base, time.Hour, brokerTestProject, "SOLO"))
+	presentWhoami(t, rig, caller, token("short-lived", base.Add(time.Minute), time.Minute, brokerTestProject))
+	listed("a newer token that lives a minute after an older one that lives an hour", brokerTestProject)
+
+	// Two tokens with the same iat: the digest decides, the same way on both servers.
+	forget()
+	tie := base.Add(2 * time.Minute)
+	lower, higher := "tie-aaa", "tie-zzz"
+	if tokenDigest(lower) > tokenDigest(higher) {
+		lower, higher = higher, lower
+	}
+	token(lower, tie, time.Hour, brokerTestProject, "SOLO")
+	token(higher, tie, time.Hour, brokerTestProject)
+	presentWhoami(t, rig, caller, lower)
+	presentWhoami(t, second, caller, higher)
+	listed("an exact tie, the greater digest second", brokerTestProject)
+	forget()
+	presentWhoami(t, second, caller, higher)
+	presentWhoami(t, rig, caller, lower)
+	listed("the same tie, the greater digest first", brokerTestProject)
+
+	// A token whose answer carries no iat fills an empty row and replaces no list.
+	forget()
+	noIat := liveNamedTokenAt(caller.jkt, base)
+	noIat.ProjectScope, noIat.Projects = ciphertoken.ProjectScopePerson, []string{brokerTestProject, "SOLO"}
+	rig.broker.Says("no-iat", noIat)
+	presentWhoami(t, rig, caller, "no-iat")
+	listed("a token with no iat over a row with no list", brokerTestProject, "SOLO")
+	presentWhoami(t, second, caller, token("minted", base.Add(3*time.Minute), time.Hour, brokerTestProject))
+	listed("a token with an iat over a list a token with none wrote", brokerTestProject)
+	widerNoIat := noIat
+	widerNoIat.Projects = []string{brokerTestProject, "SOLO"}
+	rig.broker.Says("no-iat-again", widerNoIat)
+	presentWhoami(t, rig, caller, "no-iat-again")
+	listed("a token with no iat over a list a minted token wrote", brokerTestProject)
+}
+
+// tokenDigest is the digest recordSessionProject keys a token by: the hex SHA-256 of the token the
+// request presents, which the rigs here present as the token's own name.
+func tokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
