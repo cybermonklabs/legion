@@ -20,10 +20,12 @@ const (
 	stateDelivered = "delivered"
 )
 
-// kvRecord is a ledger record's value. at is informational: every age is read from the entry's
-// KV timestamp, the server's clock, which every pod shares. A record carrying a field this build
-// does not know decodes as the attempted or delivered record it is: encoding/json ignores
-// unknown fields.
+// kvRecord is a ledger record's value. at is informational: a record's age is this process's
+// clock (KVConfig.Now) less the entry's KV timestamp, which the server stamps (judge), so it reads
+// both clocks, and a pod whose clock runs ahead of the server's reads every record older by that
+// much, one behind it younger; an attempt this process holds is aged on its own clock alone
+// (holds). A record carrying a field this build does not know decodes as the attempted or
+// delivered record it is: encoding/json ignores unknown fields.
 //
 // It keeps no map of those fields, unlike the registry's records (store.EncodeKeeping), because
 // each write states the writer's own attempt as a whole new value: value builds the record fresh

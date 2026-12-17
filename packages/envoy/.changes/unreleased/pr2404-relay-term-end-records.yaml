@@ -64,13 +64,17 @@ body: |-
     pod unsubscribes its pull's inbox as soon as its term ends, or as soon as the lease's loss
     deadline passes. The server then drops the waiting pull request without handing it another
     message: measured, a message stored just after the unsubscribe went to the next holder's pull
-    only. The next holder's restart of the consumer does not do this when no message awaits an
-    ack, because that restart updates the consumer in place and the old request stays. Each pull
-    request still waits 30 s, as before. The pod sends no pull request after its term ends, and it
-    does not start a pull. A message that reaches the pod after its term ended and before the
-    unsubscribe lands is not forwarded and gets no answer: no `done`, no NAK and no progress. The
-    next holder's restart of the session's consumer at its ack floor gives the message to that
-    holder. If no restart comes, the server delivers it again after the consumer's 60 s ack wait.
+    only. That holds on a NATS server with neither leaf nodes nor gateways enabled, as every hub
+    envoy-infra deploys is: with either on, the server goes on handing messages to a pull request
+    it took less than 2 s before, and such a message comes to the next holder at its restart of
+    the consumer or after the ack wait. The next holder's restart of the consumer does not drop
+    the request when no message awaits an ack, because that restart updates the consumer in place
+    and the old request stays. Each pull request still waits 30 s, as before. The pod sends no
+    pull request after its term ends, and it does not start a pull. A message that reaches the
+    pod after its term ended and before the unsubscribe lands is not forwarded and gets no answer:
+    no `done`, no NAK and no progress. The next holder's restart of the session's consumer at its
+    ack floor gives the message to that holder. If no restart comes, the server delivers it again
+    after the consumer's 60 s ack wait.
     A frame that the pod forwarded before its term ended keeps the 750 ms settle grace as before.
     A frame whose send waits for the pod's session-consumer connection is not sent if the term
     ended or the loss deadline passed before the connection came back. When the term ends, the pod

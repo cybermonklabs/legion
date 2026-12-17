@@ -115,8 +115,11 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 // the server to hand that request nothing more detaches the pull (Detach): the server drops a
 // waiting request whose inbox has no subscriber, at the next message it would deliver to it or
 // the next time it reads its waiting requests, without handing it that message (nats-server
-// v2.15.1 server/consumer.go:4519-4559, nextWaiting, and :5143-5157, processWaiting). A nil bound
-// bounds nothing.
+// v2.15.1 server/consumer.go:4519-4559, nextWaiting, and :5143-5157, processWaiting). That holds
+// on a server with neither leaf nodes nor gateways enabled: with either on, the server goes on
+// handing messages to a request it took less than 2 s before, since a leaf node or a gateway may
+// still carry its interest (defaultGatewayRecentSubExpiration, consumer.go:4522 and :5145-5149). A
+// nil bound bounds nothing.
 type PullBound func() time.Duration
 
 // ErrSessionPullBound ends a pull's Next once the pull's bound (PullBound) has run out: Next hands

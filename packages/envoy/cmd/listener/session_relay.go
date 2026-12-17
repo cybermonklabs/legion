@@ -2193,14 +2193,22 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 // and the server goes on sharing messages between that request and the next holder's: measured,
 // each got every other message. So the unsubscribe is what leaves the next holder the only puller.
 //
-// Two limits of that unsubscribe, and what holds each. First, on a clustered hub the unsubscribe
+// Three limits of that unsubscribe, and what holds each. First, on a clustered hub the unsubscribe
 // crosses the routes before the server that holds the consumer sees it, and that delay was not
 // measured. Second, a pod cut off from the server whose connection the server still holds cannot
 // unsubscribe at all, so its waiting request stays until the server drops the connection or the
 // request's 30 s expire. In both cases the drop on arrival below keeps a message the server hands
 // this pod from being forwarded, so the session never gets it twice, and the message reaches the
 // next holder after the session consumer's ack wait (60 s) or at that holder's next restart of the
-// consumer at its ack floor, whichever comes first.
+// consumer at its ack floor, whichever comes first. Third, the drop of a request with no subscriber
+// holds only on a server with neither leaf nodes nor gateways enabled: with either on, the server
+// goes on handing messages to a request it took less than 2 s before whose inbox has no local
+// subscriber left, since a leaf node or a gateway may carry that interest
+// (defaultGatewayRecentSubExpiration, consumer.go:4522 and :5145-5149). A message it hands such a
+// request reaches no reader and comes to the next holder in the same two ways. No hub envoy-infra
+// renders enables either: the production render (infra/gcp/testdata/production-render.golden) sets
+// no leafnodes or gateway block, so the chart's defaults, off, stand, and its Service opens neither
+// port (clusteredhub_kube.go).
 //
 // A message the pull receives once the term is over, before that unsubscribe lands, is not
 // forwarded to the session and is not answered, with no done, nak or progress. The server
