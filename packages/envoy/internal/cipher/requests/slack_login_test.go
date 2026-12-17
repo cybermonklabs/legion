@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 // slackStandIn is Slack's token endpoint for the rows below: each refresh it answers rotates the
 // chain to access-<n> and refresh-<n>, n counting from 2, lasting twelve hours, unless refuse is
 // set, when it answers Slack's refusal of a refresh token. It keeps the refresh token each refresh
-// sent, and holds the first refresh until hold is closed when hold is set.
+// sent, signals each on arrived, and while hold is set holds each refresh until hold is closed.
 type slackStandIn struct {
 	server  *httptest.Server
 	mu      sync.Mutex
@@ -45,7 +46,7 @@ func newSlackStandIn(t *testing.T) *slackStandIn {
 		n, refuse, hold := len(s.sent)+1, s.refuse, s.hold
 		s.mu.Unlock()
 		s.arrived <- struct{}{}
-		if hold != nil && n == 2 {
+		if hold != nil {
 			<-hold
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -69,6 +70,11 @@ func (s *slackStandIn) refreshes() []string {
 // minter is a slack-login minter of one broker process over m's store, refreshing at s.
 func (s *slackStandIn) minter(m *Machine) Minter {
 	return (&secrets.SlackLogin{Chains: m.Store, TokenURL: s.server.URL, HTTP: s.server.Client()}).Mint
+}
+
+// minterAt is minter, reading the time from now.
+func (s *slackStandIn) minterAt(m *Machine, now func() time.Time) Minter {
+	return (&secrets.SlackLogin{Chains: m.Store, TokenURL: s.server.URL, HTTP: s.server.Client(), Now: now}).Mint
 }
 
 // expiredSlackLogin is a slack-login secret of the fixture's operator whose sign-in's access token
@@ -159,23 +165,34 @@ func TestASlackRefusalOfARefreshFailsTheReleaseAndKeepsTheSecretServed(t *testin
 }
 
 // TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh: two broker processes, each with
-// a minter of its own over the one database, release one slack-login secret at once while its
-// access token is expired. The first refreshes at Slack under the chain's row lock; the second
-// waits on that row, and once the first has stored Slack's pair it serves the same token with no
-// refresh of its own, so Slack sees one refresh and no third live token is made.
+// a minter of its own over the one database, release one slack-login secret at once when the chain
+// already stored comes due, as it does in its twelfth hour. The first refreshes at Slack under the
+// chain's row lock (select … for update); the second waits on that row, and once the first has
+// stored Slack's pair it serves the same token with no refresh of its own, so Slack sees one refresh
+// and no third live token is made.
 func TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	slack := newSlackStandIn(t)
-	slack.hold = make(chan struct{})
-	first, second := slack.minter(m), slack.minter(m)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	first, second := slack.minterAt(m, now), slack.minterAt(m, now)
 	secret := expiredSlackLogin("SLACK_POD", policy.TierHuman)
 	req := secrets.MintRequest{Name: "SLACK_POD", Source: "SLACK_POD", Type: policy.TypeSlackLogin, HumanTier: true, Value: secret.Value}
+	if minted, err := first(t.Context(), req); err != nil || minted.Value != "access-2" {
+		t.Fatalf("the release that stores the chain = %+v, %v; want access-2", minted, err)
+	}
+	clock.Add(int64(11*time.Hour + 30*time.Minute))
+	slack.mu.Lock()
+	slack.hold = make(chan struct{})
+	slack.mu.Unlock()
 	type result struct {
 		minted secrets.Minted
 		err    error
 	}
 	firstDone, secondDone := make(chan result, 1), make(chan result, 1)
+	<-slack.arrived
 	go func() {
 		minted, err := first(context.WithoutCancel(t.Context()), req)
 		firstDone <- result{minted, err}
@@ -198,10 +215,10 @@ func TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh(t *testing
 	})
 	close(slack.hold)
 	a, b := <-firstDone, <-secondDone
-	if a.err != nil || b.err != nil || a.minted.Value != "access-2" || b.minted.Value != "access-2" {
+	if a.err != nil || b.err != nil || a.minted.Value != "access-3" || b.minted.Value != "access-3" {
 		t.Fatalf("the two releases served %+v and %+v; want Slack's one new token for both", a, b)
 	}
-	if sent := slack.refreshes(); len(sent) != 1 {
-		t.Fatalf("Slack was sent %d refreshes; want one", len(sent))
+	if sent := slack.refreshes(); len(sent) != 2 || sent[1] != "refresh-2" {
+		t.Fatalf("Slack was sent refreshes %v; want the one that stored the chain and one more, of the refresh token it rotated to", sent)
 	}
 }

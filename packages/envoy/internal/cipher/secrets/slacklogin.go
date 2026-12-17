@@ -157,10 +157,11 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, fmt.Errorf("%w: wait for another release of this Slack login: %w", ErrMintUpstream, err)
 	}
 	defer release()
-	// From the lock on, the work runs to the caller's deadline but not to its leaving: a caller that
-	// went away once Slack had rotated the chain would drop Slack's answer or the write of it, and
-	// lose the pair, whose replaced refresh token then works only within Slack's grace period.
-	work, stop := withoutCaller(ctx)
+	// From the lock on, the work runs to a bound of its own (slackWorkBound), neither to the
+	// caller's leaving nor to its deadline: either one, falling once Slack had rotated the chain,
+	// would drop Slack's answer or the write of it, and lose the pair, whose replaced refresh token
+	// then works only within Slack's grace period.
+	work, stop := context.WithTimeout(context.WithoutCancel(ctx), slackWorkBound)
 	defer stop()
 	var served slackChain
 	refreshed := false
@@ -262,20 +263,10 @@ func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn Slac
 	return next, nil
 }
 
-// slackWorkBound bounds a chain's work under a caller with no deadline, as the airlock's proxy mints:
-// the refresh's own attempts are bounded (mintAttemptTimeout, mintWaitBudget), and this bounds the
-// database's part too.
+// slackWorkBound bounds a chain's read, refresh and write once its lock is taken. The refresh's own
+// attempts are bounded (mintAttemptTimeout, mintWaitBudget), so this bounds the database's part,
+// with room for both.
 const slackWorkBound = time.Minute
-
-// withoutCaller is ctx's values and deadline, or slackWorkBound where it has none, without the
-// cancellation its caller's leaving brings.
-func withoutCaller(ctx context.Context) (context.Context, context.CancelFunc) {
-	detached := context.WithoutCancel(ctx)
-	if end, ok := ctx.Deadline(); ok {
-		return context.WithDeadline(detached, end)
-	}
-	return context.WithTimeout(detached, slackWorkBound)
-}
 
 func (m *SlackLogin) now() time.Time {
 	if m.Now != nil {

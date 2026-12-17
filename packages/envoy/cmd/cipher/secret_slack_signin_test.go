@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -42,20 +43,29 @@ const slackTestAuthorize = "https://slack.com/oauth/v2_user/authorize"
 // and the refresh token and expiry that rotation adds.
 const slackRotatingAnswer = `{"ok": true, "access_token": "` + slackTestAccess + `", "token_type": "Bearer", "scope": "chat:write", "user_id": "U12345", "app_id": "A12345", "team": {"id": "T012345", "name": "Example Workspace"}, "enterprise": null, "is_enterprise_install": false, "refresh_token": "` + slackTestRefresh + `", "expires_in": 43200}`
 
-// slackFake stands in for Slack's oauth.v2.user.access: it records each exchange's form and
-// answers each with answer.
+// slackTestScopes is what the fake's protected-resource metadata advertises, as
+// https://mcp.slack.com/.well-known/oauth-protected-resource does.
+var slackTestScopes = []string{"channels:history", "search:read.public", "users:read"}
+
+// slackFake stands in for Slack's oauth.v2.user.access, recording each exchange's form and
+// answering each with answer, and for the Slack MCP server's protected-resource metadata.
 type slackFake struct {
 	answer string
 	mu     sync.Mutex
 	forms  []url.Values
 }
 
-// useSlackFake serves a slackFake as slackTokenURL for the rest of t. The form never fetches the
-// authorization endpoint, so nothing stands in for it.
+// useSlackFake serves a slackFake as slackTokenURL and slackResourceMetadataURL for the rest of t.
+// The form never fetches the authorization endpoint, so nothing stands in for it.
 func useSlackFake(t *testing.T, answer string) *slackFake {
 	t.Helper()
 	fake := &slackFake{answer: answer}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/.well-known/oauth-protected-resource" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": "https://mcp.slack.com", "scopes_supported": slackTestScopes})
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/oauth.v2.user.access" || r.ParseForm() != nil {
 			http.NotFound(w, r)
 			return
@@ -67,9 +77,10 @@ func useSlackFake(t *testing.T, answer string) *slackFake {
 		_, _ = io.WriteString(w, fake.answer)
 	}))
 	t.Cleanup(server.Close)
-	restore := slackTokenURL
+	restoreToken, restoreMetadata := slackTokenURL, slackResourceMetadataURL
 	slackTokenURL = server.URL + "/api/oauth.v2.user.access"
-	t.Cleanup(func() { slackTokenURL = restore })
+	slackResourceMetadataURL = server.URL + "/.well-known/oauth-protected-resource"
+	t.Cleanup(func() { slackTokenURL, slackResourceMetadataURL = restoreToken, restoreMetadata })
 	return fake
 }
 
@@ -195,16 +206,17 @@ func redirected(redirect string, query url.Values) string {
 
 // requireAuthorizeLink fails t unless link, an authorize link's query, asks Slack for a code for
 // the test's client back at redirect, under an S256 PKCE challenge and a state, for the Slack MCP
-// server's resource, naming no scope: the app's own scopes are the ones Slack grants.
+// server's resource and the scopes its protected-resource metadata advertises, as omp's own
+// sign-in asks for them.
 func requireAuthorizeLink(t *testing.T, link url.Values, redirect string) {
 	t.Helper()
-	for key, want := range map[string]string{"response_type": "code", "client_id": slackTestClientID, "redirect_uri": redirect, "code_challenge_method": "S256", "resource": "https://mcp.slack.com"} {
+	for key, want := range map[string]string{"response_type": "code", "client_id": slackTestClientID, "redirect_uri": redirect, "code_challenge_method": "S256", "resource": "https://mcp.slack.com", "scope": strings.Join(slackTestScopes, " ")} {
 		if got := link.Get(key); got != want {
 			t.Errorf("the link's %s = %q, want %q (link %v)", key, got, want, link)
 		}
 	}
-	if link.Get("state") == "" || link.Get("code_challenge") == "" || link.Has("scope") {
-		t.Errorf("the link %v; want a state and a code_challenge, and no scope", link)
+	if link.Get("state") == "" || link.Get("code_challenge") == "" {
+		t.Errorf("the link %v; want a state and a code_challenge", link)
 	}
 }
 

@@ -13,8 +13,9 @@ import (
 // answers in its place, and commits, so the lock is held from the read through the write. A use of
 // the same chain on any other connection, another broker pod's among them, waits for the commit
 // and reads what was written. A seed brought by a chain that is already stored is dropped: only
-// the first use stores one. A use that fails, and a use that answers nil, write nothing; a failed
-// use's error is returned as it is.
+// the first use stores one. A use that answers nil leaves the chain as it read it, the seed it
+// stored included; a use that fails writes nothing, the seed included, and its error is returned
+// as it is.
 func (s *Store) WithSlackLoginChain(ctx context.Context, source, chain string, seed []byte, use func(sealed []byte) ([]byte, error)) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into slack_login_chains (source, chain, sealed) values ($1, $2, $3)

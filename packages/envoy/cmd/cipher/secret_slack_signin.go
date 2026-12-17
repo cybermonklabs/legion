@@ -32,11 +32,14 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// slackAuthorizeURL is Slack's authorization endpoint, which the sign-in's link opens, and
-// slackTokenURL the method it trades the code at; tests point the second at a stand-in.
+// slackAuthorizeURL is Slack's authorization endpoint, which the sign-in's link opens,
+// slackTokenURL the method it trades the code at, and slackResourceMetadataURL the Slack MCP
+// server's protected-resource metadata (RFC 9728), whose scopes the link asks for; tests point the
+// last two at a stand-in.
 var (
-	slackAuthorizeURL = "https://slack.com/oauth/v2_user/authorize"
-	slackTokenURL     = slackTokenMethod
+	slackAuthorizeURL        = "https://slack.com/oauth/v2_user/authorize"
+	slackTokenURL            = slackTokenMethod
+	slackResourceMetadataURL = "https://mcp.slack.com/.well-known/oauth-protected-resource"
 )
 
 const (
@@ -142,10 +145,15 @@ func slackSignIn(form, clientID, redirectURI, rerun string, deadline time.Time, 
 	if err != nil {
 		return "", err
 	}
+	scopes, err := slackScopes(rerun)
+	if err != nil {
+		return "", err
+	}
 	verifier, state := oauth2.GenerateVerifier(), rand.Text()
 	link := slackAuthorizeURL + "?" + url.Values{
 		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {redirectURI}, "state": {state},
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"}, "resource": {slackResource},
+		"scope": {scopes},
 	}.Encode()
 	redirected := make(chan url.Values, 1)
 	listener, err := net.Listen("tcp", listenAt)
@@ -292,6 +300,23 @@ func slackRedirectCode(query url.Values, state, rerun string) (string, error) {
 		return "", fmt.Errorf("the address the browser was sent to carries no code, so nothing was stored; run %s again", rerun)
 	}
 	return code, nil
+}
+
+// slackScopes is the scopes the Slack MCP server's protected-resource metadata advertises, joined
+// by spaces, which the link asks for, as omp's own sign-in to that server asks for them.
+func slackScopes(rerun string) (string, error) {
+	response, err := redirects.Refused(cipherclient.HTTPClient()).Get(slackResourceMetadataURL)
+	if err != nil {
+		return "", fmt.Errorf("read the Slack MCP server's metadata for the scopes to ask for: %w; nothing was stored; run %s again", err, rerun)
+	}
+	defer response.Body.Close()
+	var metadata struct {
+		Scopes []string `json:"scopes_supported"`
+	}
+	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, slackAnswerLimit)).Decode(&metadata) != nil || len(metadata.Scopes) == 0 {
+		return "", fmt.Errorf("the Slack MCP server's metadata (HTTP %d) names no scopes to ask for, so nothing was stored; run %s again", response.StatusCode, rerun)
+	}
+	return strings.Join(metadata.Scopes, " "), nil
 }
 
 // slackCodeAnswer is the fields of oauth.v2.user.access's answer that the exchange reads.

@@ -687,10 +687,11 @@ Slack replaces the refresh token at each refresh, so the broker keeps the sign-i
 `secret create --type slack-login --slack-client-id ID` and `secret set NAME --slack-client-id ID` make the sign-in themselves, and read no value:
 
 ```sh
-agent-secrets secret create SLACK_USER_TOKEN --owner me --tier human --type slack-login --slack-client-id 1234567890.1234567890
+agent-secrets secret create SLACK_USER_TOKEN --owner me --tier human --type slack-login --default-grant session --slack-client-id 1234567890.1234567890
 ```
 
-The form prints a link to Slack's authorization, `https://slack.com/oauth/v2_user/authorize`, with a PKCE S256 challenge, a state of its own and the Slack MCP server (`https://mcp.slack.com`) as the resource; it asks for no scope, so Slack grants the scopes the app names.
+The form prints a link to Slack's authorization, `https://slack.com/oauth/v2_user/authorize`, with a PKCE S256 challenge, a state of its own, the Slack MCP server (`https://mcp.slack.com`) as the resource, and the scopes that server's protected-resource metadata (`https://mcp.slack.com/.well-known/oauth-protected-resource`) advertises, which the form reads first.
+`--default-grant session` keeps the first approved grant for the rest of the session, so a client that reruns the request when its token ends needs no second approval.
 Open the link and approve the sign-in in Slack.
 Slack then sends the browser to `--slack-redirect-uri`, `http://localhost:3118/callback` unless you name another, which must be one of the app's redirect URLs and is `http://localhost:PORT/PATH` or `http://127.0.0.1:PORT/PATH`.
 The form listens there, on 127.0.0.1 alone, and takes the browser's request.
