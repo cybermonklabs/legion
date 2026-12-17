@@ -241,9 +241,9 @@ func HoldSession(ctx context.Context, issueWorkspace string, agent claim.Agent, 
 const SessionCopiesRemovalBound = 2 * time.Minute
 
 // SessionCopiesRemovalAllowance is how long the daemon's stop of a generation waits past its grace
-// for that removal (internal/launcher's endGeneration, and the daemon's wait for the stop's
-// answer): the bound, plus 10 s for the jj command the bound ends to take procgroup's SIGTERM and
-// SIGKILL and for role-init to exit after it.
+// for that removal, once role-init has reported the shim's end (internal/launcher's endGeneration,
+// and the daemon's wait for the stop's answer): the bound, plus 10 s for the jj command the bound
+// ends to take procgroup's SIGTERM and SIGKILL and for role-init to exit after it.
 const SessionCopiesRemovalAllowance = SessionCopiesRemovalBound + 10*time.Second
 
 // RemoveSessionCopies removes each working copy of agent's session beside the issue's own

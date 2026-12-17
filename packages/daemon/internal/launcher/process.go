@@ -432,11 +432,13 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	return nil
 }
 
-// endGeneration stops active's child: SIGTERM, then a kill once grace and past are over. past is
-// the daemon's stop's wait for role-init's removal of the session's copies, which runs once the
-// role's shim has exited (manager.copyRemoval), and zero for the container's own stop, after which
-// role-init removes nothing. The first stop's end of grace alone is recorded (child.stopBy), which
-// bounds a Claude Code keeper's last save (wait).
+// endGeneration stops active's child: SIGTERM, then a kill once grace is over, or once past is
+// over too where the role's shim has ended by then (child.shimEnded). past is the daemon's stop's
+// wait for role-init's removal of the session's copies, which runs once the shim has exited
+// (manager.copyRemoval), and zero for the container's own stop, after which role-init removes
+// nothing; a role whose shim is still there at the grace's end is killed then, as before. The first
+// stop's end of grace alone is recorded (child.stopBy), which bounds a Claude Code keeper's last
+// save (wait).
 // The kill is first the sweep of the role's user namespace, role-init included (child.sweep),
 // which is what kills a microVM pod's role, whose role-init has no PID namespace to take the
 // role's processes with it, and does nothing where the launcher holds no namespace to sweep; then
@@ -454,7 +456,14 @@ func (m *manager) endGeneration(active *child, grace, past time.Duration) error 
 	select {
 	case <-active.done:
 		return nil
-	case <-time.After(grace + past):
+	case <-time.After(grace):
+	}
+	if past > 0 && closed(active.shimEnded) {
+		select {
+		case <-active.done:
+			return nil
+		case <-time.After(past):
+		}
 	}
 	var swept error
 	if err := active.sweep(); err != nil {
@@ -465,4 +474,17 @@ func (m *manager) endGeneration(active *child, grace, past time.Duration) error 
 	}
 	<-active.done
 	return swept
+}
+
+// closed is whether ch is closed; a nil ch is never.
+func closed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }

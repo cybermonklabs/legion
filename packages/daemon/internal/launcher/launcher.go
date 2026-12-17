@@ -887,7 +887,12 @@ type child struct {
 	// descriptor under one.
 	user   *os.File
 	userMu sync.Mutex
-	done   chan struct{}
+	// shimEnded is closed once role-init has reported the shim's wait status (manager.wait), which
+	// it writes, and closes its end of the pipe, as soon as the shim has exited: what role-init does
+	// after that is the role's teardown and the removal of the session's copies, which the daemon's
+	// stop waits for past its grace (endGeneration). Nil where nothing reports it.
+	shimEnded chan struct{}
+	done      chan struct{}
 }
 
 // sweep kills every process of the generation's role in a microVM pod's container, role-init
@@ -1284,7 +1289,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, shimEnded: make(chan struct{}), done: make(chan struct{})}
 	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
 	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
 	// cannot have reaped role-init, so the number still names it even if it has already exited.
@@ -1547,6 +1552,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		raw, _ := io.ReadAll(active.status)
 		_ = active.status.Close()
 		reported = parseStatus(raw)
+		if reported != nil && active.shimEnded != nil {
+			close(active.shimEnded)
+		}
 	}
 	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, err)
