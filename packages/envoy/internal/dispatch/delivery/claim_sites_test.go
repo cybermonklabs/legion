@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The delivery claim's wait at each site that claims a delivery's effect beside the head write's
@@ -187,7 +188,7 @@ func claimSites() []claimSite {
 // claimSiteContext is ctx carrying delivery, tracked as an entry point's context is, so a second
 // connection taken inside a transaction is refused rather than waited for.
 func claimSiteContext(ctx context.Context, delivery string) context.Context {
-	return store.WithTransactionTracking(withDeliveryID(ctx, delivery))
+	return poolguard.WithTransactionTracking(withDeliveryID(ctx, delivery))
 }
 
 // claimSitePool is a pool of one connection on database whose connections are named name, traced

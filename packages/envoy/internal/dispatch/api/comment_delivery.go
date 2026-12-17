@@ -1026,7 +1026,7 @@ const (
 // before owner locks, an owner call that finds an owner's row held rolls the transaction back and
 // answers a busy (store.HoldRowsBusy), and the write waits for that row holding nothing and runs
 // again (store.RetryHeld). ctx bounds every wait, and must be one the pool tracks for the busy to
-// be told from a wait (store.WithTransactionTracking). Under the test hooks the call is one
+// be told from a wait (poolguard.WithTransactionTracking). Under the test hooks the call is one
 // invocation of the writer prefix names: every wait, retry and transaction of it shows the one
 // name store.TestHookName gives it; production sends no statement for it.
 func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {

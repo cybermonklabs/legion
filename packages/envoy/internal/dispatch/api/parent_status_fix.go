@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // parentStatusFixLease names the lease that one process runs R25's fix under, so that two
@@ -135,11 +136,11 @@ func (pass *parentStatusFixPass) run(ctx context.Context) {
 // process can have run the fix before this one took the lease. When the record is still absent,
 // it plans the fix (planParentStatusFix), runs each step in a transaction of its own, and then
 // writes the record with the number of issues it unlinked and moved, in a statement of its own.
-// The pass tracks its transactions (store.WithTransactionTracking), as every entry point does, so
+// The pass tracks its transactions (poolguard.WithTransactionTracking), as every entry point does, so
 // that beside an earlier build an owner call of its plan or of a step answers a busy row
 // (store.HoldRowsBusy) for that attempt to wait for outside its transaction.
 func (s *server) fixParentStatuses(ctx context.Context) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	pool, err := s.readyPool()
 	if err != nil {
 		return err

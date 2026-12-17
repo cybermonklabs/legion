@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // preStoreDocument is one document as a build before the node and tuple store left it: its id,
@@ -295,7 +296,7 @@ func TestTheBackfillTakesABlockBatchNamingADocumentTwiceAgainAfterAnEarlierBuild
 	}
 	answered := make(chan backfillAnswer, 1)
 	go func() {
-		report, err := wholeBackfill(store.WithTransactionTracking(context.Background()), database)
+		report, err := wholeBackfill(poolguard.WithTransactionTracking(context.Background()), database)
 		answered <- backfillAnswer{report, err}
 	}()
 	storetest.WaitForStatementBehind(t, database, holder, statement)

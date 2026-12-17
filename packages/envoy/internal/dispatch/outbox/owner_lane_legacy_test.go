@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // An abandoned mention's settle beside an earlier build (protocol 0), whose writer holds the
@@ -21,7 +22,7 @@ import (
 // row inside the settle's transaction keeps that transaction open for as long as the row is held.
 func TestASettleBesideAnEarlierBuildWaitsForTheIssuesRowOutsideItsTransaction(t *testing.T) {
 	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

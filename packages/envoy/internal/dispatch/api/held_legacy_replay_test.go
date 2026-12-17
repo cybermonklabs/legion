@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A write of this build beside an earlier build (protocol 0). That build serialises an owner's
@@ -439,7 +440,7 @@ func testEarlierBuildWithdrawals(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: itemRowSessionListener(t, "btw").URL, settle: time.Hour, store: earlierBuildStore(t)})
 	issue := createInteractionIssue(t, handler, "LOCK", "Withdraw behind an earlier build", "A spec.\n")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Queued work", "target": "session:s1", "delivery": "btw"}, "alice")
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	press := &pressTime{done: make(chan struct{})}
 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&press.at); err != nil {
 		t.Fatal(err)
@@ -470,7 +471,7 @@ func testEarlierBuildWithdrawals(t *testing.T) {
 func testEarlierBuildSubscriptionCompletion(t *testing.T) {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, store: earlierBuildStore(t)})
 	issue := createInteractionIssue(t, handler, "LOCK", "Complete a removal behind an earlier build", "A spec.\n")
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	own, actor := issueOwner(issue.Key), model.Actor{Kind: "user", ID: "alice"}
 	seed, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -619,7 +620,7 @@ func testEarlierBuildUndeliverableMention(t *testing.T) {
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "LOCK", "A gone mention behind an earlier build")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	owed, _, err := served.undeliverableDeliveries(ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("undeliverable attempts = %+v, %v", owed, err)
@@ -669,7 +670,7 @@ func testEarlierBuildIssueAskRepair(t *testing.T) {
 	}
 	lock := heldEarlierBuildRow(t, fixture.database, store.IssueOwner(issue.Key))
 	got, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, func() answer {
-		repaired, err := call.repairIssueAsksOf(store.WithTransactionTracking(context.Background()), issue.Key, nil)
+		repaired, err := call.repairIssueAsksOf(poolguard.WithTransactionTracking(context.Background()), issue.Key, nil)
 		return answer{repaired, err}
 	})
 	samples.RequireOutside(t, lock.Statement)
@@ -698,7 +699,7 @@ func testEarlierBuildRewriteWrite(t *testing.T, failed bool) {
 	id := createSessionAsk(t, fixture.handler, fixture.issueKey, "Which region?")
 	// applyAskRewrite's attempt runs under docs.Service.WithPrepared, as the repair's does.
 	call, pid := oneConnectionServerAndDocs(t, fixture.deps)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	ask, err := call.loadAsk(ctx, fixture.database.Pool, id)
 	if err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldWaiterName is the application_name of the connections of the pool a held waiter runs on
@@ -351,7 +352,7 @@ func TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction(t *testing.T) {
 	// the transaction) over a wait of about 9 s, which the package's parallel tests would share
 	// the machine with.
 	s, owner := heldStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	stop := sampleWaiter(t, s)
 	queueHolders(t, s, ownerLock, OwnerLockNamespace, owner.LockKey())
 
@@ -405,7 +406,7 @@ func TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction(t *testing.T) {
 	if locks := advisoryLocksOf(t, s, pid); locks != 0 {
 		t.Errorf("the waiter's backend holds %d advisory locks after its commit, want 0", locks)
 	}
-	if HoldsPooledConnection(ctx) {
+	if poolguard.HoldsPooledConnection(ctx) {
 		t.Errorf("the waiter's context still holds its hold mark after the commit")
 	}
 }
@@ -418,7 +419,7 @@ func TestAnOwnerLockBehindTheSameQueueInsideItsTransactionKeepsItOpen(t *testing
 	// Not parallel: it reads how long a transaction stayed open over a wait of about 9 s behind
 	// holders that each hold their lock for a wall-clock span.
 	s, owner := heldStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	queueHolders(t, s, ownerLock, OwnerLockNamespace, owner.LockKey())
 
 	tx, err := s.Pool.Begin(ctx)
@@ -459,7 +460,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if _, err := held.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
 			t.Fatalf("hold the owner: %v", err)
 		}
-		waiting, cancel := context.WithCancel(WithTransactionTracking(ctx))
+		waiting, cancel := context.WithCancel(poolguard.WithTransactionTracking(ctx))
 		defer cancel()
 		answered := make(chan error, 1)
 		go func() {
@@ -487,7 +488,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 	})
 
 	t.Run("a context ended inside the transaction", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
@@ -501,7 +502,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 	})
 
 	t.Run("a transaction idle 4.5s before its commit", func(t *testing.T) {
-		ctx := WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
@@ -519,7 +520,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 
 	t.Run("a BeforeCommit step that fails", func(t *testing.T) {
 		refused := errors.New("the step refused the commit")
-		ctx := WithBeforeCommit(WithTransactionTracking(context.Background()), func(context.Context, pgx.Tx) error { return refused })
+		ctx := WithBeforeCommit(poolguard.WithTransactionTracking(context.Background()), func(context.Context, pgx.Tx) error { return refused })
 		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
@@ -535,7 +536,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 	})
 
 	t.Run("a commit and then the deferred rollback", func(t *testing.T) {
-		ctx := WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
@@ -556,11 +557,11 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 	})
 
 	t.Run("a check that finds the hold stale", func(t *testing.T) {
-		ctx := WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		checked := false
 		_, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner).Then(func(ctx context.Context, q Queryer) error {
 			checked = true
-			if HoldsPooledConnection(ctx) == false {
+			if poolguard.HoldsPooledConnection(ctx) == false {
 				t.Errorf("the check ran under no hold mark")
 			}
 			return ErrHoldStale
@@ -767,7 +768,7 @@ func TestEveryHoldKeyIsTheLockItsTransactionTakes(t *testing.T) {
 				})
 				return nil
 			}
-			held := WithTransactionTracking(ctx)
+			held := poolguard.WithTransactionTracking(ctx)
 			tx, err := s.Pool.BeginHolding(held, pgx.TxOptions{}, shape.step.Then(queue))
 			if err != nil {
 				t.Fatalf("begin holding: %v", err)
@@ -816,7 +817,7 @@ func TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf(t *testing.T) {
 	lower, higher := IssueOwner(low), IssueOwner(high)
 	begin := func(t *testing.T, steps ...HoldStep) (context.Context, pgx.Tx) {
 		t.Helper()
-		held := WithTransactionTracking(ctx)
+		held := poolguard.WithTransactionTracking(ctx)
 		tx, err := s.Pool.BeginHolding(held, pgx.TxOptions{}, steps...)
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
@@ -844,10 +845,10 @@ func TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf(t *testing.T) {
 		refused(t, LockOwner(held, tx, lower), "the exclusive lock")
 	})
 	t.Run("an owner held shared by one step and exclusive by a later one", func(t *testing.T) {
-		held := WithTransactionTracking(ctx)
+		held := poolguard.WithTransactionTracking(ctx)
 		_, err := s.Pool.BeginHolding(held, pgx.TxOptions{}, HoldOwnersShared(lower), HoldOwners(lower))
 		refused(t, err, "the hold")
-		if HoldsPooledConnection(held) {
+		if poolguard.HoldsPooledConnection(held) {
 			t.Errorf("the refused hold left its mark")
 		}
 	})
@@ -872,6 +873,46 @@ func TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf(t *testing.T) {
 			t.Fatalf("the shared lock of an owner held exclusive: %v", err)
 		}
 	})
+}
+
+// TestAWorkerBesideAHeldTransactionLocksAndCommitsAsItsOwnCaller holds that what a held
+// transaction keeps on its caller's mark (heldState: its hold's owners, its commits) is that mark's
+// alone. A worker started beside it (poolguard.ForConcurrentWorker, a fresh mark) locks an owner the
+// hold does not cover in a plain transaction of its own, which the hold's guard would refuse
+// (ErrHoldIncomplete) were the hold's owners the worker's too, and its commit counts for its own
+// commit mark and not for its starter's.
+func TestAWorkerBesideAHeldTransactionLocksAndCommitsAsItsOwnCaller(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	starter := poolguard.WithTransactionTracking(context.Background())
+	worker := poolguard.ForConcurrentWorker(starter)
+	starterMark, workerMark := MarkCommits(starter), MarkCommits(worker)
+	held, err := s.Pool.BeginHolding(starter, pgx.TxOptions{}, HoldOwners(owner))
+	if err != nil {
+		t.Fatalf("begin holding the owner: %v", err)
+	}
+	defer held.Rollback(starter)
+	if heldOwnerTransaction(starter) == nil {
+		t.Fatal("the held transaction's own mark keeps no held owners")
+	}
+
+	tx, err := s.Pool.Begin(worker)
+	if err != nil {
+		t.Fatalf("the worker's transaction beside the held one: %v", err)
+	}
+	defer tx.Rollback(worker)
+	if err := LockOwner(worker, tx, IssueOwner("HLD-2")); err != nil {
+		t.Errorf("the worker's lock of an owner its starter's hold does not cover: %v, want it granted", err)
+	}
+	if err := tx.Commit(worker); err != nil {
+		t.Fatalf("commit the worker's transaction: %v", err)
+	}
+	if !CommittedSince(worker, workerMark) {
+		t.Error("the worker's commit is not counted for the worker's own commit mark")
+	}
+	if CommittedSince(starter, starterMark) {
+		t.Error("the worker's commit is counted for its starter's commit mark")
+	}
 }
 
 // TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock runs 200 writers, four at a time: writers
@@ -932,7 +973,7 @@ func TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock(t *testing.T) {
 	for round := range 200 {
 		write := writers[round%len(writers)]
 		group.Go(func() {
-			if err := write(WithTransactionTracking(context.Background())); err != nil {
+			if err := write(poolguard.WithTransactionTracking(context.Background())); err != nil {
 				failures <- err
 			}
 		})
@@ -960,7 +1001,7 @@ func settledHolds(t *testing.T, s *Store, ctx context.Context, acquired int32, h
 		locks, conns := advisoryLocksBesides(t, s, holders...), s.Pool.Stat().AcquiredConns()
 		return fmt.Sprintf("%d advisory locks, %d acquired connections (want %d)", locks, conns, acquired), locks == 0 && conns == acquired
 	})
-	if HoldsPooledConnection(ctx) {
+	if poolguard.HoldsPooledConnection(ctx) {
 		t.Errorf("the context still holds its hold mark")
 	}
 }
@@ -972,7 +1013,7 @@ func TestAPanicInAHoldsCheckFreesItsConnectionAndItsLocks(t *testing.T) {
 	t.Parallel()
 	s, owner := heldStore(t)
 	acquired := s.Pool.Stat().AcquiredConns()
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	recovered := func() (recovered any) {
 		defer func() { recovered = recover() }()
 		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner).Then(func(context.Context, Queryer) error {
@@ -1008,7 +1049,7 @@ func TestAHoldStepWithinABudgetEndsAsALockTimeoutDoes(t *testing.T) {
 		t.Fatalf("hold the owner: %v", err)
 	}
 	const budget = SessionLockTry + 200*time.Millisecond
-	waiting := WithTransactionTracking(ctx)
+	waiting := poolguard.WithTransactionTracking(ctx)
 	started := time.Now()
 	tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldOwners(owner).Within(budget))
 	waited := time.Since(started)
@@ -1133,7 +1174,7 @@ func TestATryEndedAtItsLockTimeoutGivesBackTheGrantItKept(t *testing.T) {
 
 	t.Run("a hold that takes the lock at its next try", func(t *testing.T) {
 		made := tries(t)
-		waiting := WithTransactionTracking(ctx)
+		waiting := poolguard.WithTransactionTracking(ctx)
 		tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldKeys(key))
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
@@ -1150,7 +1191,7 @@ func TestATryEndedAtItsLockTimeoutGivesBackTheGrantItKept(t *testing.T) {
 
 	t.Run("a hold whose budget ends at that try", func(t *testing.T) {
 		made := tries(t)
-		waiting := WithTransactionTracking(ctx)
+		waiting := poolguard.WithTransactionTracking(ctx)
 		tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldKeys(key).Within(time.Millisecond))
 		if err == nil {
 			_ = tx.Rollback(ctx)
@@ -1406,7 +1447,7 @@ func TestAHoldItsTransactionsLockFindsIncompleteIsReadAndTakenAgain(t *testing.T
 	lock := func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, a, b) }
 
 	t.Run("an owner the first read missed", func(t *testing.T) {
-		ctx := WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		reads := 0
 		tx, err := s.Pool.BeginHoldingAndLock(ctx, pgx.TxOptions{}, func(context.Context) []HoldStep {
 			reads++
@@ -1427,7 +1468,7 @@ func TestAHoldItsTransactionsLockFindsIncompleteIsReadAndTakenAgain(t *testing.T
 		settledHolds(t, s, ctx, acquired)
 	})
 	t.Run("a hold no read makes whole", func(t *testing.T) {
-		ctx := WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		reads := 0
 		_, err := s.Pool.BeginHoldingAndLock(ctx, pgx.TxOptions{}, func(context.Context) []HoldStep {
 			reads++
@@ -1461,7 +1502,7 @@ func TestAHoldsWaitsCarryItsNameAndLeaveTheConnectionItsOwn(t *testing.T) {
 	if _, err := held.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
 		t.Fatalf("hold the owner: %v", err)
 	}
-	waiting := WithTransactionTracking(ctx)
+	waiting := poolguard.WithTransactionTracking(ctx)
 	type begun struct {
 		tx  pgx.Tx
 		err error
@@ -1546,7 +1587,7 @@ func TestAHeldRunsRowWaitsAndInsertProbesCarryItsName(t *testing.T) {
 			}
 			answered := make(chan error, 1)
 			go func() {
-				answered <- s.Pool.RunHolding(WithHoldApplicationName(WithTransactionTracking(ctx), name), pgx.TxOptions{}, []HoldStep{held.step}, held.attempt)
+				answered <- s.Pool.RunHolding(WithHoldApplicationName(poolguard.WithTransactionTracking(ctx), name), pgx.TxOptions{}, []HoldStep{held.step}, held.attempt)
 			}()
 			testwait.Until(t, "the run to wait behind the holder under its name", func() (int, bool) {
 				var waiters int
@@ -1588,7 +1629,7 @@ var pairKey = statementsOf(`hashtext($1), hashtext($2)`, false)
 func TestAHoldTakesDistinctKeysWhoseArgumentsPrintAlike(t *testing.T) {
 	t.Parallel()
 	s, _ := heldStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	keys := []AdvisoryKey{pairKey.key("pair a bc", "a", "bc"), pairKey.key("pair ab c", "ab", "c")}
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(keys...), HoldKeys(keys[0]))
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // preparedLoadStore counts the decoded reads of room a service makes through it (LoadDocument),
@@ -43,7 +44,7 @@ type loadHold struct {
 }
 
 func (s *preparedLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
+	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
 		s.writerRead.Store(true)
 	}
 	if room == s.room || s.room == "" {
@@ -56,7 +57,7 @@ func (s *preparedLoadStore) Load(ctx context.Context, room string) (persistence.
 }
 
 func (s *preparedLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
-	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
+	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
 		s.writerRead.Store(true)
 	}
 	counter, _ := s.readCounts.LoadOrStore(room, new(atomic.Int32))
@@ -448,7 +449,7 @@ func TestPreparedAdmissionCannotBlockAnOwnerHolder(t *testing.T) {
 	t.Parallel()
 	service, _, database, artifactID := newPreparedLoadService(t, preparedBase)
 	service.reads = newDocumentReads(1)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -463,7 +464,7 @@ func TestPreparedAdmissionCannotBlockAnOwnerHolder(t *testing.T) {
 	notifyStarted := sync.OnceFunc(func() { close(started) })
 	done := make(chan error, 1)
 	go func() {
-		done <- service.WithPrepared(store.WithTransactionTracking(context.Background()), []string{artifactID}, func(ctx context.Context) error {
+		done <- service.WithPrepared(poolguard.WithTransactionTracking(context.Background()), []string{artifactID}, func(ctx context.Context) error {
 			notifyStarted()
 			return preparedWrite(ctx, service, func(ctx context.Context) error {
 				_, err := service.ApplyOps(ctx, artifactID, preparedEdit, model.Actor{Kind: "user", ID: "alice"}, nil)
@@ -487,7 +488,7 @@ func TestPreparedAdmissionCannotBlockAnOwnerHolder(t *testing.T) {
 	if nested.active() || nested.admitted != 0 {
 		t.Fatal("a transaction holder attempted preparation admission")
 	}
-	if err := nested.Again(ownerCtx); !errors.Is(err, store.ErrNestedAcquire) {
+	if err := nested.Again(ownerCtx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("reprepare inside a transaction = %v, want ErrNestedAcquire without waiting", err)
 	}
 	// This goes through coldFork and the fold slots, not preparation admission. The waiter has
@@ -759,7 +760,7 @@ func TestAMultiDocumentAskStateWritePreparesEachColdTargetOnce(t *testing.T) {
 	loads.writerRead.Store(false)
 	attempts := 0
 	var marked []BlockRef
-	err := service.WithPrepared(store.WithTransactionTracking(context.Background()), nil, func(ctx context.Context) error {
+	err := service.WithPrepared(poolguard.WithTransactionTracking(context.Background()), nil, func(ctx context.Context) error {
 		attempts++
 		return preparedWrite(ctx, service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)
@@ -820,7 +821,7 @@ func TestAnAskStateWriteThatListsItsIssuesDocumentsFirstCommitsInOneAttempt(t *t
 	loads.readCounts.Clear()
 	loads.documents.Store(0)
 	loads.writerRead.Store(false)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	listed, err := IssueDocuments(ctx, database.Pool, "DOC-1")
 	if err != nil {
 		t.Fatalf("list the issue's documents: %v", err)
@@ -871,7 +872,7 @@ func TestAnAskStateWriteThatListsItsIssuesDocumentsFirstCommitsInOneAttempt(t *t
 func TestASettlementCatchesUpWithoutATransactionAndRechecksAConcurrentSettlement(t *testing.T) {
 	t.Parallel()
 	service, loads, database, artifactID := newPreparedLoadService(t, preparedBase)
-	parent := store.WithTransactionTracking(context.Background())
+	parent := poolguard.WithTransactionTracking(context.Background())
 	if err := service.warmLiveDocument(parent, artifactID); err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +899,7 @@ func TestASettlementCatchesUpWithoutATransactionAndRechecksAConcurrentSettlement
 			return
 		}
 		reads.Add(1)
-		if store.HoldsPooledConnection(parent) {
+		if poolguard.HoldsPooledConnection(parent) {
 			inTransaction.Store(true)
 		}
 		if held.CompareAndSwap(false, true) {
@@ -1613,7 +1614,7 @@ func TestAMultiDocumentAskStateWritePreparesNoRetiredDocument(t *testing.T) {
 	loads.writerRead.Store(false)
 	attempts := 0
 	var marked []BlockRef
-	err = service.WithPrepared(store.WithTransactionTracking(ctx), nil, func(ctx context.Context) error {
+	err = service.WithPrepared(poolguard.WithTransactionTracking(ctx), nil, func(ctx context.Context) error {
 		attempts++
 		return preparedWrite(ctx, service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)

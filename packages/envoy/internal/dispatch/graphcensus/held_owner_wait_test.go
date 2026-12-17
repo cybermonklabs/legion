@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldPass is one pass whose transactions take an owner lock first: its seed, the owner it takes,
@@ -56,7 +57,7 @@ var heldPasses = []heldPass{
 		owner: store.IssueOwner("ASKS-1"),
 		seed: func(t *testing.T, database *store.Store) {
 			seedHeldAsk(t, database)
-			if _, err := backfillObjectNodes(store.WithTransactionTracking(context.Background()), database); err != nil {
+			if _, err := backfillObjectNodes(poolguard.WithTransactionTracking(context.Background()), database); err != nil {
 				t.Fatalf("write the nodes of ASKS-1 and its ask: %v", err)
 			}
 		},
@@ -171,7 +172,7 @@ func TestThePassesWaitForTheirOwnersOutsideTheirTransactions(t *testing.T) {
 				pass.seed(t, database)
 				lock := protocol.lock(t, database, pass.owner)
 				got, samples := storetest.HoldPastTries(t, database, 0, lock, func() error {
-					return pass.run(store.WithTransactionTracking(context.Background()), database)
+					return pass.run(poolguard.WithTransactionTracking(context.Background()), database)
 				})
 				samples.RequireOutside(t, lock.Statement)
 				if got != nil {
@@ -272,7 +273,7 @@ func requireCancelledRowWaitLeavesNothing(t *testing.T, database *store.Store, o
 	if _, err := holder.Exec(context.Background(), statement, []string{owner.Key}); err != nil {
 		t.Fatalf("hold the row of %s as an earlier build's writer does: %v", owner.LockKey(), err)
 	}
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() { answered <- run(ctx) }()
@@ -296,7 +297,7 @@ func requireCancelledRowWaitLeavesNothing(t *testing.T, database *store.Store, o
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(store.WithTransactionTracking(context.Background())); err != nil {
+	if err := run(poolguard.WithTransactionTracking(context.Background())); err != nil {
 		t.Fatalf("the pass once the row is given back: %v", err)
 	}
 	if !wrote(t) {

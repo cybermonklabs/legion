@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The rows below hold, in another session, the lock a write of a priority's order takes
@@ -776,7 +777,7 @@ func TestAClosedIssuesSweepWaitsForALegacyOwnerRowOutsideItsTransaction(t *testi
 	id := requireBlockAsk(t, fixture.handler, fixture.issueKey, fixture.artifactID, "close-decision")
 	// A request's context, which the pool tracks, as the close hands its sweep one that outlives
 	// the client (outlivingTheClient).
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	// A close by an older build withdrew the row but left its document's block open.
 	resolution, err := encodeJSON(model.AskResolution{Kind: model.AskResolutionWithdrawn, Reason: "Issue closed.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now()})
 	if err != nil {

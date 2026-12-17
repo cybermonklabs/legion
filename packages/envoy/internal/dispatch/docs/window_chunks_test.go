@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // windowCommitTrace reads committed row versions through a separate, untraced pool. A changed
@@ -1185,7 +1186,7 @@ func TestAWindowPassBesideAnEarlierBuildsOwnerRowWaitsOutsideBeforeItTriesTheWin
 	answered := make(chan pass, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, err := service.windowDrift(store.WithTransactionTracking(ctx), nil, &tick)
+		_, err := service.windowDrift(poolguard.WithTransactionTracking(ctx), nil, &tick)
 		answered <- pass{tick, err}
 	}()
 	waiter := testwait.Until(t, "the window pass to wait for the earlier build's owner row", func() (uint32, bool) {
@@ -1234,7 +1235,7 @@ func TestAWindowPassBesideAnEarlierBuildsOwnerRowWaitsOutsideBeforeItTriesTheWin
 		// the next tick, as production's arm does.
 		t.Log("the pass reached its bound while it waited; the next tick writes the windows")
 		var next BlockIndexTick
-		if _, err := service.windowDrift(store.WithTransactionTracking(ctx), got.tick.Cursor.Windows, &next); err != nil || next.Windows != 1 {
+		if _, err := service.windowDrift(poolguard.WithTransactionTracking(ctx), got.tick.Cursor.Windows, &next); err != nil || next.Windows != 1 {
 			t.Fatalf("the tick after the release windowed %d owners (%v), want the one", next.Windows, err)
 		}
 	}

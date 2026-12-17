@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // PullRequestClosedEventType is the quiet issue event that records a close and its comment (R4).
@@ -316,10 +317,10 @@ func (row candidate) commentBody() string {
 // again (store.RetryHeld), bounded by the pass. The comment on GitHub was posted before it and is
 // not posted again; the update's guard keeps a second record from counting twice. The pass holds
 // nothing between its records, so the record tracks its own context's transactions
-// (store.WithTransactionTracking, a no-op on a tracked one), which is what lets its owner call
+// (poolguard.WithTransactionTracking, a no-op on a tracked one), which is what lets its owner call
 // answer the busy rather than wait for the row inside the transaction.
 func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	return store.RetryHeld(ctx, c.pool, func() (bool, error) {
 		return c.recordCloseOnce(ctx, row, commentURL)
 	})

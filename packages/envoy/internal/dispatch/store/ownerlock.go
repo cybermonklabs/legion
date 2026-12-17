@@ -498,8 +498,8 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 // (BeginHolding stores its hold's owners there from its begin to its end, a hold of keys alone
 // included), and nil otherwise: a transaction no hold began, or a context the pool does not track.
 // A savepoint of the held transaction carries the same context, and so the same answer.
-func heldOwnerTransaction(ctx context.Context) *holding {
-	tracker := trackerOf(ctx)
+func heldOwnerTransaction(ctx context.Context) *heldState {
+	tracker := trackedBy(ctx)
 	if tracker == nil || tracker.owners.Load() == nil {
 		return nil
 	}

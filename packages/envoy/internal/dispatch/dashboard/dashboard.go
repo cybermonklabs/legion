@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // KeepNewest is how many of the most recently started builds Prune keeps beside the live ones: a
@@ -175,7 +176,7 @@ const (
 // holdLock takes a connection of pool and lockName on its session in the form lock takes, waiting
 // for it in tries (store.WaitForSessionLock), each its own short implicit transaction. No
 // transaction spans the whole wait. It answers the connection, ctx marked as holding it
-// (store.HoldsConnection), and the release that gives the lock back with unlock and the connection
+// (poolguard.HoldsConnection), and the release that gives the lock back with unlock and the connection
 // to pool, through duty.FreeSessionLock, which closes the connection out of pool where Postgres
 // does not answer that the unlock freed the lock; a failed release is logged, since the session's
 // end frees what it held. A wait that fails where the session may hold the lock gives it back the
@@ -185,7 +186,7 @@ func holdLock(ctx context.Context, pool *store.Pool, lock, unlock string) (*pgxp
 	if err != nil {
 		return nil, ctx, nil, err
 	}
-	marked, unmark := store.HoldsConnection(ctx)
+	marked, unmark := poolguard.HoldsConnection(ctx)
 	release := func() {
 		defer unmark()
 		if err := duty.FreeSessionLock(conn, unlock, lockName); err != nil && !errors.Is(err, duty.ErrSessionClosed) {

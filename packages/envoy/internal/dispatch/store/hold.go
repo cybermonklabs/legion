@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A held transaction (Pool.BeginHolding) waits for its first locks before it begins, as
@@ -357,8 +358,8 @@ func admitHeld(ctx context.Context, level *ownerLockLevel, owners []Owner) error
 	if level.skips {
 		return nil
 	}
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok {
+	state := trackedBy(ctx)
+	if state == nil {
 		return nil
 	}
 	held := state.owners.Load()
@@ -372,7 +373,7 @@ func admitHeld(ctx context.Context, level *ownerLockLevel, owners []Owner) error
 // holds the keys of steps, waited for outside any transaction of its own (the comment above).
 //
 // It takes a connection of the pool and marks ctx as holding it for the whole wait, so a pooled
-// read made under that mark is refused (ErrNestedAcquire), and a step's check reads through the
+// read made under that mark is refused (poolguard.ErrNestedAcquire), and a step's check reads through the
 // connection it is handed. For each step in order it waits for each key in tries of SessionLockTry
 // (WaitForSessionLock) and then runs the step's check. Several owners of one step are held in
 // owner_lock's order, read in one round trip before the first wait (ownerHoldOrder). A key two
@@ -410,7 +411,7 @@ func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ..
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
+	release := holdHeld(ctx)
 	run := &holdRun{conn: conn, release: release}
 	tx, err := run.begin(ctx, options, steps)
 	if err != nil {
@@ -421,14 +422,54 @@ func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ..
 	if tracker != nil {
 		tracker.owners.Store(&heldOwners{shared: run.owners, claimed: make(map[string]bool, len(run.owners))})
 	}
-	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommit, tracker: tracker}, nil
+	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommit, mark: ctx}, nil
 }
 
-// trackerOf is ctx's transaction tracker (WithTransactionTracking), nil for a context the pool does
-// not track.
-func trackerOf(ctx context.Context) *holding {
-	state, _ := ctx.Value(holdingKey{}).(*holding)
+// heldState is what the pool keeps on a caller's mark (poolguard.Keep) for its held transactions.
+// owners is the owners a held transaction's hold took (BeginHolding, RunHolding), which its owner
+// locks are checked against (heldOwners.admit), until that hold's release (holdHeld). busy is the
+// HoldRowsBusy an owner call of the mark's own held transaction last answered (lockOwnersAt), which
+// outlives that transaction's end for its caller to read back (BusyOf), and commits counts the
+// transactions the pool opened under the mark that have committed since the state was kept
+// (trackedTx.Commit, CommittedSince); no release clears either. A fresh mark (poolguard's
+// ForConcurrentRead, ForConcurrentWorker) keeps a state of its own, so callers side by side never
+// read each other's held owners.
+type heldState struct {
+	owners  atomic.Pointer[heldOwners]
+	busy    atomic.Pointer[HoldRowsBusy]
+	commits atomic.Uint64
+}
+
+type heldStateKey struct{}
+
+func newHeldState() any { return new(heldState) }
+
+// trackerOf is the state the pool keeps on ctx's mark, kept now where the mark keeps none yet, and
+// nil for a context the pool does not track.
+func trackerOf(ctx context.Context) *heldState {
+	state, _ := poolguard.Keep(ctx, heldStateKey{}, newHeldState).(*heldState)
 	return state
+}
+
+// trackedBy is the state the pool keeps on ctx's mark, nil where it keeps none. Only a held
+// transaction (BeginHolding, RunHolding) and a commit mark (MarkCommits) keep one, so a reader that
+// finds none has nothing to read, and an unheld transaction allocates none.
+func trackedBy(ctx context.Context) *heldState {
+	state, _ := poolguard.Kept(ctx, heldStateKey{}).(*heldState)
+	return state
+}
+
+// holdHeld marks ctx as holding a connection of the pool for a held transaction (poolguard.Hold),
+// and returns the release that clears that mark and the owners the transaction's hold took, at most
+// once: a second call must not clear what a later hold under the same mark took.
+func holdHeld(ctx context.Context) func() {
+	release := poolguard.Hold(ctx)
+	return sync.OnceFunc(func() {
+		release()
+		if state := trackedBy(ctx); state != nil {
+			state.owners.Store(nil)
+		}
+	})
 }
 
 // HoldRowsBusy means an owner call found a legacy owner row held by another transaction. It takes
@@ -453,7 +494,7 @@ func (b *HoldRowsBusy) Error() string {
 // false, as it does for an error with none in its chain and for a context the pool does not track,
 // where no owner call answers a busy (lockOwnersAt waits for the row as before instead).
 func BusyOf(ctx context.Context, err error) (*HoldRowsBusy, bool) {
-	tracker := trackerOf(ctx)
+	tracker := trackedBy(ctx)
 	if tracker == nil || err == nil {
 		return nil, false
 	}
@@ -466,7 +507,7 @@ func BusyOf(ctx context.Context, err error) (*HoldRowsBusy, bool) {
 
 // CommitMark is a point in the run of transactions ctx's tracker has seen commit (MarkCommits).
 type CommitMark struct {
-	tracker *holding
+	tracker *heldState
 	commits uint64
 }
 
@@ -488,7 +529,7 @@ func MarkCommits(ctx context.Context) CommitMark {
 // not track, or a mark made under another context, answers true, since nothing says no commit
 // happened.
 func CommittedSince(ctx context.Context, mark CommitMark) bool {
-	tracker := trackerOf(ctx)
+	tracker := trackedBy(ctx)
 	return tracker == nil || tracker != mark.tracker || tracker.commits.Load() != mark.commits
 }
 
@@ -520,7 +561,7 @@ func (b *HoldRowsBusy) Wait(ctx context.Context, p HeldPool) error {
 // only tried a busy legacy row (BusyOf); a busy recorded under any other context is an ordinary
 // error, answered as it is. attempt runs under ctx, or a context derived from it, and must release
 // its transaction, ledger and external reservations before it returns an error, and create fresh
-// ones each time. The wait holds nothing: it is refused (ErrNestedAcquire) while ctx still marks a
+// ones each time. The wait holds nothing: it is refused (poolguard.ErrNestedAcquire) while ctx still marks a
 // connection held, so an attempt that returns its HoldRowsBusy before its transaction has ended
 // fails rather than waits inside it. A busy retry has no attempt cap and consumes none of a
 // caller's stale-input attempts; only ctx, and its deadline, ends it. Each outside wait gives up
@@ -774,9 +815,7 @@ func (r *holdRun) free() {
 	} else if err := duty.FreeSessionLock(r.conn, unlockEverything); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		slog.Error("dispatch: free a hold's session locks", "error", err)
 	}
-	if r.release != nil {
-		r.release()
-	}
+	r.release()
 }
 
 // RunHolding retains the session-level admission keys until the complete operation ends. Unlike
@@ -800,7 +839,7 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 	if err != nil {
 		return err
 	}
-	run := &holdRun{conn: conn, release: hold(ctx)}
+	run := &holdRun{conn: conn, release: holdHeld(ctx)}
 	defer run.free()
 	keys, ownersOf, err := run.resolve(ctx, steps)
 	if err != nil {
@@ -909,11 +948,12 @@ func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps [
 		return err
 	}
 	before, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	tracker := trackerOf(ctx)
-	if tracker != nil && len(r.owners) > 0 {
-		tracker.owners.Store(&heldOwners{shared: r.owners, claimed: make(map[string]bool, len(r.owners))})
+	if len(r.owners) > 0 {
+		if tracker := trackerOf(ctx); tracker != nil {
+			tracker.owners.Store(&heldOwners{shared: r.owners, claimed: make(map[string]bool, len(r.owners))})
+		}
 	}
-	tx := &trackedTx{Tx: raw, beforeCommit: before, tracker: tracker}
+	tx := &trackedTx{Tx: raw, beforeCommit: before, mark: ctx}
 	defer func() {
 		rollback, cancel := duty.LeaseCall()
 		defer cancel()

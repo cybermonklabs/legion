@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // mentionClaimRefresh is how often the mention sender writes the claims of the sends waiting on
@@ -302,10 +303,10 @@ func (s *server) mentionClaimOwners(ctx context.Context, comments []string) ([]s
 // answer can tell from another sender's (rereadMentionClaims). Every claim this statement writes is
 // therefore less than a lease after the claim it names. The sender runs it on its claims' timer,
 // on a context of its own lifetime that no request marks, so it marks its transactions tracked
-// itself (store.WithTransactionTracking), as every background entry point does, for an owner row a
+// itself (poolguard.WithTransactionTracking), as every background entry point does, for an owner row a
 // build before owner locks holds to roll it back rather than keep it waiting inside.
 func (s *server) refreshMentionClaims(ctx context.Context, queued []mentionClaim) ([]mentionClaim, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	comments, targets, attempts, claimed := mentionClaimArrays(queued)
 	owners, err := s.mentionClaimOwners(ctx, comments)
 	if err != nil {
@@ -370,7 +371,7 @@ func collectMentionClaims(rows pgx.Rows) ([]mentionClaim, error) {
 // attempt. The sender also runs it at its shutdown, on a context no request marks, so it marks its
 // transactions tracked itself, as refreshMentionClaims does.
 func (s *server) releaseMentionClaims(ctx context.Context, held []mentionClaim) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	comments, targets, attempts, claimed := mentionClaimArrays(held)
 	owners, err := s.mentionClaimOwners(ctx, comments)
 	if err != nil {

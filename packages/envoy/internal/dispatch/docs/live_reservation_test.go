@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // reservationTestApplication is the application_name of the connections these tests hold locks
@@ -248,7 +249,7 @@ func TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction(t *testing.T
 	service := newTestServiceOnTo(t, runner, logger)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	pid := backendOf(t, runner)
 	stop := sampleRoomTries(t, database)
@@ -300,7 +301,7 @@ func TestALiveEditBehindQueuedRoomHoldersInsideItsTransactionKeepsItOpen(t *test
 	service := newTestServiceOn(t, runner)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	type result struct {
 		age time.Duration
 		err error
@@ -360,7 +361,7 @@ func TestASecondLiveWriteWaitsForTheSlotOutsideAnyTransaction(t *testing.T) {
 	}
 	first := make(chan error, 1)
 	go func() {
-		_, err := reservedEdit(store.WithTransactionTracking(context.Background()), service, artifactID,
+		_, err := reservedEdit(poolguard.WithTransactionTracking(context.Background()), service, artifactID,
 			[]model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}})
 		first <- err
 	}()
@@ -371,7 +372,7 @@ func TestASecondLiveWriteWaitsForTheSlotOutsideAnyTransaction(t *testing.T) {
 	acquired := database.Pool.Stat().AcquiredConns()
 	second := make(chan error, 1)
 	go func() {
-		_, err := reservedEdit(store.WithTransactionTracking(context.Background()), service, artifactID,
+		_, err := reservedEdit(poolguard.WithTransactionTracking(context.Background()), service, artifactID,
 			[]model.EditOp{{Op: "replace", Find: "Gamma", With: "Delta"}})
 		second <- err
 	}()
@@ -416,7 +417,7 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	holder := func(t *testing.T) *liveWrite {
 		t.Helper()
 		state := service.lockExistingState(artifactID)
@@ -506,7 +507,7 @@ func TestAReservedEditWithNoOperationWaitsOnNoSlotOfItsOwn(t *testing.T) {
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), 10*time.Second)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), 10*time.Second)
 	defer cancel()
 	joined, ledger := reservedTransaction(t, ctx, service, artifactID)
 	outcome, err := service.ApplyOps(joined, artifactID, []model.EditOp{}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
@@ -538,7 +539,7 @@ func TestAReservedMarkAnchorVerifiesItsMarkWaitingOnNoSlotOfItsOwn(t *testing.T)
 		t.Fatalf("place the mark the comment anchors to: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), 10*time.Second)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), 10*time.Second)
 	defer cancel()
 	joined, ledger := reservedTransaction(t, ctx, service, artifactID)
 	joined = WithCommentMarks(joined)
@@ -601,7 +602,7 @@ func TestARefusedReservationLeavesAWarmRoomAsItWas(t *testing.T) {
 		t.Fatalf("the browser's edit left no settlement armed")
 	}
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	reservation := service.ReserveLiveWrite(artifactID)
 	tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reservation.Steps(ctx))...)...)
 	if err != nil {
@@ -639,7 +640,7 @@ func TestSeveralDocumentsReservationsRefuseTheHoldOnARoomThatGivesNoSlot(t *test
 	service.settle = time.Hour
 	seedServiceText(t, service, first, "Alpha paragraph.\n")
 	seedServiceText(t, service, second, "Beta paragraph.\n")
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	held := func(artifactID string) bool {
 		state := service.lockExistingState(artifactID)
 		if state == nil {

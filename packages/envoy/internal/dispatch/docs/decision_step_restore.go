@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // ErrAnotherBuildLive refuses the decisions step's second phase while processes.Live lists a
@@ -406,7 +407,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if dryRun && s.documents != nil && s.documents.SchedulesCompaction() {
 		return DecisionPass{}, ErrDryRunSchedulesCompaction
 	}
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	conn, err := s.acquireStepConn(ctx)
 	if err != nil {
 		return DecisionPass{}, err

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The same helper and bound used by the site tests reject a waiter that begins first and
@@ -24,7 +25,7 @@ func TestHeldWaitCheckRejectsALockWaitInsideItsTransaction(t *testing.T) {
 	waiter, pid := oneConnectionWaiter(t, database)
 	owner := store.IssueOwner("NEGATIVE-CONTROL")
 	got, samples := HoldPastTries(t, database, pid, HeldOwner(owner, store.OwnerHoldStatement), func() error {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		tx, err := waiter.Begin(ctx)
 		if err != nil {
 			return err
@@ -64,7 +65,7 @@ func TestHeldWaitCheckAcceptsBoundedPreBeginTries(t *testing.T) {
 	database := Open(t)
 	owner := store.ProjectOwner("HLP")
 	got, samples := HoldPastTries(t, database, 0, HeldOwner(owner, store.OwnerHoldStatement), func() error {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(owner))
 		if err != nil {
 			return err
@@ -135,7 +136,7 @@ func TestAnotherBackendsWriteUnderTheKeyIsNoProofOfTheCall(t *testing.T) {
 	answered := make(chan error, 1)
 	go func() {
 		answered <- func() error {
-			held := store.WithTransactionTracking(context.Background())
+			held := poolguard.WithTransactionTracking(context.Background())
 			tx, err := waiter.BeginHolding(held, pgx.TxOptions{}, store.HoldOwners(owner))
 			if err != nil {
 				return err
@@ -206,7 +207,7 @@ func TestAWriteBeforeItsKeyAsksForTheTableItWritesUnderTheKey(t *testing.T) {
 	key := store.RoomKey("annotation")
 	waiter, pid := oneConnectionWaiter(t, database)
 	got, witnessed := ContendedWrite(t, database, HeldKey(key), func() error {
-		held := store.WithTransactionTracking(context.Background())
+		held := poolguard.WithTransactionTracking(context.Background())
 		waited, err := waiter.BeginHolding(held, pgx.TxOptions{}, store.HoldKeys(key))
 		if err != nil {
 			return err
@@ -264,7 +265,7 @@ func TestARefusingHoldRequiresTheCallToWriteNothing(t *testing.T) {
 			owner := store.ProjectOwner("RDO")
 			waiter, pid := oneConnectionWaiter(t, database)
 			got, witnessed := ContendedWrite(t, database, HeldOwner(owner, store.OwnerHoldStatement).Refusing(), func() error {
-				held := store.WithTransactionTracking(context.Background())
+				held := poolguard.WithTransactionTracking(context.Background())
 				tx, err := waiter.BeginHolding(held, pgx.TxOptions{}, store.HoldOwners(owner))
 				if err != nil {
 					return err
@@ -314,7 +315,7 @@ type readUnder struct {
 
 func (r readUnder) call(waiter *store.Pool, key store.AdvisoryKey) func() error {
 	return func() error {
-		held := store.WithTransactionTracking(context.Background())
+		held := poolguard.WithTransactionTracking(context.Background())
 		var tx pgx.Tx
 		var err error
 		switch {
@@ -454,7 +455,7 @@ func TestAWriteUnderAnotherKeyIsNoProofOfTheCall(t *testing.T) {
 	waited, other := store.RoomKey("waited-key"), store.RoomKey("other-key")
 	waiter, pid := oneConnectionWaiter(t, database)
 	got, witnessed := ContendedWrite(t, database, HeldKey(waited), func() error {
-		held := store.WithTransactionTracking(context.Background())
+		held := poolguard.WithTransactionTracking(context.Background())
 		hold, err := waiter.BeginHolding(held, pgx.TxOptions{}, store.HoldKeys(waited))
 		if err != nil {
 			return err
@@ -515,7 +516,7 @@ func TestAWitnessOfTheTestsOwnHoldersFollowsTheWaiterBehindThemAll(t *testing.T)
 	answered := make(chan error, 1)
 	go func() {
 		answered <- func() error {
-			held := store.WithTransactionTracking(context.Background())
+			held := poolguard.WithTransactionTracking(context.Background())
 			tx, err := waiter.BeginHolding(held, pgx.TxOptions{}, store.HoldOwners(owner))
 			if err != nil {
 				return err

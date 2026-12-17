@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -465,7 +466,7 @@ const countsPassWorkers = 4
 const countsRecountWorkers = 2
 
 // passTransactions runs one pass's transactions, at most limit at once. start runs a transaction
-// on a goroutine of its own, under a hold mark of its own (store.ForConcurrentWorker), and the
+// on a goroutine of its own, under a hold mark of its own (poolguard.ForConcurrentWorker), and the
 // pass's own goroutine runs what follows it (its after) once it has committed, so the pass's
 // records, its log lines and partRepaired never run at once and run where the pass runs. own runs
 // one of the pass's own transactions, such as a find whose keys the next transactions refresh, on
@@ -510,7 +511,7 @@ func (p *passTransactions) start(work func(context.Context) error, after func())
 		return false
 	}
 	p.running++
-	ctx := store.ForConcurrentWorker(p.ctx)
+	ctx := poolguard.ForConcurrentWorker(p.ctx)
 	go func() { p.ended <- passTransaction{work(ctx), after} }()
 	return true
 }
@@ -1280,7 +1281,7 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 		return
 	case <-deps.Serving:
 	}
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	foldRandom, recountRandom, backoff := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), deps.backoff()
 	filledAt, ok := deps.fillUnlessFilled(ctx)

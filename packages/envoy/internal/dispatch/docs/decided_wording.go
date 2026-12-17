@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
@@ -151,7 +152,7 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // documents it leaves owed are marked after every copy lock. A busy legacy owner row follows
 // the same whole-attempt cleanup before its outside wait (store.RetryHeld).
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	type restoration struct{ restored, copies int }
 	done, err := store.RetryHeld(ctx, s.store.Pool, func() (restoration, error) {
 		for {

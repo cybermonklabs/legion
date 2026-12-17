@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // passTracer follows the transactions of the pool it traces (storetest.Traced): how many are open
@@ -196,7 +197,7 @@ func refreshTraced(t *testing.T, database *store.Store) *refreshTrace {
 	t.Helper()
 	trace := &refreshTrace{after: map[string][]string{}}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, trace, nil)}
-	pass := newPassTransactions(store.WithTransactionTracking(context.Background()), countsRecountWorkers)
+	pass := newPassTransactions(poolguard.WithTransactionTracking(context.Background()), countsRecountWorkers)
 	defer pass.close()
 	if err := refreshIssueStates(pass, clock.Real(), time.Now().Add(coverageRecountTimeout), traced); err != nil {
 		t.Fatalf("the refresh: %v", err)
@@ -322,7 +323,7 @@ func TestEachFindOfTheRefreshExaminesAtMostOneWindowOfKeys(t *testing.T) {
 // until that many have started, and at no moment are more open, the finds and the groups' recounts
 // on the pass's own goroutine among them. The pass runs under a context that tracks its holder's
 // connections, as the counts loop's does (RunCounts), and none of its transactions is refused a
-// connection for one another holds (store.ErrNestedAcquire). When the fill returns no transaction
+// connection for one another holds (poolguard.ErrNestedAcquire). When the fill returns no transaction
 // of it is open.
 func TestAPassRunsItsWorkersTransactionsAtOnceAndNoMore(t *testing.T) {
 	t.Parallel()
@@ -334,7 +335,7 @@ func TestAPassRunsItsWorkersTransactionsAtOnceAndNoMore(t *testing.T) {
 	tracer.hold("refresh", countsPassWorkers)
 	tracer.hold("window part", countsPassWorkers)
 	counts := quietCounts(&store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)})
-	if err := counts.fill(store.WithTransactionTracking(context.Background())); err != nil {
+	if err := counts.fill(poolguard.WithTransactionTracking(context.Background())); err != nil {
 		t.Fatalf("the fill: %v", err)
 	}
 	for _, class := range []string{"refresh", "window part"} {
@@ -371,7 +372,7 @@ func TestARecountRunsItsRecountWorkersTransactionsAtOnceAndNoMore(t *testing.T) 
 	tracer.hold("refresh", countsRecountWorkers)
 	tracer.hold("window part", countsRecountWorkers)
 	counts := quietCounts(&store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)})
-	if err := counts.recount(store.WithTransactionTracking(context.Background())); err != nil {
+	if err := counts.recount(poolguard.WithTransactionTracking(context.Background())); err != nil {
 		t.Fatalf("the recount: %v", err)
 	}
 	for _, class := range []string{"refresh", "window part"} {

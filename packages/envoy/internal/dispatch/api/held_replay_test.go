@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldReplayRig is a server beside an earlier build, one issue of it whose row the test holds as
@@ -176,7 +177,7 @@ func TestAHeldBusyAfterACommitIsAnsweredAsItStandsAndNotRunAgain(t *testing.T) {
 func TestAForeignBusyInTheErrorChainIsAnsweredAndNotRunAgain(t *testing.T) {
 	// Not parallel: it holds a row its own handler meets.
 	rig := newHeldReplayRig(t)
-	foreign := rig.heldAttempt(store.WithTransactionTracking(context.Background()))
+	foreign := rig.heldAttempt(poolguard.WithTransactionTracking(context.Background()))
 	var busy *store.HoldRowsBusy
 	if !errors.As(foreign, &busy) {
 		t.Fatalf("the other operation's held attempt answered %v, want a busy row", foreign)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The fan-out of a recorded deploy: each open issue with a live production or graph result of the
@@ -33,12 +34,12 @@ const DeployFanOutScan = time.Minute
 
 // RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) at each wake and
 // at each DeployFanOutScan, until ctx ends. It is the fan-out's entry point, so it marks ctx for the
-// pool's transaction tracking (store.WithTransactionTracking), as every background entry point marks
+// pool's transaction tracking (poolguard.WithTransactionTracking), as every background entry point marks
 // its own: beside an earlier build, a batch's owner call then only tries its issues' rows, and the
 // batch rolls back and waits for a busy row outside any transaction (fanOutBatch, store.BusyOf);
 // under an unmarked context that call would wait for the row inside the batch's transaction.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	scan := time.NewTicker(DeployFanOutScan)
 	defer scan.Stop()
 	for {

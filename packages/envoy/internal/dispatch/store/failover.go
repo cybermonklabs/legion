@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // serverClasses are the SQLSTATE classes of a failure of the server or the connection rather than
@@ -303,11 +304,10 @@ func (p *Pool) queryOnce(ctx context.Context, sql string, args []any, readOnly b
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
-	if release == nil {
+	if !poolguard.Tracked(ctx) {
 		return rows, nil
 	}
-	return &trackedRows{Rows: rows, release: release}, nil
+	return &trackedRows{Rows: rows, release: poolguard.Hold(ctx)}, nil
 }
 
 // queryRowOnce is one run of QueryRow's statement.

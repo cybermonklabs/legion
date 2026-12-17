@@ -144,6 +144,9 @@ bun_test(
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
+        # it.
+        "//packages/claude-envoy:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
@@ -1351,6 +1354,14 @@ filegroup(
     name = "reads_scripts",
     srcs = glob(["web/src/fonts/inter/**"]),
     visibility = ["//scripts:__pkg__"],
+)
+
+# The frame guard //scripts/e2e/lib's bun_test runs: live-conversation-sender-check.test.ts imports
+# scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 # The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness

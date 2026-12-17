@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestAHeldTransactionWaitsOutsideForAnOwnerRowAnEarlierBuildHolds: beside an earlier build, a
@@ -39,7 +40,7 @@ func TestAHeldTransactionWaitsOutsideForAnOwnerRowAnEarlierBuildHolds(t *testing
 			fleetStateNamed(t, "a live process of an earlier build").seed(t, s)
 			holder := holdRowWith(t, s, owners.issueA, row.clause)
 			const name = "dispatch-held-legacy-row-test"
-			ctx := WithHoldApplicationName(WithTransactionTracking(context.Background()), name)
+			ctx := WithHoldApplicationName(poolguard.WithTransactionTracking(context.Background()), name)
 			done := make(chan error, 1)
 			go func() { done <- heldOwnerWrite(ctx, s, owners.issueA, row.shared) }()
 			watchRowWait(t, s, name, 5500*time.Millisecond, done)
@@ -100,7 +101,7 @@ func TestAHeldTransactionWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T
 	holdRowWith(t, s, owners.issueA, "for no key update")
 	acquired := s.Pool.pool.Stat().AcquiredConns()
 	const name = "dispatch-held-legacy-cancel-test"
-	ctx, cancel := context.WithCancel(WithHoldApplicationName(WithTransactionTracking(context.Background()), name))
+	ctx, cancel := context.WithCancel(WithHoldApplicationName(poolguard.WithTransactionTracking(context.Background()), name))
 	done := make(chan error, 1)
 	go func() { done <- heldOwnerWrite(ctx, s, owners.issueA, false) }()
 	testwait.Until(t, "the held write to wait for the row", func() (bool, bool) {
@@ -141,7 +142,7 @@ func TestAHeldTransactionBesideThisBuildAloneTriesNoRow(t *testing.T) {
 			rowStatements.Add(1)
 		}
 	}, &batches)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := traced.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owners.issueA, owners.issueB))
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +299,7 @@ func TestAKeyOnlyHoldMarksItsSavepointsAndRequiresFullRollback(t *testing.T) {
 	s, owners := openFleetStore(t)
 	fleetStateNamed(t, "a live process of an earlier build").seed(t, s)
 	holder := holdRowWith(t, s, owners.issueA, "for no key update")
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(RoomKey(owners.document.Key)))
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +317,7 @@ func TestAKeyOnlyHoldMarksItsSavepointsAndRequiresFullRollback(t *testing.T) {
 	if err := nested.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := busy.Wait(ctx, s.Pool); !errors.Is(err, ErrNestedAcquire) {
+	if err := busy.Wait(ctx, s.Pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("readiness inside the outer transaction answered %v, want ErrNestedAcquire", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -342,7 +343,7 @@ func TestABusyAnotherContextRecordedIsNoBusyOfThisOne(t *testing.T) {
 	s, owners := openFleetStore(t)
 	fleetStateNamed(t, "a live process of an earlier build").seed(t, s)
 	holdRowWith(t, s, owners.issueA, "for no key update")
-	a := WithTransactionTracking(context.Background())
+	a := poolguard.WithTransactionTracking(context.Background())
 	tx, err := s.Pool.BeginHolding(a, pgx.TxOptions{}, HoldOwners(owners.issueA))
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +356,7 @@ func TestABusyAnotherContextRecordedIsNoBusyOfThisOne(t *testing.T) {
 	if !errors.As(failed, &recorded) {
 		t.Fatalf("the held owner call beside a held row answered %v, want a HoldRowsBusy", failed)
 	}
-	b, cancel := context.WithTimeout(WithTransactionTracking(context.Background()), 2*SessionLockTry)
+	b, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), 2*SessionLockTry)
 	defer cancel()
 	attempts := 0
 	_, err = RetryHeld(b, s.Pool, func() (struct{}, error) {
@@ -425,8 +426,8 @@ func TestAHeldTransactionOfAnUntrackedContextTakesTheRowAsBefore(t *testing.T) {
 func TestCommittedSinceCountsTheCommitsOfTheContextsOwnTransactions(t *testing.T) {
 	t.Parallel()
 	s, owners := openFleetStore(t)
-	ctx := WithTransactionTracking(context.Background())
-	other := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	other := poolguard.WithTransactionTracking(context.Background())
 	run := func(ctx context.Context, end func(pgx.Tx) error) {
 		t.Helper()
 		tx, err := s.Pool.Begin(ctx)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // CacheReplayLease is the lease of the cache replay (Store.RunCacheReplay): one process at a time
@@ -200,7 +201,7 @@ func (s *Store) RunCacheReplay(ctx context.Context, leases duty.Leases) {
 
 // run is RunCacheReplay's loop, its lease's lines going where the replay's own do.
 func (r *cacheReplay) run(ctx context.Context, leases duty.Leases) {
-	duty.RunLeasedTo(WithTransactionTracking(ctx), r.logger, leases, CacheReplayLease, cacheReplayInterval, duty.TickAtStart, r.pass)
+	duty.RunLeasedTo(poolguard.WithTransactionTracking(ctx), r.logger, leases, CacheReplayLease, cacheReplayInterval, duty.TickAtStart, r.pass)
 }
 
 func (r *cacheReplay) log() *slog.Logger {

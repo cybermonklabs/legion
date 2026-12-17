@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // bm25CompactionLease names the lease each tick of the bm25 compaction runs under, so one process
@@ -141,7 +142,7 @@ func newBM25Compaction(ctx context.Context, database *store.Store, c clock.Clock
 		database: database, clock: c, steps: store.BM25StepBounds, reads: bm25CompactionBounds,
 		debt: bm25RebuildDebt, interval: bm25RebuildInterval, urgentDebt: bm25RebuildUrgentDebt, urgentInterval: bm25RebuildUrgentInterval,
 		buildMemory: store.SearchIndexBuildMemory, backoff: map[string]bm25Backoff{}, logged: map[string]bm25Pass{},
-		rebuildCtx: store.WithTransactionTracking(ctx),
+		rebuildCtx: poolguard.WithTransactionTracking(ctx),
 	}
 }
 
@@ -161,7 +162,7 @@ func newBM25Compaction(ctx context.Context, database *store.Store, c clock.Clock
 // the rebuild it started before it returns.
 func RunBM25Compaction(ctx context.Context, database *store.Store, leases duty.Leases) {
 	c := newBM25Compaction(ctx, database, clock.Real())
-	ticks := store.WithTransactionTracking(ctx)
+	ticks := poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedAfterEachPass(ticks, leases, bm25CompactionLease, bm25CompactionInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		if slices.ContainsFunc(c.tick(ctx).passes, func(pass bm25Pass) bool { return pass.outcome == bm25Passed }) {
 			return bm25CompactionStep

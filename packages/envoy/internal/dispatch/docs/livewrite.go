@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // liveWrite is one transaction's writes to one live document. They run on a fork of the room's
@@ -971,7 +972,7 @@ func (d *preparedDocument) dropStored() {
 // preparation. These retries have no cap and do not change the caller's context or deadline.
 // A caller already holding a transaction or pooled connection gets the error back unchanged.
 func (s *Service) WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error {
-	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
+	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
 		return s.withPreparedOnce(ctx, artifactIDs, attempt)
 	}
 	_, err := store.RetryHeld(ctx, s.store.Pool, func() (struct{}, error) {
@@ -1007,7 +1008,7 @@ func (s *Service) withPreparedOnce(ctx context.Context, artifactIDs []string, at
 // inside a transaction, or holding a pooled connection, gets a preparation of nothing, whose
 // context is the caller's own.
 func (s *Service) prepare(ctx context.Context, artifactIDs []string) (*Preparation, error) {
-	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
+	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
 		return &Preparation{service: s}, nil
 	}
 	prepared := s.newPreparation(artifactIDs)
@@ -1045,15 +1046,15 @@ func (p *Preparation) Context(ctx context.Context) context.Context {
 
 // Again prepares each document, outside any transaction, as its last transaction left it asking.
 // It first gives back every read and all the admission the last preparation held (drop), and it
-// refuses a caller holding a transaction or a pooled connection (store.ErrNestedAcquire), so none
+// refuses a caller holding a transaction or a pooled connection (poolguard.ErrNestedAcquire), so none
 // of its waits holds any of them. For each document it then waits out a browser's marker the last
 // transaction's read missed (awaitMark); a document whose room stands ready (readyRoom) is read
 // through it, unless an earlier attempt asked for its stored document; every other is read from
 // the store (loadPrepared) under the process's admission of prepared documents (admit). Only
 // ctx's end stops it.
 func (p *Preparation) Again(ctx context.Context) error {
-	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
-		return store.ErrNestedAcquire
+	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
+		return poolguard.ErrNestedAcquire
 	}
 	if !p.active() {
 		return nil

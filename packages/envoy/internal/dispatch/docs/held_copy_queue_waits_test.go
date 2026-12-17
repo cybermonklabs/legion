@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The conditional edit queue's lock (conditionalEditQueueKey), a project's copy lock
@@ -639,7 +640,7 @@ func TestAHeldSettlementReleasesItsRoomBeforeWaitingForALegacyOwnerRow(t *testin
 			pid := backendOf(t, runner)
 			holder := holdLegacyDocumentOwner(t, database, document, false)
 			defer holder.Rollback(context.Background())
-			ctx, cancel := context.WithCancel(store.WithTransactionTracking(testwait.Context(t)))
+			ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(testwait.Context(t)))
 			defer cancel()
 			answered := make(chan settleOutcome, 1)
 			go func() { answered <- service.settleRoomWithin(ctx, document, generation, false) }()
@@ -697,7 +698,7 @@ func TestAPreparedHeldWriteReleasesEverythingBeforeWaitingForALegacyOwnerRow(t *
 			pid := backendOf(t, runner)
 			holder := holdLegacyDocumentOwner(t, database, "DOC-1", true)
 			defer holder.Rollback(context.Background())
-			ctx, cancel := context.WithCancel(store.WithTransactionTracking(testwait.Context(t)))
+			ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(testwait.Context(t)))
 			defer cancel()
 			deadline, hasDeadline := ctx.Deadline()
 			var preparations []*Preparation
@@ -851,7 +852,7 @@ func TestEachPassWaitsForALegacyOwnerRowOutsideItsTransaction(t *testing.T) {
 			statement := heldOwnerRowStatement(t, pass.owner)
 			lock := storetest.HeldOwnerRow(t, pass.database, pass.owner, statement)
 			err, samples := storetest.HoldPastTries(t, pass.database, backendOf(t, pass.runner), lock, func() error {
-				return pass.run(store.WithTransactionTracking(context.Background()))
+				return pass.run(poolguard.WithTransactionTracking(context.Background()))
 			})
 			samples.RequireOutside(t, statement)
 			if err != nil {
@@ -886,7 +887,7 @@ func TestAPassWhoseLegacyOwnerRowWaitIsCancelledLeavesNothingBehind(t *testing.T
 			if _, err := holder.Exec(ctx, statement, []string{pass.owner.Key}); err != nil {
 				t.Fatalf("hold the row of %s as an earlier build's writer does: %v", pass.owner.LockKey(), err)
 			}
-			waiting, cancel := context.WithCancel(store.WithTransactionTracking(ctx))
+			waiting, cancel := context.WithCancel(poolguard.WithTransactionTracking(ctx))
 			defer cancel()
 			answered := make(chan error, 1)
 			go func() { answered <- pass.run(waiting) }()
@@ -918,7 +919,7 @@ func TestAPassWhoseLegacyOwnerRowWaitIsCancelledLeavesNothingBehind(t *testing.T
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := pass.run(store.WithTransactionTracking(ctx)); err != nil {
+			if err := pass.run(poolguard.WithTransactionTracking(ctx)); err != nil {
 				t.Fatalf("the pass once the row is given back: %v", err)
 			}
 			if !pass.wrote(t) {

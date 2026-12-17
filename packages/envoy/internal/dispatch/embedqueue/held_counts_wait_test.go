@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The session-level statements a counts transaction waits on before it begins: the counts lock
@@ -297,7 +298,7 @@ func TestAFoldCancelledWhileItWaitsForTheCountsLockLeavesNoLockOrConnection(t *t
 	// A fold whose lock budget passes before the cancel ends with a lock timeout instead, which
 	// says nothing of a cancellation; the next attempt cancels sooner after its queue.
 	for attempt := 1; ; attempt++ {
-		waiting, cancel := context.WithCancel(store.ForConcurrentWorker(ctx))
+		waiting, cancel := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
 		ended := make(chan error, 1)
 		go func() { ended <- (CountsDeps{Store: loopStore}).fold(waiting) }()
 		if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, ended); early {
@@ -337,7 +338,7 @@ func TestAFoldCancelledWhileItWaitsForTheCountsLockLeavesNoLockOrConnection(t *t
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the holder: %v", err)
 	}
-	if err := (CountsDeps{Store: loopStore}).fold(store.ForConcurrentWorker(ctx)); err != nil {
+	if err := (CountsDeps{Store: loopStore}).fold(poolguard.ForConcurrentWorker(ctx)); err != nil {
 		t.Fatalf("a fold on the same pool once the holder ended: %v", err)
 	}
 	requireMainsAnswer(t, database, "after a cancelled fold and the next")

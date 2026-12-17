@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // formsOwed is every row of the forms queue as "kind id", in kind then id order (queuedRows).
@@ -109,7 +110,7 @@ func (f inFixture) BeginHolding(ctx context.Context, _ pgx.TxOptions, _ ...store
 
 // WaitForOwnerRows cannot wait outside the fixture's still-open transaction.
 func (inFixture) WaitForOwnerRows(context.Context, []store.Owner, bool) error {
-	return store.ErrNestedAcquire
+	return poolguard.ErrNestedAcquire
 }
 
 // execAll runs each statement with args, as a build's index of a text runs them at the database.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // MergeBotTeller leaves one system comment per pull request, staging and head.
@@ -43,7 +44,7 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 // (store.RetryHeld), as the bot's context is no request's and the call tracks its transactions
 // itself.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	pool, err := t.s.readyPool()
 	if err != nil {
 		return false, err

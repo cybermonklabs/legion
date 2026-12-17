@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // laterEvent appends another human message on an issue routedEvent already seeded, so that an
@@ -340,7 +341,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 // beside it. The lock held here is the owner's row, as a writer of an earlier build holds it for
 // its whole transaction, so mentionComment.settleAbandoned waits for it in its transaction's event
 // append, for as long as that writer takes; the batches of one scan share one context, and so one
-// mark of the pool's one-connection-per-caller rule (store.ErrNestedAcquire), so a second batch
+// mark of the pool's one-connection-per-caller rule (poolguard.ErrNestedAcquire), so a second batch
 // reading while that transaction is open would be refused its connection - failing that batch, and
 // with it the scan, which ends every batch still running - unless both run inside the scan's
 // statement gate (lanes.statement). The other owner's event is published, and the settled
@@ -348,7 +349,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 // its transaction begins, is TestASettleWaitsForTheCommentOwnersLockOutsideItsTransaction's.
 func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -450,7 +451,7 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 // left to the outbox.
 func TestASettleWaitsForTheCommentOwnersLockOutsideItsTransaction(t *testing.T) {
 	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
@@ -504,7 +505,7 @@ type searchItemsDrain struct {
 
 // drainSearchItemsQueue is DrainSearchItemsQueue with a budget of budget bytes.
 func (s *Store) drainSearchItemsQueue(ctx context.Context, budget int64) (searchItemsDrain, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))
 	if err != nil {
 		return searchItemsDrain{}, fmt.Errorf("take the search items lock and begin a worker batch: %w", err)
@@ -838,7 +839,7 @@ type searchItemsFillBatchResult struct {
 // end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
 // records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))
 	if err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock and begin a fill batch: %w", err)
@@ -1096,7 +1097,7 @@ const moveBM25CountsFillQuery = `
 // (ReopenStaleBM25CountsFill), which holds it for one statement: a batch that finds the row held
 // answers ErrBM25CountsFillYielded at once and the fill tries again later.
 func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))
 	if err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock and begin a BM25 count fill batch: %w", err)

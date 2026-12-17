@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestTheWindowArmWaitsForEachOwnerOutsideItsTransactions holds the owner the block index's window
@@ -59,7 +60,7 @@ func requireHeldWindowsOutside(t *testing.T, protocol heldOwnerProtocol, ready f
 	deadlines := 0
 	got, samples := storetest.HoldPastTriesNamedAnyWait(t, database, heldWindowApplication, lock, func() error {
 		for {
-			err := pass.run(store.WithTransactionTracking(context.Background()))
+			err := pass.run(poolguard.WithTransactionTracking(context.Background()))
 			if !errors.Is(err, context.DeadlineExceeded) || deadlines == heldWindowDeadlines {
 				return err
 			}

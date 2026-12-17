@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // settlerApplication names the pool of the check states settler a test holds a lock against.
@@ -85,7 +86,7 @@ func TestTheCheckStatesPublicationWaitsForTheOwnerLockBeforeItsTransaction(t *te
 	marks, failures := dueMarksOfIssue(t, database, issue)
 	storetest.RecordInvocationWrites(t, database, "check_states_owed")
 	err, invocation := storetest.WitnessInvocation(t, database, settlerApplication, ownerHold(issue), func(ctx context.Context) error {
-		_, err := settler.publish(store.WithTransactionTracking(ctx), issue, marks, failures, checkStatesComputed{})
+		_, err := settler.publish(poolguard.WithTransactionTracking(ctx), issue, marks, failures, checkStatesComputed{})
 		return err
 	})
 	if err != nil {
@@ -104,10 +105,10 @@ func TestTheCheckStatesPublicationCancelledInItsWaitLeavesNothing(t *testing.T) 
 	database, settler, issue := settlerHoldCase(t)
 	marks, failures := dueMarksOfIssue(t, database, issue)
 	storetest.CancelledInvocation(t, database, settlerApplication, ownerHold(issue), func(ctx context.Context) error {
-		_, err := settler.publish(store.WithTransactionTracking(ctx), issue, marks, failures, checkStatesComputed{})
+		_, err := settler.publish(poolguard.WithTransactionTracking(ctx), issue, marks, failures, checkStatesComputed{})
 		return err
 	})
-	if _, err := settler.publish(store.WithTransactionTracking(t.Context()), issue, marks, failures, checkStatesComputed{}); err != nil {
+	if _, err := settler.publish(poolguard.WithTransactionTracking(t.Context()), issue, marks, failures, checkStatesComputed{}); err != nil {
 		t.Fatalf("publish once the holder let go: %v", err)
 	}
 	requireMarksSettled(t, database, marks)
@@ -141,7 +142,7 @@ func TestTheCheckStatesExpiryWriteWaitsForTheHeadRowOutsideItsTransaction(t *tes
 	storetest.RecordInvocationWrites(t, database, "pull_request_heads")
 	err, invocation := storetest.WitnessInvocation(t, database, settlerApplication, headRowHold, func(ctx context.Context) error {
 		computed := expiryAt(expires)
-		return settler.recordCIExpiry(store.WithTransactionTracking(ctx), &computed)
+		return settler.recordCIExpiry(poolguard.WithTransactionTracking(ctx), &computed)
 	})
 	if err != nil {
 		t.Fatalf("recordCIExpiry: %v", err)
@@ -160,10 +161,10 @@ func TestTheCheckStatesExpiryWriteCancelledInItsWaitLeavesNothing(t *testing.T) 
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	storetest.CancelledInvocation(t, database, settlerApplication, headRowHold, func(ctx context.Context) error {
 		computed := expiryAt(expires)
-		return settler.recordCIExpiry(store.WithTransactionTracking(ctx), &computed)
+		return settler.recordCIExpiry(poolguard.WithTransactionTracking(ctx), &computed)
 	})
 	computed := expiryAt(expires)
-	if err := settler.recordCIExpiry(store.WithTransactionTracking(t.Context()), &computed); err != nil {
+	if err := settler.recordCIExpiry(poolguard.WithTransactionTracking(t.Context()), &computed); err != nil {
 		t.Fatalf("recordCIExpiry once the holder let go: %v", err)
 	}
 	requireExpiry(t, database, expires)

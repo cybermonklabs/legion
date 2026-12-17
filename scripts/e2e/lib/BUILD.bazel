@@ -35,12 +35,17 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
+        # live-conversation-sender-check.test.ts checks frames with the web app's frame guard.
+        "//packages/dispatch:reads_scripts_e2e_lib",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
         "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
         "//packages/pi-legion:reads_scripts_e2e_lib",
+        # live-conversation-sender-check.test.ts imports the live proof's steps, whose scenarios
+        # read pi-shared's startup turn.
+        "//packages/pi-shared:srcs",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",
     ],

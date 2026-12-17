@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
@@ -288,8 +289,8 @@ func (a *Announcer) publish(ctx context.Context) (err error) {
 		return err
 	}
 	// The pass holds this connection until it returns, so the pool refuses it a second one
-	// (store.ErrNestedAcquire).
-	ctx, unmark := store.HoldsConnection(ctx)
+	// (poolguard.ErrNestedAcquire).
+	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
 	giveBack := func() error {
 		if err := duty.FreeSessionLock(conn, unlockAnnouncement, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {

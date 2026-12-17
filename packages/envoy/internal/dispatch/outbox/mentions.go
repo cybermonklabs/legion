@@ -1068,7 +1068,7 @@ func payloadHasMentions(payload any) bool {
 //
 // Its insert runs inside the statement gate the batches of one scan share (lanes.statement): the
 // scan's batches read and write on one tracked context, so a statement run beside another's would
-// be refused a second connection (store.ErrNestedAcquire) and fail whichever of the two asked for
+// be refused a second connection (poolguard.ErrNestedAcquire) and fail whichever of the two asked for
 // it. The gate is a no-op for a batch run by itself and for the fallback pass, neither of which
 // has lanes.
 func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination string) error {
@@ -1109,10 +1109,10 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // wait for the owner's lock included: it waits for as long as whoever holds that lock takes,
 // holding a connection of the pool under the scan's one tracked context throughout, and a batch
 // beside it reading or recording meanwhile on that context would be refused a second connection
-// (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other way round,
-// fails this settle and backs its event off. The gate is a no-op for a batch run by itself and for
-// the fallback pass, neither of which has lanes. The receipts are published once the transaction
-// has committed, outside the gate.
+// (poolguard.ErrNestedAcquire), which fails that batch and the scan with it - or, the other way
+// round, fails this settle and backs its event off. The gate is a no-op for a batch run by itself
+// and for the fallback pass, neither of which has lanes. The receipts are published once the
+// transaction has committed, outside the gate.
 //
 // Beside an earlier build, the owner call that finds the owner's row held rolls the settle back
 // and answers a busy (store.HoldRowsBusy): the settle waits for that row and runs again, its

@@ -88,6 +88,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
@@ -95,7 +96,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -325,6 +325,7 @@ go_test(
         "transaction_observer_test.go",
         "transaction_spans_test.go",
         "transaction_watch_test.go",
+        "untracked_pool_test.go",
         "user_agent_read_test.go",
         "user_threads_migrations_test.go",
         "word_questions_test.go",
@@ -398,6 +399,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/oplimit",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

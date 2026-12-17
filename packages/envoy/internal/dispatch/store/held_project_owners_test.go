@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The person DISPATCH_PROJECT_OWNER_FALLBACK names in these tests, and the project the boot gives
@@ -82,7 +83,7 @@ func TestTheBootsOwnerFillWaitsForTheProjectOutsideItsTransaction(t *testing.T) 
 	// bound the parallel tests' load could make a correct grant miss.
 	db := ownerlessStore(t)
 	got, samples := storetest.HoldPastTries(t, db, 0, heldOwnerlessProject, func() error {
-		return store.EnsureProjectOwners(store.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
+		return store.EnsureProjectOwners(poolguard.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
 	})
 	samples.RequireOutside(t, store.OwnerHoldStatement)
 	requireGiven(t, db, got)
@@ -110,7 +111,7 @@ func TestABootGrantBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransacti
 	storetest.EarlierBuildLive(t, db)
 	held := storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement).Writing("projects")
 	got, samples := storetest.HoldPastTries(t, db, 0, held, func() error {
-		return store.EnsureProjectOwners(store.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
+		return store.EnsureProjectOwners(poolguard.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
 	})
 	samples.RequireOutside(t, heldProjectRowStatement)
 	requireGiven(t, db, got)
@@ -125,7 +126,7 @@ func TestABootGrantThatWaitedForTheProjectWritesInAnotherTransaction(t *testing.
 	// the parallel tests' load could stretch past a sample.
 	db := ownerlessStore(t)
 	got, witnessed := storetest.ContendedWrite(t, db, heldOwnerlessProject, func() error {
-		return store.EnsureProjectOwners(store.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
+		return store.EnsureProjectOwners(poolguard.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
 	})
 	witnessed.RequireSeparate(t)
 	requireGiven(t, db, got)
@@ -144,7 +145,7 @@ func TestABootGrantBesideAnEarlierBuildThatWaitedForTheProjectsRowWritesInAnothe
 	storetest.EarlierBuildLive(t, db)
 	held := storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement).Writing("projects")
 	got, witnessed := storetest.ContendedWrite(t, db, held, func() error {
-		return store.EnsureProjectOwners(store.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
+		return store.EnsureProjectOwners(poolguard.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
 	})
 	witnessed.RequireSeparate(t)
 	requireGiven(t, db, got)
@@ -185,7 +186,7 @@ func TestABootGrantCancelledWhileItWaitsForTheProjectLeavesNothing(t *testing.T)
 			if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
 				t.Fatal(err)
 			}
-			waiting, cancel := context.WithCancel(store.WithTransactionTracking(ctx))
+			waiting, cancel := context.WithCancel(poolguard.WithTransactionTracking(ctx))
 			defer cancel()
 			ended := make(chan error, 1)
 			go func() { ended <- store.EnsureProjectOwners(waiting, db.Pool, heldFallback, giveOwnerless) }()
@@ -216,7 +217,7 @@ func TestABootGrantCancelledWhileItWaitsForTheProjectLeavesNothing(t *testing.T)
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("end the holder: %v", err)
 			}
-			requireGiven(t, db, store.EnsureProjectOwners(store.WithTransactionTracking(ctx), db.Pool, heldFallback, giveOwnerless))
+			requireGiven(t, db, store.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), db.Pool, heldFallback, giveOwnerless))
 		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldDeliveryRun is a delivery write ready to run whose transaction takes an owner lock first: its
@@ -80,7 +81,7 @@ func requireHeldDeliveryRunOutside(t *testing.T, protocol heldOwnerProtocol, rea
 		lock = lock.Writing(write.writes)
 	}
 	got, samples := storetest.HoldPastTries(t, write.database, 0, lock, func() error {
-		return write.run(store.WithTransactionTracking(context.Background()))
+		return write.run(poolguard.WithTransactionTracking(context.Background()))
 	})
 	samples.RequireOutside(t, lock.Statement)
 	if got != nil {
@@ -119,7 +120,7 @@ func TestADeliveryWriteWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) 
 			if _, err := holder.Exec(context.Background(), statement, []string{owner.Key}); err != nil {
 				t.Fatalf("hold the row of %s as an earlier build's writer does: %v", owner.LockKey(), err)
 			}
-			ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+			ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 			defer cancel()
 			answered := make(chan error, 1)
 			go func() { answered <- write.run(ctx) }()
@@ -143,7 +144,7 @@ func TestADeliveryWriteWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) 
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if err := write.run(store.WithTransactionTracking(context.Background())); err != nil {
+			if err := write.run(poolguard.WithTransactionTracking(context.Background())); err != nil {
 				t.Fatalf("the write once the row is given back: %v", err)
 			}
 			if !write.wrote(t) {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestALegacyOwnerRowWaitAndItsHeldWriteHaveDifferentTransactions observes the same invocation's
@@ -25,7 +26,7 @@ func TestALegacyOwnerRowWaitAndItsHeldWriteHaveDifferentTransactions(t *testing.
 		}
 		t.Run(name, func(t *testing.T) {
 			database := store.OpenLatestMigratedTestStore(t)
-			ctx := store.WithTransactionTracking(t.Context())
+			ctx := poolguard.WithTransactionTracking(t.Context())
 			if _, err := database.Pool.Exec(ctx, `
 				insert into projects (key, name, default_assignee) values ('ROW', 'Row witness', 'alice');
 				insert into issues (key, number, project_key, rank, title, created_by)

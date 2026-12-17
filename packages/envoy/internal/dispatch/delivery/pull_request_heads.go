@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A pull request's head is what a recorded check result is measured against: a `before_merge`
@@ -1216,7 +1217,7 @@ func HoldPullRequestHead(ctx context.Context, pool *store.Pool, repo string, num
 	if err != nil {
 		return nil, nil, fmt.Errorf("hold %s: %w", key.What, err)
 	}
-	marked, unmark := store.HoldsConnection(ctx)
+	marked, unmark := poolguard.HoldsConnection(ctx)
 	release := func() {
 		defer unmark()
 		if err := duty.FreeSessionLock(conn, key.Unlock, key.Args...); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
