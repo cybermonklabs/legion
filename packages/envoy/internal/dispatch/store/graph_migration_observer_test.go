@@ -88,8 +88,9 @@ func TestTheMigrationObserverDetectsAnUnexpectedZeroRowWrite(t *testing.T) {
 
 // In files below the foundation with no matrix row, the observer admits the locks PostgreSQL takes
 // for each form of DDL the reader reads as schema on a graph data table, and each observation's
-// check refuses the same locks once its rowless DDL is not read. A row write beside such DDL is
-// refused.
+// check refuses the same locks once its rowless DDL is not read. A new index's own ACCESS
+// EXCLUSIVE is the index's, not its table's. A row write, or the removal of an index of a graph
+// data table, beside such DDL is refused.
 func TestTheObserverAdmitsTheLocksOfAnUnrowedFilesRowlessGraphDDL(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,6 +131,17 @@ create trigger rowless_keys before insert on graph_nodes for each row execute fu
 			t.Errorf("%s with its rowless DDL not read: err=%v; want a refusal naming %s", file.name, err, file.table)
 		}
 	}
+	// The index files are the controls of the removal below: the new index's own ACCESS EXCLUSIVE
+	// is no lock on graph_nodes, and the index the file added is read after it and refused nowhere.
+	index := observed["20261201000005_rowless_index.up.sql"]
+	if slices.Contains(index.locked["graph_nodes"], "AccessExclusiveLock") || !slices.ContainsFunc(index.otherLocks, func(lock graphObserverLock) bool {
+		return lock.Relation == "public.rowless_graph_nodes_owner" && lock.Mode == "AccessExclusiveLock"
+	}) {
+		t.Errorf("a new index's ACCESS EXCLUSIVE: graph_nodes locks=%v other locks=%v; want it on public.rowless_graph_nodes_owner alone", index.locked["graph_nodes"], index.otherLocks)
+	}
+	if index.graphIndexesAfter["rowless_graph_nodes_owner"] != "graph_nodes" || index.graphIndexes["graph_nodes_pkey"] != "graph_nodes" {
+		t.Errorf("graph indexes before=%v after=%v; want graph_nodes_pkey before and rowless_graph_nodes_owner after", index.graphIndexes, index.graphIndexesAfter)
+	}
 	t.Run("a row write beside rowless DDL", func(t *testing.T) {
 		db := openTestStore(t)
 		const file = "20261201000007_rowless_and_a_write.up.sql"
@@ -141,6 +153,42 @@ create trigger rowless_keys before insert on graph_nodes for each row execute fu
 		}
 		if err := observed[file].check(); err == nil || !strings.Contains(err.Error(), "RowExclusiveLock") {
 			t.Fatalf("a row write beside rowless DDL: err=%v; want a refusal of RowExclusiveLock on graph_nodes", err)
+		}
+	})
+	t.Run("an index of a graph table removed beside rowless DDL", func(t *testing.T) {
+		db := openTestStore(t)
+		const file = "20261201000008_rowless_and_a_removed_index.up.sql"
+		set := migrationsThrough(t, latestVersion)
+		set["migrations/"+file] = &fstest.MapFile{Data: []byte(`do $$ begin if false then create index graph_tuples_unused on graph_tuples (seq); end if; end $$;
+drop index graph_tuples_once;`)}
+		observed, err := runObservedGraphMigrations(ctx, db, set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := observed[file]
+		t.Logf("%s locks=%v rowless DDL locks=%v indexes before=%v after=%v", file, o.locked, o.schemaLocks, o.graphIndexes, o.graphIndexesAfter)
+		if o.graphIndexes["graph_tuples_once"] != "graph_tuples" {
+			t.Fatalf("the observer read no index graph_tuples_once of graph_tuples before the file: %v", o.graphIndexes)
+		}
+		if err := o.check(); err == nil || !strings.Contains(err.Error(), "removes index graph_tuples_once of graph table graph_tuples") {
+			t.Fatalf("an index of graph_tuples removed beside rowless DDL: err=%v; want a refusal naming graph_tuples_once", err)
+		}
+		// Each refusal stands alone: the removal where graph_tuples' ACCESS EXCLUSIVE is admitted,
+		// as the index form once admitted it, and that ACCESS EXCLUSIVE where the index is kept;
+		// with both, nothing else is refused.
+		admitted, kept := o, o
+		admitted.schemaLocks = map[string][]string{"graph_tuples": append(slices.Clone(o.schemaLocks["graph_tuples"]), "AccessExclusiveLock")}
+		kept.graphIndexesAfter = o.graphIndexes
+		if err := admitted.check(); err == nil || !strings.Contains(err.Error(), "removes index graph_tuples_once") {
+			t.Errorf("the removal with graph_tuples' ACCESS EXCLUSIVE admitted: err=%v; want a refusal naming graph_tuples_once", err)
+		}
+		if err := kept.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_tuples") {
+			t.Errorf("DROP INDEX's ACCESS EXCLUSIVE with the index kept: err=%v; want a refusal naming graph_tuples", err)
+		}
+		both := kept
+		both.schemaLocks = admitted.schemaLocks
+		if err := both.check(); err != nil {
+			t.Errorf("with the index kept and graph_tuples' ACCESS EXCLUSIVE admitted: %v; want no other refusal", err)
 		}
 	})
 }

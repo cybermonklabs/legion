@@ -305,13 +305,13 @@ select unlisted_writer();`, []string{
 			"statement 1: function or procedure body hides a graph/protocol writer",
 		}},
 		{"a computed EXECUTE in DO", `do $$ begin execute 'delete from ' || 'graph_tuples'; end $$;`, []string{
-			"statement 1: PL/pgSQL EXECUTE computes its SQL",
+			"statement 1: " + computedExecuteRefusal,
 		}},
 		{"a computed EXECUTE in a function", `create function unlisted_writer() returns void language plpgsql as $$ begin execute 'delete from ' || 'graph_tuples'; end $$;`, []string{
-			"statement 1: PL/pgSQL EXECUTE computes its SQL",
+			"statement 1: " + computedExecuteRefusal,
 		}},
 		{"a computed EXECUTE in a procedure", `create procedure unlisted_writer() language plpgsql as $$ begin execute 'delete from ' || 'graph_tuples'; end $$;`, []string{
-			"statement 1: PL/pgSQL EXECUTE computes its SQL",
+			"statement 1: " + computedExecuteRefusal,
 		}},
 		{"a SQL body that does not parse", `create function unlisted_writer() returns void language sql as $$ delete from $$;`, []string{
 			"statement 1: SQL function body does not parse",
@@ -490,8 +490,8 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 		},
 	}
 	computed := byMode{
-		below: []string{"statement 1: PL/pgSQL EXECUTE computes its SQL"},
-		above: []string{"statement 1: PL/pgSQL EXECUTE computes its SQL"},
+		below: []string{"statement 1: " + computedExecuteRefusal},
+		above: []string{"statement 1: " + computedExecuteRefusal},
 	}
 	// Ordinary DO statements supply the exact refusals for writers in non-query fields.
 	ordinaryInDO := func(statement string) byMode {
@@ -756,6 +756,12 @@ create policy limited_reader on public.graph_nodes as restrictive for select to 
 		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},
 		{"CREATE TRIGGER on a function the file does not define", keysTrigger, false, nil},
 		{"CREATE TRIGGER on a function of another schema", keys + strings.Replace(keysTrigger, "function dispatch_keys_of_node", "function private.dispatch_keys_of_node", 1), false, nil},
+		{"CREATE TRIGGER on another function of the same name", "create function public.graph_tuples_quiet(unused integer) returns integer language sql as $$ select 1 $$;\n" + afterTrigger, false, nil},
+		{"CREATE TRIGGER on a same-named function that returns no trigger", "create function public.graph_tuples_quiet() returns integer language sql as $$ select 1 $$;\n" + afterTrigger, false, nil},
+		{"an index a defined function creates", `create function graph_reader_index() returns void language plpgsql as $$ begin create index graph_tuples_function_index on graph_tuples (seq); end $$;
+select graph_reader_index();`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaIndex)}},
+		{"ADD COLUMN with its storage", `alter table graph_nodes add column note text storage external;`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaColumn)}},
+		{"ADD COLUMN with its compression", `alter table graph_nodes add column note text compression lz4;`, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaColumn)}},
 	} {
 		for _, mode := range []struct {
 			name    string
@@ -825,29 +831,73 @@ func TestTheGraphReaderReadsExplicitSQLStandardBodies(t *testing.T) {
 }
 
 // A PL/pgSQL body that assigns a field of a %ROWTYPE variable, as
-// 20261212052520_meaning_vectors.up.sql's meaning_vectors_fill_batch does, is read; a graph write
-// in the same body is still found.
+// 20261212052520_meaning_vectors.up.sql's meaning_vectors_fill_batch does, is read, its type named
+// by bare or quoted words; a graph write in the same body is still found. A quoted identifier is
+// one word: "%rowtype" is no %ROWTYPE, and the statements between two quoted identifiers are read
+// as written, so each probe that ends on that alias gets its control's refusals, the control ending
+// on "b", in both version modes, a file below the foundation read with no receipt.
 func TestTheGraphReaderReadsARowtypeVariablesField(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
+	fill := strings.NewReplacer("{type}", "", "{statement}", "")
 	const body = `create function f() returns void language plpgsql as $$
 declare
-  p public.fill_state%ROWTYPE;
+  p {type};
 begin
   select * into strict p from public.fill_state for update;
   if p.kind = '' then p.kind := 'issue'; end if;
-  %s
+  {statement}
 end;
 $$;`
 	for _, version := range []int{foundation - 1, foundation + 1} {
-		m := pgmigrate.Migration{Version: version, Name: "rowtype.up.sql", SQL: strings.Replace(body, "%s", "update public.fill_state set kind = p.kind;", 1)}
-		if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); len(got) != 0 {
-			t.Errorf("version %d: refusals=%q; want none", version, got)
+		for _, rowtype := range []string{"public.fill_state%ROWTYPE", `"public" . "fill_state" % rowtype`} {
+			fill = strings.NewReplacer("{type}", rowtype, "{statement}", "update public.fill_state set kind = p.kind;")
+			m := pgmigrate.Migration{Version: version, Name: "rowtype.up.sql", SQL: fill.Replace(body)}
+			if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); len(got) != 0 {
+				t.Errorf("version %d, %s: refusals=%q; want none", version, rowtype, got)
+			}
+			m.SQL = strings.NewReplacer("{type}", rowtype, "{statement}", "delete from graph_tuples where false;").Replace(body)
+			want := "statement 1: function or procedure body hides a graph/protocol writer"
+			if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); !slices.Contains(got, want) {
+				t.Errorf("version %d, %s, graph write: refusals=%q; want %q", version, rowtype, got, want)
+			}
 		}
-		m.SQL = strings.Replace(body, "%s", "delete from graph_tuples where false;", 1)
-		want := "statement 1: function or procedure body hides a graph/protocol writer"
-		if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); !slices.Contains(got, want) {
-			t.Errorf("version %d, graph write: refusals=%q; want %q", version, got, want)
+	}
+	for _, probe := range []struct {
+		name, sql string
+		// below and above are a refusal of the control at each version.
+		below, above string
+	}{
+		{"a DO body", `do $$ begin perform 1 as "a"; if exists (select from public.issues where key = 'NOPE-1') then insert into public.graph_tuples (kind) values ('x'); end if; perform 1 as "%rowtype"; end $$;`,
+			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol",
+			"statement 1: DO body hides a graph/protocol writer"},
+		{"a function body", `create function f() returns void language plpgsql as $$ begin perform 1 as "a"; delete from public.graph_tuples where kind = 'x'; perform 1 as "%rowtype"; end $$;`,
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 1: function or procedure body hides a graph/protocol writer"},
+		// beforeTriggerKeepsRows reads the trigger's function: the key it assigns makes the
+		// trigger a write, not schema.
+		{"a BEFORE trigger's function", `create function public.keep() returns trigger language plpgsql as $$ begin perform 1 as "a"; new.kind := 'x'; perform 1 as "%rowtype"; return new; end $$;
+create trigger keep before insert on graph_tuples for each row execute function public.keep();`,
+			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol",
+			"graph-writing migration requires marker, open, seal and final close firing"},
+	} {
+		for _, version := range []int{foundation - 1, foundation + 1} {
+			m := pgmigrate.Migration{Version: version, Name: "rowtype.up.sql", SQL: probe.sql}
+			control := m
+			control.SQL = strings.Replace(probe.sql, `"%rowtype"`, `"b"`, 1)
+			want, marker := GraphMigrationRefusals(control, foundation, false, nil), probe.above
+			if version < foundation {
+				marker = probe.below
+			}
+			if !slices.Contains(want, marker) {
+				t.Fatalf("%s at version %d, control: refusals=%q; want %q", probe.name, version, want, marker)
+			}
+			if got := GraphMigrationRefusals(m, foundation, false, nil); !slices.Equal(got, want) {
+				t.Errorf("%s at version %d: refusals=%q; want the control's %q", probe.name, version, got, want)
+			}
+			if got, want := GraphSchemaForms(m), GraphSchemaForms(control); !slices.Equal(got, want) {
+				t.Errorf("%s at version %d: schema forms=%v; want the control's %v", probe.name, version, got, want)
+			}
 		}
 	}
 }

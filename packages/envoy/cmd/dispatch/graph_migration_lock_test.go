@@ -30,13 +30,16 @@ var graphMigrationArms = []struct {
 }
 
 func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
-	// Not parallel: the 60-second outer bound stops a broken migration/probe, rather than
-	// defining an expected lock duration, and the probe must be observed before it times out.
+	// Not parallel: the 60-second bound stops a broken migration or probe, rather than defining
+	// an expected lock duration, and the probe must be observed before it times out. It covers
+	// only the added migrations and the probe: opening the store, applying every earlier migration
+	// and opening the legacy reader and writer take a bound of their own, which a cold or loaded
+	// runner can need far more of.
 	for _, arm := range graphMigrationArms {
 		t.Run(arm.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			db, err := store.Open(ctx, storetest.Empty(t))
+			setup, cancelSetup := context.WithTimeout(context.Background(), 15*time.Minute)
+			defer cancelSetup()
+			db, err := store.Open(setup, storetest.Empty(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,12 +75,12 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 					t.Fatalf("required added migration %s is absent", file)
 				}
 			}
-			if err := db.MigrateSet(ctx, baseline); err != nil {
+			if err := db.MigrateSet(setup, baseline); err != nil {
 				t.Fatal(err)
 			}
 			connect := func() *pgx.Conn {
 				t.Helper()
-				conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+				conn, err := pgx.ConnectConfig(setup, db.Pool.Config().ConnConfig)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -85,22 +88,24 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 				return conn
 			}
 			readerConn, writerConn, observerConn := connect(), connect(), connect()
-			reader, err := readerConn.Begin(ctx)
+			reader, err := readerConn.Begin(setup)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer reader.Rollback(context.Background())
-			if _, err := reader.Exec(ctx, `select 1 from graph_nodes limit 1; select 1 from graph_tuples limit 1`); err != nil {
+			if _, err := reader.Exec(setup, `select 1 from graph_nodes limit 1; select 1 from graph_tuples limit 1`); err != nil {
 				t.Fatal(err)
 			}
-			writer, err := writerConn.Begin(ctx)
+			writer, err := writerConn.Begin(setup)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer writer.Rollback(context.Background())
-			if _, err := writer.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('person','migration-lock-probe','probe','value','legacy',now(),'{}',0)`); err != nil {
+			if _, err := writer.Exec(setup, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('person','migration-lock-probe','probe','value','legacy',now(),'{}',0)`); err != nil {
 				t.Fatal(err)
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
 			before := graphLegacyCatalog(t, ctx, observerConn)
 			if err := db.Migrate(ctx); err != nil {
 				t.Fatalf("real runner beside open legacy reader/writer: %v", err)

@@ -1,4 +1,4 @@
-select 'server_version_num=' || current_setting('server_version_num');
+select 'server_version_major=' || (current_setting('server_version_num')::integer / 10000)::text;
 select 'track_counts=' || current_setting('track_counts');
 select ('[]'::jsonb || to_jsonb(array[9223372036854775807, 1]::bigint[]))::text;
 select to_json(array['quote"', E'back\\slash', E'control\001'])::text;

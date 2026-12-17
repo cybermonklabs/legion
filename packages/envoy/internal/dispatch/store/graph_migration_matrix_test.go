@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -310,34 +311,70 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_nodes") {
 		t.Fatalf("an unrowed migration's ShareLock on graph_nodes: err=%v; want a refusal naming graph_nodes", err)
 	}
-	// The locks the observer recorded for each rowless form of DDL on a graph data table, the
-	// runner's first lock among them, are admitted in a file that holds the form, and refused in a
-	// file that does not; a row write beside them is refused.
+	// Each form's locks, the runner's first lock among them, come from graphSchemaFormLocks itself:
+	// all of them are admitted in a file that holds the form, each one is refused in a file without
+	// it, and each lock mode outside the form is refused beside them: a row write's ROW EXCLUSIVE in
+	// every form, and in the index form the ACCESS EXCLUSIVE that drops one of the table's indexes.
+	modes := []string{"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
+	const unrowed = `create table unrowed (id integer);`
+	tested := map[graphmigrationtest.GraphSchemaKind]bool{}
 	for _, tc := range []struct {
-		name, sql, table string
-		locks            []string
+		kind       graphmigrationtest.GraphSchemaKind
+		sql, table string
+		refused    []string
 	}{
-		{"row security", `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
-		{"a policy", `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"AccessExclusiveLock"}},
-		{"an added column", `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
-		{"a trigger", `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"}},
-		{"an index", `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"ShareLock", "ShareUpdateExclusiveLock", "AccessExclusiveLock"}},
-		{"a concurrent index", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"IndexTarget"}},
+		{graphmigrationtest.GraphSchemaRowSecurity, `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"RowExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaPolicy, `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"RowExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaColumn, `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"RowExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaTrigger, `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"RowExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaIndex, `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"RowExclusiveLock", "AccessExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaConcurrentIndex, "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"RowExclusiveLock"}},
 	} {
+		tested[tc.kind] = true
 		observe := func(sql string, locks ...string) graphMigrationObservation {
 			m := pgmigrate.Migration{Version: 20261201000000, Name: "20261201000000_unrowed.up.sql", SQL: sql}
 			return graphMigrationObservation{name: m.Name, graphSafetyOnly: true, schemaLocks: graphSchemaLocks(m), locked: map[string][]string{
 				tc.table: append([]string{"AccessShareLock"}, locks...),
 			}}
 		}
-		if err := observe(tc.sql, tc.locks...).check(); err != nil {
-			t.Errorf("%s: its locks %v were refused: %v", tc.name, tc.locks, err)
+		m := pgmigrate.Migration{Version: 20261201000000, Name: "20261201000000_unrowed.up.sql", SQL: tc.sql}
+		if !slices.Contains(graphmigrationtest.GraphSchemaForms(m), graphmigrationtest.GraphSchemaForm{Table: tc.table, Kind: tc.kind}) {
+			t.Errorf("%s: the reader reads no %s form on %s in %q", tc.kind, tc.kind, tc.table, tc.sql)
+			continue
 		}
-		if err := observe(`create table unrowed (id integer);`, tc.locks...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
-			t.Errorf("%s's locks %v in a file without it: err=%v; want a refusal naming %s", tc.name, tc.locks, err, tc.table)
+		locks := graphSchemaFormLocks[tc.kind]
+		if len(locks) == 0 {
+			t.Errorf("%s: graphSchemaFormLocks admits no lock for it", tc.kind)
+			continue
 		}
-		if err := observe(tc.sql, append(slices.Clone(tc.locks), "RowExclusiveLock")...).check(); err == nil || !strings.Contains(err.Error(), "RowExclusiveLock") {
-			t.Errorf("%s beside a row write: err=%v; want a refusal of RowExclusiveLock", tc.name, err)
+		if err := observe(tc.sql, locks...).check(); err != nil {
+			t.Errorf("%s: its locks %v were refused: %v", tc.kind, locks, err)
+			continue
+		}
+		if err := observe(unrowed).check(); err != nil {
+			t.Errorf("%s: a graph read in a file without it was refused: %v", tc.kind, err)
+			continue
+		}
+		for _, lock := range locks {
+			if err := observe(unrowed, lock).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
+				t.Errorf("%s's lock %s in a file without it: err=%v; want a refusal naming %s", tc.kind, lock, err, tc.table)
+			}
+		}
+		outside := slices.Clone(tc.refused)
+		for _, mode := range modes {
+			if !slices.Contains(locks, mode) && !slices.Contains(outside, mode) {
+				outside = append(outside, mode)
+			}
+		}
+		for _, lock := range outside {
+			if err := observe(tc.sql, append(slices.Clone(locks), lock)...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
+				t.Errorf("%s beside %s, a lock outside it: err=%v; want a refusal naming %s", tc.kind, lock, err, tc.table)
+			}
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(graphSchemaFormLocks)) {
+		if !tested[kind] {
+			t.Errorf("form %q of graphSchemaFormLocks has no case here", kind)
 		}
 	}
 }

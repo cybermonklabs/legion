@@ -22,13 +22,15 @@ var graphCounterFixtures embed.FS
 
 // Each F1 shape records the actual notices of its own backend(s). Raw SQL and complete replies
 // stay in the test log. Only transaction UUID/xid/time and allocated sequence identifiers are
-// normalized in the replay file; counter values, list order, multiplicity and modes stay exact.
+// normalized in the replay file, and the server's version to its major version, so a minor
+// release passes and a major one fails; counter values, list order, multiplicity and modes stay
+// exact.
 func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(*pgconn.Notice)) *Store {
 	t.Helper()
 	var mu sync.Mutex
 	var captures []string
 	var captureErr error
-	var serverVersion, trackCounts string
+	var serverMajor, trackCounts string
 	db := accountingStore(t, func(notice *pgconn.Notice) {
 		for _, observe := range noticeObservers {
 			observe(notice)
@@ -56,7 +58,15 @@ func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(
 			captureErr = err
 			return
 		}
-		serverVersion, _ = evidence["server_version_num"].(string)
+		version, _ := evidence["server_version_num"].(string)
+		number, err := strconv.Atoi(version)
+		if err != nil {
+			captureErr = fmt.Errorf("server_version_num %q is no number: %w", version, err)
+			return
+		}
+		serverMajor = strconv.Itoa(number / 10000)
+		delete(evidence, "server_version_num")
+		evidence["server_version_major"] = serverMajor
 		trackCounts, _ = evidence["track_counts"].(string)
 		evidence["pid"] = "<backend>"
 		if identity, ok := evidence["identity"].(map[string]any); ok {
@@ -99,7 +109,7 @@ func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(
 		if captureErr != nil {
 			t.Fatalf("decode F1 PostgreSQL capture %s: %v", shape, captureErr)
 		}
-		if len(captures) == 0 || serverVersion == "" || trackCounts == "" {
+		if len(captures) == 0 || serverMajor == "" || trackCounts == "" {
 			t.Fatalf("F1 shape %s captured no real server reply", shape)
 		}
 		if shape == "lost_speculative_head_insert_race" {
@@ -107,7 +117,7 @@ func accountingCounterStore(t *testing.T, shape string, noticeObservers ...func(
 			// contents; the row's assertions still require two inserts and one deleted loser.
 			slices.Sort(captures)
 		}
-		got := fmt.Sprintf("server_version_num=%s\ntrack_counts=%s\nSQL: %s\n%s\n", serverVersion, trackCounts, accountingEvidenceQuery, strings.Join(captures, "\n"))
+		got := fmt.Sprintf("server_version_major=%s\ntrack_counts=%s\nSQL: %s\n%s\n", serverMajor, trackCounts, accountingEvidenceQuery, strings.Join(captures, "\n"))
 		path := filepath.Join("testdata", "graph_counters", shape+".out")
 		if os.Getenv("GRAPH_COUNTER_FIXTURES") == "record" {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -19,7 +19,9 @@ import (
 // Transactional observations run after the real version insert and before commit. Concurrent
 // index evidence is its event-time catalog target/drop-session locks, not post-statement locks.
 // Only ordinary/partitioned current_schema() tables whose OIDs existed before the file take
-// part in the historical two-sided assertion. All other relation locks remain separate evidence.
+// part in the historical two-sided assertion. A lock on an index counts as its table's, except on
+// an index the file itself created, which is that index's own. All other relation locks remain
+// separate evidence.
 type graphMigrationObservation struct {
 	name                        string
 	allowed, required           map[string]bool
@@ -36,27 +38,31 @@ type graphMigrationObservation struct {
 	version                     graphObserverVersion
 	wantVersion                 graphObserverVersion
 	backend                     uint32
-	serverVersion, trackCounts  string
+	serverMajor, trackCounts    string
 	// graphSafetyOnly marks a file below the foundation with no matrix row: the observer refuses
 	// only a lock above ACCESS SHARE on a graph or protocol table (graphmigrationtest.GraphTable), but for
-	// schemaLocks, the locks of the file's rowless DDL on a graph data table (graphSchemaLocks).
-	graphSafetyOnly bool
-	schemaLocks     map[string][]string
+	// schemaLocks, the locks of the file's rowless DDL on a graph data table (graphSchemaLocks),
+	// and a removed index of a graph data table: graphIndexes and graphIndexesAfter name each index
+	// of graph_nodes and graph_tuples, with its table, before the file and after it.
+	graphSafetyOnly                 bool
+	schemaLocks                     map[string][]string
+	graphIndexes, graphIndexesAfter map[string]string
 }
 
 // graphSchemaFormLocks is each lock the observer records on a graph data table for a form of DDL
 // the reader reads as schema there (graphmigrationtest.GraphSchemaForms): ACCESS EXCLUSIVE for row security,
-// a policy and an added column; SHARE ROW EXCLUSIVE for a trigger; SHARE for an index, beside the
-// new index's own ACCESS EXCLUSIVE, which graphObserverLiveLocks reads as its table's; and a
-// concurrent build's IndexTarget row. A transactional form the runner's touch reading names, by
-// ALTER TABLE, CREATE INDEX or CREATE TRIGGER, also gets the runner's first lock, SHARE UPDATE
-// EXCLUSIVE (pgmigrate.FirstLockTables). None is ROW EXCLUSIVE, the lock of a row write.
+// a policy and an added column; SHARE ROW EXCLUSIVE for a trigger; SHARE for an index, whose own
+// ACCESS EXCLUSIVE on the new index is not its table's (readLocks); and a concurrent build's
+// IndexTarget row. A transactional form the runner's touch reading names, by ALTER TABLE, CREATE
+// INDEX or CREATE TRIGGER, also gets the runner's first lock, SHARE UPDATE EXCLUSIVE
+// (pgmigrate.FirstLockTables). None is ROW EXCLUSIVE, the lock of a row write, and the index form
+// admits no ACCESS EXCLUSIVE, the lock DROP INDEX takes on its table.
 var graphSchemaFormLocks = map[graphmigrationtest.GraphSchemaKind][]string{
 	graphmigrationtest.GraphSchemaRowSecurity:     {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
 	graphmigrationtest.GraphSchemaPolicy:          {"AccessExclusiveLock"},
 	graphmigrationtest.GraphSchemaColumn:          {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
 	graphmigrationtest.GraphSchemaTrigger:         {"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
-	graphmigrationtest.GraphSchemaIndex:           {"ShareLock", "AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	graphmigrationtest.GraphSchemaIndex:           {"ShareLock", "ShareUpdateExclusiveLock"},
 	graphmigrationtest.GraphSchemaConcurrentIndex: {"IndexTarget"},
 }
 
@@ -107,6 +113,11 @@ func (o graphMigrationObservation) checkIdentity() error {
 func (o graphMigrationObservation) check() error {
 	if err := o.checkIdentity(); err != nil {
 		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(o.graphIndexes)) {
+		if _, kept := o.graphIndexesAfter[name]; o.graphSafetyOnly && !kept {
+			return fmt.Errorf("migration %s has no matrix row and removes index %s of graph table %s: keep the index, or give the file a row in %s (README.md, \"A later migration's matrix row\")", o.name, name, o.graphIndexes[name], graphMatrixDir)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(o.locked)) {
 		if o.graphSafetyOnly {
@@ -182,6 +193,7 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		err = errors.Join(err, cleanupErr)
 	}()
 	var before map[uint32]string
+	var beforeIndexes map[uint32]graphObserverIndex
 	var pre graphObserverCounters
 	var next graphMigrationObservation
 	finish := func(m pgmigrate.Migration) {
@@ -196,6 +208,10 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if err != nil {
 			return err
 		}
+		beforeIndexes, err = graphObserverIndexes(ctx, conn)
+		if err != nil {
+			return err
+		}
 		row, rowed := matrix[m.Name]
 		if rowed && (row.Mode == "nontransactional") != m.NonTransactional {
 			return fmt.Errorf("migration %s runner mode differs from its independent matrix", m.Name)
@@ -207,6 +223,7 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		}
 		if !rowed {
 			next.schemaLocks = graphSchemaLocks(m)
+			next.graphIndexes = graphDataIndexes(beforeIndexes)
 		}
 		for _, table := range row.Allowed {
 			next.allowed[table] = true
@@ -237,7 +254,7 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if err != nil {
 			return err
 		}
-		if err := conn.QueryRow(ctx, `select current_setting('server_version_num'), current_setting('track_counts')`).Scan(&next.serverVersion, &next.trackCounts); err != nil {
+		if err := conn.QueryRow(ctx, `select (current_setting('server_version_num')::integer / 10000)::text, current_setting('track_counts')`).Scan(&next.serverMajor, &next.trackCounts); err != nil {
 			return err
 		}
 		if priorBefore != nil {
@@ -254,7 +271,10 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if conn.PgConn().PID() != next.backend || conn.PgConn().TxStatus() != 'T' {
 			return fmt.Errorf("migration %s after-record observation is not on its open runner transaction/backend", m.Name)
 		}
-		if err := next.readLocks(ctx, conn, before, false); err != nil {
+		if err := next.readLocks(ctx, conn, before, beforeIndexes, false); err != nil {
+			return err
+		}
+		if err := next.readGraphIndexesAfter(ctx, conn); err != nil {
 			return err
 		}
 		var lowXID string
@@ -321,7 +341,10 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if conn.PgConn().PID() != next.backend || conn.PgConn().TxStatus() != 'I' {
 			return fmt.Errorf("migration %s nontransactional observation changed backend or holds a transaction", m.Name)
 		}
-		if err := next.readLocks(ctx, conn, before, true); err != nil {
+		if err := next.readLocks(ctx, conn, before, beforeIndexes, true); err != nil {
+			return err
+		}
+		if err := next.readGraphIndexesAfter(ctx, conn); err != nil {
 			return err
 		}
 		if _, err := conn.Exec(ctx, `delete from graph_migration_observer.events where pid = pg_backend_pid()`); err != nil {
@@ -362,6 +385,52 @@ func graphObserverTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string
 		return nil
 	})
 	return tables, err
+}
+
+// graphObserverIndex is an index of an ordinary or partitioned current_schema() table: its name
+// and its table's.
+type graphObserverIndex struct {
+	Name, Table string
+}
+
+func graphObserverIndexes(ctx context.Context, conn *pgx.Conn) (map[uint32]graphObserverIndex, error) {
+	rows, err := conn.Query(ctx, `select i.indexrelid, c.relname, t.relname from pg_index i
+		join pg_class c on c.oid = i.indexrelid join pg_class t on t.oid = i.indrelid
+		where t.relnamespace = current_schema()::regnamespace and t.relkind in ('r', 'p')`)
+	if err != nil {
+		return nil, err
+	}
+	indexes := map[uint32]graphObserverIndex{}
+	var oid uint32
+	var index graphObserverIndex
+	_, err = pgx.ForEachRow(rows, []any{&oid, &index.Name, &index.Table}, func() error {
+		indexes[oid] = index
+		return nil
+	})
+	return indexes, err
+}
+
+// graphDataIndexes names each index of graph_nodes and graph_tuples among indexes, with its table.
+func graphDataIndexes(indexes map[uint32]graphObserverIndex) map[string]string {
+	names := map[string]string{}
+	for _, index := range indexes {
+		if index.Table == "graph_nodes" || index.Table == "graph_tuples" {
+			names[index.Name] = index.Table
+		}
+	}
+	return names
+}
+
+// readGraphIndexesAfter names, for a file with no matrix row, each index of graph_nodes and
+// graph_tuples once the file has run, read on its runner's connection, so check refuses one the
+// file removed.
+func (o *graphMigrationObservation) readGraphIndexesAfter(ctx context.Context, conn *pgx.Conn) error {
+	if !o.graphSafetyOnly {
+		return nil
+	}
+	indexes, err := graphObserverIndexes(ctx, conn)
+	o.graphIndexesAfter = graphDataIndexes(indexes)
+	return err
 }
 
 const graphObserverDropRecorder = `drop event trigger if exists graph_migration_observer_index;
@@ -421,7 +490,10 @@ const graphObserverLiveLocks = `select distinct l.relation, coalesce(i.indrelid,
 	where l.pid = pg_backend_pid() and l.locktype = 'relation'
 	and l.database = (select oid from pg_database where datname = current_database()) order by 3, 4, 5`
 
-func (o *graphMigrationObservation) readLocks(ctx context.Context, conn *pgx.Conn, before map[uint32]string, nonTransactional bool) error {
+// readLocks reads the file's relation locks into o. graphObserverLiveLocks reads a lock on an index
+// as its table's; a lock on an index not among beforeIndexes, one the file itself created, such as
+// a new index's own ACCESS EXCLUSIVE, stays the index's, so it is no lock on the table.
+func (o *graphMigrationObservation) readLocks(ctx context.Context, conn *pgx.Conn, before map[uint32]string, beforeIndexes map[uint32]graphObserverIndex, nonTransactional bool) error {
 	rows, err := conn.Query(ctx, `select distinct e.relation, coalesce(n.nspname || '.' || c.relname, e.relation::text), e.mode, e.granted
 		from graph_migration_observer.events e left join pg_class c on c.oid = e.relation
 		left join pg_namespace n on n.oid = c.relnamespace where e.pid = pg_backend_pid() order by 2, 3, 4`)
@@ -455,6 +527,9 @@ func (o *graphMigrationObservation) readLocks(ctx context.Context, conn *pgx.Con
 	_, err = pgx.ForEachRow(rows, []any{&oid, &tableOID, &lock.Relation, &lock.Mode, &lock.Granted}, func() error {
 		lock.OID = oid
 		o.rawLocks = append(o.rawLocks, lock)
+		if _, existed := beforeIndexes[oid]; oid != tableOID && !existed {
+			tableOID = oid
+		}
 		if name, existed := before[tableOID]; existed && lock.Granted {
 			o.locked[name] = append(o.locked[name], lock.Mode)
 		} else {

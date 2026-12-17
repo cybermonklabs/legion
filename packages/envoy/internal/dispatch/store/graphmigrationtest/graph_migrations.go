@@ -394,6 +394,8 @@ func graphDDLTable(m protoreflect.Message, includeData bool) string {
 		}
 	case *pg_query.AlterTableStmt:
 		relation = n.GetRelation()
+	case *pg_query.IndexStmt:
+		relation = n.GetRelation()
 	case *pg_query.ClusterStmt:
 		relation = n.GetRelation()
 	case *pg_query.CreateTrigStmt:
@@ -662,6 +664,9 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 			if graphFunctionChange(m) || graphCloseTriggerChange(m) {
 				refuse("S3: protocol functions and the close trigger may not be altered or removed")
 			}
+			if object := graphArrivalObjectChange(m, protocolBody); object != "" {
+				refuse("S3: the graph arrival protocol's objects may not be altered or removed: " + object)
+			}
 			if !protocolBody {
 				if table := graphRawWriteTable(m); table != "" {
 					refuse("S4: raw graph/protocol DML is forbidden: " + table)
@@ -708,7 +713,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 				}
 				setting, literal := bareString(n.GetArgs()[0])
 				if !literal {
-					refuse(function + " computes a setting name")
+					refuse(function + " computes a setting name; pass the setting name as a literal")
 				}
 				if scope.afterFoundation && literal && function == "set_config" && strings.EqualFold(setting, "track_counts") {
 					refuse("S2: track_counts may not be changed by set_config")
@@ -726,7 +731,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 			if !n.GetIsGrant() && n.GetTargtype() == pg_query.GrantTargetType_ACL_TARGET_ALL_IN_SCHEMA && slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE}, n.GetObjtype()) {
 				refuse("schema-wide REVOKE on functions can remove access to the migration file helper")
 			}
-			if n.GetObjtype() == pg_query.ObjectType_OBJECT_SCHEMA && treeHasString(m, "public") {
+			if n.GetObjtype() == pg_query.ObjectType_OBJECT_SCHEMA && treeHasString(m, "public") && !usageGrant(n) {
 				refuse("GRANT or REVOKE on schema public can change access to the migration file helper")
 			}
 		case *pg_query.RenameStmt:

@@ -8,6 +8,7 @@ go_library(
         "bodies.go",
         "graph_migrations.go",
         "graph_protocol.go",
+        "guards.go",
         "schema.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest",
@@ -24,6 +25,8 @@ go_test(
     name = "graphmigrationtest_test",
     srcs = [
         "graph_accounting_test.go",
+        "graph_execute_test.go",
+        "graph_guards_test.go",
         "graph_protocol_test.go",
         "graph_reader_test.go",
     ],

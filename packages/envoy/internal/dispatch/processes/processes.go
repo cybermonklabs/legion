@@ -405,10 +405,11 @@ type Registration struct {
 // ctx ending ends the wait with ctx's error.
 //
 // The insert that writes the row is a graph arrival (migration
-// 20261217103958_graph_transaction_arrivals): it waits at most 5 s for the graph arrival gate,
-// which a dashboard publish holds through its asset write, and is refused past that with
-// arrivalGateBusy. Register waits on that refusal as on a key set's, within the same bound, and
-// returns it, with how many tries were refused, where the gate is still held then.
+// 20261217103958_graph_transaction_arrivals): it only tries the graph arrival gate, which a
+// dashboard publish holds through its asset write, and is refused at once with arrivalGateBusy
+// where the gate is held, so a try never waits for the gate under registryLock, which every
+// heartbeat takes. Register waits on that refusal as on a key set's, between tries, within the
+// same bound, and returns it, with how many tries were refused, where the gate is still held then.
 //
 // Each admission is one transaction under registryLock (admit), so two processes booting at once
 // are serialised: the second reads the first's row and is refused if the two do not share. A row
@@ -512,8 +513,9 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 	}
 }
 
-// arrivalGateBusy is graph_legacy_process_arrival's SQLSTATE for a five-second graph arrival
-// gate timeout (migration 20261217103958_graph_transaction_arrivals).
+// arrivalGateBusy is graph_legacy_process_arrival's SQLSTATE where another transaction holds the
+// graph arrival gate (migration 20261217103958_graph_transaction_arrivals). The function only
+// tries the gate, so the refusal comes at once.
 const arrivalGateBusy = "GX012"
 
 // arrivalGateHeld reports whether err is the graph arrival gate's refusal (arrivalGateBusy).
@@ -523,11 +525,11 @@ func arrivalGateHeld(err error) bool {
 }
 
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
-// refusal, or the graph arrival gate's where admit's insert waited out its bound for the gate
-// (arrivalGateHeld); nil once the row is written; and an error when no decision was reached.
-// Only Register's tries take the gate's refusal as one: a heartbeat's readmission
-// (Registration.renew) ends at heartbeatTimeout, before the gate's bound, and its next tick tries
-// again.
+// refusal, or the graph arrival gate's where admit's insert found the gate held
+// (arrivalGateHeld); nil once the row is written; and an error when no decision was reached. The
+// insert never waits for the gate, so a try holds registryLock, which every heartbeat takes, only
+// for its own statements. Only Register's tries take the gate's refusal as one: a heartbeat's
+// readmission (Registration.renew) fails with it, beat logs it, and its next tick tries again.
 func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

@@ -80,20 +80,21 @@ The close is deliberately inert: it checks the commit seal, top-level identity a
 No server code of this tree opens a graph identity, and no build of this tree writes either protocol column below, so every process and dashboard build advertises graph protocol 0.
 Migration `20261217103958_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Every dashboard publish and process registration whose row advertises protocol 0, a heartbeat's readmission after a lapse included, records an arrival; a plain heartbeat does not.
-The registration trigger waits at most five seconds for the gate (its function's `lock_timeout`); the publish trigger sets no bound of its own, and a publish keeps its boot deadline.
+The registration trigger only tries the gate and never waits for it, since a registration's insert runs under the registry lock that every heartbeat takes; the publish trigger waits for the gate with no bound of its own, and a publish keeps its boot deadline.
 Every current build's publish (`dashboard.Publish`) takes the gate in its insert and holds it until its transaction commits, after its asset write.
-A registration whose wait for this gate reaches five seconds gets GX012, naming the graph arrival gate and explaining that another arrival, such as a dashboard publish, holds it.
-Only a `lock_not_available` (55P03) from acquiring that gate becomes GX012; every other error propagates unchanged.
+A registration that finds the gate held gets GX012 at once, naming the graph arrival gate and explaining that another arrival, such as a dashboard publish, holds it.
+Only that failed try of the gate becomes GX012; every other error propagates unchanged.
 Registration treats GX012 as a refusal, logs every gate refusal at WARN, including the final one at the admission bound, and counts every refused try in the log's `refusals` field.
 It retries every `HeartbeatInterval` within its existing `LiveWindow + HeartbeatInterval` admission bound.
 Key-set refusal logging still suppresses consecutive duplicate text.
 Admission after refusals logs their total at INFO; a gate refusal returned at the bound includes that total.
-A deployed build without this retry stops on GX012 before serving, and its pod restarts.
-A lapsed heartbeat's readmission keeps its shorter heartbeat deadline and retries a failed readmission on its next tick.
+A deployed build without this retry stops on GX012 before serving whenever its registration overlaps a publish's hold of the gate, however short, and its pod restarts.
+A lapsed heartbeat's readmission is refused the same way, fails that beat, and tries again on its next tick.
+`processes.TestAHeartbeatIsStampedWhileRegistrationsRetryBehindTheGraphArrivalGate` stamps a live process's heartbeat within its two-second bound while two registrations retry behind a held gate.
 The triggers are `dashboard_builds_z_graph_legacy_arrival` and `server_processes_z_graph_legacy_arrival`.
 Postgres fires them in name order after the corresponding owner-lock arrival triggers, so an arrival waiting for the owner-lock gate holds no graph arrival gate.
 `TestGraphArrivalTriggersFireAfterTheOwnerArrival` reads that order from `pg_trigger` on both tables; its negative control renames both triggers so each sorts before its owner-lock trigger.
-`TestBothArrivalTriggersTakeTheGraphArrivalGate` observes both triggers waiting on the exact two-key advisory lock named by `GraphArrivalGateNamespace` and `GraphArrivalGateKey`, with the registration's five-second refusal and the publish's continuing wait.
+`TestBothArrivalTriggersTakeTheGraphArrivalGate` observes the publish waiting on the exact two-key advisory lock named by `GraphArrivalGateNamespace` and `GraphArrivalGateKey`, and the registration refused at once with GX012, never seen waiting, while the publish still waits; `TestGraphArrivalFunctionBoundsMatchBoot` checks that neither function sets a bound of its own.
 
 The twenty historical graph-writing files stay unchanged and unlinked: the sixteen at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad`, and the four main added below the foundation since, `20261210181500_graph_supertags_plan_task_size_skills_docs`, `20261211210457_graph_supertags_plan_task_issue`, `20261211221433_graph_supertags_check_branches` and `20261212000635_graph_supertags_plan_task_size_creatable_19`.
 `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` pins those names and checksums, including `20261203111020_graph_supertags_ask_waits_on_person`; no timestamp range admits another legacy writer.
@@ -107,12 +108,14 @@ The CI test's graph-specific SQL reader refuses a `copied_from` tuple to an `ask
 It reads every embedded migration, including untaken branches, through `graphmigrationtest.GraphMigrationRefusals`, a test-helper package of this store's, on the runner's surviving PostgreSQL parser (`pgmigrate.ParseTree`).
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
 Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
-The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
-In a later file that writes no graph data, it reads as schema, not a graph write, the DDL on `graph_nodes` or `graph_tuples` that writes no row, directly or in `DO` (`graphmigrationtest.GraphSchemaForms`):
+The reader also refuses graph-table DDL in graph-writing files (`CREATE INDEX` among it), protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
+In every later file it also refuses a change of the arrival protocol's named objects: `CREATE OR REPLACE`, `ALTER`, `DROP` or rename of `graph_legacy_process_arrival` or `graph_legacy_build_arrival`; replacing, dropping, renaming or disabling `server_processes_z_graph_legacy_arrival` or `dashboard_builds_z_graph_legacy_arrival`, or disabling all triggers of either table; altering, dropping or renaming either table's `graph_transaction_protocol` column or its default; and altering, dropping or renaming `graph_commit_position_seq`, or `setval` or `nextval` of it outside an approved protocol body.
+It admits a `GRANT USAGE ON SCHEMA public`, which only adds access, and refuses a `REVOKE` on schema `public` and a grant of `CREATE` or `ALL` on it, which would let another role create objects under the migration file helper's names.
+In a later file that writes no graph data, it reads as schema, not a graph write, the DDL on `graph_nodes` or `graph_tuples` that writes no row, directly, in `DO` or in a defined function's body (`graphmigrationtest.GraphSchemaForms`):
 - `ENABLE` or `FORCE ROW LEVEL SECURITY`, and `CREATE`, `ALTER` or `DROP POLICY`;
 - `CREATE INDEX`, with or without `CONCURRENTLY`;
 - `ADD COLUMN` of `text`, `smallint`, `integer`, `bigint`, `boolean`, `timestamptz`, `uuid` or `jsonb`, or a one-dimensional array of one, with no default or a constant one;
-- `CREATE TRIGGER`, not `OR REPLACE`, that executes a function the same file defines and the reader finds writes no graph data; a `BEFORE` trigger's function must also be PL/pgSQL, return `new` from every `RETURN`, and assign no field of `new` but a column the same file adds to that table.
+- `CREATE TRIGGER`, not `OR REPLACE`, that executes a trigger function the same file defines, with no parameters and returning `trigger`, and the reader finds writes no graph data; a `BEFORE` trigger's function must also be PL/pgSQL, return `new` from every `RETURN`, and assign no field of `new` but a column the same file adds to that table.
 
 Any other DDL on those tables stays a graph write: a rewrite; a column of any other type, which may be a domain whose default or check PostgreSQL applies to every row; a volatile, computed, identity, serial or generated column's value; and a trigger of a function defined elsewhere, a `BEFORE` trigger that could drop or rewrite a row, or a replaced trigger.
 In every later file and every receipt-matched historical file outside the pinned graph writers, it refuses a view whose query reads one graph or protocol table with no set operation, `WITH`, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or `OFFSET` clause and no select-list window function at the view query's own level.
@@ -131,7 +134,7 @@ It reads SQL-standard bodies with or without explicit `LANGUAGE SQL`, and follow
 It reads a PL/pgSQL variable of a `%ROWTYPE` as a record, since PostgreSQL's PL/pgSQL parser, which has no catalog, cannot read such a variable's field (`p.kind := …`).
 Only the twenty pinned historical graph writers are exempt from those writer checks, after their receipt matches.
 `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` skips the foundation's two files.
-`TestGraphMigrationHistoryReceiptsCoverEveryEmbeddedPreFoundationFile` compares the committed receipts with every embedded historical file.
+`TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile` checks that each of the 637 committed receipts matches its embedded file below the foundation byte for byte and names a file that is embedded; a file with no receipt is read as a later file instead.
 `TestGraphMigrationHistoryInventoryRefusesChangedAndExtraReceipts` runs changed and extra receipt controls, and a file with no receipt, through the same comparison.
 To generate the receipt file from the authoritative base, run this command from the repository root, not in CI:
 
@@ -186,8 +189,9 @@ An empty document list names and locks no `graph_document_gates`.
 The rows of the 540 files up to main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` are in `testdata/graph_observer/historical.jsonl`, derived from those files' SQL by the rules `derivation.txt` names; `sources.txt` and `derivation.txt` hold the input hashes, extraction provenance and output digest.
 Each later migration that has a row keeps it in a file of its own, `testdata/graph_matrix/<version>_<name>.json`, and each protocol operation has one in `graphOperationTables` in `graph_migration_matrix_test.go` ("A later migration's matrix row" below).
 The foundation, the arrivals migration, every later file at or above the foundation and every pinned legacy writer has a row.
-A file below the foundation with no row is held to graph safety alone: the observer refuses its lock above ACCESS SHARE on a graph or protocol table (`graphmigrationtest.GraphTable`) and compares nothing else.
+A file below the foundation with no row is held to graph safety alone: the observer refuses its lock above ACCESS SHARE on a graph or protocol table (`graphmigrationtest.GraphTable`), and its removal of an index of `graph_nodes` or `graph_tuples`, which it reads by name from `pg_index` before and after the file, and compares nothing else.
 The locks of its schema forms on `graph_nodes` and `graph_tuples` (`graphSchemaFormLocks`) are the exception, so a row write, which takes ROW EXCLUSIVE, is still refused beside them.
+A lock on an index the file itself creates is that index's own, not its table's, so the index form admits SHARE and the runner's first lock, SHARE UPDATE EXCLUSIVE, and not the ACCESS EXCLUSIVE that `DROP INDEX` takes on the table.
 No test derives expectations from observed locks or invokes an extractor.
 The comparison covers both directions for preexisting ordinary or partitioned tables in `current_schema()`, including non-graph tables and the zero-row update.
 Runner first-lock touches and the version insert are separate additions; other relation locks are logged separately.
@@ -246,9 +250,9 @@ Give the change's migration what its kind asks, against foundation `202612171039
 **Capture migration accounting evidence from PostgreSQL.**
 The counter and observer tests compare committed capture files unless their named record variable is set.
 Recording must use the real test server, never authored or placeholder output.
-Each output starts with the actual `server_version_num` and `track_counts`.
+Each output starts with the server's major version, `server_version_major` (`server_version_num` / 10000), and `track_counts`; a minor PostgreSQL release leaves every capture unchanged, and a major one fails them.
 Keep the verbose test log as raw SQL/reply evidence beside the normalized capture files.
-Only allocated identifiers and concurrent reply order are normalized; counter values and lock modes are retained.
+Only allocated identifiers, concurrent reply order and the server version, cut to its major version, are normalized; counter values and lock modes are retained.
 Read-probe assertions sample backend-local counters before and after the operation on the same transaction and connection.
 For simple index scans, PostgreSQL charges heap fetches and returned index entries to the index relation, so these assertions name the primary-key index; the table's fetched counter measures bitmap heap reads instead (`src/include/pgstat.h`, `PgStat_TableCounts`, and `src/backend/access/index/indexam.c`, `index_fetch_heap`, in PostgreSQL 18).
 The tests require exact primary-key scan, entry and heap-fetch deltas, with unchanged table sequential-scan and bitmap-fetch counters.

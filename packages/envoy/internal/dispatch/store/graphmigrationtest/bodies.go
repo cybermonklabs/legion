@@ -3,10 +3,22 @@ package graphmigrationtest
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// The refusals of a PL/pgSQL EXECUTE whose SQL the reader cannot read as one literal: each names
+// the static form that it can read.
+const (
+	computedExecuteRefusal   = "PL/pgSQL EXECUTE computes its SQL; write it as one static statement, or as format() with a literal template"
+	formatTemplateRefusal    = "PL/pgSQL EXECUTE format() template does not parse with its arguments in place"
+	formatNamesObjectRefusal = "PL/pgSQL EXECUTE format() puts an argument where SQL names a relation, sequence or function; name the object in the template"
 )
 
 // graphDefinition is a function or procedure a migration defines, at any depth: the parts of its
@@ -55,10 +67,10 @@ func functionLanguage(f *pg_query.CreateFunctionStmt) string {
 }
 
 // plpgsqlFunction reads input, the text of one PL/pgSQL CREATE FUNCTION, with libpg_query's
-// PL/pgSQL parser into its decoded JSON tree, reading a %ROWTYPE as record (plpgsqlRowType). Its
+// PL/pgSQL parser into its decoded JSON tree, reading a %ROWTYPE as record (plpgsqlRowTypes). Its
 // failure says why it has none: the parser refused input, or returned JSON that does not decode.
 func plpgsqlFunction(input string) (parsed any, failure string) {
-	encoded, err := pgquery.ParsePlPgSqlToJSON(plpgsqlRowType.ReplaceAllString(input, "record"))
+	encoded, err := pgquery.ParsePlPgSqlToJSON(plpgsqlRowTypes(input))
 	if err != nil {
 		return nil, "PL/pgSQL body does not parse"
 	}
@@ -68,12 +80,169 @@ func plpgsqlFunction(input string) (parsed any, failure string) {
 	return parsed, ""
 }
 
+// plpgsqlRowTypes rewrites each %ROWTYPE type reference in the body of input, one CREATE
+// FUNCTION, to record. libpg_query's PL/pgSQL parser has no catalog, so it cannot read a field of
+// such a variable (`p.kind := …` fails with "p.kind" is not a known variable); a record variable
+// parses the same statements, and a variable's type writes nothing. The body is read by the SQL
+// scanner's tokens, so a reference is only a run of names, each a word or one quoted identifier,
+// joined by dots and followed by % and the bare word rowtype: a quoted identifier or a string,
+// "%rowtype" among them, is one token and never part of one. A body the scanner refuses, or with
+// no reference, leaves input as it is, and the statement is deparsed only when its body changed.
+func plpgsqlRowTypes(input string) string {
+	tree, err := pgmigrate.ParseTree(input)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return input
+	}
+	var body *pg_query.String
+	for _, option := range tree.GetStmts()[0].GetStmt().GetCreateFunctionStmt().GetOptions() {
+		if e := option.GetDefElem(); e.GetDefname() == "as" {
+			if items := e.GetArg().GetList().GetItems(); len(items) == 1 {
+				body = items[0].GetString_()
+			}
+		}
+	}
+	if body == nil {
+		return input
+	}
+	text := body.GetSval()
+	scanned, err := pgquery.Scan(text)
+	if err != nil {
+		return input
+	}
+	tokens := scanned.GetTokens()
+	name := func(token *pg_query.ScanToken) bool {
+		return token.GetToken() == pg_query.Token_IDENT || token.GetKeywordKind() != pg_query.KeywordKind_NO_KEYWORD
+	}
+	var rewritten strings.Builder
+	last := 0
+	for i := 1; i+1 < len(tokens); i++ {
+		word := tokens[i+1]
+		if tokens[i].GetToken() != pg_query.Token_ASCII_37 || word.GetToken() != pg_query.Token_IDENT || !strings.EqualFold(text[word.GetStart():word.GetEnd()], "rowtype") || !name(tokens[i-1]) {
+			continue
+		}
+		start := i - 1
+		for start >= 2 && tokens[start-1].GetToken() == pg_query.Token_ASCII_46 && name(tokens[start-2]) {
+			start -= 2
+		}
+		if int(tokens[start].GetStart()) < last {
+			continue
+		}
+		rewritten.WriteString(text[last:tokens[start].GetStart()])
+		rewritten.WriteString("record")
+		last = int(word.GetEnd())
+	}
+	if last == 0 {
+		return input
+	}
+	rewritten.WriteString(text[last:])
+	body.Sval = rewritten.String()
+	deparsed, err := pgquery.Deparse(tree)
+	if err != nil {
+		return input
+	}
+	return deparsed
+}
+
+// formatArgument is the word the reader puts in place of each %I and %s of a format() template,
+// and, quoted, of each %L (formatTemplate).
+const formatArgument = "graph_reader_format_argument"
+
+// formatSpecifier matches one format() specifier: an optional argument position, the - flag and a
+// width, then s, I, L or %; or a lone % that begins none.
+var formatSpecifier = regexp.MustCompile(`%(?:[0-9]+\$)?-?(?:[0-9]+|\*(?:[0-9]+\$)?)?[sIL%]|%`)
+
+// formatCallFields is the fields a format() call an EXECUTE reads may set: no aggregate, window,
+// filter or VARIADIC form.
+var formatCallFields = &fieldList{kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}
+
+// formatTemplate reads value, the SQL an EXECUTE runs, as format() or pg_catalog.format() of a
+// literal template, and answers that template with formatArgument in place of each argument. Its
+// failure is computedExecuteRefusal for any other value and formatTemplateRefusal for a
+// specifier other than %s, %I, %L and %%. What the arguments hold is not read: an argument
+// standing where SQL names an object is refused afterwards (formatArgumentNamesObject).
+func formatTemplate(value *pg_query.Node) (string, string) {
+	call := value.GetFuncCall()
+	parts := names(call.GetFuncname())
+	if call == nil || len(call.GetArgs()) == 0 || !formatCallFields.admits(call.ProtoReflect()) ||
+		!slices.Equal(parts, []string{"format"}) && !slices.Equal(parts, []string{"pg_catalog", "format"}) {
+		return "", computedExecuteRefusal
+	}
+	template, ok := bareString(call.GetArgs()[0])
+	if !ok {
+		return "", computedExecuteRefusal
+	}
+	failure := ""
+	sql := formatSpecifier.ReplaceAllStringFunc(template, func(specifier string) string {
+		switch {
+		case specifier == "%%":
+			return "%"
+		case strings.HasSuffix(specifier, "L") && len(specifier) > 1:
+			return "'" + formatArgument + "'"
+		case (strings.HasSuffix(specifier, "s") || strings.HasSuffix(specifier, "I")) && len(specifier) > 1:
+			return formatArgument
+		}
+		failure = formatTemplateRefusal
+		return specifier
+	})
+	return sql, failure
+}
+
+// formatArgumentPlaces is each place, a message and its field, where a format() argument may
+// stand: a role, the database of ALTER ROLE … IN DATABASE, a literal, a column and an alias. An
+// argument anywhere else may name a relation, sequence or function the reader cannot see.
+var formatArgumentPlaces = []string{"RoleSpec.rolename", "AlterRoleSetStmt.database", "A_Const.sval", "ColumnRef.fields", "ResTarget.name", "Alias.aliasname", "Alias.colnames"}
+
+// formatArgumentNamesObject says whether formatArgument stands in statements outside
+// formatArgumentPlaces, or in a literal that names a sequence or relation: an argument of nextval,
+// setval, currval, pg_get_serial_sequence or a to_reg function, or a value cast to a reg type.
+func formatArgumentNamesObject(statements []sqlStatement) bool {
+	var visit func(m protoreflect.Message, place string, object bool) bool
+	visit = func(m protoreflect.Message, place string, object bool) bool {
+		kind := string(m.Descriptor().Name())
+		named := false
+		m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			here := place
+			if kind != "Node" && kind != "List" && kind != "String" {
+				here = kind + "." + string(field.Name())
+			}
+			inObject := object
+			switch n := m.Interface().(type) {
+			case *pg_query.FuncCall:
+				parts := names(n.GetFuncname())
+				called := ""
+				if len(parts) > 0 {
+					called = strings.ToLower(parts[len(parts)-1])
+				}
+				inObject = inObject || (field.Name() == "args" && (slices.Contains([]string{"nextval", "setval", "currval", "pg_get_serial_sequence"}, called) || strings.HasPrefix(called, "to_reg")))
+			case *pg_query.TypeCast:
+				parts := names(n.GetTypeName().GetNames())
+				inObject = inObject || (field.Name() == "arg" && len(parts) > 0 && strings.HasPrefix(parts[len(parts)-1], "reg"))
+			}
+			switch {
+			case field.Kind() == protoreflect.StringKind && !field.IsList():
+				named = strings.Contains(value.String(), formatArgument) && (inObject || !slices.Contains(formatArgumentPlaces, here))
+			case field.Kind() == protoreflect.MessageKind && field.IsList():
+				for i := 0; i < value.List().Len() && !named; i++ {
+					named = visit(value.List().Get(i).Message(), here, inObject)
+				}
+			case field.Kind() == protoreflect.MessageKind && !field.IsMap():
+				named = visit(value.Message(), here, inObject)
+			}
+			return !named
+		})
+		return named
+	}
+	return slices.ContainsFunc(statements, func(s sqlStatement) bool { return visit(s.tree.ProtoReflect(), "", false) })
+}
+
 // executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. Alongside executable SQL it keeps
 // the PL/pgSQL parser's exception/transaction-control node kinds for S1. Dynamic SQL is the query
 // field of EXECUTE and FOR … IN EXECUTE and the dynquery field of OPEN … FOR EXECUTE and RETURN
-// QUERY EXECUTE: it must be one constant string, and the statements that string parses to are
-// returned. Every other expression, USING parameters and loop bodies included, is read as ordinary
-// SQL. No unparsed body is silently treated as safe.
+// QUERY EXECUTE: it must be one constant string, or format() of a constant template
+// (formatTemplate) whose arguments name no relation, sequence or function
+// (formatArgumentNamesObject), and the statements it parses to are returned. Every other
+// expression, USING parameters and loop bodies included, is read as ordinary SQL. No unparsed body
+// is silently treated as safe.
 func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 	var options []*pg_query.Node
 	if s.node == "CreateFunctionStmt" {
@@ -159,17 +328,27 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 					}
 					if dynamic {
 						if len(read) != 1 || read[0].node != "SelectStmt" || len(read[0].tree.GetSelectStmt().GetTargetList()) != 1 {
-							failure = "PL/pgSQL EXECUTE computes its SQL"
+							failure = computedExecuteRefusal
 							return
 						}
-						literal, ok := bareString(read[0].tree.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal())
-						if !ok {
-							failure = "PL/pgSQL EXECUTE computes its SQL"
-							return
+						value := read[0].tree.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal()
+						literal, ok := bareString(value)
+						formatted := !ok
+						if formatted {
+							if literal, failure = formatTemplate(value); failure != "" {
+								return
+							}
 						}
 						read, ok = graphStatements(literal)
-						if !ok {
+						switch {
+						case !ok && formatted:
+							failure = formatTemplateRefusal
+							return
+						case !ok:
 							failure = "PL/pgSQL EXECUTE literal does not parse"
+							return
+						case formatted && formatArgumentNamesObject(read):
+							failure = formatNamesObjectRefusal
 							return
 						}
 					}
@@ -209,8 +388,3 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 		return nil, "function or procedure language is neither sql nor plpgsql"
 	}
 }
-
-// plpgsqlRowType matches a %ROWTYPE type reference. libpg_query's PL/pgSQL parser has no catalog,
-// so it cannot read a field of such a variable (`p.kind := …` fails with "p.kind" is not a known
-// variable); a record variable parses the same statements, and a variable's type writes nothing.
-var plpgsqlRowType = regexp.MustCompile(`(?i)(?:"[^"]+"|[a-z_][a-z0-9_$]*)(?:\s*\.\s*(?:"[^"]+"|[a-z_][a-z0-9_$]*))*\s*%\s*rowtype\b`)

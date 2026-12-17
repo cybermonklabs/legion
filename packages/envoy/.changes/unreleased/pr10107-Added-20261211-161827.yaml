@@ -12,9 +12,10 @@ body: |-
   static CI reader and real-runner lock observations. There is no pre-deploy migration census
   or companion file. A migration versioned below the protocol foundation that writes no graph
   or protocol table needs no receipt and no matrix row; one that writes either takes a version
-  after the foundation. Row security, policies, indexes, columns with no or a constant default,
-  and triggers of functions the same file defines that write no graph data are schema on the
-  graph data tables, not graph writes.
+  after the foundation. Row security, policies, indexes, columns of a built-in type with no or a
+  constant default, and triggers of trigger functions the same file defines that write no graph
+  data (a BEFORE trigger's only when it keeps every row) are schema on the graph data tables,
+  not graph writes. A migration may grant USAGE on schema public.
 time: 2026-12-11T16:18:27Z
 custom:
-    Issue: pr8723
+    Issue: pr10107

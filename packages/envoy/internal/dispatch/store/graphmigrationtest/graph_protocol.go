@@ -600,7 +600,7 @@ var (
 	keyRowFields          = &fieldList{kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
 	columnReferenceFields = &fieldList{kind: "ColumnRef", fields: []string{"fields", "location"}}
 	keyCastFields         = &fieldList{kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
-	addedColumnFields     = &fieldList{kind: "ColumnDef", fields: []string{"colname", "typeName", "is_local", "collClause", "constraints", "location"}}
+	addedColumnFields     = &fieldList{kind: "ColumnDef", fields: []string{"colname", "typeName", "compression", "is_local", "storage", "storage_name", "collClause", "constraints", "location"}}
 	addedConstraintFields = &fieldList{kind: "Constraint", fields: []string{"contype", "conname", "raw_expr", "location"}}
 	protocolSelectFields  = &fieldList{kind: "SelectStmt", fields: []string{"targetList", "limitOption", "op"}}
 	protocolTargetFields  = &fieldList{kind: "ResTarget", fields: []string{"val", "location"}}

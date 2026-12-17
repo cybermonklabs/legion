@@ -52,7 +52,7 @@ func assertObserverRecorderAbsent(t *testing.T, ctx context.Context, db *Store) 
 
 func formatObserverLockFixture(o graphMigrationObservation) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "server_version_num=%s\n", o.serverVersion)
+	fmt.Fprintf(&b, "server_version_major=%s\n", o.serverMajor)
 	fmt.Fprintf(&b, "track_counts=%s\n", o.trackCounts)
 	locks := slices.Clone(o.rawLocks)
 	slices.SortFunc(locks, func(a, b graphObserverLock) int {

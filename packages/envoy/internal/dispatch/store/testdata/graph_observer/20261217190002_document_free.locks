@@ -1,4 +1,4 @@
-server_version_num=180006
+server_version_major=18
 track_counts=on
 graph_migration_observer.events	AccessShareLock	true
 pg_catalog.pg_class	AccessShareLock	true

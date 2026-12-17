@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,26 +82,34 @@ func TestALapsedEarlierProcessThatReturnsIsAnArrival(t *testing.T) {
 	}
 }
 
-// graphArrivalQueryErrors records failed statements on the pool handed only to Register. Its
-// first error is the first insert's actual PostgreSQL reply, before tryRegister classifies it.
-type graphArrivalQueryErrors struct{ failed chan error }
+// graphArrivalTrace watches the pool handed only to Register: it signals each registration insert
+// (admit's) as it starts, while its transaction holds registryLock, and records each failed
+// statement as PostgreSQL replied to it, before tryRegister classifies it. Every insert after the
+// first of each Register waits for the test to move the fake clock, so the buffers cannot fill.
+type graphArrivalTrace struct {
+	inserts chan struct{}
+	failed  chan error
+}
 
-func (r *graphArrivalQueryErrors) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (r *graphArrivalTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "insert into server_processes (") {
+		r.inserts <- struct{}{}
+	}
 	return ctx
 }
 
-func (r *graphArrivalQueryErrors) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *graphArrivalTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if data.Err != nil {
 		r.failed <- data.Err
 	}
 }
 
-// registerBehindGraphArrivalGate holds the real arrival gate on another connection and starts
-// Register with its timers on a fake. Cancellation joins Register before either pool closes,
-// including when an assertion fails while Register is waiting for its next try.
-func registerBehindGraphArrivalGate(t *testing.T) (*store.Store, pgx.Tx, *clocktest.Fake, <-chan registered, <-chan error) {
+// registerBehindGraphArrivalGate holds the real arrival gate on another connection of database
+// and starts registrants Registers, each for a process of its own holding K0, with their timers on
+// one fake. Cancellation joins every Register before either pool closes, including when an
+// assertion fails while one is waiting for its next try.
+func registerBehindGraphArrivalGate(t *testing.T, database *store.Store, registrants int) (pgx.Tx, *clocktest.Fake, <-chan registered, *graphArrivalTrace) {
 	t.Helper()
-	database := storetest.Open(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	holder, err := database.Pool.Begin(ctx)
@@ -112,24 +121,30 @@ func registerBehindGraphArrivalGate(t *testing.T) (*store.Store, pgx.Tx, *clockt
 		t.Fatalf("hold the graph arrival gate: %v", err)
 	}
 	fake := clocktest.New(time.Now())
-	trace := &graphArrivalQueryErrors{failed: make(chan error, 8)}
+	trace := &graphArrivalTrace{inserts: make(chan struct{}, 16), failed: make(chan error, 16)}
 	pool := storetest.Traced(t, database.Pool, trace, nil)
-	instance := instanceHolding(t, "graph-arrival-retry", "K0", fake)
-	results := make(chan registered, 1)
+	results := make(chan registered, registrants)
+	var running sync.WaitGroup
+	for range registrants {
+		instance := instanceHolding(t, "graph-arrival-retry", "K0", fake)
+		running.Go(func() {
+			registration, err := Register(ctx, pool, instance)
+			if err == nil {
+				t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+			}
+			results <- registered{registration, err}
+		})
+	}
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
-		registration, err := Register(ctx, pool, instance)
-		if err == nil {
-			t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
-		}
-		results <- registered{registration, err}
+		running.Wait()
+		close(done)
 	}()
 	t.Cleanup(func() {
 		cancel()
-		testwait.Receive(t, "Register behind the graph arrival gate to finish after cancellation", done)
+		testwait.Receive(t, "every Register behind the graph arrival gate to finish after cancellation", done)
 	})
-	return database, holder, fake, results, trace.failed
+	return holder, fake, results, trace
 }
 
 func requireGraphArrivalRefusal(t *testing.T, err error) {
@@ -139,13 +154,14 @@ func requireGraphArrivalRefusal(t *testing.T, err error) {
 	}
 }
 
-// The gate stays held through the function's real five-second lock_timeout. Register receives
-// GX012, records nothing, and waits for another try instead of stopping boot. Once the holder
-// commits, one HeartbeatInterval on Instance.Clock admits the process and records its arrival.
+// The gate stays held through the first try. Register receives GX012 at once, records nothing,
+// and waits for another try instead of stopping boot. Once the holder commits, one
+// HeartbeatInterval on Instance.Clock admits the process and records its arrival.
 func TestRegisterRetriesAGraphArrivalGateRefusalAndIsAdmittedOnceTheGateIsFree(t *testing.T) {
 	t.Parallel()
-	database, holder, fake, results, failed := registerBehindGraphArrivalGate(t)
-	requireGraphArrivalRefusal(t, testwait.Receive(t, "the first registration insert to time out on the graph arrival gate", failed))
+	database := storetest.Open(t)
+	holder, fake, results, trace := registerBehindGraphArrivalGate(t, database, 1)
+	requireGraphArrivalRefusal(t, testwait.Receive(t, "the first registration insert to be refused by the held graph arrival gate", trace.failed))
 	if got, returned := awaitTry(t, fake, 0, results); returned {
 		t.Fatalf("Register stopped on its first graph arrival gate refusal: %v; want it to arm a retry", got.err)
 	}
@@ -176,17 +192,18 @@ func TestRegisterRetriesAGraphArrivalGateRefusalAndIsAdmittedOnceTheGateIsFree(t
 }
 
 // Keeping the gate held past the whole admission bound must still stop boot with its named
-// refusal. The fake advances only between attempts, not PostgreSQL's five-second lock_timeout.
+// refusal. The fake advances only between tries, each of which the gate refuses at once.
 func TestRegisterReturnsTheGraphArrivalGateRefusalAtItsAdmissionBound(t *testing.T) {
 	t.Parallel()
-	database, _, fake, results, failed := registerBehindGraphArrivalGate(t)
-	requireGraphArrivalRefusal(t, testwait.Receive(t, "the first registration insert to time out on the held graph arrival gate", failed))
+	database := storetest.Open(t)
+	_, fake, results, trace := registerBehindGraphArrivalGate(t, database, 1)
+	requireGraphArrivalRefusal(t, testwait.Receive(t, "the first registration insert to be refused by the held graph arrival gate", trace.failed))
 	if got, returned := awaitTry(t, fake, 0, results); returned {
 		t.Fatalf("Register stopped on its first graph arrival gate refusal: %v; want it to retry within its admission bound", got.err)
 	}
 	firstRefusedAt := fake.Now()
 	fake.Advance(LiveWindow)
-	requireGraphArrivalRefusal(t, testwait.Receive(t, "the registration's next insert to time out while the graph arrival gate stays held", failed))
+	requireGraphArrivalRefusal(t, testwait.Receive(t, "the registration's next insert to be refused while the graph arrival gate stays held", trace.failed))
 	if got, returned := awaitTry(t, fake, 0, results); returned {
 		t.Fatalf("Register returned %v at LiveWindow; want it to allow the final HeartbeatInterval", got.err)
 	}
@@ -204,5 +221,47 @@ func TestRegisterReturnsTheGraphArrivalGateRefusalAtItsAdmissionBound(t *testing
 	}
 	if live := liveIDs(t, database); len(live) != 0 {
 		t.Errorf("live=%v after the held gate exhausted the admission bound; want none", live)
+	}
+}
+
+// While a publish holds the graph arrival gate, a registration that retries behind it must not
+// wait for the gate under registryLock, which every heartbeat takes: a live process's heartbeat
+// still stamps its row within heartbeatTimeout. Two Registers are each refused once and then
+// retry. The heartbeat starts once a retry's insert has started, while that try holds
+// registryLock, so a registration that waited there for the gate would hold the heartbeat past
+// its bound.
+func TestAHeartbeatIsStampedWhileRegistrationsRetryBehindTheGraphArrivalGate(t *testing.T) {
+	// Not parallel: its heartbeat must end within heartbeatTimeout, 2 s on the wall clock, which
+	// the parallel tests' load must not decide on a correct product, as for
+	// TestDeregisterJoinsAHeartbeatCancelledBeforeRollback.
+	database := storetest.Open(t)
+	// Its timers are on a fake of its own that never moves, so it beats only when the test renews.
+	live := mustRegisterHolding(t, database, "graph-arrival-live", "K0", clocktest.New(time.Now()))
+	_, fake, results, trace := registerBehindGraphArrivalGate(t, database, 2)
+	for range 2 {
+		testwait.Receive(t, "a registration's first insert to start behind the held graph arrival gate", trace.inserts)
+		requireGraphArrivalRefusal(t, testwait.Receive(t, "a registration's first insert to be refused by the held graph arrival gate", trace.failed))
+	}
+	// Each Register arms one timer for its next try; beside the other's, both have armed theirs.
+	if got, returned := awaitTry(t, fake, 1, results); returned {
+		t.Fatalf("a Register stopped on its first graph arrival gate refusal: %v; want both to arm a retry", got.err)
+	}
+	fake.Advance(HeartbeatInterval)
+	testwait.Receive(t, "a registration's retry insert to start under the registry lock", trace.inserts)
+	ctx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
+	defer cancel()
+	started := time.Now()
+	if refusal, err := live.renew(ctx); refusal != nil || err != nil {
+		t.Fatalf("heartbeat while two registrations retried behind the held graph arrival gate: refusal=%v error=%v after %s; want its row stamped within heartbeatTimeout (%s)",
+			refusal, err, time.Since(started).Round(time.Millisecond), heartbeatTimeout)
+	}
+	for range 2 {
+		requireGraphArrivalRefusal(t, testwait.Receive(t, "a registration's retry to be refused by the held graph arrival gate", trace.failed))
+	}
+	if got, returned := awaitTry(t, fake, 1, results); returned {
+		t.Fatalf("a Register stopped on its retried graph arrival gate refusal: %v; want both to arm another retry", got.err)
+	}
+	if ids := liveIDs(t, database); !slices.Equal(ids, []string{live.ID}) {
+		t.Errorf("live=%v; want the heartbeating process %s alone", ids, live.ID)
 	}
 }

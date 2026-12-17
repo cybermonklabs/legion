@@ -27,9 +27,10 @@ type GraphSchemaForm struct {
 	Kind  GraphSchemaKind
 }
 
-// GraphSchemaForms names each statement m runs directly or in a DO block that the graph migration
-// reader reads as schema on graph_nodes or graph_tuples (graphSchemaForms), for the store's
-// observer of a file with no matrix row; nil where m does not parse.
+// GraphSchemaForms names each statement m runs directly, in a DO block or in the body of a function
+// it defines that the graph migration reader reads as schema on graph_nodes or graph_tuples
+// (graphSchemaForms), as the reader admits them in each of those places, for the store's observer
+// of a file with no matrix row; nil where m does not parse.
 func GraphSchemaForms(m pgmigrate.Migration) []GraphSchemaForm {
 	statements, ok := graphStatements(m.SQL)
 	if !ok {
@@ -39,19 +40,23 @@ func GraphSchemaForms(m pgmigrate.Migration) []GraphSchemaForm {
 	added := graphAddedColumns(statements)
 	schema := graphSchemaOf(definitions, hiddenGraphWriters(definitions, added, true), added)
 	var forms []GraphSchemaForm
-	var read func([]sqlStatement)
-	read = func(statements []sqlStatement) {
-		for _, s := range statements {
-			if s.node == "DoStmt" {
-				bodies, _ := executableBodies(s)
-				read(bodies)
-				continue
-			}
-			forms = append(forms, graphSchemaForms(s, schema)...)
-		}
-	}
-	read(statements)
+	readBodies(statements, func(s sqlStatement) {
+		forms = append(forms, graphSchemaForms(s, schema)...)
+	})
 	return forms
+}
+
+// readBodies calls read with each statement of statements but a DO block and a function
+// definition, and, for those, with each statement of their executable bodies, at any depth.
+func readBodies(statements []sqlStatement, read func(sqlStatement)) {
+	for _, s := range statements {
+		if s.node == "DoStmt" || s.node == "CreateFunctionStmt" {
+			bodies, _ := executableBodies(s)
+			readBodies(bodies, read)
+			continue
+		}
+		read(s)
+	}
 }
 
 // graphSchema is what a file's own statements say about its schema forms: the functions it
@@ -64,12 +69,21 @@ type graphSchema struct {
 	added     map[string]map[string]bool
 }
 
-// graphSchemaOf builds a file's graphSchema from its definitions, leaving out hidden. A trigger of
-// a hidden writer stays a graph write, which callOfHiddenWriter also finds.
+// graphSchemaOf builds a file's graphSchema from its definitions, leaving out hidden and every
+// definition PostgreSQL would not bind a trigger to: one with parameters, or one that returns
+// anything but trigger. A trigger of a hidden writer stays a graph write, which callOfHiddenWriter
+// also finds, and so does a trigger that names a function the file defines only with parameters,
+// which binds to a zero-argument function of that name defined elsewhere.
 func graphSchemaOf(definitions []graphDefinition, hidden map[string]bool, added map[string]map[string]bool) graphSchema {
 	functions := map[string]sqlStatement{}
 	for _, definition := range definitions {
-		if !hidden[definition.name[len(definition.name)-1]] {
+		function := definition.statement.tree.GetCreateFunctionStmt()
+		returns := names(function.GetReturnType().GetNames())
+		if len(returns) == 2 && returns[0] == "pg_catalog" {
+			returns = returns[1:]
+		}
+		trigger := len(function.GetParameters()) == 0 && len(returns) == 1 && returns[0] == "trigger" && !function.GetReturnType().GetSetof()
+		if trigger && !hidden[definition.name[len(definition.name)-1]] {
 			functions[qualifiedFunction(definition.name)] = definition.statement
 		}
 	}
@@ -77,34 +91,25 @@ func graphSchemaOf(definitions []graphDefinition, hidden map[string]bool, added 
 }
 
 // graphAddedColumns maps graph_nodes and graph_tuples to the columns statements add to each with
-// a rowless ADD COLUMN (rowlessColumn), directly or in a DO block.
+// a rowless ADD COLUMN (rowlessColumn), directly, in a DO block or in a defined function's body.
 func graphAddedColumns(statements []sqlStatement) map[string]map[string]bool {
 	added := map[string]map[string]bool{}
-	var read func([]sqlStatement)
-	read = func(statements []sqlStatement) {
-		for _, s := range statements {
-			if s.node == "DoStmt" {
-				bodies, _ := executableBodies(s)
-				read(bodies)
-				continue
-			}
-			alter := s.tree.GetAlterTableStmt()
-			table := alter.GetRelation().GetRelname()
-			if s.node != "AlterTableStmt" || (table != "graph_nodes" && table != "graph_tuples") {
-				continue
-			}
-			for _, raw := range alter.GetCmds() {
-				command := raw.GetAlterTableCmd()
-				if def := command.GetDef().GetColumnDef(); command.GetSubtype() == pg_query.AlterTableType_AT_AddColumn && rowlessColumn(def) {
-					if added[table] == nil {
-						added[table] = map[string]bool{}
-					}
-					added[table][def.GetColname()] = true
+	readBodies(statements, func(s sqlStatement) {
+		alter := s.tree.GetAlterTableStmt()
+		table := alter.GetRelation().GetRelname()
+		if s.node != "AlterTableStmt" || (table != "graph_nodes" && table != "graph_tuples") {
+			return
+		}
+		for _, raw := range alter.GetCmds() {
+			command := raw.GetAlterTableCmd()
+			if def := command.GetDef().GetColumnDef(); command.GetSubtype() == pg_query.AlterTableType_AT_AddColumn && rowlessColumn(def) {
+				if added[table] == nil {
+					added[table] = map[string]bool{}
 				}
+				added[table][def.GetColname()] = true
 			}
 		}
-	}
-	read(statements)
+	})
 	return added
 }
 

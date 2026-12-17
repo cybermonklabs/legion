@@ -12,10 +12,9 @@ alter table public.dashboard_builds add column graph_transaction_protocol intege
 -- Every current build's dashboard publish (dashboard.Publish) inserts its dashboard_builds row with
 -- graph_transaction_protocol 0, so dashboard_builds_z_graph_legacy_arrival runs this function,
 -- which takes the gate, and the publish holds the gate until its transaction commits, after its
--- asset write. A registration or lapsed readmission that overlaps it waits up to
--- graph_legacy_process_arrival's 5 s lock_timeout and then fails with GX012, the gate's own
--- refusal. The publish's own wait has no bound here: it keeps its 60-second boot deadline, without
--- a new retry or timeout.
+-- asset write. The publish waits for the gate with no bound of its own here: it keeps its 60-second
+-- boot deadline, without a new retry or timeout. A registration or lapsed readmission that overlaps
+-- it never waits for the gate: graph_legacy_process_arrival refuses it at once with GX012.
 create function public.graph_legacy_build_arrival() returns trigger language plpgsql as $$
 begin
   perform pg_catalog.pg_advisory_xact_lock(1196576833, 0);
@@ -27,22 +26,20 @@ begin
   return new;
 end $$;
 
--- Registration holds the registry lock that heartbeats also take. Bound its wait here as the
--- owner-lock arrival protocol does. The function setting is restored on return. A wait for the
--- gate that reaches the bound (lock_not_available, 55P03) raises GX012 instead, whose message names
--- the gate, so a registration tells it from any other lock timeout: processes.Register takes it as
--- a refusal and tries again within its admission bound, and a build without that retry ends its
--- boot. A lapsed process's heartbeat retries readmission on its next tick. Every other error of the
--- gate's wait, and every error after it, is raised unchanged.
-create function public.graph_legacy_process_arrival() returns trigger language plpgsql
-set lock_timeout = '5s' as $$
+-- A registration, and a lapsed process's readmission, inserts its row while it holds the registry
+-- lock (processes.registryLock), which every live process's heartbeat takes within a 2-second
+-- bound. So it never waits for the gate while it holds that lock: it only tries the gate, and where
+-- another transaction holds it, such as a dashboard publish through its asset write, it raises
+-- GX012 at once, whose message names the gate. processes.Register takes GX012 as a refusal and
+-- tries again, after its transaction has released the registry lock, within its admission bound;
+-- a build without that retry ends its boot. A lapsed process's heartbeat retries readmission on
+-- its next tick. Every error after the gate is raised unchanged.
+create function public.graph_legacy_process_arrival() returns trigger language plpgsql as $$
 begin
-  begin
-    perform pg_catalog.pg_advisory_xact_lock(1196576833, 0);
-  exception when lock_not_available then
+  if not pg_catalog.pg_try_advisory_xact_lock(1196576833, 0) then
     raise exception using errcode = 'GX012',
       message = 'the graph arrival gate is held by another arrival, such as a dashboard publish';
-  end;
+  end if;
   insert into public.graph_legacy_arrivals (kind, id, seen_at)
     values ('process', new.instance::text, pg_catalog.clock_timestamp())
   on conflict (kind, id) do update
@@ -62,7 +59,7 @@ end $$;
 -- holds no graph arrival gate, so a second arrival queues behind it at the owner lock gate, under
 -- that gate's own bounds, as it did before these triggers. Fired first, these would hold the
 -- graph arrival gate for as long as the arrival waits for the owner lock gate, and a registration
--- behind it would be refused here at 5 seconds instead. A rename that sorts either name before
+-- behind it would be refused here at once instead. A rename that sorts either name before
 -- its owner lock trigger breaks this.
 create trigger dashboard_builds_z_graph_legacy_arrival before insert on public.dashboard_builds
   for each row when (new.graph_transaction_protocol < 1) execute function public.graph_legacy_build_arrival();

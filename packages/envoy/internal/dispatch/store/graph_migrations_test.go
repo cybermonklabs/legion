@@ -122,7 +122,10 @@ func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical 
 	return refusals
 }
 
-func TestGraphMigrationHistoryReceiptsCoverEveryEmbeddedPreFoundationFile(t *testing.T) {
+// The 637 committed receipts each match their embedded file below the foundation byte for byte,
+// and each names a file that is embedded. A file below the foundation with no receipt is not
+// refused here: the reader reads it as a file above the foundation.
+func TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
@@ -470,6 +473,9 @@ func execGraphFixture(ctx context.Context, pool *Pool, text string) error {
 	return err
 }
 
+// Neither arrival function sets a bound of its own (proconfig). The registration's function only
+// tries the gate, so a registration never waits for it while its transaction holds the registry
+// lock, which every heartbeat takes; the publish waits within its boot's deadline.
 func TestGraphArrivalFunctionBoundsMatchBoot(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
@@ -477,7 +483,7 @@ func TestGraphArrivalFunctionBoundsMatchBoot(t *testing.T) {
 	for _, tc := range []struct {
 		function string
 		settings []string
-	}{{"graph_legacy_process_arrival", []string{"lock_timeout=5s"}}, {"graph_legacy_build_arrival", nil}} {
+	}{{"graph_legacy_process_arrival", nil}, {"graph_legacy_build_arrival", nil}} {
 		var settings []string
 		if err := db.Pool.QueryRow(ctx, `select proconfig from pg_proc where oid = $1::regprocedure`, "public."+tc.function+"()").Scan(&settings); err != nil {
 			t.Fatal(err)
@@ -568,12 +574,14 @@ func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
 
 // Both legacy graph arrival triggers must take the published two-key advisory gate exclusively.
 // Only the graph protocol column is omitted: naming this build's owner lock protocol keeps the
-// owner-lock arrival triggers out of the schedule. The wait is read from pg_locks by the Go
-// constants, with pg_blocking_pids naming the holder, so another key or a shared acquisition
-// cannot pass. The registration must fail at its function's five-second bound while the publish
-// remains queued; the publish has no such function bound. Releasing the holder then admits both
-// arrivals. The same lock observations and arrival runner as the owner-gate tests are used without
-// changing those tests or their helpers.
+// owner-lock arrival triggers out of the schedule. The holder holds the gate shared, so an
+// acquisition of another key, or a shared one, neither queues nor is refused. The publish's wait is
+// read from pg_locks by the Go constants, with pg_blocking_pids naming the holder. The registration
+// must be refused at once with GX012 from graph_legacy_process_arrival, never seen waiting for the
+// gate, although its transaction's own lock_timeout (arriveOn) would let a blocking acquisition
+// wait until the shared wait gives up; the publish meanwhile stays queued. Releasing the holder
+// then admits both arrivals. The same lock observations and arrival runner as the owner-gate tests
+// are used without changing those tests or their helpers.
 func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -625,7 +633,8 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 		}
 		return gate
 	}
-	// Like awaitGateWaitOrEnd, allow the bounded registration to have already been refused.
+	// Like awaitGateWaitOrEnd: whether pid's arrival ended before it was seen waiting for the gate
+	// exclusively. The publish must be seen waiting; the registration must end without waiting.
 	waitForGate := func(pid uint32, done <-chan error, what string) (bool, error) {
 		t.Helper()
 		type outcome struct {
@@ -683,7 +692,7 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 	}()
 	ended, err := waitForGate(registrationPID, registered, registration.name)
 	if !ended {
-		err = testwait.Receive(t, registration.name+" to be refused at its bound on the graph arrival gate", registered)
+		t.Fatalf("%s waited for the graph arrival gate behind its holder; want it refused at once, without waiting", registration.name)
 	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "GX012" || !strings.Contains(pgErr.Message, "graph arrival gate") || !strings.Contains(pgErr.Where, "graph_legacy_process_arrival") {

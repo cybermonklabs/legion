@@ -1,0 +1,115 @@
+package graphmigrationtest
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// guardFoundation is the foundation these tests read files against, a file one version below it
+// with no receipt and a file above it.
+const guardFoundation = 20261217103957
+
+// guardRefusals reads sql as a file below the foundation with no receipt and as a file above it.
+func guardRefusals(sql string) (below, above []string) {
+	below = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation - 1, Name: "20261217103956_guard.up.sql", SQL: sql}, guardFoundation, false, nil)
+	above = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation + 1000, Name: "20261217104957_guard.up.sql", SQL: sql}, guardFoundation, false, nil)
+	return below, above
+}
+
+// A GRANT of USAGE on schema public adds access and takes none from the migration file helper, so
+// it is no graph write: the row-security pull requests grant it to their roles (#9974's
+// 20261216193500_dispatch_app_role, #9824's 20261216054103). A REVOKE on schema public, and a GRANT
+// that includes CREATE on it, which would let another role create objects under the helper's
+// names, stay refused, below the foundation with no receipt and above it.
+func TestTheGraphReaderAdmitsAGrantOfUsageOnSchemaPublicAlone(t *testing.T) {
+	t.Parallel()
+	const why = "GRANT or REVOKE on schema public can change access to the migration file helper"
+	for _, tc := range []struct {
+		name, sql string
+		refused   bool
+	}{
+		{"a role and its USAGE", "create role accept_reader nologin;\ngrant usage on schema public to accept_reader;\n", false},
+		{"USAGE to two roles", "grant usage on schema public to reader_one, reader_two;", false},
+		{"REVOKE of USAGE", "revoke usage on schema public from public;", true},
+		{"GRANT of CREATE", "grant create on schema public to reader_one;", true},
+		{"GRANT of USAGE and CREATE", "grant usage, create on schema public to reader_one;", true},
+		{"GRANT of ALL", "grant all on schema public to reader_one;", true},
+	} {
+		below, above := guardRefusals(tc.sql)
+		if !tc.refused {
+			if len(below) != 0 || len(above) != 0 {
+				t.Errorf("%s: refusals below=%q above=%q; want none", tc.name, below, above)
+			}
+			continue
+		}
+		if !slices.ContainsFunc(above, func(refusal string) bool { return strings.HasSuffix(refusal, why) }) {
+			t.Errorf("%s: refusals above=%q; want %q", tc.name, above, why)
+		}
+		if len(below) == 0 {
+			t.Errorf("%s: a file below the foundation was admitted; want it refused", tc.name)
+		}
+	}
+}
+
+// CREATE INDEX on graph_nodes or graph_tuples is graph-table DDL in a graph-writing file, which S3
+// refuses there as it refuses the other graph-table DDL; the same file without the index is
+// admitted, and the index alone in a file that writes no graph data is schema.
+func TestAGraphWritingFileRefusesCreateIndexOnAGraphTable(t *testing.T) {
+	t.Parallel()
+	const file = "20261211120000_graph_fixture.up.sql"
+	const open = `select graph_tx_open('{"kind":"migration","service":"migration:` + file + `"}'::jsonb, '{d}'::text[], '{exclusive}'::text[], '{artifact,block}'::text[], '{d,d#b}'::text[]);
+select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text[], '{value}'::text[], '{hello}'::text[], '{true}'::boolean[]);
+`
+	const seal = `select graph_tx_seal(); set constraints graph_transactions_close immediate;`
+	const index = "create index graph_tuples_probe on graph_tuples (seq);\n"
+	read := func(sql string) []string {
+		return GraphMigrationRefusals(pgmigrate.Migration{Version: 20261211120000, Name: file, SQL: sql}, 20261210183000, false, nil)
+	}
+	if got := read(graphProtocolMarker + open + seal); len(got) != 0 {
+		t.Fatalf("control: the graph-writing file without the index: refusals=%q; want none", got)
+	}
+	want := "statement 4: S3: graph/protocol table DDL is forbidden: graph_tuples"
+	if got := read(graphProtocolMarker + open + index + seal); !slices.Contains(got, want) {
+		t.Errorf("the graph-writing file with CREATE INDEX on graph_tuples: refusals=%q; want %q", got, want)
+	}
+	if below, above := guardRefusals(strings.TrimSpace(index)); len(below) != 0 || len(above) != 0 {
+		t.Errorf("control: the index alone: refusals below=%q above=%q; want none", below, above)
+	}
+}
+
+// The arrival protocol's named objects are protocol objects: in a file that writes no graph data,
+// a change of graph_legacy_process_arrival or graph_legacy_build_arrival, of either arrival trigger,
+// of a graph_transaction_protocol column or its default, or of graph_commit_position_seq is
+// refused, below the foundation with no receipt and above it. The control is the same change on an
+// object the protocol does not own.
+func TestTheGraphReaderGuardsTheArrivalProtocolsObjects(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql, control string
+	}{
+		{"the process arrival function", "create or replace function public.graph_legacy_process_arrival() returns trigger language plpgsql as $$ begin return new; end $$;",
+			"create or replace function public.ordinary_arrival() returns trigger language plpgsql as $$ begin return new; end $$;"},
+		{"the build arrival function dropped", "drop function public.graph_legacy_build_arrival();", "drop function public.ordinary_arrival();"},
+		{"the process arrival trigger dropped", "drop trigger server_processes_z_graph_legacy_arrival on server_processes;", "drop trigger ordinary_trigger on server_processes;"},
+		{"the build arrival trigger renamed", "alter trigger dashboard_builds_z_graph_legacy_arrival on dashboard_builds rename to quiet;", "alter trigger ordinary_trigger on dashboard_builds rename to quiet;"},
+		{"the arrival triggers disabled", "alter table server_processes disable trigger server_processes_z_graph_legacy_arrival;", "alter table server_processes disable trigger ordinary_trigger;"},
+		{"every trigger of a table disabled", "alter table dashboard_builds disable trigger all;", "alter table ordinary_table disable trigger all;"},
+		{"the protocol column's default", "alter table dashboard_builds alter column graph_transaction_protocol set default 1;", "alter table dashboard_builds alter column entry set default '';"},
+		{"the protocol column dropped", "alter table server_processes drop column graph_transaction_protocol;", "alter table server_processes drop column ordinary_column;"},
+		{"the protocol column renamed", "alter table server_processes rename column graph_transaction_protocol to quiet;", "alter table server_processes rename column ordinary_column to quiet;"},
+		{"the position sequence set", "select setval('public.graph_commit_position_seq', 1);", "select setval('public.ordinary_seq', 1);"},
+		{"the position sequence altered", "alter sequence graph_commit_position_seq restart with 1;", "alter sequence ordinary_seq restart with 1;"},
+	} {
+		const why = "the graph arrival protocol's objects may not be altered or removed: "
+		below, above := guardRefusals(tc.sql)
+		if !slices.ContainsFunc(above, func(refusal string) bool { return strings.Contains(refusal, why) }) || len(below) == 0 {
+			t.Errorf("%s: refusals below=%q above=%q; want %q above and a refusal below", tc.name, below, above, why)
+		}
+		if below, above := guardRefusals(tc.control); len(below) != 0 || len(above) != 0 {
+			t.Errorf("%s control: refusals below=%q above=%q; want none", tc.name, below, above)
+		}
+	}
+}
