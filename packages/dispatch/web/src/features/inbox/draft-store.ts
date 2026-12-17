@@ -3,6 +3,7 @@ import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore }
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../threads/quote-reply";
 import {
+  dropsEntry,
   type EntryVerdict,
   entryNames,
   judgeEntry,
@@ -40,8 +41,9 @@ export interface DraftStore<D = string> {
    *  and every word that one is not kept, and leaves what the tab keeps, which the next sign-in
    *  takes up (`signedIn`). */
   reload(): void;
-  /** Forgets every draft, and whose they were, in the page and in the tab. The unit-test preload
-   *  calls it after each test, since the store outlives any one render. */
+  /** Forgets every draft, and whose they were, in the page, and every entry of this store's in
+   *  the tab but one it cannot read, which stays as it stands. The unit-test preload calls it
+   *  after each test, since the store outlives any one render. */
   reset(): void;
   /** Writes the key's draft - the draft, or an updater, which reads the draft as it is now - and
    *  tells every field holding that key. An empty draft, as defined by `DraftKind`, forgets it.
@@ -217,15 +219,7 @@ function unknownStoreEntries(storage: Storage): string[] {
 function dropUnknownStores(storage: Storage, login: string): void {
   for (const entry of unknownStoreEntries(storage)) {
     const { verdict } = judgeEntry(storage, entry, shape.unknown, login);
-    if (verdict === "damaged" || verdict === "another person's") removeEntry(storage, entry);
-  }
-}
-
-/** Drops every entry of a store name none of `STORE_NAMES` is that names `login`, whose sign-out
- *  landed: no store's own sign-out walks such an entry. */
-function dropUnknownStoresOf(storage: Storage, login: string): void {
-  for (const entry of unknownStoreEntries(storage)) {
-    if (loginOf(readEntry(storage, entry)) === login) removeEntry(storage, entry);
+    if (dropsEntry(verdict)) removeEntry(storage, entry);
   }
 }
 
@@ -341,7 +335,7 @@ export function draftStore<D>(
     const before = keptUnits.get(key) ?? 0;
     const empty = kind.isEmpty(draft);
     const reason = empty ? undefined : write(key, draft, kind.kept(draft));
-    if (empty || reason !== undefined) unkeep(key);
+    if (empty || (reason !== undefined && reason !== "taken")) unkeep(key);
     noteNotKept(`${prefix}${key}`, reason);
     if (reason === "store full" || reason === "refused") waiting.add(key);
     else waiting.delete(key);
@@ -380,7 +374,7 @@ export function draftStore<D>(
       for (const entry of entryNames(storage, prefix)) {
         const key = entry.slice(prefix.length);
         const judged = judge(entry, login);
-        if (judged.verdict === "damaged" || judged.verdict === "another person's") {
+        if (dropsEntry(judged.verdict)) {
           removeEntry(storage, entry);
           continue;
         }
@@ -488,10 +482,9 @@ export function draftStore<D>(
         ended = true;
       }
       if (storage === undefined) return;
-      for (const entry of entryNames(storage, prefix)) {
+      for (const entry of [...entryNames(storage, prefix), ...unknownStoreEntries(storage)]) {
         if (loginOf(readEntry(storage, entry)) === login) removeEntry(storage, entry);
       }
-      dropUnknownStoresOf(storage, login);
     },
     useDraft,
     useSelected,

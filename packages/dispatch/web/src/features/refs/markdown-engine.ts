@@ -1002,8 +1002,8 @@ export interface MarkdownHeadline {
  * `markdown` is for a text that carries no tree to take the words from. That is the three texts
  * Dispatch does not store — a refused broadcast send's row names its own text on hover
  * (`BroadcastSends.tsx`) — and it is also a stored text whose answer carries no tree: a caller
- * that did not ask for one, or a server that has not rolled, which a deploy serving two builds
- * puts in front of one dashboard (`reference-target.ts`). It is read only where `tree` is
+ * that did not ask for one, an empty text, for which the server builds none, and a tree it could
+ * not encode, which it leaves out (`reference-target.ts`). It is read only where `tree` is
  * absent, and it is parsed, as everything about such a text is - as a body (`rawHtml: "text"`),
  * so a title made from one holding the `<!-- legion: … -->` footer reads the words before it
  * and nothing of the comment, and other raw HTML reads as the characters the body itself shows.

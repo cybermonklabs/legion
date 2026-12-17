@@ -203,9 +203,7 @@ export interface SentRequest {
 /** The trim rule of every edit this build makes (`SentRequest.trimsBody`): an edit goes trimmed,
  *  its blocks measured in the trimmed text (`carriedBlocks`), and its kept record carries no mark
  *  of a send that goes as written (`HeldSends`, `asWritten`), so a Retry and a reload make the
- *  request its press made. An ask goes as written. Read by the composer's request
- *  (`composeRequest`) and by the kept drafts that weigh an edit's text against the comment
- *  (`useKeptDrafts`). */
+ *  request its press made. An ask goes as written. */
 export const EDIT_TRIMS_BODY = true;
 
 /** The mentions the issue page's box wrote for the reply `request` answers (`SentRequest.seeds`),

@@ -1,6 +1,3 @@
-/** `readDist` of `e2e/web-dist.ts` reads a web dist's entry chunk and its hash, and refuses a
- *  directory that is no web dist, by name. */
-
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

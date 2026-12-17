@@ -825,13 +825,13 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // transaction rolls back with every mark kept and the hook told nothing.
 //
 // It appends no check.state_changed, in either form, and raises no serial: this release withholds
-// the event (check_states.go's header says why), so every row it writes names no event, event_seq
-// 0, and check_state_serials keeps what a release that appended left, none on a database no such
-// release served. A release that appends the event again compares each computed state with these
-// rows and finds no change in a state this release stored, so before it relies on the events it
-// has to publish the rows whose event_seq is 0, or delete them and mark their issues owed. The
-// transaction still takes the issue's owner lock, as the release that appends does, so the gate
-// changes what a settle writes and not what it waits for.
+// the event, so every row it writes names no event, event_seq 0, and check_state_serials keeps
+// what a release that appended left, none on a database no such release served. A release that
+// appends the event again compares each computed state with these rows and finds no change in a
+// state this release stored, so before it relies on the events it has to publish the rows whose
+// event_seq is 0, or delete them and mark their issues owed. The transaction still takes the
+// issue's owner lock, as the release that appends does, so the gate changes what a settle writes
+// and not what it waits for.
 //
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the states
 // it read are stored unknown for read_failed, the marks read are deleted all the same, and one new

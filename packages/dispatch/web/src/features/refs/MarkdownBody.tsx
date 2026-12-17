@@ -223,9 +223,10 @@ interface MarkdownBodyProps {
   /** The reading Go made of this stored text, which the body draws rather than parsing the
    *  markdown again. Absent for the three texts Dispatch does not store - a live agent turn, a
    *  GitHub body in a link preview, and a write the server has not stored yet - and for a stored
-   *  text whose answer came from a pod of the build before this one during a rolling deploy,
-   *  which is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser
-   *  for a stored text: that fallback is the two-builds case, not a defect. */
+   *  text the server sent with no tree: an empty text, for which it builds none, and a tree it
+   *  could not encode, which it leaves out (`pmdoc/display_json.go`'s `encodeDisplayTree`). That
+   *  is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser for a
+   *  stored text. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
   /** Whether the text this body's references are read from (`referenceText`) is a whole stored

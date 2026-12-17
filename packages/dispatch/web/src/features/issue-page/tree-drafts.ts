@@ -744,8 +744,6 @@ function addDecisions(
     draft.source = textSourceOf("artifact", decisionDocumentId(decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
-    // `decisionContent` gives a reading that is one `decision` block as that block's content, a
-    // tree of its own, and says so, and any other reading as the read sent it.
     if (own.decisionBlock === true) draft.decisionBlock = true;
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).

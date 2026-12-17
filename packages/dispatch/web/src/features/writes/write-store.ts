@@ -188,9 +188,8 @@ export interface WriteKind<D, K = D> {
    *  and offers its draft to copy on any refusal. */
   readonly recoverInIndicator?: (detail: D) => boolean;
   /** Whether a record of this kind kept as one Pending changes shows (`indicator`) goes back to
-   *  its composer at a take-up (`resume`): the release before kept a composer's write of this kind
-   *  so, since it took it up in no composer of its own. This build keeps every write where it
-   *  shows. Left out, a record is taken up where it was kept. */
+   *  its composer at a take-up (`resume`). This build keeps every write where it shows. Left out,
+   *  a record is taken up where it was kept. */
   readonly keptInIndicator?: (detail: D) => boolean;
   /** Whether `refusal`, which a kept write of this kind stands refused with, answered only the
    *  request a build before this one made of it, one no attempt of this build makes, so it is no
@@ -1084,8 +1083,6 @@ export class Writes {
     this.#lapsed = false;
     this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
     if (changed) {
-      // What the tab keeps of another person's - an entry this page cannot read or left as it
-      // stands included - goes with their writes, as a load drops it (`WriteStorage.keepOnly`).
       this.#kept.keepOnly(login);
       this.#resetKinds();
     }
@@ -1252,8 +1249,6 @@ export class Writes {
       // the question a second way.
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
-      // A write of a kind this page does not know, or a record its kind does not read, stays in
-      // the tab as it stands, never resumed and never written over (`WriteStorage.leave`).
       if (kind === undefined || !kind.kept(kept.detail)) {
         this.#kept.leave(kept.key);
         continue;
@@ -1471,48 +1466,48 @@ export class Writes {
             }
           }, SEND_DEADLINE_MS)
         : undefined;
-    const decided = (): Promise<void> =>
-      writeUnderKey(entry.attempt, entry.write.key, {
-        carried: this.#carried.get(entry.write.key) ?? null,
-        login: entry.write.login,
-        planned: entry.request ?? undefined,
-        sent: (request) => {
-          // The request is going out under this key now, whatever becomes of this entry.
-          this.#carried.set(entry.write.key, request.method);
-          if (!current()) return;
-          entry.request = request;
-          const issue = entry.write.issue ?? issueOfPath(request.path);
-          if (entry.write.sent && issue === entry.write.issue) this.#keep(entry);
-          else this.#update(entry, { ...entry.write, issue, sent: true });
-          this.#goOut(entry);
-        },
-        uploading: (loaded, total) => {
-          if (!current() || total <= 0) return;
-          const uploaded = Math.min(100, Math.floor((loaded * 100) / total));
-          if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
-        },
-        failed: () => {
-          if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
-            this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
-          }
-        },
-        signal: stop.signal,
-        // The person's session may have lapsed under the write: the page reads who is signed in
-        // again, and a lapse holds every write until the sign-in that follows (`signedIn`). The
-        // answer says whether the check, read afresh, still names the person who pressed it,
-        // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
-        // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
-        // a check of its own, and a check paused offline has not answered yet.
-        unauthorized: async () => {
-          await askSignInAgain(this.#client);
-          const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
-          return (
-            state?.status === "success" &&
-            !state.isInvalidated &&
-            state.data?.login === entry.write.login
-          );
-        },
-      }).then(
+    void writeUnderKey(entry.attempt, entry.write.key, {
+      carried: this.#carried.get(entry.write.key) ?? null,
+      login: entry.write.login,
+      planned: entry.request ?? undefined,
+      sent: (request) => {
+        // The request is going out under this key now, whatever becomes of this entry.
+        this.#carried.set(entry.write.key, request.method);
+        if (!current()) return;
+        entry.request = request;
+        const issue = entry.write.issue ?? issueOfPath(request.path);
+        if (entry.write.sent && issue === entry.write.issue) this.#keep(entry);
+        else this.#update(entry, { ...entry.write, issue, sent: true });
+        this.#goOut(entry);
+      },
+      uploading: (loaded, total) => {
+        if (!current() || total <= 0) return;
+        const uploaded = Math.min(100, Math.floor((loaded * 100) / total));
+        if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
+      },
+      failed: () => {
+        if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
+          this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+        }
+      },
+      signal: stop.signal,
+      // The person's session may have lapsed under the write: the page reads who is signed in
+      // again, and a lapse holds every write until the sign-in that follows (`signedIn`). The
+      // answer says whether the check, read afresh, still names the person who pressed it,
+      // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
+      // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
+      // a check of its own, and a check paused offline has not answered yet.
+      unauthorized: async () => {
+        await askSignInAgain(this.#client);
+        const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
+        return (
+          state?.status === "success" &&
+          !state.isInvalidated &&
+          state.data?.login === entry.write.login
+        );
+      },
+    })
+      .then(
         (answer) => {
           entry.held = false;
           if (current()) this.#landed(entry, answer);
@@ -1531,8 +1526,8 @@ export class Writes {
           }
           turn.settled.reject(refusal);
         }
-      );
-    void decided().finally(() => clearTimeout(deadline));
+      )
+      .finally(() => clearTimeout(deadline));
   }
 
   /** Stops `entry`'s trying for a lapsed session: one out ends after the attempt in flight, whose

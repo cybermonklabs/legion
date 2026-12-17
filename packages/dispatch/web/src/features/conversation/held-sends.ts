@@ -489,12 +489,8 @@ function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentReque
  *  before its composer's own (`composerSend.keep`): a build that saved edits over the old route
  *  looks for an edit under its composer's name alone, or names that begin with it, so it never
  *  takes this one up in its editor, whose Save and Retry would make it a save over the old route.
- *  The release before kept such a save as a write its Pending changes shows
- *  (`composerSend.keptInIndicator`), and its API client sends no `If-Match` with any write, so its
- *  Retry sends the kept `PUT` with no `If-Match`, whatever the record keeps. A server of this
- *  build refuses that `PUT` (`400 PRECONDITION_REQUIRED`): nothing is stored. This build reads the
- *  name back as its composer's (`composerSend.restore`), and finds a record of that build's under
- *  the composer's name itself, as it was kept. */
+ *  This build reads the name back as its composer's (`composerSend.restore`), and finds a record
+ *  of that build's under the composer's name itself, as it was kept. */
 const HELD_EDIT_NAME = "comment-body-save";
 
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`): one
@@ -622,8 +618,6 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     };
   },
   kept: keptComposerSend,
-  // The release before kept such a save as a write its Pending changes shows, since it takes it up
-  // in no editor (`HELD_EDIT_NAME`): a take-up here gives it back to its editor.
   keptInIndicator: savesHeldEdit,
   landed: refreshAfter,
   name: "composer",

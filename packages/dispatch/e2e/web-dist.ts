@@ -8,19 +8,15 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { entryChunkIn } from "./harness-processes";
 
-/** A web dist as `readDist` reads it. */
 export interface Dist {
-  /** The directory it was read from. */
   readonly dir: string;
   /** The entry chunk its `index.html` names, `/assets/index-*.js`. */
   readonly entry: string;
-  /** The sha256 of `index.html`. */
   readonly indexSha256: string;
   /** The sha256 of the entry chunk, the file a page of this dist loads itself from. */
   readonly entrySha256: string;
 }
 
-/** The bytes of the file at `path`, refused as `missing` where there is no such file. */
 function readOrRefuse(path: string, missing: string): Buffer {
   try {
     return readFileSync(path);

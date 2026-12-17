@@ -801,7 +801,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       ["The parser lands on Friday.", `/issues/CORE-9/comments/${comment}`],
     ]);
     const [projectRow, bothRow, issueRow, commentRow] = referenceRows;
-    // A document's row names its owner.
     expect(projectRow).toHaveTextContent("CORE");
     expect(projectRow).toHaveTextContent("artifact · via comment");
     expect(bothRow).toHaveTextContent("CORE-7");

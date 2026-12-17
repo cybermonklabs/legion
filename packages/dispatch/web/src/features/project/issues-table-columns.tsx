@@ -257,7 +257,6 @@ const renderings = (
     header: "Created by",
     accessorFn: (item) => item.author,
     cell: ({ row }) => {
-      // Dispatch names no creator for an issue made before it recorded one.
       const actor = row.original.issue.created_by;
       return actor === null ? (
         <span className={textSecondaryOnCanvas}>Unknown</span>
@@ -288,8 +287,6 @@ const renderings = (
   created: {
     header: "Created",
     accessorFn: (item) => item.issue.created_at,
-    // Every listing row carries `created_at` (`issue_queries.go` writes it for each row from a
-    // NOT NULL column), so what `compareTimestamps` compares is always a time it can parse.
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
     cell: ({ row }) => (

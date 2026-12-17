@@ -14,9 +14,6 @@ import {
 import { onFakeClock, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
-// Every search asks for `/api/v1/search/results` (`api.search`): the keystroke's tier, which asks
-// for the keyword leg alone (`useTieredSearch`, `keywords_only: true`), and the pause's tier, which
-// sends the request as the chips built it - here narrowed by nothing.
 test("both tiers ask for the results path when the reader narrowed by nothing", async () => {
   // The paths the two tiers asked for, in the order they were asked. Each is answered an empty
   // page, which is all the hook needs to resolve; a request for `/api/v1/search` is recorded too.

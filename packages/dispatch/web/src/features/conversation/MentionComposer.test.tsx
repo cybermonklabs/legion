@@ -2530,8 +2530,6 @@ test("an edit's save carries no block ids while the comment is not indexed", asy
   ]);
 });
 
-// An edit with whitespace at its ends is saved trimmed (`EDIT_TRIMS_BODY`), with each block's id
-// at its start in the trimmed text.
 test("an edit with whitespace at its ends saves it trimmed with each block id at its start in the trimmed text", async () => {
   const user = userEvent.setup();
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(

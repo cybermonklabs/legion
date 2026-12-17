@@ -1,6 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
 import type {
   ArtifactBlock,
   DecisionEntry,
@@ -11,7 +10,6 @@ import type {
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
   changedSinceRead,
-  issueDecisionsQuery,
   readLineText,
   STALE_BLOCK_TITLE,
   specBlockMarks,
@@ -100,17 +98,6 @@ const decisions: IssueDecisions = {
   ],
   open_questions: [],
 };
-
-// This build's server answers `entries`, and they are what every view reads: the read is handed
-// on with them as they came.
-test("the decisions read keeps the entries it answered as they came", async () => {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(decisions);
-  try {
-    expect((await issueDecisionsQuery("CORE-1", true).queryFn()).entries).toBe(decisions.entries);
-  } finally {
-    read.mockRestore();
-  }
-});
 
 test("every spec block a stale link names is stale, each once, in the order the read names them", () => {
   expect(staleSpecBlocks(decisions, "CORE-1/spec")).toEqual(["p-plan", "p-rollout"]);

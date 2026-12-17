@@ -809,39 +809,6 @@ function bodySaves(answer: () => Promise<never> = () => Promise.withResolvers<ne
   });
 }
 
-// A save of an edit held to the body its editor read is its editor's write, at its press and once
-// a reload has taken it up again, and Pending changes lists it at neither; the reload makes the
-// save again as it went out.
-test("a kept save of an edit stays its editor's write at its press and after a reload, which makes it again as it went out", async () => {
-  const tab = keptTab();
-  const send = bodySaves();
-  try {
-    const page = heldOf(tab);
-    page.held.send(editKey, editSend);
-    await settle();
-    const pressed = page.writes.rows().map((row) => row.presentation);
-    const reloaded = heldOf(tab);
-    reloaded.writes.resume("alice");
-    await settle();
-    expect({
-      saves: send.mock.calls.map(([made]) => made),
-      shown: {
-        pressed,
-        reloaded: reloaded.writes.rows().map((row) => row.presentation),
-      },
-      takenUp: reloaded.held.get(editKey)?.request.edit,
-    }).toEqual({
-      // The press's, and the reload's again, as it went out.
-      saves: [editPut, editPut],
-      shown: { pressed: ["composer"], reloaded: ["composer"] },
-      takenUp: editSend.edit,
-    });
-  } finally {
-    send.mockRestore();
-    tab.close();
-  }
-});
-
 /** A kept save of `editSend`'s, as the rows below read it and write it again. */
 interface KeptSave {
   readonly detail: {

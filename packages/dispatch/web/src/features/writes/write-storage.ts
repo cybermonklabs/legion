@@ -15,6 +15,7 @@ import {
   stoppedErrorFor,
 } from "./keyed-write";
 import {
+  dropsEntry,
   entryNames,
   judgeEntry,
   loginOf,
@@ -450,7 +451,7 @@ export class WriteStorage {
     if (storage === undefined || this.#retired) return;
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
       const { verdict } = judgeEntry(storage, name, WriteStorage.#readableAt(name), login);
-      if (verdict !== "damaged" && verdict !== "another person's") continue;
+      if (!dropsEntry(verdict)) continue;
       removeEntry(storage, name);
       this.#left.delete(name);
     }
@@ -492,7 +493,6 @@ export class WriteStorage {
     this.#dropAll();
   }
 
-  /** Stops asking to confirm leaving for every write. */
   #forgetUnconfirmed(): void {
     if (this.#unconfirmed.size > 0) {
       this.#unload.removeEventListener("beforeunload", this.#confirmLeaving);

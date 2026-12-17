@@ -64,11 +64,10 @@ export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tre
 
 /**
  * The id of the document whose block `decision` is: the document the decisions read names for
- * it (`DecisionEntry.document`), the spec or another of the issue's documents, whether or not the
- * issue read has listed the issue's documents yet. A Change's anchor names the document it is
- * anchored in by that id (`Anchor.artifact_id`), and a Keep is written against it. Undefined for
- * an entry that names none: an ask on the issue itself, and an ask whose block its document no
- * longer holds.
+ * it (`DecisionEntry.document`), the spec or another of the issue's documents. A Change's anchor
+ * names the document it is anchored in by that id (`Anchor.artifact_id`), and a Keep is written
+ * against it. Undefined for an entry that names none: an ask on the issue itself, and an ask whose
+ * block its document no longer holds.
  */
 export function decisionDocumentId(decision: Pick<DecisionEntry, "document">): string | undefined {
   return decision.document?.artifact_id;

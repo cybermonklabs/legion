@@ -329,8 +329,7 @@ export function buildItems(
   const byKey = new Map<string, EpicAncestor>(
     [...ancestors, ...issues].map((issue) => [issue.key, issue])
   );
-  // Rank's alphabet is byte-ordered, not locale-ordered. Two issues of one rank break the tie by
-  // when they were created: every listing row carries `created_at`, from a NOT NULL column.
+  // Rank's alphabet is byte-ordered, not locale-ordered.
   const queue = issues
     .filter((issue) => !isEpic(issue) && isQueued(issue))
     .sort((a, b) =>

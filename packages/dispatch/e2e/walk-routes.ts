@@ -15,8 +15,7 @@ export interface WalkRoute {
 }
 
 /** One row for each path of each entry of `ROUTES` but the redirect, which renders no page of its
- *  own. The live route renders nothing of its own either: a visit to it still loads the live
- *  view's chunk, which `MountedLiveViews` imports as the address brings that view up. */
+ *  own. */
 export const walkRoutes = ROUTES.flatMap((route) =>
   "redirectTo" in route ? [] : route.paths.map((path) => ({ page: route.component, path }))
 ) satisfies readonly WalkRoute[];

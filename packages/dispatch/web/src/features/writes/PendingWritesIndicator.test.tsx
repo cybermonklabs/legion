@@ -168,10 +168,6 @@ for (const left of ["stopped", "pressed long ago"] as const) {
   });
 }
 
-// A save of an edit held to the body its editor read is its editor's: Pending changes lists
-// nothing of it while it is out in the page that pressed it, nor once a reload has taken it up
-// again, out or stopped, while the editor's store holds it, held to the If-Match it was pressed
-// with.
 for (const left of ["out", "stopped"] as const) {
   test(`a kept save of an edit ${left} stays out of this build's Pending changes, pressed and taken up again`, async () => {
     const send = spyOn(api, "send").mockImplementation((request, bounds) => {

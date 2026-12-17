@@ -24,7 +24,6 @@ import type {
   DecisionKeep,
   DecisionLink,
   IssueDecisions,
-  IssueDetails,
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
@@ -493,16 +492,13 @@ function TwoCopies(): ReactNode {
 }
 
 // R21: a decision beside two statements draws two cards, each with Keep and Change. Both read
-// the one decisions read, so a Keep pressed on one is drawn on both. The document the Keep names
-// comes from each decision's own document, and the margin reads neither.
+// the one decisions read, so a Keep pressed on one is drawn on both. The Keep names the document
+// its card's item names (`DecisionMarginItem.documentId`, here `DOCUMENT_ID`), and the card reads
+// no issue for it.
 test("Keep on one copy settles the other", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  client.setQueryData(["issue", "CORE-1"], {
-    artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
-    key: "CORE-1",
-  } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
     decisions: [],
     document: null,

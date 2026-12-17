@@ -618,10 +618,8 @@ function assemble(
   const placements = new Map<string, readonly string[]>();
   for (const draft of drafts) {
     references.set(draft.id, draft.reference ?? draft.id);
-    // A parent named twice is one placement: a decision may name the same question twice - the
-    // read of the release before named it once for each paragraph of a section that cited it -
-    // and drawing it twice there would count it twice in `held` and give both rows one key
-    // (`tree-keys.ts`).
+    // A parent named twice is one placement: drawing a draft twice under one parent would count
+    // it twice in `held` and give both rows one key (`tree-keys.ts`).
     const named = [...new Set(draft.parents)].filter((parent) => known.has(parent));
     placements.set(draft.id, named.length === 0 ? [key] : named);
   }

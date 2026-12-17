@@ -255,8 +255,6 @@ test("a CR LF body's offsets move into the textarea's LF value", () => {
   ).toBeUndefined();
 });
 
-// Save sends the edit trimmed (`EDIT_TRIMS_BODY`), so each carried start moves back by the
-// whitespace before the first block.
 test("the carried starts move back by the whitespace the save trims", () => {
   const typed = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),

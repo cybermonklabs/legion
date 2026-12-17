@@ -95,7 +95,7 @@ export function removeEntry(storage: Storage | undefined, name: string): void {
 }
 
 /** The person an entry names: its `login` where that is a string, of whatever format the entry
- *  is. A sign-out of that person drops the entry, and another person's sign-in drops it too. */
+ *  is. */
 export function loginOf(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const login: unknown = Reflect.get(value, "login");
@@ -146,4 +146,10 @@ export function judgeEntry<T>(
     return { verdict: "another person's" };
   }
   return readable(value) ? { value, verdict: "read" } : { value, verdict: "unreadable" };
+}
+
+/** Whether a page drops an entry `judgeEntry` judged `verdict`: its text does not parse as JSON,
+ *  or another person kept it. */
+export function dropsEntry(verdict: EntryVerdict<unknown>["verdict"]): boolean {
+  return verdict === "damaged" || verdict === "another person's";
 }

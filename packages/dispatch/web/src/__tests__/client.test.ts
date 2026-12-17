@@ -1240,8 +1240,7 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
 });
-// Every search goes to the route that declares every member the search reads, a plain one too:
-// `/api/v1/search` runs the same handler and declares four of them alone.
+
 test("API client sends every search to /api/v1/search/results with the documented query parameters", async () => {
   const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
@@ -1839,9 +1838,6 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
 });
 
-// A states read the route refuses rejects with its refusal - here the listener's refill, which a
-// view says in place of a gone agent - asks nothing else, and leaves the next read asking the
-// states route.
 test("a refused states read rejects with that refusal, asks nothing else, and the next read asks the states route", async () => {
   let refuse = true;
   const stub = stubFetch(({ path }) => {
