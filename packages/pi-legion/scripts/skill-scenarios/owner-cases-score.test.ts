@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -14,7 +14,7 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { actsMade } from "./acts-made";
 import type { DeploymentRole } from "./deployment-roles";
-import { capturedAnswer, plansPath, storedTextFor } from "./dispatch-fixtures";
+import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./dispatch-fixtures";
 import { LabelFeatures } from "./label-features-contracts";
 import {
   ARMS,
@@ -52,7 +52,6 @@ import { itemsOf } from "./owner-cases-items";
 import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import type { PlanTask } from "./plan-tasks";
-import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import type { PartEnd } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
@@ -75,17 +74,11 @@ import {
   runPass,
   Score,
 } from "./scored-runs-contracts";
-import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 import type { RanCall } from "./transcript";
 
-// The rows store plans through the tests' parser: this hook opens its build, or waits for it,
-// under one PARSER_BUILD allowance, and the file's load only starts it.
-startRepositoryParser();
-beforeAll(
-  ...rowWithLimit(() => {
-    repositoryParser();
-  }, PARSER_BUILD)
-);
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 // Each row plants an owner-cases run's directory as the launcher, rebuild.ts's stand-ins and Oh
 // My Pi leave one (the design's "run directory of one owner-cases run"), and scores it.

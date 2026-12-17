@@ -1,13 +1,12 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scanCredentialInvocations } from "./controller-credential-usage";
-import { storedPlanTasks, storedText } from "./dispatch-fixtures";
+import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
 import { EARLIER_SESSION, OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { readPlansAnswer } from "./recorded-plans";
-import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
@@ -20,17 +19,10 @@ import {
   type SeparatePodWorld,
 } from "./scored-runs-contracts";
 import { SEPARATE_POD_NEED } from "./separate-pod";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { parsedSession } from "./transcript";
 
-// Rows store plans through the tests' parser: this hook opens its build, or waits for it, under one
-// PARSER_BUILD allowance, and the file's load only starts it.
-startRepositoryParser();
-beforeAll(
-  ...rowWithLimit(() => {
-    repositoryParser();
-  }, PARSER_BUILD)
-);
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 // Each row plants a run directory as rig.sh, seed.ts, dispatch-proxy.ts and Oh My Pi leave one,
 // and scores it. No row reads a world text's words: a row plants a marker and finds it.

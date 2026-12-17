@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
@@ -6,8 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import { readPaths } from "./approval-paths";
 import { blockSchemaRead } from "./block-schema";
-import type { DispatchBlocks } from "./dispatch-blocks";
-import { capturedAnswer, dispatchIssue } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import {
   AnsweredWriteLine,
@@ -16,21 +15,10 @@ import {
   isAnsweredWrite,
 } from "./owner-cases-contracts";
 import { ReplayWrites } from "./replay-writes";
-import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { APPROVAL_PATHS, ApprovalPathRequest } from "./scored-runs-contracts";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
-
-/** The tests' parser (repositoryParser), which the file's load starts building and this file's
- *  beforeAll opens, or waits for, under one PARSER_BUILD allowance. */
-let parser: DispatchBlocks;
-startRepositoryParser();
-beforeAll(
-  ...rowWithLimit(() => {
-    parser = repositoryParser();
-  }, PARSER_BUILD)
-);
 
 const fresh = temporaryDirectories("skill-scenarios-approval-paths");
+const parser = repositoryParser();
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "approval-owner" };
 const issueRoute = "/api/v1/issues/DEMO-21";

@@ -27,11 +27,10 @@ import {
 } from "./daemon-standin-harness";
 import type { LaunchRole } from "./deployment-roles";
 import { type DispatchBlocks, isRefusal } from "./dispatch-blocks";
-import { capturedAnswer, dispatchIssue } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { StandInFault } from "./owner-cases-contracts";
 import { ReplayWrites } from "./replay-writes";
-import { repositoryParser } from "./repository-parser";
 import { worldIssueKey } from "./rig-world";
 import { PlanRequest } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";

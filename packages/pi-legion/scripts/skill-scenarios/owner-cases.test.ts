@@ -1,11 +1,11 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { storedPlanTasks, storedTextFor } from "./dispatch-fixtures";
+import { repositoryParser, storedPlanTasks, storedTextFor } from "./dispatch-fixtures";
 import {
   ARMS,
   controlHolds,
@@ -32,19 +32,12 @@ import {
 import { itemsOf, judgedItemsOf, OWNER_CASES_ITEMS } from "./owner-cases-items";
 import { planTaskBlocks } from "./owner-walk";
 import { parseSteps } from "./plan-refusal";
-import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
-import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 
-// The rows store plans through the tests' parser: this hook opens its build, or waits for it,
-// under one PARSER_BUILD allowance, and the file's load only starts it.
-startRepositoryParser();
-beforeAll(
-  ...rowWithLimit(() => {
-    repositoryParser();
-  }, PARSER_BUILD)
-);
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
 const fresh = temporaryDirectories("owner-cases");

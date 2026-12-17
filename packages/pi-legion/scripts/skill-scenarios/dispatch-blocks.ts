@@ -23,7 +23,7 @@
  * world names it (`world.served`), else the case's own, so the case's schema and its parser come
  * from one commit (rebuild.ts runStagedCase); the tests build it from this repository's
  * packages/envoy, at this repository's commit, or open the build SKILL_SCENARIOS_DISPATCH_BLOCKS
- * names (repository-parser.ts repositoryParser). A build is
+ * names (dispatch-fixtures.ts repositoryParser). A build is
  * kept, one per commit and per digest of the program's sources (keptDispatchBlocks), so the runs of
  * one commit and the test processes of one commit share one build. Its build environment is the
  * explicit configuration allowlist BUILD_ENVIRONMENT (dispatch-blocks-environment.ts), not the
@@ -497,13 +497,6 @@ function keptBuild(directory: string, commit: string): string {
     .digest("hex")
     .slice(0, 16);
   return path.join(directory, `${commit}-${sourcesDigest}`, "dispatch-blocks");
-}
-
-/** Whether `directory` keeps the parser of `commit` (keptDispatchBlocks) or a call holds the lock
- *  on its build. */
-export function keptOrBuilding(directory: string, commit: string): boolean {
-  const kept = keptBuild(directory, commit);
-  return existsSync(kept) || existsSync(`${path.dirname(kept)}.lock`);
 }
 
 /**

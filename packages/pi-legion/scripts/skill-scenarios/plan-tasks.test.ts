@@ -1,17 +1,9 @@
-import { beforeAll, expect, test } from "bun:test";
-import { storedNestingText, storedText } from "./dispatch-fixtures";
+import { expect, test } from "bun:test";
+import { repositoryParser, storedNestingText, storedText } from "./dispatch-fixtures";
 import { planTasks } from "./plan-tasks";
-import { repositoryParser, startRepositoryParser } from "./repository-parser";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
-// Each row reads the tests' parser's output: this hook opens its build, or waits for it, under one
-// PARSER_BUILD allowance, and the file's load only starts it.
-startRepositoryParser();
-beforeAll(
-  ...rowWithLimit(() => {
-    repositoryParser();
-  }, PARSER_BUILD)
-);
+// The parser builds, or waits for another build's lock, at module load, outside the row's limit.
+repositoryParser();
 
 // Catches: a task's body taken whole from the blocks its range holds, so a nested task's opening
 // directive and text, or a container's opening and closing lines, reach the parent's body, and a

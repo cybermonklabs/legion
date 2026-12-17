@@ -15,6 +15,7 @@ import { DOCUMENT_TEXT_GLUE, selectParserBuild } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
   dispatchIssue,
+  repositoryParser,
   type Sent,
   send,
   servedParser,
@@ -26,7 +27,6 @@ import { parsedText } from "./replay-document-reads";
 import { type HeldDocument, RunMemory } from "./replay-memory";
 import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
-import { repositoryParser } from "./repository-parser";
 import type { ApprovalPath, ParserDeclarations } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";

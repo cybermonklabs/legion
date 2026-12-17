@@ -27,7 +27,7 @@ import { type Checkout, checkoutFrom, gitEnvironment, MainAtRefusal } from "./ca
 import { readCatchUpCard } from "./catch-up-capture";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
-import { type DispatchBlocks, ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
+import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
 import { captureDispatch, type PresentAnswer, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
   builtParserCheck,
@@ -35,6 +35,7 @@ import {
   dispatchIssue,
   parserFor,
   plansPath,
+  repositoryParser,
 } from "./dispatch-fixtures";
 import { artifactSlug } from "./dispatch-model";
 import { dispatchReplayStandIn } from "./dispatch-replay";
@@ -43,21 +44,11 @@ import { parseInstant } from "./production-dispatch";
 import { type CaseParser, type Environment, keptParsers, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
-import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import type { WorldGate } from "./scored-runs-contracts";
-import { fileRowLimit, PARSER_BUILD, rowLimit, rowWithLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, rowLimit, rowWithLimit, SCRIPT_RUN } from "./test-limit";
 
-/** The tests' parser (repositoryParser), which every parserFor call in a row reuses: the file's
- *  load starts its build, and this file's beforeAll opens it, or waits for it, under one
- *  PARSER_BUILD allowance, outside every row's guard. */
-let parser: DispatchBlocks;
-startRepositoryParser();
-beforeAll(
-  ...rowWithLimit(() => {
-    parser = repositoryParser();
-  }, PARSER_BUILD)
-);
-
+// Every parserFor call in a row reuses this build, made outside the row's guard.
+const parser = repositoryParser();
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
 setDefaultTimeout(fileRowLimit(agentStandIn));
 

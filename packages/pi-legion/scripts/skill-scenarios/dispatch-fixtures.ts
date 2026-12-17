@@ -1,10 +1,9 @@
 // Dispatch's answers as the rebuild and owner-cases tests plant them (rebuild.test.ts,
 // owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
-// each read one way, and the Dispatch parser those tests answer blocks with (repository-parser.ts
-// repositoryParser), named as built from the commit a test's case asks for (parserFor,
-// parserProgramFor).
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+// each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser),
+// named as built from the commit a test's case asks for (parserFor, parserProgramFor).
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
@@ -18,9 +17,10 @@ import {
   isRefusal,
   KEPT_PARSERS,
   keptDispatchBlocks,
+  openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import { type ParserBuildForms, selectParserBuild } from "./dispatch-blocks-glue";
+import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
@@ -28,8 +28,60 @@ import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
 import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
-import { repositoryParser } from "./repository-parser";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
+
+let repository: DispatchBlocks | undefined;
+
+/** The tests' Dispatch parser's build (dispatch-blocks.ts), which every test of the replay that
+ * reads or writes blocks answers them with, under the case's schema, and which a test hands a
+ * process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's build
+ * where the test's own process has it, else dispatch-blocks.go built from this repository's
+ * packages/envoy at this repository's commit, in place of the commit a case's parser is built at.
+ * A build stays in KEPT_PARSERS (keptDispatchBlocks), so parallel workers and later runs share it.
+ * An uncommitted change of packages/envoy or SOURCE_FILES adds a digest to the build's key,
+ * including untracked files, so a dirty checkout never opens the committed tree's build or
+ * another dirty tree's build. The binary still names the repository's actual commit. */
+export function repositoryParser(): DispatchBlocks {
+  if (repository !== undefined) return repository;
+  const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
+  if (given !== undefined && given !== "") {
+    repository = openDispatchBlocks(given);
+    return repository;
+  }
+  const { commit, key } = parserCheckoutKey(ENVOY_MODULE, SOURCE_FILES);
+  repository = keptDispatchBlocks(KEPT_PARSERS, key, (binary) =>
+    buildDispatchBlocks(ENVOY_MODULE, commit, binary)
+  );
+  return repository;
+}
+
+/** The real commit and kept-build key of a parser checkout. Tracked changes, including staged
+ * ones, and untracked source files distinguish dirty trees without a disposable build directory. */
+export function parserCheckoutKey(module: string, sources: readonly string[]) {
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: module, env: gitEnvironment });
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} exited ${result.exitCode}`);
+    return result.stdout.toString();
+  };
+  const commit = git("rev-parse", "HEAD").trim();
+  const paths = [module, ...sources];
+  let key = commit;
+  if (git("status", "--porcelain", "--", ...paths) !== "") {
+    const digest = createHash("sha256").update(
+      git("diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--", ...paths)
+    );
+    const untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", ...paths);
+    for (const file of untracked.split("\0").filter(Boolean).sort()) {
+      digest
+        .update("\0")
+        .update(file)
+        .update("\0")
+        .update(readFileSync(path.resolve(module, file)));
+    }
+    key = `${commit}-dirty-${digest.digest("hex")}`;
+  }
+  return { commit, key };
+}
 
 /** A detached checkout of a served commit: from this repository when it holds the commit, else
  * from the public origin. Both origins are injectable so shallow-checkout tests need no network.
