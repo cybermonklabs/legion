@@ -967,7 +967,7 @@ var claimBoundStatement = `
 	next_head as materialized (
 		select least(
 			(select e.next_attempt_at from embeddings e
-			 where e.embedded_hash is distinct from e.content_hash and not e.dead and ` + pendingHeadBound("e") + `
+			 where e.embedded_hash is distinct from e.content_hash and not e.dead and ` + pendingHeadBound("e") + ` and ` + unclaimed("e") + `
 			 order by e.next_attempt_at, e.kind, e.id
 			 limit 1),
 			h.writers_since,
