@@ -427,15 +427,19 @@ func TestEachMaintenanceSessionCarriesItsIdentity(t *testing.T) {
 
 // refusedBuildMemory answers a build memory whose shared-memory segment the server cannot allocate:
 // one GiB more than the whole of the server's /dev/shm, in GB. A parallel HNSW build asks for one
-// segment about the size of its build memory, and tmpfs refuses an allocation longer than the file
-// system at once, with ENOSPC, before it hands out a page, so PostgreSQL refuses the build with
-// SQLSTATE 53100 on any host. It reads the size through the server (stat -f, run by COPY FROM
-// PROGRAM), so it sizes the /dev/shm the server allocates in, which a test process elsewhere
-// cannot see. Where no such build exists it skips t naming why, and fails t on GitHub Actions
-// (testdb.SkipOutsideCI), where indexupkeep_test's server is one that has it: a server that keeps
-// its segments elsewhere (dynamic_shared_memory_type is not posix), a login that may not run a
-// program on the server, a /dev/shm with no size limit, or one too large for the build memory to
-// pass within BuildMemoryCeiling.
+// segment about the size of its build memory, and Linux's tmpfs refuses an allocation longer than
+// the file system at once, with ENOSPC, before it hands out a page, so PostgreSQL refuses the build
+// with SQLSTATE 53100. gVisor's tmpfs checks such an allocation against the file system's size one
+// 4 GiB chunk at a time and commits each chunk before it checks the next, and its /dev/shm with no
+// size given holds half the memory it counts, more than its sandbox may use: there the segment
+// fills the server's memory before /dev/shm refuses it. It reads the size and the memory the server
+// may use (its cgroup's limit, else MemTotal) through the server (run by COPY FROM PROGRAM), so it
+// reads the /dev/shm the server allocates in, which a test process elsewhere cannot see. Where no
+// such build exists it skips t naming why, and fails t on GitHub Actions (testdb.SkipOutsideCI),
+// where indexupkeep_test's server is one that has it: a server that keeps its segments elsewhere
+// (dynamic_shared_memory_type is not posix), a login that may not run a program on the server, a
+// /dev/shm with no size limit, one larger than the memory the server may use, or one too large for
+// the build memory to pass within BuildMemoryCeiling.
 func (h *harness) refusedBuildMemory() string {
 	h.t.Helper()
 	var kind string
@@ -450,29 +454,62 @@ func (h *harness) refusedBuildMemory() string {
 		h.t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var size string
-	for _, step := range []string{`create temporary table dev_shm (size text) on commit drop`, `copy dev_shm from program 'stat -f -c %b:%S /dev/shm'`} {
+	for _, step := range []string{`create temporary table server_memory (line text) on commit drop`,
+		`copy server_memory from program 'stat -f -c "shm %b %S" /dev/shm && grep "^MemTotal:" /proc/meminfo &&
+			echo cgroup $(cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null | head -n 1)'`} {
 		if _, err := tx.Exec(h.ctx, step); err != nil {
-			testdb.SkipOutsideCI(h.t, "read the size of the server's /dev/shm (%s): %v", step, err)
+			testdb.SkipOutsideCI(h.t, "read the size of the server's /dev/shm and its memory (%s): %v", step, err)
 		}
 	}
-	if err := tx.QueryRow(h.ctx, `select size from dev_shm`).Scan(&size); err != nil {
+	rows, err := tx.Query(h.ctx, `select line from server_memory`)
+	if err != nil {
 		h.t.Fatal(err)
 	}
-	blocks, blockSize, ok := strings.Cut(size, ":")
-	total, totalErr := strconv.ParseInt(blocks, 10, 64)
-	unit, unitErr := strconv.ParseInt(blockSize, 10, 64)
-	if !ok || totalErr != nil || unitErr != nil {
-		h.t.Fatalf("stat -f on the server's /dev/shm printed %q, want <blocks>:<block size>", size)
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		h.t.Fatal(err)
 	}
-	if total == 0 {
+	// shm is the size of the server's /dev/shm and memory the memory the server may use, in bytes,
+	// -1 where the server printed none.
+	shm, memory := int64(-1), int64(-1)
+	cgroup := int64(-1)
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 3 && fields[0] == "shm":
+			blocks, blocksErr := strconv.ParseInt(fields[1], 10, 64)
+			unit, unitErr := strconv.ParseInt(fields[2], 10, 64)
+			if blocksErr == nil && unitErr == nil {
+				shm = blocks * unit
+			}
+		case len(fields) == 3 && fields[0] == "MemTotal:" && fields[2] == "kB":
+			if kB, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+				memory = kB << 10
+			}
+		case len(fields) == 2 && fields[0] == "cgroup":
+			// A cgroup with no limit prints "max", or a number past any machine's memory.
+			if limit, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+				cgroup = limit
+			}
+		}
+	}
+	if shm < 0 || memory < 0 {
+		h.t.Fatalf("the server printed %q, want its /dev/shm's blocks and block size and its MemTotal", lines)
+	}
+	if cgroup >= 0 && cgroup < memory {
+		memory = cgroup
+	}
+	if shm == 0 {
 		testdb.SkipOutsideCI(h.t, "the server's /dev/shm has no size limit, so no build's segment is refused before it fills memory")
 	}
-	memory := (total*unit)>>30 + 1
-	if memory<<30 > BuildMemoryCeiling {
-		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, and a build memory past it, %dGB, is more than the %d bytes a build with workers may take", total*unit, memory, BuildMemoryCeiling)
+	if shm > memory {
+		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, more than the %d bytes of memory the server may use: a build's segment past it fills that memory first where the kernel commits an allocation before it checks the whole of it against the file system's size, as gVisor's tmpfs does a 4 GiB chunk at a time", shm, memory)
 	}
-	return fmt.Sprintf("%dGB", memory)
+	buildMemory := shm>>30 + 1
+	if buildMemory<<30 > BuildMemoryCeiling {
+		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, and a build memory past it, %dGB, is more than the %d bytes a build with workers may take", shm, buildMemory, BuildMemoryCeiling)
+	}
+	return fmt.Sprintf("%dGB", buildMemory)
 }
 
 // TestASharedMemoryRefusalIsAFailureRetried (cf-rebuild o): a rebuild with two workers and more
