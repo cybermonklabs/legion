@@ -93,6 +93,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The remote cache's start, which bazel/prepush.sh runs for a pod's read-only cache, read by its
+# harness (//bazel:prepush_test).
+exports_files(
+    ["remote-cache.sh"],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

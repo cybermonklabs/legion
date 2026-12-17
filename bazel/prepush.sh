@@ -51,8 +51,15 @@ set -uo pipefail
 started=$(date +%s)
 deadline=$((started + ${PREPUSH_SECONDS:-200}))
 say() { printf 'prepush.sh: %s\n' "$*" >&2; }
+# The seconds of each phase that ended, which every verdict line names.
+times=
+phase=$started
+mark() {
+  times="$times${times:+, }$1 $(($(date +%s) - phase))"
+  phase=$(date +%s)
+}
 incomplete() {
-  say "incomplete: $*"
+  say "incomplete after $(($(date +%s) - started)) s (${times:-no phase ended}): $*"
   exit 3
 }
 left() { echo $((deadline - $(date +%s))); }
@@ -107,7 +114,7 @@ cpu_start=$(cpu_ns) || cpu_start=
 # The pushed commit, in the state's worktree. A checkout a kill stopped leaves an index lock, which
 # is a dead one while this check holds the state's lock.
 head=$state/head
-phase=$(date +%s)
+mark setup
 if [ -f "$head/.git" ] && [ "$(git -C "$head" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$head" && pwd -P)" ]; then
   rm -f "$(git -C "$head" rev-parse --absolute-git-dir)/index.lock"
   git -C "$head" checkout --quiet --detach --force "$commit" && git -C "$head" clean -ffdq ||
@@ -116,7 +123,7 @@ else
   rm -rf "$head"
   git worktree add --quiet --force --detach "$head" "$commit" || incomplete "no worktree of $commit at $head"
 fi
-checkout_seconds=$(($(date +%s) - phase))
+mark checkout
 cd "$head" || incomplete "cannot enter $head"
 
 # The commit's own pins of .github/ci-tools.yaml, each fetched once into the state.
@@ -182,18 +189,18 @@ else
 fi
 
 # CI's selection for the pull_request route, as the targets job makes it.
-phase=$(date +%s)
+mark tools
 sel=$scratch/selection
 mkdir -p "$sel"
 bounded 30 env IMPACTED_STATE="$state/impacted-${bazel_diff##*/}" RUNNER_TEMP="$state/tmp" \
   .github/scripts/ci-targets/impacted.sh "$base" "$sel/impacted.txt" 2>"$scratch/impacted.log"
 status=$?
 [ "$status" -eq 0 ] || { tail -n 20 "$scratch/impacted.log" >&2; incomplete "impacted.sh exited $status"; }
-impacted_seconds=$(($(date +%s) - phase))
-phase=$(date +%s)
+mark impacted
 bounded 30 "$BAZEL" run //tools/bazelci/cmd/ci-executed -- --workspace "$head" >"$sel/ci-executed.json" 2>"$scratch/ci-executed.log"
 status=$?
 [ "$status" -eq 0 ] || { tail -n 20 "$scratch/ci-executed.log" >&2; incomplete "ci-executed exited $status"; }
+mark ci-executed
 bounded 30 python3 .github/scripts/ci-targets/targets.py select --route pull_request \
   --execution "$sel/ci-executed.json" --impacted "$sel/impacted.txt" --base "$base" --out "$sel" 2>"$scratch/targets.log"
 status=$?
@@ -228,11 +235,10 @@ if [ "$selected" -gt 0 ]; then
 fi
 comm -23 "$scratch/selected.txt" "$scratch/left-out.txt" >"$scratch/run.txt"
 to_run=$(wc -l <"$scratch/run.txt")
-select_seconds=$(($(date +%s) - phase))
+mark select
 say "base $base: CI's pull_request route selects $selected tests; this pod runs $to_run (left out:${left_out:- none})"
 
 # The tests, with SIGINT at the deadline, so Bazel ends them and writes what it ran.
-phase=$(date +%s)
 bep=$scratch/bep.json
 : >"$bep"
 test_status=0
@@ -246,7 +252,7 @@ if [ "$to_run" -gt 0 ]; then
     test_status=124
   fi
 fi
-test_seconds=$(($(date +%s) - phase))
+mark test
 
 # The verdict, from the build events Bazel wrote, a last line cut by a kill left out: each test's
 # summary (FAILED and FAILED_TO_BUILD are failures; a TIMEOUT on a pod's CPUs, an INCOMPLETE or a
@@ -283,7 +289,7 @@ pod_cpu=unknown
 [ -z "$cpu_start" ] || [ -z "$cpu_end" ] || pod_cpu=$(((cpu_end - cpu_start) / 1000000000))
 used=$(read_first /sys/fs/cgroup/memory.current || read_first /sys/fs/cgroup/memory/memory.usage_in_bytes) || used=
 not_ended=$((to_run - passed - failed_count))
-say "commit $commit: $selected selected, $to_run run here: $passed passed ($from_cache of them from a cache), $failed_count failed, $not_ended did not end; bazel test exited $test_status; $(($(date +%s) - started)) s (checkout $checkout_seconds, impacted $impacted_seconds, select $select_seconds, test $test_seconds); $executed actions executed, $remote_hits remote cache hits, remote cache $remote; Bazel CPU $bazel_cpu s and pod CPU $pod_cpu s on $cpus CPUs; Bazel's actions held to $memory_mb MB of the pod's $total_mb MB, Bazel's peak heap $bazel_heap MB${used:+, pod memory in use at the end $((used / 1048576)) MB}"
+say "commit $commit: $selected selected, $to_run run here: $passed passed ($from_cache of them from a cache), $failed_count failed, $not_ended did not end; bazel test exited $test_status; $(($(date +%s) - started)) s (seconds of each phase: $times); $executed actions executed, $remote_hits remote cache hits, remote cache $remote; Bazel CPU $bazel_cpu s and pod CPU $pod_cpu s on $cpus CPUs; Bazel's actions held to $memory_mb MB of the pod's $total_mb MB, Bazel's peak heap $bazel_heap MB${used:+, pod memory in use at the end $((used / 1048576)) MB}"
 if [ "$failed_count" -gt 0 ]; then
   say "FAIL: $(tr ',' ' ' <<<"$failed")"
   exit 1

@@ -795,6 +795,7 @@ zsh stays on every leg, not only on the legs whose tests read it: it is on PATH,
 
 `targets` restores the shared Bazel repository cache and starts the remote cache, as the test legs do: its selection runs `ci-executed` and the graph checks through `bazel run`, and without the cache it built them and the Go builder from nothing on every run, 43 s of a 145 s job in run 49183301731, while every leg waited on it.
 `.github/scripts/ci-targets/impacted.sh` runs bazel-diff between base and head on the pull_request route and stores no diff result between runs; the other routes select every test.
+Only a pod's pre-push check (`bazel/prepush.sh`) sets its `IMPACTED_STATE`, which keeps the base's worktree and each base's hashes in the pod between pushes; the targets job sets none.
 
 ## The Bazel caches
 

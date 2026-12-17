@@ -38,6 +38,8 @@ The worker image carries Bazel:
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
+A push from a Legion pod to a repository on the deployment's trusted list first runs the pushed commit's `bazel/prepush.sh` ([the push step](../kubernetes/worker-image.md)): the tests CI's pull-request route selects for the commit, less those a pod cannot run, within the pod's CPU and memory limits; a failing test refuses the push, and a check the step's 240 seconds cut short lets it go on.
+The script's header names what it leaves out and what it keeps in the clone between pushes.
 
 ## Optional servers for a target
 

@@ -1722,6 +1722,56 @@ class Impacted(unittest.TestCase):
             self.assertEqual(self.git("worktree", "list", "--porcelain", cwd=repo).count("worktree "), 1)
             self.assertEqual(sorted(p.name for p in root.iterdir() if p.is_dir() and p.name.startswith("impacted.")), [])
 
+    def test_a_kept_state_hashes_each_base_once_in_a_worktree_it_keeps(self):
+        # IMPACTED_STATE (bazel/prepush.sh's): the base is hashed in <state>/base, which stays, and
+        # its hashes are written to <state>/hashes/<base>.json, which the next run with that base
+        # reads instead of hashing it again. No output base is expunged.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, base = self.repository(root)
+            env, log = self.fakes(root)
+            state = root / "state"
+            env["IMPACTED_STATE"] = str(state)
+            out = root / "impacted.txt"
+
+            def run():
+                log.unlink(missing_ok=True)
+                result = subprocess.run(["bash", str(IMPACTED), base, str(out)], cwd=repo, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(out.read_text().splitlines(), ["//a:one", "//a:two", "//b:three"])
+                return log.read_text().splitlines()
+
+            # A directory at <state>/base that is no worktree is made one.
+            (state / "base").mkdir(parents=True)
+            (state / "base" / "stale.txt").write_text("not a worktree\n")
+            calls = run()
+            self.assertEqual(len(calls), 3, calls)
+            self.assertRegex(calls[0], r"^bazel-diff generate-hashes --workspacePath " + str(state / "base") + " ")
+            self.assertIn(f"--baseHashes {state}/hashes/{base}.json ", calls[1])
+            self.assertIn(f"--startingHashes {state}/hashes/{base}.json ", calls[2])
+            self.assertFalse(any(call.startswith("bazel clean") for call in calls), calls)
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=state / "base"), base)
+            self.assertFalse((state / "base" / "stale.txt").exists())
+            self.assertTrue((state / "hashes" / f"{base}.json").is_file())
+
+            # The same base again: its hashes are read, and only the head is hashed.
+            calls = run()
+            self.assertEqual(len(calls), 2, calls)
+            self.assertRegex(calls[0], r"^bazel-diff generate-hashes --workspacePath " + str(repo) + " ")
+
+            # Without its hashes, the kept worktree is checked out at the base again, wherever a
+            # kill or an earlier base left it, and hashed there.
+            (state / "hashes" / f"{base}.json").unlink()
+            self.git("checkout", "-q", "--detach", "main", cwd=state / "base")
+            (state / "base" / "untracked.txt").write_text("left by a kill\n")
+            calls = run()
+            self.assertEqual(len(calls), 3, calls)
+            self.assertRegex(calls[0], r"^bazel-diff generate-hashes --workspacePath " + str(state / "base") + " ")
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=state / "base"), base)
+            self.assertFalse((state / "base" / "untracked.txt").exists())
+            self.assertEqual(self.git("worktree", "list", "--porcelain", cwd=repo).count("worktree "), 2)
+
     def test_base_hashes_with_head_home_rc_and_refuses_an_undefined_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
