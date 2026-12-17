@@ -144,7 +144,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	r, viewer, resolved, err := s.requestViewer(r)
+	r, viewer, resolved, err := s.requestViewerOf(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
