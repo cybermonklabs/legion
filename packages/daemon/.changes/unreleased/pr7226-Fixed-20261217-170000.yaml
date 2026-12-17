@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The Claude Code bridge reads a waiting line's reason: one with reason undecided_input announces a person's Send its plugin keeps unresolved because it cannot yet tell whether Claude Code has it, and the bridge reports that Send held undecided_input at once, counted in the session's holds, until the announcement ends.
+  A kept older plugin's card whose message Dispatch cannot read is reported held undecided_input also while no read of the transcript has loaded the snapshot, since whether the first-start rule may match it is not known yet; the hold ends once the snapshot shows no row the rule may match it to, and stays where one does.
+time: 2026-12-17T17:00:00Z
+custom:
+  Issue: pr7226

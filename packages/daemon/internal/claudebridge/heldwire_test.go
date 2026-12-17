@@ -1661,6 +1661,64 @@ func waitingLine(line map[string]any, waitStart time.Duration) map[string]any {
 	}
 }
 
+// A person's Send its client keeps unresolved, since that client cannot yet tell whether Claude
+// Code has it, is announced on a connection of its own with the reason undecided_input. With
+// nothing queued ahead of it, the bridge reports it held undecided_input under its attempt at once,
+// with no 20 s wait, and counts it in the session's holds; the hold ends when the client ends the
+// announcement, as it does once it has accepted the Send or posted its cannot-tell reply, and the
+// bridge writes nothing of it. The control, the same waiting line with no reason, announces a frame
+// that waits behind others, which nothing ahead of it holds, so it is held by nothing.
+func TestASendAnnouncedUndecidedIsHeldUntilItsAnnouncementEnds(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		reason string
+	}{
+		{name: "announced undecided", reason: "undecided_input"},
+		{name: "control: announced waiting", reason: ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held, clock := &fakeHeld{}, &advanceClock{}
+			r := lifecycleShown(t, held, clock)
+			sLine, sAttempt := guardedSend(t, "s", "dispatch-s", 2, sendScript)
+			waiting := waitingLine(sLine, clock.time())
+			if row.reason != "" {
+				waiting["reason"] = row.reason
+			}
+			announced := r.dialInbox()
+			announced.writeLine(waiting)
+			hold := heldCall{method: "Attempt", attempt: sAttempt, reason: HeldUndecidedInput}
+			counted := heldCall{method: "Session", count: 1, reason: HeldUndecidedInput}
+			if row.reason == "" {
+				r.logged("Envoy delivery s is announced waiting in its client's queue")
+				announced.noAnswer()
+				if reasons := attemptReasons(held.taken(), sAttempt); len(reasons) != 0 {
+					t.Fatalf("a frame announced waiting with nothing ahead of it was reported %v", reasons)
+				}
+				return
+			}
+			within(t, r, "the Send announced undecided held undecided_input and counted", func() bool {
+				calls := held.taken()
+				return slices.Contains(calls, hold) && slices.Contains(calls, counted)
+			})
+			if err := announced.conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			calls := r.reported(held, heldCall{method: "Attempt", attempt: sAttempt, reason: HeldNone})
+			if reasons := attemptReasons(calls, sAttempt); !slices.Equal(reasons, []HeldReason{HeldUndecidedInput, HeldNone}) {
+				t.Fatalf("the Send announced undecided was reported %v, want undecided_input until its announcement ended:\n%s", reasons, heldCallsString(calls))
+			}
+			r.waitFor("the session's count to read nothing held", func() bool {
+				calls := held.taken()
+				at := slices.Index(calls, counted)
+				return at >= 0 && slices.Contains(calls[at:], heldCall{method: "Session", count: 0, reason: HeldNone})
+			})
+			if n := r.writes(sLine["uuid"].(string)); n != 0 {
+				t.Fatalf("the bridge wrote the Send announced undecided to Claude Code %d times", n)
+			}
+		})
+	}
+}
+
 // A person's Send its client keeps in its own queue behind a slash command, which waits there behind
 // a line Claude Code reports nothing of, is announced on a connection of its own as the command is,
 // under the id and row ids its line will carry. The bridge reports both held behind_undecided 20 s

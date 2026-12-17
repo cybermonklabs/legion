@@ -2079,22 +2079,305 @@ test("a handled attempt answered by anything but this session's moved-Send reply
   }
 });
 
-// A release before write receipts kept an attempt whose accept failed as a card, and an accept
-// inside the minute would deliver it a second time: no acceptance, or one a release with write
-// receipts made, keeps the card, and no accept is ever made.
-test("a handled attempt Dispatch holds no legacy acceptance of keeps its card and is never accepted", async () => {
-  for (const acceptance of ["none", "receipt"] as const) {
+// An acceptance a release with write receipts made is one whose Send the host may have written:
+// the frame keeps its card, and no accept is ever made.
+test("a handled attempt Dispatch holds an acceptance with write receipts of keeps its card and is never accepted", async () => {
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: handledDispatch(session.order, { acceptance: "receipt" }),
+    handledSends: { handledBeforeReceipts, words: noRowOfWords },
+  });
+
+  expect(accepted).toBeUndefined();
+  expect(session.order).toEqual([`recover:${MESSAGE}#1`, "warn:handled"]);
+});
+
+/** Dispatch after a release before write receipts recorded MESSAGE's attempt 1 handled and never
+ *  accepted it, as a stop between the two leaves it: recovery finds no acceptance, and its thread
+ *  shows the attempt this session's, never accepted and unanswered, but as `attempt` changes it,
+ *  with the stored body "stored words", except that `threadFails` says whether a read of it fails.
+ *  An accept answers `accept`, or else the stored body with the write receipt pending; `accepts`
+ *  hears each accept's options. `order` hears each request. */
+function unacceptedDispatch(
+  order: string[],
+  input: {
+    readonly attempt?: Record<string, unknown>;
+    readonly accept?: () => unknown;
+    readonly accepts?: unknown[];
+    readonly threadFails?: () => boolean;
+  } = {}
+): () => Promise<DispatchClient> {
+  return async () =>
+    ({
+      acceptMessageDelivery: async (...args: AcceptArgs) => {
+        const [id, attempt, , options] = args;
+        order.push(`accept:${id}#${attempt}`);
+        input.accepts?.push(options);
+        if (input.accept !== undefined) return input.accept();
+        return {
+          accepted_as: "user_turn",
+          attempt,
+          body: "stored words",
+          delivery: "steer",
+          message_id: id,
+          write_receipt: "pending",
+        };
+      },
+      recoverMessageDelivery: async (id: string, attempt: number) => {
+        order.push(`recover:${id}#${attempt}`);
+        throw new DispatchServiceError(
+          "RECOVER_NO_ACCEPTANCE",
+          409,
+          "this session has no acceptance of this attempt to recover"
+        );
+      },
+      getMessageThread: async (id: string) => {
+        order.push(`thread:${id}`);
+        if (input.threadFails?.() === true) {
+          throw new DispatchServiceError("INTERNAL", 503, "Dispatch could not read the thread");
+        }
+        return {
+          message: {
+            id,
+            body: "stored words",
+            created_at: CREATED_AT,
+            deliveries: [
+              {
+                attempt: 1,
+                session_id: SESSION,
+                state: "sent",
+                reply_id: null,
+                accepted_at: null,
+                accepted_as: null,
+                created_at: CREATED_AT,
+                ...input.attempt,
+              },
+            ],
+          },
+          replies: [],
+        };
+      },
+    }) as unknown as DispatchClient;
+}
+
+// A release before write receipts records an attempt handled before it accepts it, so a stop
+// between the two leaves a Send it never accepted and never showed, and the frame a restart brings
+// back is of that Send. Where Dispatch shows the attempt this session's, never accepted and
+// unanswered, and the host's record holds no row of its words, the frame makes the one accept such
+// an attempt gets: the attempt is recorded again, which saves its reservation, and the accept asks
+// for the write receipt and the handoff record and states that the earlier release recorded the
+// attempt handled, so Dispatch takes it past its minute. Its turn is the stored body, the person's
+// own. A row of its words, or a card's row naming its message, makes it one that cannot be told:
+// nothing is accepted and nothing is handed over.
+test("a handled attempt Dispatch holds never accepted and unanswered becomes the person's turn from one accept that states it was handled, where the host holds no row of its words, and cannot be told where a row holds them", async () => {
+  for (const words of ["absent", "row"] as const) {
+    const asked: unknown[] = [];
+    const accepts: unknown[] = [];
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
     const accepted = await acceptUserTurn({
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
-      dispatch: handledDispatch(session.order, { acceptance }),
+      recordsHandoff: true,
+      dispatch: unacceptedDispatch(session.order, { accepts }),
+      handledSends: {
+        handledBeforeReceipts,
+        words: async (...args) => {
+          asked.push(args);
+          return words;
+        },
+      },
+    });
+
+    expect(asked).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
+    if (words === "row") {
+      expect(accepted).toBe("cannot-tell");
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+      expect(accepts).toEqual([]);
+      continue;
+    }
+    expect(accepted).toMatchObject({
+      receipt: "unwritten",
+      turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
+    });
+    expect(session.order).toEqual([
+      `recover:${MESSAGE}#1`,
+      `thread:${MESSAGE}`,
+      `handle:${MESSAGE}#1`,
+      `accept:${MESSAGE}#1`,
+    ]);
+    expect(accepts).toEqual([
+      expect.objectContaining({
+        writeReceipt: "required",
+        handoff: "required",
+        handled: "before_receipts",
+      }),
+    ]);
+  }
+});
+
+// Where the host's record of the words cannot be read, whether the host has the Send stays
+// undecided: the frame neither becomes the turn nor keeps its card, but stays unresolved, so the
+// listener brings it again, and nothing is accepted. A redelivery reads again, and the first read
+// that succeeds decides it: no row of the words makes the person's turn, a row of them makes it one
+// that cannot be told.
+test("a handled attempt Dispatch holds never accepted stays unresolved while the host cannot read its record of the words, and the first good read decides it", async () => {
+  for (const decided of ["absent", "row"] as const) {
+    const reads: HandledSendWords[] = ["unread", decided];
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const frame = () =>
+      acceptUserTurn({
+        rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+        ...session,
+        dispatch: unacceptedDispatch(session.order),
+        handledSends: {
+          handledBeforeReceipts,
+          words: async () => reads.shift() ?? "unread",
+        },
+      });
+
+    const undecided = await frame().then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(undecided).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+    expect((undecided as Error).message).toContain(
+      "this session's record of the Send's words cannot be read"
+    );
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+    expect(session.refusals).toEqual([]);
+
+    const again = await frame();
+    if (decided === "row") {
+      expect(again).toBe("cannot-tell");
+      expect(session.order.filter((step) => step.startsWith("accept:"))).toEqual([]);
+    } else {
+      expect(again).toMatchObject({ receipt: "unwritten", turn: { body: "stored words" } });
+      expect(session.order.filter((step) => step.startsWith("accept:"))).toEqual([
+        `accept:${MESSAGE}#1`,
+      ]);
+    }
+  }
+});
+
+// A Send the host's record can match nothing of, one with neither words nor a picture's link,
+// keeps its card, as before: no read can tell anything of it. An attempt Dispatch shows any other
+// way keeps its card too, the host's record unread: another session's, accepted by another
+// session, withdrawn, failed, or answered by a reply. One answered with the cannot-tell reason
+// cannot be told, as a later frame of a Send that got that reply.
+test("a handled attempt Dispatch holds never accepted keeps its card where nothing can be matched or Dispatch shows it otherwise, and cannot be told where its cannot-tell reply answered it", async () => {
+  const rows: {
+    readonly attempt?: Record<string, unknown>;
+    readonly words: HandledSendWords;
+    readonly outcome: "card" | "cannot-tell";
+    readonly read: boolean;
+  }[] = [
+    { words: "unmatchable", outcome: "card", read: true },
+    { attempt: { session_id: "ses_other" }, words: "absent", outcome: "card", read: false },
+    {
+      attempt: { accepted_at: CREATED_AT, accepted_as: "user_turn" },
+      words: "absent",
+      outcome: "card",
+      read: false,
+    },
+    { attempt: { withdrawn_at: CREATED_AT }, words: "absent", outcome: "card", read: false },
+    { attempt: { state: "failed" }, words: "absent", outcome: "card", read: false },
+    { attempt: { reply_id: "a-reply" }, words: "absent", outcome: "card", read: false },
+    {
+      attempt: { reply_reason: "transcript_unread" },
+      words: "absent",
+      outcome: "cannot-tell",
+      read: false,
+    },
+  ];
+  for (const row of rows) {
+    let read = false;
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: unacceptedDispatch(
+        session.order,
+        row.attempt === undefined ? {} : { attempt: row.attempt }
+      ),
+      handledSends: {
+        handledBeforeReceipts,
+        words: async () => {
+          read = true;
+          return row.words;
+        },
+      },
+    });
+
+    expect(read).toBe(row.read);
+    if (row.outcome === "cannot-tell") {
+      expect(accepted).toBe("cannot-tell");
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+    } else {
+      expect(accepted).toBeUndefined();
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
+    }
+  }
+});
+
+// A read of Dispatch's thread that fails tells nothing of the attempt: the frame stays unresolved,
+// with no card and no turn, and nothing is accepted. The redelivery reads the thread again, and the
+// first read that succeeds decides the Send, once.
+test("a handled attempt Dispatch holds no acceptance of stays unresolved while its thread cannot be read, and the first good read decides it once", async () => {
+  let threads = 0;
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const frame = () =>
+    acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: unacceptedDispatch(session.order, { threadFails: () => ++threads === 1 }),
       handledSends: { handledBeforeReceipts, words: noRowOfWords },
     });
 
-    expect(accepted).toBeUndefined();
-    expect(session.order).toEqual([`recover:${MESSAGE}#1`, "warn:handled"]);
-  }
+  const undecided = await frame().then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(undecided).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
+  expect((undecided as Error).message).toContain("Dispatch could not read the thread");
+  expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+  expect(session.refusals).toEqual([]);
+
+  expect(await frame()).toMatchObject({ receipt: "unwritten", turn: { body: "stored words" } });
+  expect(session.order.filter((step) => step.startsWith("accept:"))).toEqual([
+    `accept:${MESSAGE}#1`,
+  ]);
+});
+
+// A Dispatch older than the late accept's exemption refuses it as stale past the minute: the frame
+// keeps its card, as any first accept Dispatch refuses for good does, and says that refusal, not
+// that the attempt was delivered already.
+test("a handled attempt's accept that Dispatch refuses for good keeps the card and says the refusal", async () => {
+  const session = host({ handledAlready: [`${MESSAGE}#1`] });
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    ...session,
+    dispatch: unacceptedDispatch(session.order, {
+      accept: () => {
+        throw new DispatchServiceError(
+          "ACCEPT_STALE",
+          409,
+          "attempt 1 was requested more than a minute ago"
+        );
+      },
+    }),
+    handledSends: { handledBeforeReceipts, words: noRowOfWords },
+  });
+
+  expect(accepted).toBeUndefined();
+  expect(session.order).toEqual([
+    `recover:${MESSAGE}#1`,
+    `thread:${MESSAGE}`,
+    `handle:${MESSAGE}#1`,
+    `accept:${MESSAGE}#1`,
+    "warn:failed",
+  ]);
 });
 
 // A host saves a reservation of each attempt it handles, then retires or settles it, or records

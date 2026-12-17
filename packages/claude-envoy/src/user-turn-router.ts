@@ -53,6 +53,7 @@ import {
   UserTurnAcceptanceUnresolvedError,
   type UserTurnAcceptFrame,
   type UserTurnReservations,
+  UserTurnUndecidedError,
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
@@ -185,6 +186,23 @@ function rowHolds(text: string, send: readonly string[], messageId: string): boo
     return words === undefined
       ? card.messageId === messageId
       : opensLines(comparableLines(words), send)
+  })
+}
+
+/** Whether the transcript row text `text` shows every picture of a Send of the message `messageId`
+ *  that holds no words, by the links `pictures` its body gives them (`pictureAddresses`): the
+ *  Send's own turn and its card each give a picture as its link, so a row whose links hold them,
+ *  alone or folded with other inputs, may be either. A card that carries no words, a stand-in of
+ *  an event the bus refused whole, holds the Send where it names the Send's message, as for a Send
+ *  of words (`rowHolds`). */
+function rowShowsPictures(text: string, pictures: readonly string[], messageId: string): boolean {
+  const shown = new Set(pictureAddresses(text))
+  if (pictures.every((address) => shown.has(address))) return true
+  const lines = text.split("\n")
+  return lines.some((line, index) => {
+    if (line !== "envoy:") return false
+    const card = readInboundCard(lines.slice(index).join("\n"))
+    return card?.bodyNote !== undefined && card.words === undefined && card.messageId === messageId
   })
 }
 
@@ -1389,31 +1407,76 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  which Dispatch stored at `createdAt` (`HandledSendRecovery.words`): a row holds them where its
    *  lines hold the body's lines, by the shared line rule (`comparableLines`), also among the
    *  inputs Claude Code folded into the row, or where a card it holds carries them (`rowHolds`). A
-   *  row dated before then, beyond the clocks' allowance, is an earlier message that said the
-   *  same. A message of pictures alone has no words to match, and a transcript that cannot be read
-   *  holds none to match them by: neither tells anything (`unread`). */
+   *  message of pictures alone, whose words the line rule leaves none of, is matched by the links
+   *  its body gives the pictures, which its own turn and its card would both write
+   *  (`rowShowsPictures`). A row dated before then, beyond the clocks' allowance, is an earlier
+   *  message that said the same. A transcript that cannot be read tells nothing yet (`unread`), and
+   *  a message of neither words nor a picture's link nothing ever (`unmatchable`). */
   const sendWords = async (
     body: string,
     createdAt: number,
     messageId: string,
   ): Promise<HandledSendWords> => {
+    if (options.nativeSends === undefined) return "unmatchable"
     const words = comparableLines(body)
-    if (words.length === 0 || options.nativeSends === undefined) return "unread"
+    const pictures = words.length === 0 ? pictureAddresses(body) : []
+    if (words.length === 0 && pictures.length === 0) {
+      options.log?.(
+        `the Send ${messageId} an earlier release handled holds neither words nor a picture's link that Claude Code's transcript could hold, so whether Claude Code has it cannot be read there; its frame keeps its card`,
+      )
+      return "unmatchable"
+    }
     let sends: readonly NativeSendText[]
     try {
       sends = await options.nativeSends()
     } catch (error) {
       warn(
-        `could not read this session's transcript for the words of a Send an earlier release accepted (${messageFor(error)}); it arrives as a card`,
+        `could not read this session's transcript for the words of a Send an earlier release handled (${messageFor(error)})`,
       )
       return "unread"
     }
     const since = createdAt - HANDLED_SEND_CLOCK_ALLOWANCE_MS
     return sends.some(
-      ({ text, at }) => (at === undefined || at >= since) && rowHolds(text, words, messageId),
+      ({ text, at }) =>
+        (at === undefined || at >= since) &&
+        (words.length > 0
+          ? rowHolds(text, words, messageId)
+          : rowShowsPictures(text, pictures, messageId)),
     )
       ? "row"
       : "absent"
+  }
+
+  /** The frame of each attempt this session keeps unresolved because its record of the Send's
+   *  words cannot be read (`UserTurnUndecidedError`), with what ends its announcement to the Legion
+   *  bridge, which holds the Send undecided_input until then: no line of it reaches the bridge,
+   *  which would otherwise show the person no held line while every redelivery reads again. */
+  const undecided = new Map<string, () => void>()
+
+  /** Announces the frame of `delivery`, kept unresolved, to the bridge, once however many
+   *  redeliveries find it so (`ChannelAnnouncement.reason`), with the person's wait from
+   *  `waitStart`. A bridge that reads no waiting line gets nothing. */
+  const announceUndecided = (delivery: DispatchDelivery, waitStart: string | undefined): void => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    const announce = options.inbox?.announce
+    if (announce === undefined || undecided.has(key)) return
+    undecided.set(
+      key,
+      announce({
+        id: delivery.id,
+        nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt },
+        waitStart: waitStart ?? new Date().toISOString(),
+        reason: "undecided_input",
+      }),
+    )
+  }
+
+  /** Takes the announcement of the attempt `key` names out of `undecided`, once a frame of it is
+   *  decided or unresolved for another reason, and answers what ends it. */
+  const takeUndecided = (key: string): (() => void) => {
+    const end = undecided.get(key)
+    undecided.delete(key)
+    return end ?? (() => undefined)
   }
 
   const accepted = (
@@ -2765,7 +2828,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           checkRecipient,
           frameOptions?.frame,
           frameEnds,
-        )
+        ).catch((error: unknown) => {
+          // A frame whose words cannot be read yet stays unresolved, and the bridge holds it
+          // undecided_input for the person until a redelivery decides it; any other unresolved
+          // accept is no longer that.
+          if (error instanceof UserTurnUndecidedError) {
+            announceUndecided(delivery, frameOptions?.waitStart)
+          } else takeUndecided(key)()
+          throw error
+        })
+        // The bridge's hold of an undecided frame ends once it is decided: as Dispatch takes the
+        // accept, before the Send's line goes, or once its cannot-tell reply is posted or owed.
+        const decided = takeUndecided(key)
+        if (accept === "cannot-tell") void frameEnds.then(decided, decided)
+        else decided()
         if (accept === "withdrawn") {
           const handoff = withdrawnHandoff(key, startHandoff)
           if (handoff === undefined) {
@@ -2779,7 +2855,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (accept === "taken") return { handoff: startHandoff }
         if (accept === "cannot-tell") {
           // A transcript row that nothing but its words ties to a Send an earlier release
-          // accepted, or the cannot-tell reason Dispatch already holds of its attempt, leaves
+          // handled, or the cannot-tell reason Dispatch already holds of its attempt, leaves
           // whether Claude Code has the Send untold: the frame hands Claude Code nothing, as a
           // turn or as a card, and records no write or take. The attempt gets the
           // cannot-tell reply, as the Send's card would (`answerCardOrOwe`), recorded once posted

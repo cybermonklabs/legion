@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Dispatch OpenAPI document's accept route (POST /api/v1/messages/{id}/deliveries/{attempt}/accept) declares the handled query parameter (before_receipts), with which a session states that its earlier plugin recorded the attempt handled and never accepted it, so Dispatch takes the accept past its minute where nothing answered the attempt.
+time: 2026-12-17T17:00:00Z
+custom:
+  Issue: pr7226

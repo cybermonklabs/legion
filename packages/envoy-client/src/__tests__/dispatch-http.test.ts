@@ -3462,6 +3462,33 @@ test("write receipts keep the deployed accept body and distinguish reservation, 
   expect(legacy.write_receipt).toBeUndefined();
 });
 
+// A host whose earlier plugin recorded an attempt handled and never accepted it states so on the
+// accept, beside write_receipt=required, so Dispatch takes the accept past its minute; every other
+// accept carries no such statement, and the body stays the deployed one.
+test("an accept states that the earlier plugin recorded the attempt handled only where asked to", async () => {
+  const answer = {
+    message_id: "message",
+    body: "stored",
+    delivery: "steer",
+    write_receipt: "pending",
+  };
+  const { fetchImpl, requests } = fakeFetch([jsonResponse(answer), jsonResponse(answer)]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  await client.acceptMessageDelivery(
+    "message",
+    1,
+    { actor },
+    { writeReceipt: "required", handoff: "required", handled: "before_receipts" }
+  );
+  await client.acceptMessageDelivery("message", 1, { actor }, { writeReceipt: "required" });
+  const queries = requests.map(({ url }) => Object.fromEntries(new URL(url).searchParams));
+  expect(queries).toEqual([
+    { write_receipt: "required", handoff: "required", handled: "before_receipts" },
+    { write_receipt: "required" },
+  ]);
+  expect(requests.map(requestBody)).toEqual([{ actor }, { actor }]);
+});
+
 // A Dispatch older than the recovery route answers its /api/v2 path 404 NO_ROUTE, as its router
 // answers every /api/v2 path no route serves. The client throws that refusal at once: it gets no
 // rolling-release retry, which only a /api/v1 path's 404 NOT_FOUND gets, and no accept is sent.

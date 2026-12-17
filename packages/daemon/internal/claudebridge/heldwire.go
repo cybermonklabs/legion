@@ -14,13 +14,16 @@ import (
 
 // heldLine keeps a held frame's reason and optional Dispatch report target. untaken marks a
 // behind_undecided hold that the wait behind a frame with no take answer made (holdBehindUntaken),
-// which that rule ends (endUntakenHolds).
+// which that rule ends (endUntakenHolds); announced marks an undecided_input hold that a client's
+// announcement of an undecided frame made (holdAnnounced), which the announcement's end ends
+// (unannounce).
 type heldLine struct {
 	attempt   HeldAttempt
 	byAttempt bool
 	message   string
 	reason    HeldReason
 	untaken   bool
+	announced bool
 }
 
 // Agent frames count toward the session backlog but have no Dispatch message target.
@@ -393,15 +396,16 @@ func (b *bridge) holdBehindUntaken() {
 // one queued behind such a frame whose line the client has not written yet. d names its attempt,
 // under the id and row ids its line carries, and the start of its person's wait (queuedAt). line is
 // that a line of it has come: the bridge holds that line, which governs the frame's hold from then
-// on (lineCame).
+// on (lineCame). undecided is that the client announces the frame undecided (waitingUndecided).
 type announcedFrame struct {
-	d    delivery
-	line bool
+	d         delivery
+	line      bool
+	undecided bool
 }
 
 // announce takes a, a frame a client announces: its wait counts from the start its line names, or
 // from now where that names none or a later time. A line of it the bridge holds already governs it
-// (announcedFrame.line).
+// (announcedFrame.line). One announced undecided is held at once (holdAnnounced).
 func (b *bridge) announce(a *announcedFrame) {
 	if now := b.cfg.clock().Now(); a.d.queuedAt.IsZero() || a.d.queuedAt.After(now) {
 		a.d.queuedAt = now
@@ -409,7 +413,31 @@ func (b *bridge) announce(a *announcedFrame) {
 	key := JournalAttempt{ID: a.d.id, UUID: a.d.uuid}
 	a.line = b.waitsQueued(key) || b.handed[a.d.uuid] != nil || slices.ContainsFunc(b.taking, func(d delivery) bool { return d.id == key.ID && d.uuid == key.UUID })
 	b.announced = append(b.announced, a)
+	if a.undecided && !a.line {
+		b.log.Printf("Envoy delivery %s is announced undecided in its client's queue: its client cannot yet tell whether Claude Code has it", a.d.id)
+		b.holdAnnounced(a.d)
+		return
+	}
 	b.log.Printf("Envoy delivery %s is announced waiting in its client's queue", a.d.id)
+}
+
+// holdAnnounced reports d, a frame its client announces undecided, held undecided_input, which the
+// session's count reads, where the bridge holds it for nothing yet: its client hands it over in no
+// way while it cannot tell whether Claude Code has it, so nothing of the bridge's own would show
+// the person a held line for it. A hold the bridge's own evidence made stays that evidence's.
+func (b *bridge) holdAnnounced(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if _, held := b.heldSends[key]; held {
+		return
+	}
+	b.hold(d, HeldUndecidedInput)
+	if s, ok := b.heldSends[key]; ok {
+		s.announced = true
+		b.heldSends[key] = s
+	}
 }
 
 // lineCame marks each announcement of d's frame as one whose line has come (announcedFrame.line).
@@ -425,10 +453,13 @@ func (b *bridge) lineCame(d delivery) {
 // connection. Where no line of it has come, a hold the bridge reported of it ends, since only that
 // client delivers the frame and the bridge holds nothing of it. Where its line has come, the hold
 // is that line's, which the line's own state keeps or ends (endUntakenHolds): the client ends the
-// announcement of a frame it writes as a line only once the bridge has answered that line.
+// announcement of a frame it writes as a line only once the bridge has answered that line. The
+// hold an undecided announcement made (holdAnnounced) ends with it whatever has come: its client
+// ends that announcement once it has decided the frame, as it accepts the Send or posts its
+// cannot-tell reply, and the close can reach the bridge after the line the client then writes.
 func (b *bridge) unannounce(a *announcedFrame) {
 	b.announced = slices.DeleteFunc(b.announced, func(other *announcedFrame) bool { return other == a })
-	if !a.line {
+	if s := b.heldSends[JournalAttempt{ID: a.d.id, UUID: a.d.uuid}]; !a.line || a.undecided && s.announced {
 		b.dropHold(a.d)
 	}
 	b.log.Printf("Envoy delivery %s is announced no more", a.d.id)

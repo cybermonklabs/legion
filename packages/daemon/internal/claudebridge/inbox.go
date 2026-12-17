@@ -43,9 +43,17 @@ const InboxReceiptsVariable = "LEGION_CLAUDE_INBOX_RECEIPTS"
 // line carries. It ends the announcement by closing that connection: once the frame starts or is
 // withdrawn, or, for a frame of a line, once the bridge has answered that line. The bridge reports
 // such a frame held as it does a queued line (holdBehindUntaken), decides nothing of it, and leaves
-// the frame's hold to its line once that comes (lineCame). An inherited value naming another socket
-// advertises nothing.
+// the frame's hold to its line once that comes (lineCame). A waiting line whose reason is
+// undecided_input (waitingUndecided) announces a person's Send its client cannot yet tell Claude
+// Code has or not, which it keeps unresolved and hands over in no way until it can: the bridge
+// reports it held undecided_input at once, and ends that hold when the announcement ends. An
+// inherited value naming another socket advertises nothing.
 const InboxWaitingVariable = "LEGION_CLAUDE_INBOX_WAITING"
+
+// waitingUndecided is the reason of a waiting line that announces a frame its client keeps
+// undecided (InboxWaitingVariable). A waiting line with any other reason, or none, announces a
+// frame that waits behind others in its client's queue.
+const waitingUndecided = string(HeldUndecidedInput)
 
 // waitStartOf is the time a line's wait_start names (InboxDelivery.WaitStart), zero where it names
 // none or cannot be read.
@@ -352,6 +360,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				Turn   string   `json:"turn"`
 				WaitMS *int64   `json:"wait_ms"`
 				Reads  []string `json:"reads"`
+				Reason string   `json:"reason"`
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
@@ -406,7 +415,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "waiting" && (d.ID == "" || d.UUID == ""):
 				refusal = "an inbox waiting line needs an id and a uuid"
 			case d.Kind == "waiting":
-				waiting = &announcedFrame{d: delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, queuedAt: waitStartOf(d.WaitStart)}}
+				waiting = &announcedFrame{d: delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, queuedAt: waitStartOf(d.WaitStart)}, undecided: d.Reason == waitingUndecided}
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}

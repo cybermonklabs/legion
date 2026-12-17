@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  acceptMessageDelivery takes handled: "before_receipts" beside writeReceipt, and sends it as the accept route's handled query parameter: the session states that its earlier plugin recorded the attempt handled and never accepted it, so Dispatch takes the accept past its minute where nothing answered the attempt. A Dispatch older than the parameter ignores it.
+time: 2026-12-17T17:00:00Z
+custom:
+  Issue: pr7226
