@@ -76,8 +76,9 @@ function queuedClaimsOf(fixture: unknown): Readonly<Record<string, unknown>> {
   throw new Error("the identity fixture holds no queued_sign_in.body claims");
 }
 
-/** The ID token claims the dev issuer signs `person` in with: a federated sign-in pool user of
- *  the group the servers admit, named by their email, with their own subject. */
+/** The ID token claims the dev issuer signs `person` in with, named by their email, with their own
+ *  subject: a Workspace account of their address's domain, which the servers admit when it is
+ *  `oidcSignIn.domain`, and a federated sign-in pool user of `oidcSignIn.group`. */
 export function verifiedClaims(person: VerifiedPerson): Record<string, unknown> {
   const domain = person.email.split("@")[1] ?? "";
   return {

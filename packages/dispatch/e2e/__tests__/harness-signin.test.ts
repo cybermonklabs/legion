@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import type { HarnessListener } from "../harness-listeners";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -137,7 +140,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
   );
 
   test(
-    "oidc starts the issuer before both servers and hands all three one client secret",
+    "oidc starts the issuer before both servers, hands all three one client secret, and has the servers admit the Workspace domain",
     async () => {
       const listeners = await listenersIn(oidc);
       const ids = listeners.map((listener) => listener.id);
@@ -149,17 +152,19 @@ describe("DISPATCH_E2E_SIGNIN", () => {
       const [a, b] = dispatchServerEnvs(listeners);
       const issuerEnv = issuer?.env ?? {};
       const client = (env: Readonly<Record<string, string>>) => ({
-        group: env.DISPATCH_E2E_SIGNIN_GROUP,
         id: env.DISPATCH_E2E_SIGNIN_CLIENT_ID,
         secret: env.DISPATCH_E2E_SIGNIN_CLIENT_SECRET,
       });
       expect(client(issuerEnv)).toEqual({
-        group: "dispatch-e2e-people",
         id: "dispatch-e2e",
         secret: expect.stringMatching(base64urlKeyPattern),
       });
+      // The issuer's person is a member of the group as well, so one person fits either rule.
+      expect(issuerEnv.DISPATCH_E2E_SIGNIN_GROUP).toBe("dispatch-e2e-people");
       for (const env of [a, b]) {
         expect(client(env)).toEqual(client(issuerEnv));
+        expect(env.DISPATCH_E2E_SIGNIN_DOMAIN).toBe("example.com");
+        expect(env).not.toHaveProperty("DISPATCH_E2E_SIGNIN_GROUP");
         expect(env).not.toHaveProperty("DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY");
       }
       expect(a.DISPATCH_E2E_SIGNING_KEY).toMatch(base64urlKeyPattern);
@@ -167,6 +172,67 @@ describe("DISPATCH_E2E_SIGNIN", () => {
       expect(a.DISPATCH_E2E_SIGNING_KEY).not.toEqual(issuerEnv.DISPATCH_E2E_SIGNIN_CLIENT_SECRET);
     },
     rowLimit("short")
+  );
+
+  // A stand-in server that prints the sign-in rule it was given, each setting or `unset`.
+  const ruleServer = join(temporaryDirectory("harness-signin-rule"), "envoy-dispatch");
+  beforeAll(() => {
+    writeFileSync(
+      ruleServer,
+      [
+        "#!/usr/bin/env bash",
+        "for name in DISPATCH_SIGNIN_DOMAIN DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER DISPATCH_SIGNIN_GROUP; do",
+        '  echo "$name=$(printenv "$name" || echo unset)"',
+        "done",
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+  });
+  const oidcServerInputs = {
+    DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
+    DISPATCH_E2E_PORT: "9041",
+    DISPATCH_E2E_SERVER_BIN: ruleServer,
+    DISPATCH_E2E_SIGNIN: "oidc",
+    DISPATCH_E2E_SIGNIN_CLIENT_ID: "dispatch-e2e",
+    DISPATCH_E2E_SIGNIN_CLIENT_SECRET: "secret",
+    DISPATCH_E2E_SIGNIN_ISSUER_PORT: "9042",
+    DISPATCH_E2E_SIGNING_KEY: "key",
+    FAKE_BROKER_PORT: "9043",
+    FAKE_ENVOY_PORT: "9044",
+    FAKE_GITHUB_PORT: "9045",
+  };
+  const rules: Record<string, string>[] = [
+    { DISPATCH_E2E_SIGNIN_DOMAIN: "example.com" },
+    { DISPATCH_E2E_SIGNIN_GROUP: "people" },
+    { DISPATCH_E2E_SIGNIN_DOMAIN: "example.com", DISPATCH_E2E_SIGNIN_GROUP: "people" },
+    {},
+  ];
+  test(
+    "run-server.sh under oidc has the server admit the domain, with the dev issuer standing in for Google, or the group, and refuses both or neither",
+    async () => {
+      const [domain, group, both, neither] = await Promise.all(
+        rules.map((rule) => run(["bash", runServer], { ...oidcServerInputs, ...rule }))
+      );
+      expect(domain.stderr).toBe("");
+      expect(domain.code).toBe(0);
+      expect(domain.stdout).toBe(
+        "DISPATCH_SIGNIN_DOMAIN=example.com\nDISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1\nDISPATCH_SIGNIN_GROUP=unset\n"
+      );
+      expect(group.stderr).toBe("");
+      expect(group.code).toBe(0);
+      expect(group.stdout).toBe(
+        "DISPATCH_SIGNIN_DOMAIN=unset\nDISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=unset\nDISPATCH_SIGNIN_GROUP=people\n"
+      );
+      for (const refused of [both, neither]) {
+        expect(refused.code).not.toBe(0);
+        expect(refused.stdout).toBe("");
+        expect(refused.stderr).toContain(
+          "DISPATCH_E2E_SIGNIN=oidc takes one of DISPATCH_E2E_SIGNIN_DOMAIN or DISPATCH_E2E_SIGNIN_GROUP"
+        );
+      }
+    },
+    rowLimit({ atOnce: rules.map(() => "short" as const) })
   );
 
   test(
