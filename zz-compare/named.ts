@@ -17,6 +17,8 @@ import {
   type Leaf,
   linkAtEdge,
   markdownLeaves,
+  type MarkedToken,
+  markedTokens,
   type MarkRun,
   markRuns,
   type MdNode,
@@ -141,6 +143,10 @@ export interface Compared {
   readonly plainResult?: { readonly text: string; readonly caret: number | undefined };
   /** Right after the key: the textarea's caret, where it took the key. */
   readonly textareaCaret?: number;
+  /** The editor's loaded document of the text the key met holds fewer marks or words than GFM's
+   *  reading of that text (`marksLostOnLoad`), so the comparison is judged by GFM's reading
+   *  (`MARK_LOST_ON_LOAD`). */
+  readonly markLostOnLoad?: boolean;
   /** Reads Markdown as both boxes' items are read here, and their blocks. */
   read(markdown: string): readonly GfmItem[];
   readBlocks(markdown: string): readonly Block[];
@@ -1995,6 +2001,12 @@ export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGE
  *  stored Markdown holds no `Zed` at all, where the document lost only those typed words too.
  *  Counted apart; it does not fail the gate. */
 export const EDITOR_DEFECT = "editor-defect";
+/** The editor loses a mark, or a word, when it loads the text the key met (`Compared.markLostOnLoad`),
+ *  as ProseMirror holds no mark inside a mark of its own kind, so its result cannot judge the
+ *  box's marks; GFM's reading of that text judges them (`keptThroughLoad`). Counted apart, an
+ *  editor defect; it does not fail the gate. Where the box loses a word or a mark of that
+ *  reading, the comparison `differs`, whatever the editor holds. */
+export const MARK_LOST_ON_LOAD = "mark-lost-on-load";
 /** A key that changes nothing under R2 or R7 (spec v65/v66): one of the three modelled kinds in
  *  `Compared.noOp`, with the box taking the key and keeping its text and caret/selection, and the
  *  editor's own command leaving its document unchanged, or for a read-back refusal its witness
@@ -2009,9 +2021,48 @@ export const HELD_NO_OP = "held-no-op";
  *  R7 (2): the keys act on the two readings, every word the person typed kept in both. Counted
  *  apart; it does not fail the gate. */
 export const INTERLOCKED_CHAINS = "interlocked-chains";
-/** Every class: `same`, the named differences, `editor-defect`, `held-no-op`,
- *  `interlocked-chains`, then the failing classes. */
-export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT, HELD_NO_OP, INTERLOCKED_CHAINS, ...FAILING];
+/** Every class: `same`, the named differences, `editor-defect`, `mark-lost-on-load`,
+ *  `held-no-op`, `interlocked-chains`, then the failing classes. */
+export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT, MARK_LOST_ON_LOAD, HELD_NO_OP, INTERLOCKED_CHAINS, ...FAILING];
+
+/** `MARK_LOST_ON_LOAD`'s test: the box keeps every word and mark of GFM's reading of the text the
+ *  key met (`markedTokens`), and the editor's own document gives only where the items stand: the
+ *  box holds as many items, each at the same depth with the same box. After Tab or Shift+Tab each
+ *  item holds GFM's item's words at its index; after Enter the split item and the new one
+ *  (`keyItem` and the item before it) together hold GFM's split item's, but for a blank at the
+ *  cut, which the split may drop (difference (5)), and every other item GFM's item it stands
+ *  for. After typing, the box's text right before typing is so judged, and typing put the typed
+ *  words in at its caret alone. */
+function keptThroughLoad(
+  compared: Pick<Compared, "afterTyping" | "beforeKey" | "beforeTyping" | "key" | "keyItem" | "leaves" | "read" | "textareaText" | "typing">,
+  document: { readonly items: readonly GfmItem[] }
+): boolean {
+  const { afterTyping, beforeKey, key, keyItem, leaves, read } = compared;
+  let text = compared.textareaText;
+  if (afterTyping) {
+    const typed = typedInAtCaret(compared);
+    if (typed === undefined || compared.typing === undefined || text.slice(typed.caret, typed.caret + typed.added) !== compared.typing.words) return false;
+    text = typed.text;
+  }
+  // An item `read` holds empty, as a box-only line's task, holds no pieces, though GFM reads its
+  // box as words.
+  const pieces = (markdown: string, items: readonly GfmItem[]) =>
+    leaves(markdown).map((each, index) => (items[index]?.[0] === "" ? [] : markedTokens(each)));
+  const box = read(text);
+  const own = pieces(text, box);
+  const gfm = pieces(beforeKey, read(beforeKey));
+  if (box.length !== document.items.length || own.length !== box.length) return false;
+  if (box.some(([, , depth, checked], index) => depth !== document.items[index][2] || checked !== document.items[index][3])) return false;
+  const same = (one: readonly MarkedToken[], other: readonly MarkedToken[] | undefined) => JSON.stringify(one) === JSON.stringify(other);
+  if (key !== "Enter") return own.length === gfm.length && own.every((tokens, index) => same(tokens, gfm[index]));
+  if (keyItem === undefined || keyItem < 1 || own.length !== gfm.length + 1) return false;
+  const split = keyItem - 1;
+  if (!own.every((tokens, index) => index === split || index === keyItem || same(tokens, gfm[index < split ? index : index - 1]))) return false;
+  const joined = [...own[split], ...own[keyItem]];
+  const original = gfm[split];
+  const cut = own[split].length;
+  return same(joined, original) || (original[cut]?.each === " " && same(joined, [...original.slice(0, cut), ...original.slice(cut + 1)]));
+}
 
 /** `INTERLOCKED_CHAINS`' test: the text the key met holds interlocking difference (2) lines, the
  *  box's text right after the key (at the typed stage, right before typing) is the model's own
@@ -2237,6 +2288,11 @@ export function classify(
       boxes(compared.textareaItems) === boxes(compared.read(blankBeforeMarkerOnlyLines(compared.beforeKey, compared.parse)));
     return boxless && two !== undefined && two.test(full) ? two.id : "differs";
   }
+  // The editor lost a mark when it loaded the text the key met, so no reading of its result can
+  // judge the box's marks, a result that reads as the editor's included: GFM's reading of that
+  // text does (`keptThroughLoad`).
+  if (compared.markLostOnLoad === true)
+    return blocksAlike && keptThroughLoad(compared, document) ? MARK_LOST_ON_LOAD : "differs";
   // Plan v137 and v138: the stored Markdown drops a hard break that ends a link's words, which the
   // editor's document holds unmarked after the link. Where the textarea reads as that stored
   // Markdown, it is the editor's defect only where the textarea is the document exactly, every

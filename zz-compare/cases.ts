@@ -1458,6 +1458,54 @@ export function linkBreakRunTexts(): TextSpec[] {
   return texts.map(([name, text]) => ({ id: `${outerKind(text)}/link-break-run/${name}`, kind: outerKind(text), shape: "link-break-run", text }));
 }
 
+/** The words of `markSplitTexts`, each a split shape inside marks: emphasis right inside emphasis
+ *  of one character, with stars, with underscores, inside strong and with a hard break inside; a
+ *  literal run of delimiters beside a closer, in emphasis and in a link; runs of three delimiters
+ *  around a nested mark; and strikethrough inside strikethrough. A `\n` opens a later line of the
+ *  words, which stands at the item's content column. */
+export const MARK_SPLIT_SHAPES: Readonly<Record<string, string>> = {
+  "em-star": "**x * a* y** b",
+  "em-underscore": "__x _ a_ y__ b",
+  "em-in-strong": "__w **x * a* y** z__",
+  "em-break": "**x *  \na* y** b",
+  "run-closer": "*x ** b*",
+  "run-link": "[*x ** a** y*](u) b",
+  "triple-star": "***w *x y* z***",
+  "triple-underscore": "___x **a** y___",
+  "strike-in-strike": "~~w ~~x y~~ z~~",
+};
+
+/** The holders of `markSplitTexts`: the kind, the holder's name, the lines before the item, the
+ *  item's lead up to its words and the lead of a later line of its words. */
+const MARK_SPLIT_HOLDERS: readonly (readonly [Kind, string, string, string, string])[] = [
+  ["bullet", "top", "", "- ", "  "],
+  ["numbered", "top", "", "1. ", "   "],
+  ["task", "top", "", "- [ ] ", "  "],
+  ["bullet", "quote", "", "> - ", ">   "],
+  ["bullet", "nested", "- p\n", "  - ", "    "],
+];
+
+/** Each of `MARK_SPLIT_SHAPES` in a bullet, a numbered item, a task, a quote and a nested item,
+ *  with Enter at every caret of its words (`exactCarets`): the newline key writes a mark's closing
+ *  and opening delimiters beside the person's, where runs can join, so a split keeps GFM's marks
+ *  only where it respells or escapes them. On a later line of the words, its start and end are
+ *  already the places of a line that continues them (`contCasesFor`). */
+export function markSplitTexts(): TextSpec[] {
+  return MARK_SPLIT_HOLDERS.flatMap(([kind, holder, before, lead, later]) =>
+    Object.entries(MARK_SPLIT_SHAPES).map(([shape, words]) => {
+      const text = `${before}${lead}${words.replace("\n", `\n${later}`)}`;
+      const start = before.length + lead.length;
+      const lineEnd = text.indexOf("\n", start) === -1 ? text.length : text.indexOf("\n", start);
+      const carets = Array.from({ length: lineEnd - start + 1 }, (_, index) => start + index);
+      if (lineEnd < text.length) {
+        const wordsStart = lineEnd + 1 + later.length;
+        for (let at = wordsStart + 1; at < text.length; at++) carets.push(at);
+      }
+      return { exactCarets: carets, id: `${kind}/mark-split/${holder}-${shape}`, kind, shape: "mark-split", text };
+    })
+  );
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -2068,7 +2116,7 @@ export function generateTexts(): TextSpec[] {
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
-  texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts());
+  texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts(), ...markSplitTexts());
   return texts;
 }
 
@@ -2574,7 +2622,8 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const movedTabBoxes = plans.findIndex(({ spec }) => spec.id.includes("/moved-tab-boxes/"));
   const definitionTaskBelow = plans.findIndex(({ spec }) => spec.id.includes("/definition-task-below/"));
   const linkBreakRun = plans.findIndex(({ spec }) => spec.id.includes("/link-break-run/"));
-  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun];
+  const markSplit = plans.findIndex(({ spec }) => spec.id.includes("/mark-split/"));
+  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit];
   if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended].includes(-1)) throw new Error("the first text of an appended group is missing");
   const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {

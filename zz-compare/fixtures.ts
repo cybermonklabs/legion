@@ -32,6 +32,7 @@ import {
   listItems,
   markdownLeaves,
   markEdgeDelimitersAsText,
+  marksLostOnLoad,
   type MdNode,
   personCaret,
   paragraphOwnership,
@@ -66,6 +67,7 @@ import {
   judgedClass,
   htmlReadingOfBox,
   markerLinesUnderWords,
+  MARK_LOST_ON_LOAD,
   NAMED,
   NO_OP_CHANGED,
   ownMarkerUnderWords,
@@ -146,6 +148,7 @@ interface Fixture {
   readonly editorTaken?: boolean;
   /** Both boxes read through the joined-link reading, as run.ts reads a link-split text. */
   readonly linkSplit?: boolean;
+  readonly markLostOnLoad?: Compared["markLostOnLoad"];
 }
 export async function fixtureHelpers(root: string) {
 const tests = `${root}/packages/dispatch/web/src/__tests__`;
@@ -201,6 +204,7 @@ const classOf = (fixture: Fixture) => {
       splitColumn: fixture.splitColumn,
       movedQuoteLines: fixture.movedQuoteLines,
       movedEmptyMarkers: fixture.movedEmptyMarkers,
+      markLostOnLoad: fixture.markLostOnLoad,
       movedLines: fixture.movedLines,
       parse,
       personCaret: fixture.personCaret,
@@ -365,7 +369,7 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the families from nested marker-words to link-break-run, are appended
+// The seeds, and after them the families from nested marker-words to mark-split, are appended
 // after every earlier case so no recorded case id moves, and an appended text that repeats an
 // earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
@@ -375,7 +379,7 @@ export async function appendedGroupControls(root: string) {
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
     { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
-    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
+    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run", "mark-split"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -389,7 +393,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds and the appended families after them (nested marker-words to link-break-run) append both phases after every earlier case, each text with every key family", [
+  want("seeds and the appended families after them (nested marker-words to mark-split) append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1921,7 +1925,7 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/"].some((group) => id.includes(group));
+const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/", "/mark-split/"].some((group) => id.includes(group));
 const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
@@ -3711,9 +3715,9 @@ const textareaEnter = (text: string, from: number) => {
 const newItemCases = allPlans.flatMap((plan) =>
   plan.specs.flatMap((spec) => {
     if (spec.key !== "Enter") return [];
-    const after = textareaEnter(plan.spec.text, offsetOf(plan.items, spec.from));
-    const above = newItemAbove(plan.spec.text, plan.items, spec, after, parse);
-    return above === undefined ? [] : [{ above, after, plan, spec }];
+    const after = (() => { try { return textareaEnter(plan.spec.text, offsetOf(plan.items, spec.from)); } catch { return undefined; } })();
+    const above = after === undefined ? undefined : newItemAbove(plan.spec.text, plan.items, spec, after, parse);
+    return above === undefined || after === undefined ? [] : [{ above, after, plan, spec }];
   })
 );
 want(
@@ -7530,6 +7534,7 @@ await openHtmlControls(root);
 await keptTabBoxControls(root);
 await tabBoxWordsControls(root);
 await taskBelowAndBreakControls(root);
+await markLostControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -8262,4 +8267,83 @@ export async function taskBelowAndBreakControls(root: string) {
     [null, "- a\n  - b\n    - \\[\t] q"],
     ["O1", null, { caret: 6, text: "- a\n- \n- [\t]" }],
   ]);
+}
+
+// The editor holds no mark inside a mark of its own kind, so it loses one when it loads emphasis
+// right inside emphasis; GFM's reading of the text the key met then judges the box. A box whose
+// split keeps every mark of that reading is the editor's defect; one that drops a mark, or that
+// reads as the editor's own lossy result, differs, and so does the same box where the editor
+// loaded the text whole.
+export async function markLostControls(root: string) {
+  const { classOf, isReference, leaves, parse } = await fixtureHelpers(root);
+  const { editor } = await loadEditor(root);
+  // The editor over `text`: its loaded leaves; and after its own `key` at `caret`, and the `typed`
+  // words, its stored Markdown and document items.
+  const editorOf = async (text: string, key: "Enter" | "Shift-Tab", caret: number, typed?: string) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const item = places.findLastIndex((each) => each.lineStart <= caret);
+    const scope = key === "Enter" && caret !== places[item].lineEnd ? "mid-line" : "caret";
+    let out: { readonly items: GfmItem[]; readonly loaded: (readonly Leaf[])[]; readonly markdown: string } | undefined;
+    await editor.open(withPlaceholders(text, places), ({ view, handle }) => {
+      const own = editorItems(view.state.doc);
+      const at = editorPlaceOf(text, places, own, { item, name: `at-${caret}` }, key, scope, true);
+      editor.select(view, at, at);
+      editor.pressKey(view, key);
+      if (typed !== undefined) editor.put(view, "keys", typed);
+      out = { items: editorItems(view.state.doc).map((each) => each.item), loaded: own.map((each) => each.leaves), markdown: handle.getMarkdown() };
+    });
+    if (out === undefined) throw new Error(`the editor never ran over ${JSON.stringify(text)}`);
+    return out;
+  };
+  const text = "- **x * a* y** b";
+  const loaded: boolean[] = [];
+  for (const each of [text, "- ~~w ~~x y~~ z~~", "- *x ** b*"]) loaded.push(marksLostOnLoad(leaves(each), (await editorOf(each, "Enter", each.length)).loaded));
+  want("mark lost on load: the editor's loaded document of emphasis right inside emphasis and of strikethrough inside strikethrough holds fewer marks than GFM's reading; of a literal run beside a closer it holds every one, and a document with a mark more is no such loss", [
+    ...loaded,
+    marksLostOnLoad(leaves("- *x* b"), leaves("- ***x*** b")),
+  ], [true, true, false, false]);
+  const at5 = await editorOf(text, "Enter", 5);
+  const at9 = await editorOf(text, "Enter", 9);
+  const split = (box: string, pressed: Awaited<ReturnType<typeof editorOf>>, markLostOnLoad = true) =>
+    classOf({ beforeKey: text, box, docItems: pressed.items, editor: pressed.markdown, keyItem: 1, markLostOnLoad });
+  want("mark lost on load: Enter at 5 and at 9, where the box's split keeps every mark GFM reads (`*_x_*`, `*_x * a_*`), is the editor's defect", [
+    split("- *_x_*\n-  **\\* a* y** b", at5),
+    split("- *_x * a_*\n-  *y** b", at9),
+  ], [MARK_LOST_ON_LOAD, MARK_LOST_ON_LOAD]);
+  want("mark lost on load control: the split with one mark dropped (`*x*` for `*_x_*`), the editor's own lossy result as the box, or the same box where the editor loaded the text whole, differs", [
+    split("- *x*\n-  **\\* a* y** b", at5),
+    split(at5.markdown, at5),
+    split("- *_x_*\n-  **\\* a* y** b", at5, false),
+  ], ["differs", "differs", "differs"]);
+  const typedAt5 = await editorOf(text, "Enter", 5, "Zed");
+  const typed = (before: string, caret: number) =>
+    classOf({
+      afterTyping: true,
+      beforeKey: text,
+      beforeTyping: { caret, text: before },
+      box: `${before.slice(0, caret)}Zed${before.slice(caret)}`,
+      docItems: typedAt5.items,
+      editor: typedAt5.markdown,
+      keyItem: 1,
+      markLostOnLoad: true,
+      typing: { path: "keys", pathDiffers: false, words: "Zed" },
+    });
+  want("mark lost on load after typing: Zed typed at the split's caret alone keeps the class; after a split that dropped a mark it differs", [
+    typed("- *_x_*\n-  **\\* a* y** b", 10),
+    typed("- *x*\n-  **\\* a* y** b", 8),
+  ], [MARK_LOST_ON_LOAD, "differs"]);
+  const nested = "- p\n  - **x * a* y** b";
+  const lifted = await editorOf(nested, "Shift-Tab", 8);
+  const lift = (box: string) => classOf({ beforeKey: nested, box, docItems: lifted.items, editor: lifted.markdown, key: "Shift-Tab", markLostOnLoad: true });
+  want("mark lost on load: Shift+Tab that lifts the nested item with every mark GFM reads is the editor's defect; one that drops a mark differs", [
+    lift("- p\n- **x * a* y** b"),
+    lift("- p\n- *x \\* a* y\\* b"),
+  ], [MARK_LOST_ON_LOAD, "differs"]);
+  const task = "- [ ] **x * a* y** b";
+  const atEnd = await editorOf(task, "Enter", task.length);
+  const taskSplit = (box: string) => classOf({ beforeKey: task, box, docItems: atEnd.items, editor: atEnd.markdown, keyItem: 1, markLostOnLoad: true });
+  want("mark lost on load: Enter at the end of a task's words writes an empty task where the editor's document holds one, the class; the same new item without its box differs", [
+    taskSplit("- [ ] **x * a* y** b\n- [ ] "),
+    taskSplit("- [ ] **x * a* y** b\n- "),
+  ], [MARK_LOST_ON_LOAD, "differs"]);
 }

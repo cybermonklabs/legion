@@ -127,6 +127,57 @@ export function linkSplitAlike(expected: readonly GfmItem[], editor: readonly Gf
   return sameItems(left, right);
 }
 
+/** One piece of a paragraph as `markedTokens` reads it. */
+export interface MarkedToken {
+  readonly each: string;
+  readonly marks: readonly string[];
+}
+
+/** A paragraph's leaves one piece each: a character or an atom with its marks, every one counted,
+ *  so emphasis inside emphasis holds two; a run of blanks as one blank, and a hard break, neither
+ *  with marks, since GFM moves no blank across a mark's edge and Dispatch's tree holds a break
+ *  unmarked. The blanks at either end go, as GFM drops them from a paragraph. */
+export function markedTokens(leaves: readonly Leaf[]): MarkedToken[] {
+  const tokens: MarkedToken[] = [];
+  for (const leaf of leaves) {
+    for (const each of leaf.kind === "atom" ? [leaf.value] : [...leaf.value]) {
+      if (each.trim() === "") {
+        if (tokens.at(-1)?.each !== " ") tokens.push({ each: " ", marks: [] });
+      } else tokens.push({ each, marks: each === HARD_BREAK ? [] : [...leaf.marks].sort() });
+    }
+  }
+  while (tokens[0]?.each === " ") tokens.shift();
+  while (tokens.at(-1)?.each === " ") tokens.pop();
+  return tokens;
+}
+
+/** Whether the editor's loaded document holds fewer marks, or fewer words, than GFM's reading of
+ *  the same text, and nothing more: item by item (each item's first paragraph's leaves), the
+ *  editor's pieces (`markedTokens`) are GFM's in order with some left out, each with GFM's marks or
+ *  fewer of them, and at least one piece or mark left out. */
+export function marksLostOnLoad(gfm: readonly (readonly Leaf[])[], editor: readonly (readonly Leaf[])[]): boolean {
+  if (gfm.length !== editor.length) return false;
+  let lost = false;
+  const within = (fewer: readonly string[], more: readonly string[]) => {
+    const left = [...more];
+    return fewer.every((mark) => left.includes(mark) && left.splice(left.indexOf(mark), 1).length === 1);
+  };
+  for (const [index, leaves] of gfm.entries()) {
+    const all = markedTokens(leaves);
+    const kept = markedTokens(editor[index]);
+    let at = 0;
+    for (const token of all) {
+      const own = kept[at];
+      if (own !== undefined && own.each === token.each && within(own.marks, token.marks)) {
+        if (own.marks.length < token.marks.length) lost = true;
+        at++;
+      } else lost = true;
+    }
+    if (at !== kept.length) return false;
+  }
+  return lost;
+}
+
 /** Plan v137: whether the stored Markdown's items and blocks are the editor document's exactly, but
  *  for a hard break that ends an item's or a parent's words right after a link, which the document
  *  holds unmarked after the link and the writer drops; at least one such break dropped, every other

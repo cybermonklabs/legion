@@ -60,6 +60,7 @@ import {
   listItems,
   markdownLeaves,
   markEdgeDelimitersAsText,
+  marksLostOnLoad,
   paragraphOwnership,
   personCaret,
   quotedEmptyItemAsWords,
@@ -103,6 +104,7 @@ import {
   judgedClass,
   keptWords,
   type KeptWords,
+  MARK_LOST_ON_LOAD,
   MODEL_THREW,
   NAMED,
   NATIVE_EDIT_BREACH,
@@ -256,19 +258,26 @@ async function loadReaders(root: string): Promise<Readers> {
  *  places of its marker line map into it. With `emptyTasks`, a box-only line's item has an empty
  *  paragraph. `linkSplit` says the items read alike only with each link a hard break splits read
  *  as one (`joinLinksSplitAtBreaks`), as Dispatch's tree holds them; the text's cases are then
- *  compared through that reading. */
+ *  compared through that reading. `markLost` says the editor's loaded document holds fewer marks
+ *  or words than GFM's reading (`expectedLeaves`), item by item at the same depths with the same
+ *  boxes (`marksLostOnLoad`): the text's cases are still pressed, and judged by GFM's reading
+ *  (`MARK_LOST_ON_LOAD`). */
 function baselineDiffers(
   expected: readonly GfmItem[],
+  expectedLeaves: readonly (readonly Leaf[])[],
   expectedBlocks: readonly Block[],
   items: readonly ItemPlaces[],
   editor: readonly EditorItem[],
   checked: Pick<CheckedHtml, "blocks" | "firstHtml" | "items">,
   emptyTasks: boolean
-): { readonly reason: string | undefined; readonly linkSplit: boolean } {
+): { readonly reason: string | undefined; readonly linkSplit: boolean; readonly markLost: boolean } {
   const editorItemList = checked.items ?? editor.map((each) => each.item);
   const linkSplit = linkSplitAlike(expected, editorItemList);
-  const differs = (reason: string) => ({ linkSplit, reason });
-  if (!linkSplit && !sameItems(expected, editorItemList)) return differs("items differ");
+  const markLost = !linkSplit && !sameItems(expected, editorItemList) && expected.length === editorItemList.length &&
+    expected.every(([, , depth, box], index) => depth === editorItemList[index][2] && box === editorItemList[index][3]) &&
+    marksLostOnLoad(expectedLeaves, editor.map((each) => each.leaves));
+  const differs = (reason: string) => ({ linkSplit, markLost, reason });
+  if (!linkSplit && !markLost && !sameItems(expected, editorItemList)) return differs("items differ");
   if (!sameBlocks(expectedBlocks, checked.blocks)) return differs("blocks differ");
   if (items.length !== expected.length) return differs("item places and the items read differ in count");
   for (const [index, item] of items.entries()) {
@@ -281,7 +290,7 @@ function baselineDiffers(
     if (ownSize !== size)
       return differs(`item ${index + 1}'s paragraph takes ${own.paragraphSize} places, GFM's words of it ${size}`);
   }
-  return { linkSplit, reason: undefined };
+  return { linkSplit, markLost, reason: undefined };
 }
 
 /** The indices of `items` whose first paragraph holds HTML alone. */
@@ -322,6 +331,9 @@ interface Baseline {
   /** The items read alike only with each link a hard break splits read as one link, as Dispatch's
    *  tree holds them (`joinLinksSplitAtBreaks`, `baselineDiffers`). */
   readonly linkSplit?: boolean;
+  /** The editor's loaded document holds fewer marks or words than GFM's reading of the text, and
+   *  nothing else reads otherwise (`marksLostOnLoad`, `baselineDiffers`). */
+  readonly markLost?: boolean;
   /** The editor's starting items and blocks, read from its document. */
   readonly editorItems: readonly GfmItem[];
   readonly editorBlocks: readonly Block[];
@@ -520,6 +532,7 @@ async function collect(args: Args) {
   const start = async (
     seed: string,
     expected: readonly GfmItem[],
+    expectedLeaves: readonly (readonly Leaf[])[],
     expectedBlocks: readonly Block[],
     items: readonly ItemPlaces[],
     emptyTasks: boolean
@@ -534,7 +547,7 @@ async function collect(args: Args) {
         editorBlocks(view.state.doc), expectedBlocks, readBlocks(markdown), markdown, own.map((item) => item.item), htmlFirstOf(own),
         (source) => ({ items: emptyTasks ? asTasks(readers.items(source)) : readers.items(source), blocks: readBlocks(source) })
       );
-      const { linkSplit, reason } = baselineDiffers(expected, expectedBlocks, items, own, checked, emptyTasks);
+      const { linkSplit, markLost, reason } = baselineDiffers(expected, expectedLeaves, expectedBlocks, items, own, checked, emptyTasks);
       result = {
         baseline: {
           baseline: reason === undefined ? "ok" : "baseline-differs",
@@ -542,6 +555,7 @@ async function collect(args: Args) {
           html: checked.reading,
           editorItems: checked.items ?? own.map((each) => each.item),
           linkSplit,
+          markLost: reason === undefined && markLost,
           reason,
         },
         doc: emptyTasks && shard === 1 ? keep(view, handle) : -1,
@@ -558,9 +572,9 @@ async function collect(args: Args) {
     const boxText = plan.boxSeed === undefined ? plan.spec.text : blankBeforeMarkerOnlyLines(plan.spec.text, readers.parse);
     const expected = asTasks(readers.items(boxText));
     const expectedBlocks = blocksAsTasks(readers.blocks(boxText));
-    const current = await start(plan.seed, expected, expectedBlocks, plan.boxSeed?.places ?? plan.items, true);
+    const current = await start(plan.seed, expected, readers.leaves(boxText), expectedBlocks, plan.boxSeed?.places ?? plan.items, true);
     const asParsed = plan.boxOnly
-      ? (await start(plan.spec.text, plan.gfm, readers.blocks(plan.spec.text), plan.items, false)).baseline
+      ? (await start(plan.spec.text, plan.gfm, readers.leaves(plan.spec.text), readers.blocks(plan.spec.text), plan.items, false)).baseline
       : undefined;
     baselines.set(plan.spec.id, { asParsed, current: current.baseline });
     if (shard !== 1) continue;
@@ -1114,6 +1128,7 @@ async function compare(args: Args) {
     texts.filter((text) => text.asParsed !== undefined && text.asParsed.baseline !== "ok").map((text) => text.textId)
   );
   const linkSplitTexts = new Set(texts.filter((text) => text.current.linkSplit).map((text) => text.textId));
+  const markLostTexts = new Set(texts.filter((text) => text.current.markLost).map((text) => text.textId));
   // Each writer path an editor defect is carried by, and the recorded issue that carries it: the
   // empty-task ejection and the marker alone before a later paragraph LINUX-3425 (plan v101 item
   // 33, plan v126), words written onto an HTML block's first line LINUX-3729 and item words that
@@ -1194,6 +1209,8 @@ async function compare(args: Args) {
   );
   for (const text of texts.filter((text) => text.current.linkSplit))
     say(`link split at a hard break: ${text.textId}, ${text.cases} cases, compared with each link a hard break splits read as one link, as Dispatch's tree holds it (marks on text only, a hard break unmarked)`);
+  for (const text of texts.filter((text) => text.current.markLost))
+    say(`mark lost on load: ${text.textId}, ${text.cases} cases, whose editor's loaded document holds fewer marks or words than GFM's reading of the text, each case judged by GFM's reading (${MARK_LOST_ON_LOAD})`);
   // The tree of each text the keys met, for where the key's caret stands among its marks.
   const trees = new Map<string, MdNode>();
   const treeOf = (text: string) => {
@@ -1321,6 +1338,7 @@ async function compare(args: Args) {
         keyCaret: keyCaretOf(record),
         keyItem: keyItemOf(record),
         leaves: readers.leaves,
+        markLostOnLoad: markLostTexts.has(record.textId),
         parse: readers.parse,
         scope: record.scope,
         shape: record.shape,
@@ -1678,8 +1696,9 @@ async function compare(args: Args) {
     );
     return {
       // The independent model threw on the text the key met: the case is listed under a class of
-      // its own, which fails the gate, and judged no further.
-      afterKey: modelError === undefined ? judged : { ...judged, class: MODEL_THREW, modelError },
+      // its own, which fails the gate, and judged no further, but where the box's own code threw or
+      // broke one native edit, which come before every other class.
+      afterKey: modelError === undefined || judged.class === BOX_THREW || judged.class === NATIVE_EDIT_BREACH ? judged : { ...judged, class: MODEL_THREW, modelError },
       boxKept: kept,
       ...(model?.plain === undefined ? {} : { plain: model.plain }),
       editor: { selection: record.editor.selection, taken: record.editor.taken },
@@ -1911,6 +1930,11 @@ async function compare(args: Args) {
   const lostTyped = lost.filter((view) => view.comparison.typing !== undefined).length;
   say(
     `${EDITOR_DEFECT} (counted apart, does not fail the gate): ${lost.length} (${lost.length - lostTyped} right after the key, ${lostTyped} after typing) comparisons where the editor's stored Markdown loses words or items the textarea keeps: the textarea reads as the editor's own document and the stored Markdown otherwise, or the textarea holds the typed \`Zed\` and the stored Markdown none`
+  );
+  const loadLost = all.filter((view) => view.comparison.class === MARK_LOST_ON_LOAD);
+  const loadLostTyped = loadLost.filter((view) => view.comparison.typing !== undefined).length;
+  say(
+    `${MARK_LOST_ON_LOAD} (an editor defect, counted apart, does not fail the gate): ${loadLost.length} (${loadLost.length - loadLostTyped} right after the key, ${loadLostTyped} after typing) comparisons on the ${markLostTexts.size} texts whose editor loses a mark or a word when it loads them, where the box keeps every word and mark of GFM's reading of the text the key met`
   );
   // Where difference (2)'s lines interlock, the model's own result judges the box's structure and
   // both boxes must keep every word; each such case is in `interlocked-chains.jsonl`.
