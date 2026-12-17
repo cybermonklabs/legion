@@ -898,11 +898,32 @@ describe("without the parser the scan refuses", () => {
         "-e",
         `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
       ],
-      { env: { ...process.env, SOURCE_SCAN_GO: "/no/such/go" }, encoding: "utf8" }
+      {
+        env: { ...process.env, SOURCE_SCAN_GO: "/no/such/go", SOURCE_SCAN_SHFMT: "" },
+        encoding: "utf8",
+      }
     );
     expect(run.status).not.toBe(0);
     expect(run.stdout).not.toContain("scanned");
     expect(run.stderr).toContain("go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1");
+  });
+
+  test("a declared shfmt of another release fails the scan, naming both releases", () => {
+    const standIn = join(trees(), "shfmt");
+    writeFileSync(standIn, "#!/bin/sh\necho v3.13.0\n", { mode: 0o755 });
+    const run = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
+      ],
+      { env: { ...process.env, SOURCE_SCAN_SHFMT: standIn }, encoding: "utf8" }
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).not.toContain("scanned");
+    expect(run.stderr).toContain(
+      `SOURCE_SCAN_SHFMT=${standIn} printed "v3.13.0" for --version, not v3.14.1`
+    );
   });
 });
 
