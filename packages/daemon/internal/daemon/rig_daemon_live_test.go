@@ -178,9 +178,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		t.Fatal(err)
 	}
 	local := newLocalRuntime(t, proof.cfg.StateDir, buildProofLegion(t, proofCheckoutRoot(t), t.TempDir()), req.Omp, req.Home, req.Profile)
-	// The pane's legion tool takes a completion only from the issue's working copy, which
-	// Provision makes at the canonical path of the case's repository.
-	local.canonicalWorkspaces(world.Repository)
 	local.paneLogs = req.PaneLogs
 	local.envoyURL, local.natsURLs = req.EnvoyURL, proof.cfg.NatsURLs
 	local.dispatchURL, local.dispatchTokenFile = req.DispatchURL, req.DispatchTokenFile
@@ -195,7 +192,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	}
 	work := t.TempDir()
 	git := fixturegit.Isolated(t, req.Home)
-	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(req.Issue), work, world.watchesPushes())
+	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(world.Repository, req.Issue), work, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Commit string `json:"commit"`
 		Head   string `json:"head"`
