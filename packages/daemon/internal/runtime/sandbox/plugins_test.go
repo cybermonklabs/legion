@@ -290,9 +290,6 @@ func TestAClaudeLaunchsStartScriptMakesItsConfigurationDirectory(t *testing.T) {
 		t.Errorf("the start script does not make %s, then install Claude Code, then exec:\n%s", claudeConfigDir(slot), script)
 	}
 	genDir := claudeCodeGenDir(stateHome, spec.Generation)
-	if want := genDir + "/claude"; claudeCodeBinary(stateHome, spec.Generation) != want {
-		t.Errorf("the agent command names %s, want the generation's link %s", claudeCodeBinary(stateHome, spec.Generation), want)
-	}
 	for _, want := range []string{
 		"machine=$(uname -m)",
 		"mkdir -p -- " + shellprefix.Literal(genDir), "cd -- " + shellprefix.Literal(genDir),

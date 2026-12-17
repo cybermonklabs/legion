@@ -279,8 +279,8 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 	// A capture wraps the binary of the per-platform package of its pod's machine, and its bridge
 	// line names that binary or the generation's link to it (claudeCodeBinary,
 	// internal/runtime/sandbox): the recorded launch retargeted to the link, to linux-arm64, or to
-	// both still passes; another generation's link, or a package of a machine the image does not
-	// run on, does not.
+	// both still passes; a bridge line naming another generation's link or the other platform's
+	// binary, or a wrapped package of a machine the image does not run on, does not.
 	headCapture, err := fs.ReadFile(files, "launches/C-new-head/capture.json")
 	if err != nil {
 		t.Fatal(err)
@@ -311,6 +311,7 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 		{"aarch64-capture", arm64, arm64, nil},
 		{"aarch64-capture-through-the-link", headDir + "/claude", arm64, nil},
 		{"bridge-started-another-generations-link", layoutClaudeGenDir(claim.RoleImplementer, head.Generation-1) + "/claude", x64, []string{"turn/raw"}},
+		{"bridge-started-the-other-platforms-binary", arm64, x64, []string{"turn/raw"}},
 		{"capture-of-another-platform", headDir + "/node_modules/@anthropic-ai/claude-code-linux-riscv64/claude", headDir + "/node_modules/@anthropic-ai/claude-code-linux-riscv64/claude", []string{"metadata"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
