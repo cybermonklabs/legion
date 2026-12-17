@@ -349,7 +349,7 @@ class Reading(unittest.TestCase):
             step("prepare"), f"{empty}, so prepare runs nothing",
             step("service"), f"{empty}, so service runs nothing",
             step("ordinary"), f"{empty}, so ordinary runs nothing",
-            "ci-leg: test-x86_64 leg 1: predicted test work 0 s; actual executed test work 0 s; ordinary wall 0 s "
+            "ci-leg: test-x86_64 leg 1: predicted test time 0 s; actual executed test work 0 s; ordinary wall 0 s "
             "(empty part)",
             step("daily"), f"{empty}, so daily runs nothing",
             step("verdict"), "ci-leg: test-x86_64 leg 1: PASS, a validated empty part (selection.json abc)"])
