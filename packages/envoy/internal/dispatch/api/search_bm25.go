@@ -771,12 +771,14 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 // websearch_to_tsquery ends a word outside quotes at a colon, as to_tsquery's weight mark
 // (`word:A`) ends one, though websearch reads no weight, so given
 // `https://github.com/example/orrery/pull/42` as typed it asks for 'https' and
-// '/github.com/example/orrery/pull/42', and given `db.example.com:5432` for the host and the port
-// apart. No item's vector holds those: the parser reads `https://` as a protocol, which the english
-// configuration maps to no dictionary, and the rest of the URL, or the host with its port, whole.
-// In double quotes websearch_to_tsquery reads the word as phraseto_tsquery does, which is how the
-// parser reads it in an item's text: 'github.com/example/orrery/pull/42' <-> 'github.com' <->
-// '/example/orrery/pull/42', a phrase the item holds.
+// '/github.com/example/orrery/pull/42', which no item's vector holds: the parser reads `https://`
+// as a protocol, which the english configuration maps to no dictionary, and the rest of the URL
+// whole. In double quotes websearch_to_tsquery reads the word as phraseto_tsquery does, which is
+// how the parser reads it in an item's text: 'github.com/example/orrery/pull/42' <->
+// 'github.com' <-> '/example/orrery/pull/42', a phrase the item holds. So a host with its port,
+// `db.example.com:5432`, which the parser reads as one host token, matches the items that write it
+// so, and not the items that write the host and the port apart, which the word read as typed
+// asks for.
 //
 // A word is a run between ASCII white space, as searchEngineReadingSQL splits words, that holds
 // no double quote; it stands outside the person's quotes where an even number of double quotes
