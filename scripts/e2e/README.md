@@ -273,6 +273,8 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
 
+## [Control patches](docs/control-patches.md)
+
 ## [step-records.sh](docs/step-records.md)
 
 ## [plan-roles.sh](docs/plan-roles.md)
