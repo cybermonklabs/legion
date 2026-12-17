@@ -1639,6 +1639,7 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/cipherd:cipherd_test_time_unit",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
         "//packages/envoy/cmd/dev-proxy-stands",
