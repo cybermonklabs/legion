@@ -654,7 +654,8 @@ SH
 build_branch() {
   mkdir -p "$work/branch"
   (cd "$root/packages/daemon" && go build -o "$work/branch/legion" ./cmd/legion)
-  (cd "$root/packages/envoy" && go build -o "$work/branch/envoy-listener" ./cmd/listener && go build -o "$work/branch/envoy-dispatch" ./cmd/dispatch)
+  (cd "$root/packages/envoy" && go build -o "$work/branch/envoy-listener" ./cmd/listener && go build -o "$work/branch/envoy-dispatch" ./cmd/dispatch &&
+    go build -o "$work/branch/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
   built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/branch/legion" "$work/branch/envoy-listener" "$work/branch/envoy-dispatch") ||
     fail "lib/built-from.sh could not say what the run built"
   while IFS= read -r line; do note "branch $line"; done <<<"$built"
@@ -1971,6 +1972,9 @@ done
 chmod 0700 "$work/base-omp-postgres"
 note "Postgres $pg_version (pid $pg_pid, port $port_pg) with pgvector $(pg_sql dispatch 'create extension if not exists vector' >/dev/null && pg_sql dispatch "select extversion from pg_extension where extname = 'vector'" | jq -r '.[0].extversion')"
 start_nats
+# No listener creates a bucket it copies: the run provisions its own server with them before the
+# first listener starts. A13's NATS restarts start from a copy of this store, so they hold them too.
+provision_fixture_buckets "$work/branch/fixturebuckets" "nats://127.0.0.1:$port_nats" "$evidence/logs/fixturebuckets.log"
 start_proxy
 start_inbox
 # The issuer outlives every restart of the listener and Dispatch, A13's base binaries included: its
