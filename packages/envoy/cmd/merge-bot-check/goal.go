@@ -57,9 +57,10 @@ type goalLeftOut struct {
 	Rank   *goalRank `json:"rank,omitempty"`
 }
 
-// goalJobWeek holds the jobs of one week's group runs, each run's jobs of every attempt, for the
-// job-minutes the report prints. A read error, of the week's runs or of one run's jobs, leaves
-// the week's job-minutes UNKNOWN and gates nothing.
+// goalJobWeek holds the jobs of one week's ci.yaml runs, every run of every event (pull requests,
+// pushes, merge groups, the bot's staging pushes) and each run's jobs of every attempt, for the
+// runner job-minutes the report prints. A read error, of the week's runs or of one run's jobs,
+// leaves the week's job-minutes UNKNOWN and gates nothing.
 type goalJobWeek struct {
 	From      time.Time     `json:"from"`
 	Runs      []goalRunJobs `json:"runs"`
@@ -87,10 +88,10 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // groups, stagings and tree checks from the day before the window through its end, and back to the
 // day before the earliest creation among the pull requests merged in the window or ready in it;
 // GitHub's facts of each of those pull requests; the window's group runs; each landed commit's
-// exact-tree evidence and main record; and last, since they gate nothing, each week's group-run
-// jobs. Every GitHub read stops at the shared rate budget (goalBudget): a stop before the jobs
-// stops the collection, which is UNKNOWN, and a stop in the jobs leaves that week's job-minutes
-// UNKNOWN.
+// exact-tree evidence and main record; and last, since they gate nothing, the jobs of every ci.yaml
+// run of each week. Every GitHub read stops at the shared rate budget (goalBudget): a stop before
+// the jobs stops the collection, which is UNKNOWN, and a stop in the jobs leaves that week's
+// job-minutes UNKNOWN.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)
@@ -272,13 +273,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		r.Landed = append(r.Landed, land)
 	}
-	weekBefore := goalJobWeek{From: r.From.Add(-goalWeek), Runs: []goalRunJobs{}}
-	if runs, err := c.goalRuns(ctx, o.repo, weekBefore.From, r.From); err != nil {
-		weekBefore.ReadError = err.Error()
-	} else {
-		weekBefore.Runs = c.goalRunJobs(ctx, o.repo, runs)
-	}
-	r.JobWeeks = []goalJobWeek{weekBefore, {From: r.From, Runs: c.goalRunJobs(ctx, o.repo, r.Runs)}}
+	r.JobWeeks = []goalJobWeek{c.goalReadJobWeek(ctx, o.repo, r.From.Add(-goalWeek), r.From), c.goalReadJobWeek(ctx, o.repo, r.From, end)}
 	return nil
 }
 
@@ -417,7 +412,7 @@ func selectRecordedMain(ctx context.Context, repo string, at time.Time, records 
 	return mergebotgithub.SelectMainRecord(ctx, repo, publications, at, load)
 }
 
-// goalJobMinutes is the sum of the durations of the jobs of the week's group runs that from
+// goalJobMinutes is the sum of the durations of the jobs of every ci.yaml run of the week that from
 // starts, in minutes, or UNKNOWN with the reason where any of them cannot be read.
 func goalJobMinutes(weeks []goalJobWeek, from time.Time) string {
 	i := slices.IndexFunc(weeks, func(w goalJobWeek) bool { return w.From.Equal(from) })
@@ -482,8 +477,8 @@ func goalCheckMerged(r *goalRecord, out *result) {
 // checkGoal judges R10 over the window: the population of pull requests ready at any time in it
 // (goalPopulation), R10's rules on it (goalJudgePopulation), the share of group runs cancelled, and
 // each landed commit's exact-tree evidence against the main record at its merge. A window with no
-// ready pull request is UNKNOWN. The report also gives each week's group-run job-minutes, which
-// gate nothing.
+// ready pull request is UNKNOWN. The report also gives the runner job-minutes of both weeks, every
+// ci.yaml job's, which gate nothing.
 func checkGoal(r *goalRecord, _ options) result {
 	var out result
 	if r.From.IsZero() || r.Days < 1 {
@@ -527,7 +522,7 @@ func checkGoal(r *goalRecord, _ options) result {
 		name string
 		from time.Time
 	}{{"the week before", from.Add(-goalWeek)}, {"the window", from}} {
-		out.summary = append(out.summary, fmt.Sprintf("group-run job-minutes, %s: %s", week.name, goalJobMinutes(r.JobWeeks, week.from)))
+		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r.JobWeeks, week.from)))
 	}
 	bound := map[string]bool{}
 	for _, pr := range r.PullRequests {

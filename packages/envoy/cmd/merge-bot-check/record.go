@@ -242,8 +242,8 @@ type recordPublication struct {
 // goalRecord is goal's input. PullRequests holds GitHub's facts of every pull request merged in the
 // window or ready at any time in it, Merged the numbers of GitHub's pull requests merged in the
 // window and MergedBefore those merged in the 7 days before From, as GitHub's merged search lists
-// them (each nil where unread), and JobWeeks the jobs of the group runs of that week and of the
-// window, for the job-minutes the report prints.
+// them (each nil where unread), and JobWeeks the jobs of every ci.yaml run of that week and of the
+// window, for the runner job-minutes the report prints.
 type goalRecord struct {
 	Repo         string         `json:"repo"`
 	From         time.Time      `json:"from"`

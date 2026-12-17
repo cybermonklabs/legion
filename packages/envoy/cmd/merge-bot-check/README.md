@@ -77,11 +77,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   still fail; when more pull requests are ready and not merged at the end than at the start;
   when 20% or more of group runs are cancelled; or when a landed tree adds a failed test not on
   `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
-  median wait of the merged pull requests and each week's group-run job-minutes, UNKNOWN where a
+  median wait of the merged pull requests and the runner job-minutes of both weeks: every job of
+  every `ci.yaml` run (pull requests, pushes, merge groups, the bot's staging), UNKNOWN where a
   job cannot be read; these gate nothing.
-  Merged pull requests come from one GitHub search per day, and workflow runs from separate push
+  Merged pull requests come from one GitHub search per day, and group runs from separate push
   and merge-group queries per day. A day at GitHub's 1,000-result limit gives UNKNOWN rather
-  than a partial verdict. Each pull request the window's merged search lists must have a
+  than a partial verdict; the job-minutes' listing of every run reads such a day again in halves.
+  Each pull request the window's merged search lists must have a
   `merged_at` inside the window in its own facts, and each whose `merged_at` is inside it must be in
   the search; any other gives UNKNOWN naming it.
   Failed targets must occur at the same input key in the complete main record selected at the

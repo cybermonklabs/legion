@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"time"
 )
+
+// errGoalRunsCapped is a run slice at GitHub's 1000-result limit, whose runs cannot all be read.
+var errGoalRunsCapped = errors.New("at GitHub's 1000-result limit")
 
 // GitHub caps each filtered Actions query at 1000 results. Keep each query to
 // one UTC day and refuse saturated slices rather than judging a partial set.
@@ -45,8 +49,56 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 	return runs, nil
 }
 
+// goalAllRuns lists every ci.yaml run created from from to end, end excluded, whatever its event
+// (pull requests, pushes, merge groups, the bot's staging pushes), for the runner job-minutes: a
+// day at a time, and a slice at GitHub's 1000-result limit read again as two halves, down to a
+// minute, so a busy day is read whole rather than refused.
+func (c *apiClient) goalAllRuns(ctx context.Context, repo string, from, end time.Time) ([]workflowRun, error) {
+	var runs []workflowRun
+	seen := map[int64]bool{}
+	var list func(start, until time.Time) error
+	list = func(start, until time.Time) error {
+		rows, err := c.goalRunSlice(ctx, repo, "", start, until)
+		if errors.Is(err, errGoalRunsCapped) && until.Sub(start) > time.Minute {
+			half := start.Add(until.Sub(start) / 2).Truncate(time.Second)
+			if err := list(start, half); err != nil {
+				return err
+			}
+			return list(half, until)
+		}
+		if err != nil {
+			return err
+		}
+		for _, run := range rows {
+			if seen[run.ID] {
+				return fmt.Errorf("ci.yaml run %d appears in multiple time slices", run.ID)
+			}
+			seen[run.ID] = true
+			runs = append(runs, run)
+		}
+		return nil
+	}
+	for start := from; start.Before(end); start = start.Add(24 * time.Hour) {
+		until := start.Add(24 * time.Hour)
+		if until.After(end) {
+			until = end
+		}
+		if err := list(start, until); err != nil {
+			return nil, err
+		}
+	}
+	return runs, nil
+}
+
+// goalRunSlice lists the ci.yaml runs of event created from start to end, end excluded, or of every
+// event where event is empty. A slice at GitHub's 1000-result limit is errGoalRunsCapped.
 func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start, end time.Time) ([]workflowRun, error) {
-	query := url.Values{"event": {event}, "created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "per_page": {"100"}}
+	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "per_page": {"100"}}
+	if event != "" {
+		query.Set("event", event)
+	} else {
+		event = "every-event"
+	}
 	var runs []workflowRun
 	seen := map[int64]bool{}
 	total := -1
@@ -63,7 +115,7 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 			return nil, fmt.Errorf("ci.yaml %s run slice has no readable total_count", event)
 		}
 		if *response.Total >= 1000 {
-			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs at GitHub's 1000-result limit", event, start.UTC().Format(time.RFC3339), *response.Total)
+			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs, %w", event, start.UTC().Format(time.RFC3339), *response.Total, errGoalRunsCapped)
 		}
 		if total < 0 {
 			total = *response.Total
@@ -160,6 +212,20 @@ func (c *apiClient) goalRunJobs(ctx context.Context, repo string, runs []workflo
 		read = append(read, row)
 	}
 	return read
+}
+
+// goalReadJobWeek reads the jobs of every ci.yaml run created from from to end, end excluded
+// (goalAllRuns), for that week's runner job-minutes. A listing that cannot be read leaves the
+// week's job-minutes UNKNOWN; they gate nothing, so the collection goes on.
+func (c *apiClient) goalReadJobWeek(ctx context.Context, repo string, from, end time.Time) goalJobWeek {
+	week := goalJobWeek{From: from, Runs: []goalRunJobs{}}
+	runs, err := c.goalAllRuns(ctx, repo, from, end)
+	if err != nil {
+		week.ReadError = err.Error()
+		return week
+	}
+	week.Runs = c.goalRunJobs(ctx, repo, runs)
+	return week
 }
 
 // goalJobs reads one run's jobs of every attempt, page by page. A refusal is an error, never an

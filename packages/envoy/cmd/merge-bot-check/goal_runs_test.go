@@ -80,6 +80,55 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 	}
 }
 
+// The runner job-minutes count every ci.yaml run, so goalAllRuns lists runs of every event with
+// no event filter. A day of 1500 runs is over GitHub's 1000-result limit, so it is read again in
+// halves, each under it, and every run is listed once; 1000 runs created in one second cannot be
+// split below a minute and are refused.
+func TestGoalAllRunsListsEveryEventAndHalvesABusyDay(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		count int
+		step  time.Duration
+		want  string
+	}{
+		{"1500 runs over a day", 1500, 57 * time.Second, ""},
+		{"1000 runs in one second", 1000, 0, "1000-result limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events := []string{"pull_request", "push", "merge_group"}
+			var runs []workflowRun
+			for i := range tc.count {
+				runs = append(runs, workflowRun{ID: int64(i + 1), Event: events[i%3], CreatedAt: day.Add(30*time.Second + time.Duration(i)*tc.step)})
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Has("event") {
+					t.Errorf("%s filters by event", r.URL)
+				}
+				serveCappedGoalRuns(t, w, r, runs)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL}
+			got, err := client.goalAllRuns(t.Context(), "acme/widgets", day, day.Add(24*time.Hour))
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("listed %d runs, error %v; want %q", len(got), err, tc.want)
+				}
+				return
+			}
+			seen := map[int64]bool{}
+			for _, run := range got {
+				seen[run.ID] = true
+			}
+			if err != nil || len(got) != tc.count || len(seen) != tc.count {
+				t.Fatalf("listed %d runs (%d distinct), error %v; want all %d", len(got), len(seen), err, tc.count)
+			}
+		})
+	}
+}
+
 // The job-minutes reads share the GitHub App installation's hourly budget with every other
 // session, so they stop once a response's X-RateLimit-Remaining falls under goalBudgetFloor: run 1
 // leaves 6000, run 2 leaves 4999, and run 3 is not read but marked UNKNOWN. A refusal is a read

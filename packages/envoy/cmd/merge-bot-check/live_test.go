@@ -235,6 +235,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
 	}
 	weekBeforeRun := workflowRun{ID: 4000, Event: "merge_group", HeadSHA: "earlier-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-3 * 24 * time.Hour)}
+	// Runs of ci.yaml that are no group run: a pull request's in each week and a push to main in the
+	// window. Their jobs count in the runner job-minutes of both weeks; the cancelled rule counts
+	// group runs only.
+	otherRuns := []workflowRun{
+		{ID: 3999, Event: "pull_request", HeadBranch: "feature", HeadSHA: "pr-a", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-2 * 24 * time.Hour)},
+		{ID: 9000, Event: "pull_request", HeadBranch: "feature", HeadSHA: "pr-b", Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: fixture.From.Add(2 * time.Hour)},
+		{ID: 9001, Event: "push", HeadBranch: "main", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(3 * time.Hour)},
+	}
 	// #4, ranked lowest, was created two days before the window and is ready all through it, left
 	// out beyond_size, and does not merge: the collection reads its facts, and reads the groups back
 	// to the day before its creation, where the earliest group, older, is at or before it.
@@ -335,7 +343,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})
 				return
 			}
-			serveCappedGoalRuns(t, w, r, append(slices.Clone(fixture.Runs), weekBeforeRun))
+			serveCappedGoalRuns(t, w, r, append(append(slices.Clone(fixture.Runs), weekBeforeRun), otherRuns...))
 		case path == "/repos/acme/widgets/actions/artifacts":
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 		case path == "/repos/acme/widgets/actions/runs/700":
@@ -390,8 +398,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if !strings.Contains(stdout.String(), "4 ready pull requests") || !strings.Contains(stdout.String(), "ready and not merged: 1 at the start, 1 at the end") {
 		t.Fatalf("stdout %s; want #4 among the 4 ready pull requests, waiting at the start and at the end", &stdout)
 	}
-	if len(collected.JobWeeks) != 2 || len(collected.JobWeeks[0].Runs) != 1 || len(collected.JobWeeks[1].Runs) != 1400 || !strings.Contains(stdout.String(), "group-run job-minutes, the window: 42000 over 1400 runs") {
-		t.Fatalf("job weeks %d, stdout %s; want the week before's run and the window's 1400, 30 minutes each", len(collected.JobWeeks), &stdout)
+	if len(collected.JobWeeks) != 2 || len(collected.JobWeeks[0].Runs) != 2 || len(collected.JobWeeks[1].Runs) != 1402 ||
+		!strings.Contains(stdout.String(), "runner job-minutes, the week before: 60 over 2 runs") || !strings.Contains(stdout.String(), "runner job-minutes, the window: 42060 over 1402 runs") {
+		t.Fatalf("job weeks %+v runs, stdout %s; want every ci.yaml run of each week, 2 and 1402, 30 minutes each", len(collected.JobWeeks), &stdout)
 	}
 	stdout.Reset()
 	stderr.Reset()
