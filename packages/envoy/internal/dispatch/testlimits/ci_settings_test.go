@@ -1,6 +1,7 @@
 package testlimits
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strconv"
@@ -11,9 +12,6 @@ import (
 // The settings every CI Postgres service starts with, on its command line; each job's read-back
 // step (postgres-service-settings.sh) fails where the running server's differ.
 const ciSettingsScript = "../../../../../.github/scripts/postgres-service-settings.sh"
-
-// postgresDefaultSuperuserReserve is Postgres's superuser_reserved_connections where nothing sets it.
-const postgresDefaultSuperuserReserve = 3
 
 var settingsLine = regexp.MustCompile(`(?m)^settings=\(([^)]*)\)$`)
 
@@ -38,22 +36,23 @@ func ciSettings(t *testing.T, script string) map[string]string {
 	return settings
 }
 
-// ciServerShortfall is how many connections a server started with the script's settings allows
-// fewer than FullSizeServerConnections beyond its superuser reserve; zero where it allows enough.
-func ciServerShortfall(t *testing.T, script string) (shortfall, maxConnections, reserved int) {
-	t.Helper()
-	settings := ciSettings(t, script)
-	maxConnections, err := strconv.Atoi(settings["max_connections"])
+// serverShortfall is how many connections a server started with these settings allows fewer than
+// FullSizeServerConnections beyond its superuser reserve; zero where it allows enough. It refuses
+// settings that do not declare both numbers: a reserve the image's defaults set would be one the
+// services start with and this test cannot see.
+func serverShortfall(settings map[string]string) (shortfall, maxConnections, reserved int, err error) {
+	maxConnections, err = strconv.Atoi(settings["max_connections"])
 	if err != nil {
-		t.Fatalf("%s sets no whole max_connections (%q)", script, settings["max_connections"])
+		return 0, 0, 0, fmt.Errorf("no whole max_connections (%q)", settings["max_connections"])
 	}
-	reserved = postgresDefaultSuperuserReserve
-	if value, ok := settings["superuser_reserved_connections"]; ok {
-		if reserved, err = strconv.Atoi(value); err != nil {
-			t.Fatalf("%s sets superuser_reserved_connections to %q, no whole number", script, value)
-		}
+	value, ok := settings["superuser_reserved_connections"]
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("no superuser_reserved_connections, the reserve max_connections must cover")
 	}
-	return max(FullSizeServerConnections+reserved-maxConnections, 0), maxConnections, reserved
+	if reserved, err = strconv.Atoi(value); err != nil {
+		return 0, 0, 0, fmt.Errorf("superuser_reserved_connections %q, no whole number", value)
+	}
+	return max(FullSizeServerConnections+reserved-maxConnections, 0), maxConnections, reserved, nil
 }
 
 // Every CI Postgres service gives a Dispatch test lane FullSizeServerConnections beyond its
@@ -61,7 +60,10 @@ func ciServerShortfall(t *testing.T, script string) (shortfall, maxConnections, 
 // those rows refuse by name (requireProductionPools, packages/envoy/cmd/dispatch), but the other
 // processes would fail later, as a 53300 refusal inside a room, a lease or a socket.
 func TestEveryCIPostgresServiceAllowsAFullSizeServer(t *testing.T) {
-	shortfall, maxConnections, reserved := ciServerShortfall(t, ciSettingsScript)
+	shortfall, maxConnections, reserved, err := serverShortfall(ciSettings(t, ciSettingsScript))
+	if err != nil {
+		t.Fatalf("%s: %v", ciSettingsScript, err)
+	}
 	if shortfall > 0 {
 		t.Errorf("CI Postgres services start with max_connections=%d, which with the superuser reserve of %d "+
 			"allows %d fewer than FullSizeServerConnections (%d). Raise max_connections in %s to at least %d, "+
@@ -71,22 +73,28 @@ func TestEveryCIPostgresServiceAllowsAFullSizeServer(t *testing.T) {
 	}
 }
 
-func TestTheCISettingsCheckFailsAServerOneConnectionShort(t *testing.T) {
-	short := FullSizeServerConnections + postgresDefaultSuperuserReserve - 1
+func TestTheCISettingsCheckFailsAServerOneConnectionShortOrOneWithNoReserve(t *testing.T) {
+	const reserve = 3
+	enough := strconv.Itoa(FullSizeServerConnections + reserve)
+	short := strconv.Itoa(FullSizeServerConnections + reserve - 1)
 	for _, tc := range []struct {
-		name, settings string
-		want           int
+		name     string
+		settings map[string]string
+		want     int
+		refused  bool
 	}{
-		{"one short", "settings=(fsync=off max_connections=" + strconv.Itoa(short) + ")", 1},
-		{"exactly enough", "settings=(max_connections=" + strconv.Itoa(short+1) + ")", 0},
-		{"a raised reserve", "settings=(max_connections=" + strconv.Itoa(short+1) + " superuser_reserved_connections=5)", 2},
+		{"one short", map[string]string{"max_connections": short, "superuser_reserved_connections": "3"}, 1, false},
+		{"exactly enough", map[string]string{"max_connections": enough, "superuser_reserved_connections": "3"}, 0, false},
+		{"a raised reserve", map[string]string{"max_connections": enough, "superuser_reserved_connections": "5"}, 2, false},
+		{"no reserve declared", map[string]string{"max_connections": enough}, 0, true},
+		{"no max_connections", map[string]string{"superuser_reserved_connections": "3"}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			script := t.TempDir() + "/settings.sh"
-			if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\n"+tc.settings+"\n"), 0o600); err != nil {
-				t.Fatal(err)
+			got, _, _, err := serverShortfall(tc.settings)
+			if (err != nil) != tc.refused {
+				t.Fatalf("error %v, want refused=%v", err, tc.refused)
 			}
-			if got, _, _ := ciServerShortfall(t, script); got != tc.want {
+			if got != tc.want {
 				t.Errorf("shortfall %d, want %d", got, tc.want)
 			}
 		})
