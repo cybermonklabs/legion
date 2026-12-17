@@ -115,7 +115,8 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    # Cold, from an empty module and build cache: 61 s and 48 s a leg (probe run 45375660275).
+    # Cold, from an empty module and build cache: 61 s and 48 s a leg (probe run 45375660275). 10 is
+    # about nine times the cold.
     timeout-minutes: 10
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -335,8 +336,8 @@ jobs:
       # vet with the live-test tags and the test binaries of its go test, whose compiles
       # host_pulumilive_test's build of the provider links in ci.yaml's test-x86_64 legs. The
       # module's other tests are Bazel targets, whose objects Bazel's caches hold, or run the
-      # declared Go SDK with a cache of their own (go_vet_live, go_vet_darwin).
-      - name: Build what this runner's host-go readers of the infra module build
+      # declared Go SDK with a cache of their own.
+      - name: Build what the host-go readers of the infra module build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: ../../../.github/scripts/go-envoy-infra-fill-build.sh
         working-directory: packages/envoy/infra

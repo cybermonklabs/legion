@@ -41,8 +41,8 @@
 #             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
 #             where it holds that entry's one host-go reader,
 #             //packages/envoy/infra/host:host_pulumilive_test (a test-x86_64 test), else
-#             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
-#             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
+#             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill's
+#             darwin vet left it is unmeasured; it was 1.2 GB with it);
 #             go-envoy-test=true on a test-x86_64
 #             leg that holds a label, whose host-go tests build the envoy module's commands, and on
 #             a test-arm64 leg only where it holds

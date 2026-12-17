@@ -1780,13 +1780,15 @@ check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=true for host_pulumilive_test, whose provider build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
+check "writes no go-envoy-darwin-vet, the entry of the darwin vet nogo replaced" \
+  "$(is "$(grep -c '^go-envoy-darwin-vet=' "$temp/output")" 0)"
 check "runs no Bazel command" "$(is "$calls" "")"
 
-# Every other test of the infra module reads nothing of the entry: a Bazel go_test, a test on the
-# declared Go SDK (go_vet_live, go_vet_darwin) or on a provider Bazel built (plugin_schema), or on
-# Envoy commands Bazel built (core_natslive_test).
+# Every other test of the infra module reads nothing of the entry: a Bazel go_test, the nogo vet
+# (a Bazel build), a test on a provider Bazel built (plugin_schema), or on Envoy commands Bazel
+# built (core_natslive_test).
 new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:go_vet_darwin", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:nogo", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=false, for other infra tests and near names alike" \

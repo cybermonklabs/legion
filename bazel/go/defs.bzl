@@ -48,8 +48,7 @@ go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.
 Tools, deadlines, checks and tags compose with services. A part inherits its base's services
 unless it selects its own; tools and checks are per target.
 
-go_vet_darwin is the darwin vet of one Go module, a with_tools_test of the declared Go SDK that
-runs in the sandbox.
+go_test also declares, in a module go vet covers, the test's vet twin (bazel/go/vet.bzl, vet_twin).
 
 A wrapped go_test: a test with services, tools, a deadline, a check or a tag, and go_tagged_test.
 Its public label runs the go_test `<name>_inner`, the inner test: the same go_test, tagged
@@ -80,7 +79,6 @@ of its own (the wrapper's args name the inner, which that reader reads).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
-load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
     _go_binary = "go_binary",
@@ -90,8 +88,9 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
+load(":vet.bzl", "vet_twin")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -256,6 +255,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     starts, loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a
     test)."""
     all_files()
+    vet_twin(_go_test, name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
@@ -682,62 +682,4 @@ def go_tagged_inner(name, of, tag):
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner", "manual"],
-    )
-
-def go_vet_darwin(name, data = [], tags = [], deadline = None):
-    """The darwin vet of the Go module whose root is this package.
-
-    One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run by checkout.sh with the declared Go SDK and module
-    proxy (the go tool of bazel/tools/defs.bzl) in the tree of the files the test declares
-    (source_tree): the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work (the root
-    go.work and the module files it binds, which choose the toolchain and each module's version)
-    and the trees of the other modules this one imports through go.work. Each vet runs cmd/vet
-    through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet caches
-    each package's vet under, so a package that two sets build alike is vetted once in the go
-    tool's build cache, the test's own under $TEST_TMPDIR (that script says why).
-
-    Args:
-      name: the target's name.
-      data: the trees of the other modules the module imports.
-      tags: the target's tags (exclusive, where a leg runs it alone).
-      deadline: the hard outer deadline of the vet, in seconds (deadline_test).
-    """
-    directory = native.package_name()
-    root = "../" * (directory.count("/") + 1)
-    with_tools_test(
-        name = name,
-        timeout = "long",
-        deadline = deadline,
-        # Bazel splits a test's args at their spaces as a Bourne shell does, so the script, one word
-        # with spaces, is quoted (bazel/sh/defs.bzl's step_test quotes each word for the same reason).
-        args = [
-            "--in",
-            directory,
-            "--",
-            "bash",
-            "-eo",
-            "pipefail",
-            "-c",
-            shell.quote(
-                "tool=$$(go env GOTOOLDIR)/vet; " +
-                "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
-                "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-                "GOOS=darwin GOARCH=arm64 GO_VET_TOOL=\"$$tool\" go vet -vettool=" + root +
-                ".github/scripts/go-vet-tool.sh \"$$flag\" ./...; done <<< \"$$flags\"",
-            ),
-        ],
-        data = [
-            ":tree",
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
-            "//:bazel_pins",
-            "//:go_work",
-        ] + data,
-        tags = tags,
-        test = "//bazel/sh:checkout.sh",
-        tools = [
-            "go",
-            "source_tree",
-        ],
     )

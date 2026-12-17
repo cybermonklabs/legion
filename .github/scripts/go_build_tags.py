@@ -10,11 +10,7 @@ the module's own files, one per line, each as the whole go flag that selects it:
 and `-tags=` for the set with no tag. No line is ever empty, since a shell's command
 substitution drops trailing empty lines and with them a last set with no tag:
 
-    cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-    tool=$(go env GOTOOLDIR)/vet
-    while IFS= read -r flag; do
-      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
-    done <<< "$flags"
+    python3 .github/scripts/go_build_tags.py packages/envoy darwin arm64
 
 The first set is every tag a build constraint of the module names, less each tag the module
 names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
@@ -27,10 +23,10 @@ the fewer sets there are, the fewer times a change's importers compile. Whether 
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
-prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), which run the
-declared Go SDK in the sandbox. They run cmd/vet through go-vet-tool.sh, which says why.
+(constraint_names) and which of those are tags (is_tag). The darwin variants of the nogo vets of
+bazel/go/vet.bzl (go_vet in packages/daemon, packages/envoy and packages/envoy/infra) build each
+set it prints, so that a tag a file is built under is a set they vet: each one's `_tag_sets` test
+fails when this script prints other sets than the vet's.
 """
 
 import itertools

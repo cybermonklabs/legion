@@ -418,10 +418,9 @@ jobs:
   # selection needs (at most 12, at least one). Step conditions read the part, through
   # `ci-leg.sh restores`, this job's own step: a leg whose part is empty and whose entry says no
   # docker (empty=true, a class that selected nothing) skips every restore, install and setup and
-  # runs only the leg's validate and verdict; the go-envoy-infra restore runs only in a leg whose
-  # part holds one of that entry's two host-go readers, and the go-envoy-test restore only in a leg
-  # whose part holds readme_guard. Where a leg's part needs nothing else a step provides, the
-  # script decides.
+  # runs only the leg's validate and verdict; the go-envoy-test restore runs only in a leg whose
+  # part holds readme_guard. Where a leg's part needs nothing else a step provides, the script
+  # decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: targets
