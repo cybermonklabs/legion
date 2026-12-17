@@ -1419,7 +1419,7 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 				w.handler.ServeHTTP(recorder, aliceSearch(context.Background(), "/api/v1/search/results", query))
 				answered <- recorder
 			}()
-			_, answer := keywordStatementWaitsOrSearchAnswers(t, w.database, trace, mark, keywordAtTheCut, answered)
+			_, answer := statementWaitsOrSearchAnswers(t, w.database, trace, mark, keywordAtTheCut, answered)
 			answer = holdWaitingKeywordStatement(t, answer, answered, keywordStatementAtACutHeld, releaseKeyword, "the search at the cut to answer")
 			releaseMeaning()
 			if !row.marked {
@@ -1439,18 +1439,18 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 	}
 }
 
-// keywordStatementWaitsOrSearchAnswers waits until the backend that runs the statement whose text
+// statementWaitsOrSearchAnswers waits until the backend that runs the statement whose text
 // is sql, among the statements trace recorded from mark on, waits on a lock (searchBackendState,
 // read in this test's own database), and answers that backend; or until the search answers on
 // answered first, as one whose fallback a short budget ended may before the wait is read, and
 // answers its answer.
-func keywordStatementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *statementTrace, mark int,
+func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *statementTrace, mark int,
 	sql string, answered <-chan *httptest.ResponseRecorder,
 ) (uint32, *httptest.ResponseRecorder) {
 	t.Helper()
 	var pid uint32
 	var answer *httptest.ResponseRecorder
-	testwait.Until(t, "the keyword statement to wait on a lock, or the search to answer", func() (string, bool) {
+	testwait.Until(t, "the statement to wait on a lock, or the search to answer", func() (string, bool) {
 		select {
 		case answer = <-answered:
 			return "the search answered", true
@@ -1468,7 +1468,7 @@ func keywordStatementWaitsOrSearchAnswers(t *testing.T, database *store.Store, t
 	return pid, answer
 }
 
-// holdWaitingKeywordStatement holds the keyword statement keywordStatementWaitsOrSearchAnswers
+// holdWaitingKeywordStatement holds the keyword statement statementWaitsOrSearchAnswers
 // saw waiting for held, or until the search answers on answered, then lets it run (release), and
 // answers the search's answer: answer where the search answered before the statement waited, and
 // otherwise the one it gives, which a failure names what.
@@ -2028,7 +2028,7 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 			testwait.Receive(t, "the hedge to start the keyword statement", startHeld.reached())
 			releaseKeyword := holdKeywordStatements(t, w.database)
 			startHeld.release()
-			pid, early := keywordStatementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
+			pid, early := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
 			if early != nil {
 				t.Fatalf("the search answered %d %s before its meaning answer was let go", early.Code, early.Body.String())
 			}
@@ -2096,7 +2096,7 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 			releaseKeyword := holdKeywordStatements(t, w.database)
 			mark := len(w.trace.recorded())
 			answered := w.search(context.Background())
-			_, answer := keywordStatementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
+			_, answer := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
 			answer = holdWaitingKeywordStatement(t, answer, answered, keywordStatementHeldPastTheFallback, releaseKeyword, "the search to answer")
 			releaseMeaning()
 			if !row.marked {

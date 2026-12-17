@@ -8,8 +8,8 @@
 # It needs `bazel` on PATH (setup-bazel's bazelisk, which reads the fixture's .bazelversion) and the
 # Bazel Central Registry over https for the rest of the module graph.
 # The file-only test imports the standard library alone, so it builds outside every module
-# (GOWORK=off). Its go test bound is under the harness pool's --minutes in ci-job-test.yaml, so a
-# stalled case is named by go's timeout rather than lost with the pool's.
+# (GOWORK=off). Its go test bound is under the target's deadline (deadline = 900 in this
+# directory's BUILD.bazel), so a stalled case is named by go's timeout rather than lost with it.
 set -euo pipefail
 
 # The fixture repository's git commands act on the repository in their own directory alone: every

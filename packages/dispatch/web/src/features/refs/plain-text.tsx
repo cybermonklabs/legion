@@ -349,7 +349,7 @@ export function usePlainHeadline(
   // Asked once the projection says the line holds a `#id`, which is after it mounted
   // (`useReferenceQuery`): the map of the document `source`'s text belongs to, the one read every
   // text bound to it draws from (`useQuestionMap`).
-  const questionMap = useQuestionMap(source, asksQuestions);
+  const questionMap = useQuestionMap(source, asksQuestions).answer;
   const questions = useMemo(() => questionReferences(questionMap), [questionMap]);
   // The markdown is read as a whole text (`TextExtent.wholeText`): the parse of `markdown`, and
   // the server's reading of a whole stored text, drop the one byte order mark it starts with, so

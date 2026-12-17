@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,8 +39,9 @@ import (
 // that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
 // indexes_building.
 
-// SearchIndex is one index a search of the present reads on search_items: its name, and the
-// statement that builds it concurrently, whose IF NOT EXISTS skips an index already built.
+// SearchIndex names an index and its concurrent-build statement template. A bm25 index's
+// template holds searchBM25ConfigMarker where its text_config goes, and only the builder
+// (buildSearchIndexes) replaces it with the configuration search_items_bm25_config() names.
 type SearchIndex struct {
 	Name      string
 	Statement string
@@ -124,41 +126,41 @@ var searchIndexes = []SearchIndex{
     on search_items (kind, written_at desc, id);`},
 	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'issue' and name <> '';`},
 	{"search_items_name_bm25_document", `create index concurrently if not exists search_items_name_bm25_document
     on search_items using bm25 (name)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'document' and name <> '';`},
 	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
     on search_items using bm25 ((name || ''))
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where name <> '';`},
 	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
     on search_items using bm25 (text)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'ask';`},
 	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
     on search_items using bm25 (text)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'message';`},
 	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
     on search_items using bm25 (text)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'issue';`},
 	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
     on search_items using bm25 (text)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'comment';`},
 	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
     on search_items using bm25 (text)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'document';`},
 	{"search_items_search", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
 	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
     on search_items using bm25 ((text || ''))
-    with (text_config = 'english');`},
+    with (text_config = __dispatch_bm25_config__);`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
@@ -167,6 +169,14 @@ var searchIndexes = []SearchIndex{
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
 }
+
+// CREATE INDEX reloptions accept literals, not expressions. The builder replaces this
+// token with the schema-qualified literal read from search_items_bm25_config().
+const searchBM25ConfigMarker = "__dispatch_bm25_config__"
+
+const searchBM25ConfigLiteralSQL = `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
+	from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace
+	where c.oid = search_items_bm25_config()`
 
 // SearchIndexLockKey is the session-level advisory key BuildSearchIndexes holds, on the one
 // connection its builds run on, for as long as it builds: "SRCHIDXB" as a 64-bit key, which no
@@ -306,6 +316,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	}()
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
+	var configLiteral string
 	for _, index := range indexes {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
@@ -313,6 +324,14 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		if state == searchIndexValid {
 			continue
+		}
+		if strings.Contains(index.Statement, searchBM25ConfigMarker) {
+			if configLiteral == "" {
+				if err := conn.QueryRow(ctx, searchBM25ConfigLiteralSQL).Scan(&configLiteral); err != nil {
+					return built, fmt.Errorf("resolve search index text configuration: %w", err)
+				}
+			}
+			index.Statement = strings.ReplaceAll(index.Statement, searchBM25ConfigMarker, configLiteral)
 		}
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)

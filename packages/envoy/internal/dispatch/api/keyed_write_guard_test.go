@@ -115,9 +115,18 @@ type keyedWriteGuard struct {
 	// poolStatements is every bare pool statement a keyed handler reaches, write or not, by the
 	// function that makes it: the guard's proof that it sees them.
 	poolStatements map[string]int
+	// interfaceStatements is every statement a keyed handler reaches sent through an interface that
+	// may hold a pool (interfaceStatement), on a pool or not, by the function that sends it.
+	interfaceStatements map[string]int
 	// carriers is every reached function that runs a statement whose SQL is one of its own
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
+	// planted is SQL the self-test sends in place of a statement's own, by the statement's call, so
+	// that the guard's own pass meets a statement it must refuse.
+	planted map[*ast.CallExpr]ast.Expr
+	// assigned is parameters the self-test has the guard read as assigned, by function and index,
+	// so that its own pass meets SQL it must not follow to the callers.
+	assigned map[*lockFunction]map[int]bool
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
@@ -185,9 +194,19 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // parameter, and a statement that calls a SQL function a migration defines to write counted as
 // one - run on the shared pool itself or on any other pool or connection is refused, and so is a
 // transaction begun on one of those others, which the commit step never joins, unless it is
-// read-only. A statement whose SQL it cannot read at all is refused too, since it cannot be told
-// from a write. keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it
-// leaves.
+// read-only. A statement sent through an interface that may hold a pool, such as queryer, is judged
+// the same way on each keyed path where a pool, or a value the guard cannot place, reaches that
+// interface (throughInterface); a transaction handed down to it runs it inside itself. A statement
+// whose SQL it cannot read at all is refused too, since it cannot be told from a write.
+// keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
+//
+// A batch sent through such an interface (SendBatch) is outside the check: what a batch queues is
+// often queued by a function the batch's sender is handed as a value, which the call graph does not
+// resolve, so the guard could refuse it only blind, as it refuses a pool's own batch. The batches
+// keyed paths send that way on the shared pool are reads: sendAskDetails (ask_rows.go:414),
+// issueCoverage (coverage.go:121) and loadArtifactDetails (artifacts.go:2447).
+// Reading the SQL a batch queues through a function-typed parameter, from the arguments its reached
+// callers pass, would bring them in.
 func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -208,8 +227,9 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
 // routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// takes its SQL as a parameter, a statement sent through queryer on the pool and none sent on a
+// transaction, the work a handler hands a Go method or starts with a go statement, and a select of
+// a SQL function that writes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -247,6 +267,7 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 			t.Error("the guard does not read docs.Service.documentRooms's SQL through its callers")
 		}
 	}
+	checkInterfaceStatementControls(t, guard)
 	// The broadcast's resolution reads each session in an errgroup's Go callback, and a document
 	// room's failure is handled in a go statement: both are followed.
 	for _, function := range []string{"api.server.resolveBroadcastSessions", "docs.Service.failRoomLocked"} {
@@ -298,7 +319,8 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	graph := copyLockGraph(t)
 	guard := &keyedWriteGuard{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
-		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, carriers: map[*types.Func]int{},
+		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, interfaceStatements: map[string]int{},
+		carriers: map[*types.Func]int{},
 	}
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
@@ -488,15 +510,20 @@ func (g *keyedWriteGuard) walk(fn *lockFunction) {
 	}
 }
 
-// callees is what call runs while the handler's commit step may be live: what the copy-lock graph
-// says it runs on its caller's goroutine, and every function it is passed, whatever it does with
-// it. The copy-lock guard leaves out a function handed to a Go method or time.AfterFunc, whose
-// locks are another goroutine's; but a handler that waits for its errgroup or WaitGroup runs that
-// work inside its request, where a write commits while the mark is live. Only the background
+// callees counts every function a call is handed, written in place or stored, whatever the call
+// does with it. The copy-lock guard leaves out a function handed to a Go method or time.AfterFunc,
+// whose locks are another goroutine's; but a handler that waits for its errgroup or WaitGroup runs
+// that work inside its request, where a write commits while the mark is live. Only the background
 // tracker's Go is presumed to run after the handler (detached), so a bare write anywhere else - a
 // timer's callback included - is named, and moves into a transaction or onto that Go.
 func (g *keyedWriteGuard) callees(call *ast.CallExpr) []*lockFunction {
-	return g.graph.calleesAndPassed(call)
+	direct, _ := g.graph.resolve(call.Fun)
+	callees := slices.Clone(direct)
+	for _, argument := range call.Args {
+		handed, _ := g.graph.resolve(argument)
+		callees = append(callees, handed...)
+	}
+	return callees
 }
 
 // ownCalls is every call fn's own body makes, a go statement's included, but none inside a function
@@ -543,26 +570,30 @@ func (g *keyedWriteGuard) writes(statement string) bool {
 }
 
 // offences reads every reached function's own bare pool statements, then the SQL each caller of a
-// carrier names.
+// carrier names. A statement sent through an interface that may hold a pool is judged on each path
+// that reaches it with one (throughInterface).
 func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 	var offences []keyedWriteOffence
 	refuse := func(fn *lockFunction, call ast.Node, why string) {
-		if _, allowed := keyedWriteGuardAllowed[fn.name]; !allowed {
-			offences = append(offences, keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why})
+		if offence, refused := g.refused(fn, call, why); refused {
+			offences = append(offences, offence)
 		}
 	}
 	judge := func(fn *lockFunction, call ast.Node, sql ast.Expr, what string) {
-		text, known := literalText(sql, fn.pkg, g.graph.constants)
-		statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
-		switch {
-		case !known:
-			refuse(fn, call, "a bare "+what+" whose SQL the guard cannot read, so cannot tell from a write: name it with a constant")
-		case g.writes(statement):
-			refuse(fn, call, "a bare write: "+statement)
+		if offence, refused := g.judged(fn, call, sql, what); refused {
+			offences = append(offences, offence)
 		}
 	}
+	sites := g.callSites()
 	for fn := range g.reached {
 		for _, call := range ownCalls(fn) {
+			if receiver, what := g.interfaceStatement(call); receiver != nil {
+				g.interfaceStatements[fn.name]++
+				for _, statement := range g.throughInterface(sites, fn, call, receiver, what) {
+					judge(statement.fn, statement.at, statement.sql, statement.what)
+				}
+				continue
+			}
 			receiver, method := g.poolMethod(call)
 			if receiver == "" {
 				continue
@@ -580,7 +611,7 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 					continue
 				}
 				g.poolStatements[fn.name]++
-				if index, carried := g.parameter(fn, call.Args[1]); carried {
+				if index, carried := g.parameter(fn, call.Args[1]); carried && !g.reassigned(fn, index) {
 					g.carriers[g.objects[fn]] = index
 					continue
 				}
@@ -599,6 +630,25 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 		}
 	}
 	return offences
+}
+
+func (g *keyedWriteGuard) refused(fn *lockFunction, call ast.Node, why string) (keyedWriteOffence, bool) {
+	if _, allowed := keyedWriteGuardAllowed[fn.name]; allowed {
+		return keyedWriteOffence{}, false
+	}
+	return keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why}, true
+}
+
+func (g *keyedWriteGuard) judged(fn *lockFunction, call ast.Node, sql ast.Expr, what string) (keyedWriteOffence, bool) {
+	text, known := literalText(sql, fn.pkg, g.graph.constants)
+	statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
+	switch {
+	case !known:
+		return g.refused(fn, call, "a bare "+what+" whose SQL the guard cannot read, so cannot tell from a write: name it with a constant")
+	case g.writes(statement):
+		return g.refused(fn, call, "a bare write: "+statement)
+	}
+	return keyedWriteOffence{}, false
 }
 
 // parameter reports whether sql is one of fn's own parameters, and which.

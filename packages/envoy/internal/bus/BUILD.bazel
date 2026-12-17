@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "bus",
@@ -110,6 +110,7 @@ go_test(
         "confirm_class_test.go",
         "confirm_reconnect_test.go",
         "conn_lives_check_test.go",
+        "conn_lives_handshake_test.go",
         "conn_requester_loss_test.go",
         "conn_status_closed_test.go",
         "conn_status_test.go",
@@ -317,12 +318,11 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":bus"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    race = "on",  # keep
+    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
+    # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -367,7 +367,21 @@ go_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# The tests of bus_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "bus_natslive_test",
+    of = "bus_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
@@ -376,6 +390,8 @@ go_test_part(
         "-test.run",
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
+    deadline = 480,
+    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

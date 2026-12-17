@@ -17,10 +17,9 @@ type InProcessServer = testnatsinprocess.Server
 // and its store removed when t ends, and returns it with its client URL. It is the server a
 // forced-order test of the daemon holds: packages/envoy/scripts/forced-order.sh -C packages/daemon
 // builds the test binary with a nats-server that carries the hold points
-// (testnatsinprocess.Hook), which no container can. It links the nats-server the module requires,
-// v2.15.1, the version the VM hub runs, or, under forced-order.sh -server 2.15.3, the clustered
-// hub's, and is the test's alone, so none of URL's reset, leak check or one-test-at-a-time hold
-// applies to it.
+// (testnatsinprocess.Hook), which no release binary can. It links the nats-server the module
+// requires, v2.15.4, the version the clustered hub runs, and is the test's alone, so none of URL's
+// reset, leak check or one-test-at-a-time hold applies to it.
 func StartInProcess(t testing.TB) (*InProcessServer, string) {
 	t.Helper()
 	return testnatsinprocess.Start(t)
@@ -28,7 +27,7 @@ func StartInProcess(t testing.TB) (*InProcessServer, string) {
 
 // InProcessURL returns a server from the in-process pool, empty and held for t until t ends.
 // It uses URL's reset and leak check, but never reads the external-server variables or starts a
-// container. Main shuts down the pool's servers.
+// process. Main shuts down the pool's servers.
 func InProcessURL(t testing.TB) string {
 	t.Helper()
 	return reset(t, &inProcessPool).url
@@ -89,7 +88,7 @@ func StartNkeyAuthorizedUsersInProcess(t testing.TB, users ...NkeyUser) (*InProc
 // process, as StartInProcess does, whose clients read version as the server's own: its relay
 // writes version into every INFO the server sends them (testnatsinprocess.StartAnnouncing). It is
 // for a test whose subject is only the version a server reports, such as one the daemon refuses
-// (natsversion.Refusal of nats-server 2.10.29): the server is the linked v2.15.1 and serves
+// (natsversion.Refusal of nats-server 2.10.29): the server is the linked v2.15.4 and serves
 // everything else as that release does. A test whose subject is how another release behaves runs
 // in a target of packages/envoy/scripts/forced-order.sh, built against that release. The server is
 // the test's alone, as StartInProcess's is.
@@ -99,7 +98,7 @@ func StartAnnouncing(t testing.TB, version string) (*InProcessServer, string) {
 }
 
 // ServerVersion is the version of the nats-server this test binary links and the in-process
-// servers run: v2.15.1, as the module requires, or the release
-// packages/envoy/scripts/forced-order.sh built the binary against (-server 2.15.3). A test whose
+// servers run: v2.15.4, as the module requires, which is the release
+// packages/envoy/scripts/forced-order.sh builds the binary against. A test whose
 // rows differ by release names each row by it (testnatsinprocess.ServerVersion).
 func ServerVersion() string { return testnatsinprocess.ServerVersion() }

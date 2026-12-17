@@ -96,6 +96,6 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 		expectedRetry:  store.ErrMeaningVectorsFillPaused,
 		failedLine:     "dispatch: meaning vector fill failed",
 		doneFailedLine: "dispatch: reading whether the meaning vector fill is finished failed",
-		goneLine:       "dispatch: the meaning vector fill has no progress row, so this process will not try again",
+		goneLine:       "dispatch: the meaning vector fill cannot read its progress row, or a table or function it uses is missing, so this process will not try again",
 	})
 }

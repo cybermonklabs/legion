@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -29,8 +31,8 @@ import (
 // and once the connection is back takes the guard again and lists the lanes. The hold cuts the main
 // connection and refuses every reconnect before the discovery starts. The row takes the guard while
 // the discovery has not returned and the connection is still down, gives it back, and lets the
-// connection back. Every wait is bounded by the test's deadline alone, and the discovery's window
-// runs on a fake clock nothing moves.
+// connection back. The take of the guard is bounded by lockLetGoBound, every other wait by the
+// test's deadline alone, and the discovery's window runs on a fake clock nothing moves.
 //
 // The control is stored.go with KeptRoleForLaneSubjects' own wait for the connection before its
 // request (ensureConnWithContext), which the mark does not shorten: the discovery waits for the
@@ -67,6 +69,76 @@ func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *test
 	guard.letGo()
 }
 
+// A sweep's handover of a role no session claims, whose resolution of the role's holder is made
+// under the role's guard while the listener's main connection is down, sends nothing and answers
+// the loss at once (bus.WithLockHeld): the handover lets the guard go while it waits for the
+// connection, and once the connection is back it takes the guard again and resolves the holder
+// again (keptLaneHandover.pass), finds the role unclaimed, walks the lane to the copy that waits for
+// a holder, and the sweep raises the role's wake report (raiseKeptRoleWake). The clock the
+// handover's bounds run on (heldResolutionClock) holds the pass at its resolution's bound until the
+// hold has cut the main connection and refuses every reconnect, so the resolution is made with the
+// connection down; the row takes the guard while the connection is down, gives it back, and lets
+// the connection back. The take of the guard is bounded by lockLetGoBound and the row's other
+// waits by the test's deadline alone; the handover keeps its own bounds on the real clock.
+//
+// The control is role_keep_lanes.go's pass going on from that loss as from a resolution that did
+// not answer: its walk with no holder stops at the copy, no claim record names a holder, so the
+// handover leaves the lane to the role's next claim at WARN, and the sweep raises no wake report;
+// the row fails at its read of the report.
+func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	client := setupPublishTestClientOn(t, hold.URL())
+	harness, _ := heldSessionHarness(t, client)
+	const role = "resolution-guard-down"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
+	}
+	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
+	cfg := harness.config
+	cfg.clock = resolving
+	ctx := testwait.Context(t)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+	}()
+	testwait.Receive(t, "the sweep's handover to arm its resolution of the role's holder", resolving.armed)
+	cutMainConnection(t, hold, client)
+	close(resolving.resume)
+	requireGuardLetGoWhileDown(t, cfg.roleKeepDrains, client, role, passed)
+	hold.Restore()
+	testwait.Receive(t, "the sweep's pass, with its handover and the wake report behind it, to end once the connection was back", passed)
+	logs := harness.logs.String()
+	if published := linesIn(logs, hourWakeLine, map[string]any{"role": role}); len(published) != 1 {
+		t.Fatalf("the sweep logged %d wake reports of role %s published once the connection was back, want one: the handover resolved the holder again and found the role unclaimed:\n%s", len(published), role, logs)
+	}
+	if left := linesIn(logs, keptRoleLeftLine, map[string]any{"role": role}); len(left) != 0 {
+		t.Fatalf("the handover left role %s's lane to its next claim once the connection was back, want the holder resolved again: %v", role, left)
+	}
+}
+
+// heldResolutionClock is the real clock, except that the first timeout armed for
+// roleKeepHolderBound, a handover's resolution of its role's holder (keptLaneHandover.pass), closes
+// armed and returns only once the row closes resume, so the row acts between the handover's read
+// of the lane and that resolution.
+type heldResolutionClock struct {
+	clock.Clock
+	once          sync.Once
+	armed, resume chan struct{}
+}
+
+func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == roleKeepHolderBound() {
+		c.once.Do(func() {
+			close(c.armed)
+			<-c.resume
+		})
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
 // A walk whose forward of a kept copy lost its answer with the main connection gives its claim of
 // the copy up (roleKeepLaneCursor.release) under the role's guard while that connection is down, so
 // the bus refuses the release unsent rather than wait for the connection with the guard held. The
@@ -77,12 +149,12 @@ func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *test
 // hold the lane for bus.KeptRoleClaimWindow.
 //
 // The forward goes through the listener's main client (startRoleForward). The hold withholds its
-// acknowledgement, then cuts the connection and refuses every reconnect, so the forward answers
-// bus.ErrRequestLostWithConnection and the release after it finds the connection down. The row
-// waits until the handover lets the guard go, which it does only once the walk has returned, lets
-// the connection back, and reads the cursor while the handover waits in its pause on a fake clock
-// nothing else moves; then it moves that clock past the pause and requires the copy forwarded a
-// second time and the cursor past it.
+// acknowledgement, and once the PONG of the forward's flush has reached the client too, cuts the
+// connection and refuses every reconnect, so the forward answers bus.ErrRequestLostWithConnection
+// and the release after it finds the connection down. The row waits until the handover lets the
+// guard go, which it does only once the walk has returned, lets the connection back, and reads the
+// cursor while the handover waits in its pause on a fake clock nothing else moves; then it moves
+// that clock past the pause and requires the copy forwarded a second time and the cursor past it.
 //
 // The control is role_keep.go's release that logs a write it could not make and leaves the claim:
 // the cursor still claims the copy once the connection is back, and the row fails at its read of
@@ -94,7 +166,7 @@ func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	})
 	held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
-	testwait.Receive(t, "the hold to withhold the acknowledgement of the walk's forward", held.Withheld())
+	awaitForwardAwaitingItsAcknowledgement(t, held)
 	cutMainConnection(t, rig.hold, rig.client)
 	requireGuardLetGoWhileDown(t, rig.cfg.roleKeepDrains, rig.client, rig.role, ended)
 	rig.hold.Restore()
@@ -187,7 +259,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		})
 		held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 		ended := rig.startSweptHandover(t)
-		testwait.Receive(t, "the hold to withhold the acknowledgement of the walk's forward", held.Withheld())
+		awaitForwardAwaitingItsAcknowledgement(t, held)
 		cutMainConnection(t, rig.hold, rig.client)
 		other := takeGuardLetGoWhileDown(t, rig.cfg.roleKeepDrains, rig.client, rig.role, ended)
 		defer other()
@@ -388,8 +460,9 @@ func (r *unsentWriteRig) cursor(t *testing.T) bus.KeptRoleCursor {
 	return stored.Cursor
 }
 
-// requireGuardLetGoWhileDown takes role's guard from guards, waiting with the test's deadline alone
-// for whatever holds it to let it go, and gives it back. It fails the test where what holds it
+// requireGuardLetGoWhileDown takes role's guard from guards, waiting lockLetGoBound for whatever
+// holds it to let it go, as TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect waits, and gives
+// it back. It fails the test where the guard is still held at that bound, where what holds it
 // returned first, on returned, or where client's connection reads up again while the hold still
 // refuses every reconnect, so a guard the row took is one let go while the connection was down.
 func requireGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client *bus.Client, role string, returned <-chan T) {
@@ -401,9 +474,11 @@ func requireGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, cli
 // it returns the release of the guard it took.
 func takeGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client *bus.Client, role string, returned <-chan T) func() {
 	t.Helper()
-	release, taken := guards.hold(testwait.Context(t), role)
+	guardCtx, cancel := context.WithTimeout(testwait.Context(t), lockLetGoBound)
+	release, taken := guards.hold(guardCtx, role)
+	cancel()
 	if !taken {
-		t.Fatalf("role %s's guard was not let go while the connection was down: the call under it waits for the connection with the guard held", role)
+		t.Fatalf("role %s's guard was not let go within %s while the connection was down: the call under it waits for the connection with the guard held", role, lockLetGoBound)
 	}
 	select {
 	case got := <-returned:
@@ -416,4 +491,16 @@ func takeGuardLetGoWhileDown[T any](t *testing.T, guards *roleKeepGuards, client
 		t.Fatal("the main connection read up again while the hold still refused every reconnect, so the row cannot tell a guard let go from a connection back")
 	}
 	return release
+}
+
+// awaitForwardAwaitingItsAcknowledgement waits until the hold has withheld the stream's
+// acknowledgement of the walk's forward and forwarded the PONG of that forward's flush, which
+// bus.Client.StartRequestStoredWithin sends behind the publish: the forward then waits for its
+// acknowledgement alone, which a cut ends. The acknowledgement can be withheld before the forward
+// sends its flush, and a flush sent once the cut has begun the reconnect waits for the connection
+// with the role's guard held, on a window the rig's fake clock never ends.
+func awaitForwardAwaitingItsAcknowledgement(t *testing.T, held *testnats.HeldReplies) {
+	t.Helper()
+	testwait.Receive(t, "the hold to withhold the acknowledgement of the walk's forward", held.Withheld())
+	testwait.Receive(t, "the hold to forward the PONG of the walk's forward's flush", held.Flushed())
 }

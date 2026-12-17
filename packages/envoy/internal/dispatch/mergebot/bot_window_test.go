@@ -45,6 +45,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Open(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
+	h.CI.Failed(w.head, "pr-title", "private-names")
 	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,

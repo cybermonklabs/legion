@@ -737,6 +737,27 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
+// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
+// verified GitHub event ended the authority of one or more repositories. This release appends
+// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
+// is GitHubRepositoryInvalidatedEventPayload.
+const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
+
+// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
+// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
+// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
+// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
+// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
+// named repository, and each kept answer without lines, which names no repository; it withdraws
+// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
+// them again on a body already open. The event grants nothing, and it changes no document. A
+// repository belongs to no project, so the event names no owner: the outbox publishes it
+// nowhere, and it never notifies (events.Quiet).
+type GitHubRepositoryInvalidatedEventPayload struct {
+	RepositoryIDs   []string `json:"repository_ids"`
+	EveryRepository bool     `json:"every_repository"`
+}
+
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
@@ -1592,10 +1613,11 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
-	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
-	// when, and the actor that deleted it. Both are set together and cleared together by its
-	// restore (artifact_deletions_deleted_together), and a live document carries neither, so its JSON is
-	// what it was before documents were deleted.
+	// DeletedAt and DeletedBy are the mark of a document a build of the marked delete deleted
+	// (artifact_deletions): when, and the actor that deleted it. Both are set together and were
+	// cleared together by that build's restore (artifact_deletions_deleted_together); no route of
+	// this build writes either. A live document carries neither, so its JSON is what it was before
+	// documents were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
@@ -2211,6 +2233,66 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
+// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
+// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
+// release appends none and stores each state alone, since its rollback target does not know the
+// type (api's check states settler, publish).
+const CheckStateChangedEventType = "check.state_changed"
+
+// CheckStatesActor writes every check.state_changed: a system actor, since the state is what
+// Dispatch computed from the results, not something a person or a session wrote. Broker.Notify is
+// false for a system actor, so the event reaches no inbox; the outbox still publishes it.
+var CheckStatesActor = Actor{Kind: "system", ID: "dispatch-check-states"}
+
+// CheckStateChangedEventPayload is the payload of check.state_changed, appended on the check's
+// issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
+// open, or one an open pull request has left (a former head): PullRequests names the open pull
+// requests at the head, or that were at it.
+// Check, CheckVersion and State are nil in the set form: the event that tells a head's set of
+// checks when no check's own event tells it (a head with no check, a check removed).
+// CheckArtifactID is nil where the issue has no Verification document.
+type CheckStateChangedEventPayload struct {
+	Issue           string   `json:"issue"`
+	CheckArtifactID *string  `json:"check_artifact_id"`
+	Repo            string   `json:"repo"`
+	Head            string   `json:"head"`
+	PullRequests    []int    `json:"pull_requests"`
+	Checks          []string `json:"checks"`
+	Check           *string  `json:"check"`
+	CheckVersion    *int     `json:"check_version"`
+	State           *string  `json:"state" enum:"yes,no,unknown"`
+	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
+	Roles           []string `json:"roles"`
+	Results         []string `json:"results"`
+	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
+	// goes on), "" for every other check: a case where the job ended
+	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
+	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
+	// struct tag cannot name a constant, so the tag spells the list out, and
+	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
+	// contracts.CheckCICasesNotEnded, in their order.
+	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
+	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
+	// issue across all its heads.
+	Serial int64 `json:"serial"`
+}
+
+// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
+func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
+	type encoded CheckStateChangedEventPayload
+	shape := encoded(payload)
+	if shape.PullRequests == nil {
+		shape.PullRequests = []int{}
+	}
+	for _, list := range []*[]string{&shape.Checks, &shape.Roles, &shape.Results} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	return json.Marshal(shape)
+}
+
 // RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
 // copy for a role reached no session: every copy the outbox kept for the role on the role's kept
 // lane ended its hour with no session holding the role (RoleUndeliveredExpired), or Envoy no longer
@@ -2322,12 +2404,80 @@ type TextAsk struct {
 // under, the value the block holds, as its opening line writes it with no escape and no quotes
 // (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
 // (pmdoc.BlockAttributeSchema.Kind). A reader follows a block[] attribute's value as the block
-// references it holds and reads every other kind as text, rather than taking a value for a
+// references it holds, reads a minutes attribute's value as the whole number of minutes its JSON
+// number holds (MarshalJSON), and reads every other kind as text, rather than taking a value for a
 // pointer because it reads like one: a check's run may quote a dispatch:// URL.
 type BlockAttributeValue struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 	Kind  string `json:"kind"`
+	// Minutes is a minutes attribute's whole number of minutes as plain base-10 digits, the count
+	// pmdoc read from the value (pmdoc.TypedBlockAttributes, pmdoc.VersionSource), which MarshalJSON
+	// writes as the JSON number in Value's place. It is "" for every other kind, and for a value
+	// UnmarshalJSON read, which holds the number as Value's text.
+	Minutes string `json:"-"`
+}
+
+// blockAttributeWire is the JSON of a BlockAttributeValue, its value held raw: a JSON number for a
+// minutes attribute and a JSON string for every other kind.
+type blockAttributeWire struct {
+	Name  string          `json:"name"`
+	Value json.RawMessage `json:"value"`
+	Kind  string          `json:"kind"`
+}
+
+// MarshalJSON writes the count a minutes attribute's producer read (Minutes) as the JSON number of
+// its value, so each route that lists a block's attributes gives the estimate as a number, and
+// every other value as the JSON string Value holds, as the fields say.
+func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
+	if v.Minutes == "" {
+		type fields BlockAttributeValue
+		return json.Marshal(fields(v))
+	}
+	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
+}
+
+// UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text
+// of that number, so a Go reader of a route that lists a block's attributes holds a minutes value
+// as the decimal text of the number the route served. An absent value or a null is held as "".
+func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
+	var wire blockAttributeWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	var text string
+	if len(wire.Value) > 0 {
+		if err := json.Unmarshal(wire.Value, &text); err != nil {
+			var number json.Number
+			if json.Unmarshal(wire.Value, &number) != nil {
+				return fmt.Errorf("attribute %q holds %s, which is neither a JSON string nor a JSON number", wire.Name, wire.Value)
+			}
+			text = number.String()
+		}
+	}
+	*v = BlockAttributeValue{Name: wire.Name, Value: text, Kind: wire.Kind}
+	return nil
+}
+
+// JSONSchemaBytes is the schema the OpenAPI emitter writes for this type, which jsonschema-go asks
+// a type that describes itself for (its RawExposer): MarshalJSON, not the fields, decides the JSON
+// type of the value. The bytes are built per call, since the emitter writes on the schema it takes.
+func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name": map[string]any{"type": "string"},
+			"value": map[string]any{
+				"type": []any{"string", "integer"},
+				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
+					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
+					"as a JSON number",
+			},
+			"kind": map[string]any{"type": "string"},
+		},
+		"required":             []any{"name", "value", "kind"},
+		"additionalProperties": false,
+	})
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
@@ -2701,14 +2851,14 @@ type AskEventPayload struct {
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
 	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
-	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
-	// close withdrew to document_deleted, and the restore rewrites each such ask back to
-	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
-	// the event and stays closed after it; the event is appended so that the read at a past time
-	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
-	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
-	// follower routes), and the Legion daemon reads no close from it, while the event log and the
-	// event feed carry it as they carry every event. No other event sets it.
+	// that no one is told of: on a closed issue, an earlier build's delete of a document rewrote
+	// each ask the close withdrew to document_deleted, and its restore rewrote each such ask back
+	// to withdrawn; no route of this build writes one. The ask was closed before the event and
+	// stays closed after it; the event is appended so that the read at a past time (asof's ask
+	// shadow) reads the resolution the live read does. Such an event wakes no route, claimant or
+	// author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's follower
+	// routes), and the Legion daemon reads no close from it, while the event log and the event
+	// feed carry it as they carry every event. No other event sets it.
 	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
@@ -3268,15 +3418,14 @@ const AskResolutionDeclined = "declined"
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
 
-// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
-// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
-// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
-// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
-// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
-// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
-// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
-// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
-// settlement and the approval carry (docs) read it.
+// AskResolutionDocumentDeleted is the AskResolution kind an earlier build's delete of a document
+// recorded on each ask it withdrew: the document's open block asks and its open approval requests,
+// and on a closed issue the asks of the document its close withdrew (AskResolutionWithdrawn). No
+// route of this build writes it. Only the server wrote it, so the kind alone tells which asks that
+// delete withdrew, apart from the close's: the issue's reopen and the ask repair, which read
+// AskResolutionWithdrawn alone, leave them closed, and a settlement takes none as the source of a
+// copy. It is a constant of this package, beside AskResolutionWithdrawn, and the settlement (docs)
+// reads it.
 const AskResolutionDocumentDeleted = "document_deleted"
 
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
@@ -4339,14 +4488,19 @@ type MessageWithdrawnEventPayload struct {
 // /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
 // /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
-// session that wrote it.
+// session that wrote it. CheckStatesSerial is the serial of the issue's newest
+// check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
+// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
+// omits it.
 type HandoffSummary struct {
-	ID        string    `json:"id"`
-	IssueKey  string    `json:"issue_key"`
-	Phase     string    `json:"phase"`
-	Version   int       `json:"version"`
-	Author    Actor     `json:"author"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                string    `json:"id"`
+	IssueKey          string    `json:"issue_key"`
+	Phase             string    `json:"phase"`
+	Version           int       `json:"version"`
+	Author            Actor     `json:"author"`
+	CreatedAt         time.Time `json:"created_at"`
+	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
@@ -4446,7 +4600,8 @@ type StepTask struct {
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
-// from 1, the plan's word for it (a role or `role:key`), and where it stands in the run of the
+// from 1, the plan's word for it (a role or `role:key`, each step of a word that joins steps with
+// `+` at a place of its own with its own word), and where it stands in the run of the
 // issue the plan is of, read from that run's records alone: `not started` where none of them is a
 // run of the step, `running` while the newest such run has no end, and that run's result
 // (`passed`, `failed` or `stopped`) once it has one. The enum tag is contracts'
@@ -4472,7 +4627,8 @@ type IssueSteps struct {
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
 // an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key`, and the tasks of the plan it needs, each by its id, []
+// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
+// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
 // for a task that needs none and null where the write that recorded the plan carried no needs. It
 // has the fields of workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {

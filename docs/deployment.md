@@ -62,11 +62,11 @@ The `sjawhar` account owns both Apps.
 The secrets broker holds them as `github-app` secrets, which release installation tokens and never the App's private key:
 `LEGION_IMPLEMENT_APP` (agent tier) and `LEGION_REVIEW_APP` (human tier: each new grant waits for a person's approval in Dispatch, and a later release reuses a live grant only for the same profile and the same target).
 A caller asks the broker for a profile of such a secret, never for the secret itself: the broker's profiles file (`BROKER_PROFILES_FILE`, [the airlock](site/src/content/docs/broker/concepts.md#the-airlock)) names each profile, its source secret, its accounts, its permissions and who may ask for it, and the broker refuses a `github-app` secret that no profile names.
-Each role's `token_command` names two profiles of its App's secret: the profile of the secret's own name for the write token, and the profile of that name with `_READ` after it for the read token.
+Each role's `token_command` names two profiles of its App's secret: the profile of the secret's own name for the write token, and a read profile for the read token: `GITHUB_LEGION_READ` for the implement App, and `LEGION_REVIEW_APP_READ` for the review App.
 The review App's command names `--ttl 12h`, because a human-tier request that names no lifetime gets 15 minutes, and the daemon renews a lease about 40 minutes after it mints one:
 without the flag every renewal would wait for a person, and with it the approver reads the twelve hours on the card and decides them for that one profile and target.
-The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and owner:
-one for the release of every account its boot reads (no target), and one each for the write and the read profile of each of its N owners, up to 2N+1 every twelve hours.
+The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and target:
+one for the release of every account its boot reads (no target), and one each for the write and the read profile of each set of repositories it mints for, every twelve hours.
 While one of those requests waits on a person, the broker refuses a request of the same profile for another owner `REQUEST_PENDING`, and the daemon reads that as it reads exit 75: no answer about the App, so it asks again once the first is decided.
 A daemon that holds no App key uses both Apps through `token_command`, as the live proofs do for the implement App (`scripts/e2e/lib/github-apps.sh`, `app_token_command`):
 
@@ -74,10 +74,10 @@ A daemon that holds no App key uses both Apps through `token_command`, as the li
 github_apps:
   implement:
     app_id: "5341240"
-    token_command: "P=LEGION_IMPLEMENT_APP${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets \"$P\" --reason=legion-daemon-github-app-token ${LEGION_GITHUB_OWNER:+--target \"$LEGION_GITHUB_OWNER\"} -- printenv \"$P\""
+    token_command: "P=LEGION_IMPLEMENT_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=GITHUB_LEGION_READ; set --; for r in $LEGION_GITHUB_REPOSITORY; do set -- \"$@\" --target \"$r\"; done; [ $# -gt 0 ] || [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
   review:
     app_id: "5341243"
-    token_command: "P=LEGION_REVIEW_APP${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token ${LEGION_GITHUB_OWNER:+--target \"$LEGION_GITHUB_OWNER\"} -- printenv \"$P\""
+    token_command: "P=LEGION_REVIEW_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_REVIEW_APP_READ; set --; for r in $LEGION_GITHUB_REPOSITORY; do set -- \"$@\" --target \"$r\"; done; [ $# -gt 0 ] || [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
 ```
 
 The broker's profiles file declares the four profiles those commands name.
@@ -101,7 +101,7 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
     }
   },
   {
-    "name": "LEGION_IMPLEMENT_APP_READ",
+    "name": "GITHUB_LEGION_READ",
     "source": "LEGION_IMPLEMENT_APP",
     "requesters": ["operator@example.com"],
     "github": {
@@ -153,14 +153,22 @@ At boot it runs each App's command once to read the App's login and once more to
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
 The command's environment is the daemon's, less the NATS seeds and every variable whose name starts
-`LEGION_GITHUB_`, with two variables the daemon sets:
+`LEGION_GITHUB_`, with three variables the daemon sets:
 `LEGION_GITHUB_OWNER`, the account whose installation token the daemon wants (empty for every
-installation the command may release, which the boot's read of the App's login asks for), and
-`LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise.
-The command maps the first onto `--target`, which narrows the profile to that one account, and the second onto the name of the read profile.
-The profiles above name no repositories, so a token reaches every repository the account's
-installation holds: the account chooses those when it installs the App, and the daemon asks for no
-narrowing by repository.
+installation the command may release, which the boot's read of the App's login asks for);
+`LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise; and
+`LEGION_GITHUB_REPOSITORY`, the repositories the token is to reach, each as `owner/name` of that
+account, sorted, each once and separated by single spaces, empty where the daemon names no owner.
+The command maps each repository onto a `--target owner/name` of its own, which narrows the
+profile to those repositories, falls back to `--target "$LEGION_GITHUB_OWNER"` only where the list
+is empty, and maps the read-only flag onto the read profile.
+Every token the daemon mints names the repositories of the task it serves: a role's, its issue's
+repository and those of its issue's pull requests (for an architect, those of every live issue of
+its tree); the controller's, the repositories of the project's live issues; and each of the
+daemon's own reads, the one repository it reads.
+A profile whose `repositories` is `"project"` refuses a target outside the repositories the
+requesting project's issues resolve to, and a request that names no repository, so the release of
+every account the boot's login read asks for needs a profile without it.
 Its stdout must be the broker's release of a profile whose `value` is `installations`,
 `{"installations":{"<account login>":{"installation_id":<id>,"token":"ghs_…","expires_at":"<RFC 3339>"}}}`,
 and the daemon takes the owner's entry, matched without regard to case.
@@ -224,10 +232,12 @@ The daemon resolves at boot a
 jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, naming
 `LEGION_JJ_PATH`, its own override for the jj it runs) — and the real `gh` (`LEGION_GH_PATH`, or the
 first `gh` on its `PATH` past `bin/`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
-a set of files that binary reads, one directory per GitHub owner the role's App is installed on,
-one more per owner a configured rename moved a repository away from while the project serves the
-name it moved to, and one for the issue's own recorded owner, less each, save the one the issue's
-repository routes to, whose lease GitHub definitively refuses: the
+a set of files that binary reads, one directory per GitHub owner the role's App is installed on
+that a repository of the claim is of — the issue's repository and those of its issue's recorded
+pull requests, and for an architect those of every live issue of its tree — one more per owner a
+configured rename moved a repository away from while the project serves the name it moved to, and
+one for the issue's own recorded owner, less each, save the one the issue's repository routes to,
+whose lease GitHub definitively refuses: the
 daemon writes gh's own `hosts.yml` (an App installation token, user `x-access-token`) and
 `config.yml` under `<state_dir>/secrets/<claim>-gh/<dir>` (0700, files 0600; 02750 and 0640 under
 a pane user, so that user's group reads them) when it opens the
@@ -245,9 +255,9 @@ empty so nothing outranks the files, and rewrites each directory's `hosts.yml` i
 minute from its cached leases (the log lines `tmux runtime: github credential written` and `github
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
-daemon's own state, never one read from the pane's directory. Each of those tokens reaches every
-repository its own installation holds, which the account chose when it installed the App, and the
-daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
+daemon's own state, never one read from the pane's directory. Each of those tokens names the
+claim's repositories of its owner, and GitHub holds it to them: it reaches no other repository of
+the installation (an answer naming another is refused). The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
 (`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
@@ -406,11 +416,74 @@ This lets concurrent pod cache writers finish without waiting forever on a stuck
 The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
 Upstream work, cache invalidation and last-use updates still end with the request's context.
 Cache read or write errors do not fail the GitHub call.
+Beside the entries, `.reads` records the finished objects the pod read, which the `first` and `repeated` counts of the `legion_gh_calls` line below come from: the SHA-256 of each exact request path, and no token or answer.
+It keeps the 32,768 most recently read paths, a megabyte, and drops the least recently read first; no path expires by age, since a finished object never changes.
+The record lasts only as long as the cache directory: in an issue pod the volume's cache trimmer can delete `legion-gh` with the ETag cache's entries ([Configuration](kubernetes/configuration.md)), and each read after that counts as `first` again.
+It is written whole under the cache lock, with its own five-second deadline, and a record that is not a whole list of digests is replaced.
+Its write sets the cache's write marker as a store does, so a `legion gh` killed during that write leaves the marker, and the next store removes the write's temporary file; a marker already there stays for that store.
 
 `legion gh` refuses no REST call for the number of calls its session has made, and keeps no allowance: Legion sets no limit on an agent's GitHub calls.
 The relay and bundle-authenticated curl reads send every request upstream and count it on the call's `legion_gh_calls` line below.
 A session that spends too much of its App installation's hourly GitHub rate is fixed by removing the polling it repeats, as the ETag cache above and the 60-second floor of `gh run watch` do for the reads they cover, never by a limit on the agent.
 `github_session_rest_budget` in `legion.yaml` changes nothing ([No limit on a session's GitHub REST calls](#no-limit-on-a-sessions-github-rest-calls)).
+
+GitHub's API takes no idempotency key, so the relay keys each comment a session posts on a repository of one of the deployment's own owners: a REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, and a GraphQL `addComment` of the variable `$input`, under no alias, as `gh pr comment` and `gh issue comment` send it.
+An owner is ours where the gh bundle the daemon writes from its configured installations, `LEGION_GH_OWNERS_DIR`, holds a directory for it, read by the rule `legion gh` routes every call with (`ghroute.DirFor`: the owner's directory, lower-cased, read through any link, as a pod's Secret volume shows each owner as a link into its `..data`), so the owners keyed and the owners routed cannot differ.
+A REST post names its owner in its path, and a GraphQL `addComment`, which names a subject alone, takes the owner the call itself routes to.
+A comment on any other repository is relayed byte for byte as the agent wrote it, so a comment approved for an outside reader goes out exactly as approved (`legion gh` refuses a call naming an owner it holds no bundle for).
+A `gh api graphql` call that names no repository runs with `GH_CONFIG_DIR`, the default owner's directory, and is keyed under that owner, whose installation's token reaches that owner's repositories alone.
+A REST post on the old owner of a repository a configured rename moved, whose path names an owner the bundle holds no directory for, goes out unkeyed: it fails safe, as the comment is posted as written, as before this change, and only a lost answer can make it twice.
+The key is the SHA-256 of the session, the issue (the REST path, or GraphQL's subject) and the comment's text, and each attempt of a key gets an id of 16 random hex digits: the relay ends the text with the hidden marker `<!-- legion-key: <id> -->`.
+The marker holds that random id alone, and GitHub does not render it, but it shows in the comment's raw markdown, which anyone who can read the repository can read.
+A text the marker would take past GitHub's bound of 65,536 characters is left unkeyed and posted as the agent wrote it, since a marked one GitHub takes today would be refused.
+Before it sends a comment, the relay journals the attempt under the session, in `<state home>/legion-gh/writes/<session>.json`, and it marks the attempt answered once gh has an answer that says what GitHub did with it.
+That answer is a 2xx, or a GraphQL 200 whose `data.addComment` is not null, which says GitHub made the comment; or a 4xx, or a GraphQL 200 whose `data.addComment` is null and whose every error carries a `type` (`FORBIDDEN`, `NOT_FOUND`), which says GitHub made none, so the next run of that comment posts at once and reads no list.
+A 5xx, an answer that was lost and a GraphQL 200 whose errors carry no `type`, which is GitHub's own timeout, say nothing, and the attempt stays open.
+A comment whose earlier attempt, made within 15 minutes, has no answer keeps that attempt's id and looks for the comment that attempt made before it posts: it waits until the latest send is 15 seconds old, reads the comments GitHub has, and reads again every 5 seconds until that send is 3 minutes old.
+That bound is borrowed: the 79 seconds it is taken from is the lag this deployment measured on GitHub's list of a workflow's runs after a dispatch, and nobody has measured the lag of an issue's comments.
+The read is the REST `?since=` list, or the subject's comments for GraphQL, a page of 20 at a time, back to the attempt's **first** send less a minute for GitHub's own clock, so a run that was cut short leaves the comment that first send made inside the next run's reading.
+Where one carries its marker, the relay answers gh with that comment and sends nothing again; those reads count on the call's `legion_gh_calls` line.
+Where none does, the relay posts under the same attempt and stamps that send, so the settle and the bound of the next run count from it.
+A run whose gh goes away while the relay looks sends nothing and stamps nothing.
+A comment posted again after an answered one is a deliberate second post: it goes through, with an id of its own, so a run of it again after a lost answer never takes the first post's comment for its own.
+While a call sends an attempt, it holds a lock on that attempt, `<id>.sending` beside the journal, which the kernel gives back if the call is killed. A run of the same comment takes an earlier attempt only where no call holds it, so two posts of the same text that run at the same moment are two posts, each with an id of its own, and GitHub makes two comments.
+A call opens and locks that file, and the next call's journal sweep removes it once no call holds it, both only under the journal directory's lock, so the file a call locks is always the one the next call finds.
+A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
+A read of the comments that did not reach GitHub, that GitHub answered with a 5xx, or whose GraphQL answer holds an error with no `type` (GitHub's own timeout) is no answer, and the relay reads again in the same way until the bound of its look. GitHub's refusal of a read ends the look at once: a 4xx, or a GraphQL answer whose every error carries a `type`, as GitHub answers its GraphQL rate limit (`RATE_LIMITED`) with a 200. A comment whose journal could not be written goes out unkeyed, and one whose earlier attempt could not be read for within the bound, or whose read GitHub refused, is posted again; the relay reports each on standard error.
+
+The relay keys a workflow dispatch (`POST /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`, as `gh workflow run` sends it) the same way, by the session, the repository, the workflow, the ref and the inputs, where the workflow at that ref declares a `request_id` input under `on.workflow_dispatch.inputs` as a string (its `type` left out or `string`) and its top-level `run-name` carries `inputs.request_id`, since the relay finds the run by its title.
+GitHub refuses a dispatch that carries an input its workflow does not declare, so the relay first reads the workflow's file at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`, and once before that `GET /repos/{owner}/{repo}/actions/workflows/{id}` for the file's path, which the journal keeps) and keeps what it read in the journal for 15 minutes, so a later dispatch at that ref reads nothing again.
+A workflow that declares no `request_id`, declares it of another type (a `choice` or a `number`, which GitHub would refuse the relay's id for, with a 422 that names `request_id`), or whose `run-name` does not carry it, is dispatched as it was, with no key; so is a dispatch whose inputs name a `request_id` of their own, and one whose workflow could not be read, which the relay reports on standard error.
+For a keyed dispatch, the relay sends the attempt's id as the input `request_id`, and the workflow's `run-name` puts it in its run's title:
+
+```yaml
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+```
+
+A run-name that is empty gives the run GitHub's own title, so a run of any other start keeps its title.
+A keyed dispatch also asks GitHub for the run it starts.
+In API version 2022-11-28, the version gh sends and the one GitHub takes for a request that names none, a dispatch answers with its run only where its body sets `return_run_details` to `true`, and with 204 where it does not, so the relay sets it.
+Version 2026-03-10 removed the parameter and answers every dispatch with its run, so a request in that version goes without it.
+gh gets GitHub's answer, the run's `workflow_run_id`, `run_url` and `html_url`, as GitHub wrote it, and the relay reads no list of runs for a dispatch GitHub answered.
+`ci.yaml`'s own `run-name` puts the merge bot's title first: a dispatch with `merge-bot-intent` is titled `merge-bot check <intent>`, which the merge bot binds its run by exactly and which carries no key, since the bot dispatches through Dispatch's GitHub App client, not `legion gh`; any other keyed dispatch is titled `CI · <request_id>`, and a dispatch with neither keeps GitHub's own title, `CI`.
+A dispatch sent through `legion gh` with a `merge-bot-intent` is still keyed, but its title carries no id, so a run of it again after a lost answer looks for up to 3 minutes, finds no run, and answers that the outcome is unknown, and a dispatch of it again by hand can leave a second run. The merge bot cancels the extra unfinished runs only of an intent it tracks, so it never cancels a run of a hand-made dispatch with an intent of its own; `ci.yaml`'s route check (`.github/scripts/ci-route.sh`) refuses `merge-bot-intent` outside the merge bot's own route, for example unless `merge-bot-staging` is exactly `true`, the intent is a UUID and `migration-base` is named.
+A reader of a run that names the workflow reads the workflow file's path (`workflow_run.path`) and not the run's name, which is its run-name where it has one: `.github/workflows/image-candidate.yaml` does.
+A dispatch whose earlier attempt, made within 15 minutes, has no answer and is held by no call keeps that attempt's id and looks for the run that attempt made, and does not dispatch it again, since that attempt's send may have started the run: it waits until the latest send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the attempt's first send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until the latest send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
+It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch that asked for its run (the run's `workflow_run_id`, `run_url` and `html_url`).
+Where no run holds the id by then, or the list cannot be read by then or GitHub refuses its read, gh gets a 502 whose message says that the outcome is unknown and a run may have started, names the attempt's key, and says to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) for a run whose title holds the key before dispatching again.
+That answer settles the attempt, so the same dispatch made after it goes out at once, under an id of its own, and lists nothing.
+The relay keeps a lost dispatch from going out again only where a run of it finds the journaled attempt.
+A session with no journal, one with no session id or whose state home is not an absolute path, sends its dispatches unkeyed, as written. Where the journal cannot be opened or written, or the attempt's lock cannot be taken, the relay reports it on standard error and sends the dispatch unkeyed, with nothing journaled.
+Where the journal cannot be read or does not parse, the relay reports it on standard error with the journal's path and starts it empty, so the attempts it held are lost; this holds for comments too.
+A run of such a dispatch again after a lost answer, a run whose journal started empty, and a run of any dispatch more than 15 minutes after its lost send find no attempt to look for and dispatch, so each can start a second run.
+An answer below 500 settles a keyed dispatch, since GitHub starts no run of a dispatch it refuses: the same command again dispatches at once, under an id of its own, and lists nothing.
+A dispatch after an answered one gets an id of its own, and so does one that runs while an identical dispatch is being sent: that call holds the lock on its attempt, so two identical dispatches at the same moment are two dispatches, each with its own `request_id`, and GitHub starts two runs.
+A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
+Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
+Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
+The workflows of this repository that agents dispatch declare `request_id` and carry it in their `run-name`: `ci.yaml`, `e2e.yaml`, `worker-image.yaml`, `ci-caches.yaml`, `ci-proof-reader.yaml`, `docs-pages.yaml`, `dispatch-browser-nightly.yaml`, `dispatch-grant-backfill.yaml`, `dispatch-unit-repeat.yaml`, `release-envoy-infra.yaml` and `release-envoy-listener.yaml`.
+`ci-image-build.yaml` does not: the file is part of the recipe two pinned CI images are built from (`.github/ci-images.yaml`), and a second run of a dispatch of it builds the same recipe into the same image, so a key would save nothing and would move both images.
+A merge group's replacement run of `ci.yaml` carries no `request_id`, so GitHub titles it as it does today; nothing in this repository gives a run the "CI replacement" title that `.github/scripts/merge-group-cancels.sh` matches, and whatever adds that title later adds its own term to this expression.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
@@ -423,7 +496,12 @@ It does not indicate whether GitHub charged quota.
 `rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the attempts of the guard's own visibility reads, and those of the shared check's visibility read and fork-parent lookup that a separate `legion gh` hands to the call that runs the guard.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` is always 0, since `legion gh` refuses no call for its number, and stays because readers of the line parse it; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.
-Each `rest_paths` value is an object of nonzero `charged` and `revalidated` counts.
+Each `rest_paths` value is an object of nonzero `charged`, `revalidated`, `first` and `repeated` counts.
+`first` and `repeated` count the answered reads, a 2xx or a 3xx, of a finished object: a job's log (`actions/jobs/{id}/logs`), an attempt's logs (`actions/runs/{id}/attempts/{n}/logs`), an artifact's archive (`actions/artifacts/{id}/zip`) or a blob (`git/blobs/{sha}`).
+A run's logs (`actions/runs/{id}/logs`) are not a finished object, since a re-run gives that path the new attempt's logs, so their route counts neither.
+A read is `first` where no `legion gh` of the pod had read its exact path, and `repeated` where one had, so `repeated` counts the reads a cache kept for the pod's life would answer.
+A read the pod's record could not be checked against counts as a cache error and as neither, so where a finished object's route has more `charged` and `revalidated` than `first` and `repeated`, the rest are refused answers, a 4xx or a 5xx, which no cache would answer, and reads nobody can say were repeated, as is every read of a `legion gh` built before these two counts.
+An attempt's logs share the route `actions/runs/*/attempts` with the attempt's own record and its jobs, which neither count.
 Repository routes use at most four path segments after the repository, or `repo` for the repository itself.
 Routes outside a repository retain a leading `/` and at most two segments, such as `/user/repos`.
 Digit-bearing segments become `*`, and each route key is cut at 64 bytes.
@@ -925,7 +1003,7 @@ A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_f
 `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
 of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
-`prepareTmux` in `packages/daemon/internal/daemon/daemon.go`). It then tells every pane
+`prepareTmux` in `packages/daemon/internal/daemon/daemon_tmux.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
 environment. So a pane holds the daemon's own credential, not one of its own.
@@ -2197,13 +2275,18 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
-Fresh and resumed reviewers use the same workspace launch path as other issue roles.
+The reviewer's pane, and the pane of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed review roles use the same workspace launch path as other issue roles.
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
-The reviewer can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
+A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
 
+The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
+A claim whose agent runs a step of another role is given no head.
+While no pull request is recorded, a role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
+Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
+When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
-Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
+Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
 The fetch does not change shared refs, the index or the working tree.
 Under `runtime.tmux.pane_user`, that preparation runs as the pane user through the helper's `prepare-review` act, because the shared clone and its object store belong to that user.
@@ -2211,7 +2294,7 @@ The daemon keeps the store lock and read token, which the helper asks for over i
 The daemon process removes retired reviewer clones itself when their issue workspace is removed; they are not pane-user state and their removal uses no helper act.
 On tmux, preparation and verified reads use the same compiled Git executable.
 If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
-If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
+If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
 Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
 The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
@@ -2231,19 +2314,21 @@ Ordinary Git configuration can select external diff commands and text conversion
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
 Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes.md#contract-discipline)).
+A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
+A review role's phase task adopts no working copy, and its turns, sends and background work hold another role's adoption of the shared working copy as every role's do.
 
-Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
+Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
-The daemon also compares the head when a reviewer's own turn ends.
+The daemon also compares the head when a review role's own turn ends.
 A replacement process uses the daemon's recorded head, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given
-(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live review role its tasks
 in the pane it found while the head has not moved; only a pane an earlier release launched, whose
 row records no head, is started again at its next task. The task or message goes to the new pane
 once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
-reviewer another head is not raised a second time for that head: the task waits, with one error
+review role another head is not raised a second time for that head: the task waits, with one error
 line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
@@ -2260,7 +2345,10 @@ Without that key it refuses every claim whose recorded process is a pod, and doe
 The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
 The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
-1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, then
+1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, the
+   issue's working copy and each task's, as
+   [Carrying unpushed work out of an issue's pod](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)
+   says, then
    delete the project's Sandboxes (`kubectl -n <namespace> delete sandbox -l
    'legion.dev/project=<project>'`), which takes each pod and each pod's disk, and wait until none
    of the project's Sandboxes or pods is left. A pod still running beside the tmux daemon is a
@@ -2319,7 +2407,7 @@ Rotate the keys in the broker's `github-app` secrets, not on the daemon's machin
    its value is the JSON document `{"app_id": …, "private_key": "<the new PEM>"}`, set with `agent-secrets secret set <NAME> < app-key.json`, never the bare PEM.
    Keep the secret's `github-app` type and its GitHub owners.
 
-3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER` and `LEGION_GITHUB_READ_ONLY` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).
+3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER`, `LEGION_GITHUB_READ_ONLY` and `LEGION_GITHUB_REPOSITORY` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).
    Then confirm a fresh worker pane's `gh auth status` succeeds with account `x-access-token`.
    The daemon needs no restart: `token_command` gets fresh tokens as its cached leases near expiry.
 

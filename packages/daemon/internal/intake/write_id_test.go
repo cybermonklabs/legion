@@ -62,7 +62,7 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 		if got := (StatusChange{Seq: seq, Changed: want.changed, Actor: capturedWriter, WriteID: want.writeID}); change != got {
 			t.Errorf("event #%d (%s) reads %+v, want %+v", seq, want.typ, change, got)
 		}
-		if !isIssueEvent(want.typ) {
+		if !IsIssueEvent(want.typ) {
 			continue
 		}
 		var writeSeq int64

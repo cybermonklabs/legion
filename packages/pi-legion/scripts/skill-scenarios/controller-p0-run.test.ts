@@ -14,7 +14,10 @@ import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { hasJetStream } from "../../test/nats-jetstream";
+import { controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
+import { withNamedLogs } from "./named-logs";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -29,13 +32,22 @@ const root = path.resolve(here, "../../../..");
 const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
-const nats = process.env.LEGION_TEST_NATS_URL;
-const podServices = Boolean(postgres && nats);
+// Under bazel test, the target's nats_jetstream service names its one server first in
+// LEGION_TEST_NATS_URLS (bazel/go/services.bzl); outside Bazel, LEGION_TEST_NATS_URL names a running
+// server, which must run JetStream for the rig to take it (controller-p0-services.ts).
+const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
+const docker = Bun.which("docker");
+const services = controllerP0Services(
+  postgres,
+  nats,
+  postgres && nats ? await hasJetStream(nats) : false
+);
+const podServices = services.SKILL_SCENARIOS_POSTGRES_URL !== undefined;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&
-    Bun.which("docker") === null &&
-    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL, or Docker)",
+    docker === null &&
+    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URLS or LEGION_TEST_NATS_URL, or Docker)",
 ].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
@@ -82,7 +94,8 @@ const prebuiltTree = (() => {
 })();
 
 /** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
- *  the variables every run gets, and returns its output; a run that fails fails the row. */
+ *  the variables every run gets, and returns its output; a run that fails fails the row, with each
+ *  service log its output names (`withNamedLogs`), since the row's directory goes with the file. */
 function runShell(
   work: string,
   args: string[],
@@ -134,8 +147,7 @@ exit "$status"
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
       SKILL_SCENARIOS_WORK: work,
-      SKILL_SCENARIOS_POSTGRES_URL: podServices ? postgres : undefined,
-      SKILL_SCENARIOS_NATS_URL: podServices ? nats : undefined,
+      ...services,
       SKILL_SCENARIOS_OMP: omp,
       SKILL_SCENARIOS_FAMILY: "claude",
       SKILL_SCENARIOS_MODEL: "standin",
@@ -149,7 +161,10 @@ exit "$status"
   const output = `${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
-  expect({ code: result.exitCode, output: result.exitCode === 0 ? "" : output }).toEqual({
+  expect({
+    code: result.exitCode,
+    output: result.exitCode === 0 ? "" : withNamedLogs(output),
+  }).toEqual({
     code: 0,
     output: "",
   });
@@ -615,6 +630,7 @@ done`,
           "pg_sql",
           "nats_endpoint",
           "nats_ready",
+          "nats_endpoint",
           "connections_needed",
           "services_up",
           "services_down",

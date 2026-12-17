@@ -14,7 +14,12 @@ go_test(
     data = [
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":podsafety"],
+    env_inherit = [
+        # The pinned Oh My Pi its two real-binary tests run (testbin.OMP): the path names the bytes.
+        "LEGION_TEST_OMP",
+    ],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompdirs",

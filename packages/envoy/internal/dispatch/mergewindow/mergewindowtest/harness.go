@@ -2,12 +2,8 @@ package mergewindowtest
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha1"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -74,12 +70,13 @@ type Pull struct {
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
-// the token it carried.
+// the token it carried. ExternalID is the external_id a create sent, which GitHub lists with the
+// run.
 type PostedCheckRun struct {
-	Method                                  string
-	ID                                      int64
-	Head, Conclusion, Title, Summary, Token string
-	CompletedAt                             time.Time
+	Method                                              string
+	ID                                                  int64
+	Head, Conclusion, Title, Summary, Token, ExternalID string
+	CompletedAt                                         time.Time
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
@@ -297,10 +294,13 @@ func (g *GitHub) Attempts() int {
 // CheckCreateFault interrupts one matching create at the HTTP boundary. Before runs after the
 // request arrives but before GitHub accepts it; After runs after acceptance but before its answer.
 // Neither holds the fake's mutex. LoseResponse accepts the run but returns an unreadable answer.
+// Status, where it is not zero, accepts the run and answers that status in place of 201, as a hop
+// in front of GitHub can answer a request GitHub took.
 type CheckCreateFault struct {
 	Head, Conclusion string
 	Before, After    func()
 	LoseResponse     bool
+	Status           int
 }
 
 func (g *GitHub) FaultNextCheckCreate(fault CheckCreateFault) {
@@ -885,30 +885,15 @@ func (h *Harness) Posted() []PostedCheckRun {
 	return append([]PostedCheckRun(nil), h.GitHub.posted...)
 }
 
-// appKey is the PEM of the one RSA key every App client of this test binary signs with, made at
-// the first ask, as githubapptest.Key writes it. The fake GitHub reads only the bearer token of a
-// request, never the signature of the App's JWT, so one key serves every test, which then skips
-// a 2048-bit key generation each.
-var appKey = sync.OnceValues(func() (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
-})
-
-// appClient is a GitHub App client, signed with the test binary's App key (appKey), of the fake
-// gh.
+// appClient is a GitHub App client, signed with the test binary's App key (githubtest.Key), of the
+// fake gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
 	return appClientWithID(t, gh, 1, options...)
 }
 
 func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	pemText, err := appKey()
-	if err != nil {
-		t.Fatalf("generate App key: %v", err)
-	}
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
@@ -1024,12 +1009,15 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		start := min(max(page-1, 0)*100, total)
 		end := min(start+100, total)
+		if filter == "all" && end < total {
+			githubtest.LinkNextPage(w, r, max(page, 1)+1)
+		}
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
 			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
 				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
-				"output": map[string]any{"title": run.Title, "summary": run.Summary}})
+				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/check-runs/"):
@@ -1137,6 +1125,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var run struct {
 			Name, Status, Conclusion string
 			HeadSHA                  string `json:"head_sha"`
+			ExternalID               string `json:"external_id"`
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
@@ -1156,7 +1145,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
 		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
-			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), CompletedAt: run.CompletedAt})
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ExternalID: run.ExternalID, CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
 				g.mu.Unlock()
@@ -1166,6 +1155,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if fault.LoseResponse {
 				w.WriteHeader(http.StatusCreated)
 				_, _ = w.Write([]byte(`{"id":`))
+				return
+			}
+			if fault.Status != 0 {
+				g.encode(w, fault.Status, map[string]any{"message": "injected answer to a create GitHub took"})
 				return
 			}
 		}

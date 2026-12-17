@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -129,12 +130,12 @@ func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing
 		t.Fatalf("record the implementer's suspension: %v", err)
 	}
 
-	// The root is parked: its tree lingers, its phase is done, and its close queues its own rows
-	// above the release's (workflow's beginLinger).
-	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'done', status = 'backlog',
-		linger_until = now() + interval '1 hour' where key = $1`, rootIssue); err != nil {
-		t.Fatalf("park the root: %v", err)
-	}
+	// The root is parked: its tree lingers, its phase is done (moveRunIssue, which ends its runs),
+	// and its close queues its own rows above the release's (workflow's beginLinger).
+	moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) {
+		until := time.Now().Add(time.Hour)
+		root.Status, root.LingerUntil = "backlog", &until
+	})
 	var closeRow int64
 	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
 		values ('issue_suspend', $1, '{"tree":"LEGION-208","generation":1,"treeGeneration":1}', 0, now(), '', '')
@@ -576,14 +577,12 @@ func TestACancelResumesARoleItsMarkDoesNotRecordThatNoStartBringsBack(t *testing
 }
 
 // nextChangeOfTheRoot moves the root's own generation on to 2, as a next change of the root does,
-// and leaves its tree's run (issues.tree_generation) at 1. It answers the root as the record then
-// holds it, and fails the test unless the two differ.
+// its work again in implementing (moveRunIssue), and leaves its tree's run (issues.tree_generation)
+// at 1. It answers the root as the record then holds it, and fails the test unless the two differ.
 func nextChangeOfTheRoot(t *testing.T, st *Store) record.Issue {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, `update issues set generation = 2 where key = $1`, rootIssue); err != nil {
-		t.Fatalf("move the root's generation on: %v", err)
-	}
+	moveRunIssue(t, st, rootIssue, phase.Implementing, func(root *record.Issue) { root.Generation = 2 })
 	root := record.Issue{Key: rootIssue}
 	var generation, treeGeneration int64
 	if err := st.Pool().QueryRow(ctx, `select tree, generation, tree_generation from issues where key = $1`,
@@ -692,8 +691,10 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 			boundary, stop, _ := releaseTwoRolesThroughTheStore(t, st)
 			stoppedByTheRelease(t, st, claim.RoleImplementer, boundary)
 			stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
-			exec("close the root", `update issues set phase = 'done', status = 'done', linger_until = now() + interval '1 hour'
-				where key = $1`, rootIssue)
+			moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) {
+				until := time.Now().Add(time.Hour)
+				root.Status, root.LingerUntil = "done", &until
+			})
 			exec("open the retro after the root's close", `insert into run_retros
 				(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
 				values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
@@ -705,9 +706,13 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 				Task: woke.Task, WakeKind: woke.Kind, WakeDetail: woke.Detail, RetroWake: true})
 			if tc.readmitted {
 				// A re-admission raises the tree's run with the root's generation (admit's readmit);
-				// generation alone would be the root's next change.
-				exec("re-admit the root into its next run", `update issues set phase = 'implementing', status = 'in_progress',
-					generation = 2, tree_generation = 2, linger_until = null where key = $1`, rootIssue)
+				// generation alone would be the root's next change. The root's next run stands in
+				// implementing as its walk leaves it there (moveRunIssue), and the tree's run is
+				// raised beside it.
+				moveRunIssue(t, st, rootIssue, phase.Implementing, func(root *record.Issue) {
+					root.Status, root.Generation, root.LingerUntil = "in_progress", 2, nil
+				})
+				exec("raise the tree's run with the re-admission", `update issues set tree_generation = 2 where key = $1`, rootIssue)
 				exec("end the retro by the todo", `update run_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',
 					ended_by = 'todo' where issue = $1`, rootIssue)
 			}

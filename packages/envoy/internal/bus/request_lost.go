@@ -54,10 +54,12 @@ import (
 // and a helper waiting for the request's answer reads that answer as the loss once the connection
 // was lost (closedUnder, lossOf), so such a wait never ends with nats.ErrConnectionClosed on a
 // running client; nor does the flush of a request's confirmed publish, which nats.go fails with
-// that error at a drop or a close (publishConfirmedOn), nor a call of a KeyValue's or a
-// KeyWatcher's on a handle of a connection the running client has replaced, which is the loss,
-// unsent when the replacement came before the call (watchedOn): reconnect hooks move the client's
-// stores' handles to the new connection, and Reconnected waits for a hook run before the retry.
+// that error at a drop or a close, or, sent once nats.go has begun to reconnect, keeps for the
+// connection that comes back, and which the request's watch ends at the loss
+// (publishConfirmedOn), nor a call of a KeyValue's or a KeyWatcher's on a handle of a connection
+// the running client has replaced, which is the loss, unsent when the replacement came before the
+// call (watchedOn): reconnect hooks move the client's stores' handles to the new connection, and
+// Reconnected waits for a hook run before the retry.
 // If that run fails before moving a handle, the retry can answer the loss again.
 // Two closes are not losses and stay nats.go's nats.ErrConnectionClosed, which callers read as
 // lasting: a client's own stop (Close, Drain), which recovers nothing (lostOrClosed), and a close
@@ -77,9 +79,11 @@ type connWatch struct {
 	conn *nats.Conn
 	// life is conn's life when the watch began (connLife): closed at nats.go's first report since
 	// then of conn reconnecting, disconnected or closed, which nats.go sends a status listener from
-	// inside its own status change, before it runs any callback of that change. So the life ends at
-	// a drop while every callback of the connection's is still held behind an earlier one, and its
-	// end takes no lock nats.go holds. nil for a watch that follows no connection, and never closed.
+	// inside its own status change, before it runs any callback of that change. The reconnecting of
+	// a reconnect attempt whose handshake failed closes none: that attempt wrote no request
+	// (reportReading). So the life ends at a drop while every callback of the connection's is still
+	// held behind an earlier one, and its end takes no lock nats.go holds. nil for a watch that
+	// follows no connection, and never closed.
 	life <-chan struct{}
 	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats): the count
 	// moves on a reconnect in place, which drops the request while the connection stays the same

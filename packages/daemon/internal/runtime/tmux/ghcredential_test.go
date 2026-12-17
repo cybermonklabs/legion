@@ -758,11 +758,11 @@ func TestAControllerPaneIsRefreshedForTheOwnerItsLaunchRecorded(t *testing.T) {
 // test reads which mint each owner's directory holds.
 type leaseTokens struct{}
 
-func (leaseTokens) Token(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+func (leaseTokens) Token(_ context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-func (leaseTokens) ReadToken(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+func (leaseTokens) ReadToken(_ context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "read-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
@@ -783,19 +783,27 @@ func servesOneOf(repos ...ghrepo.Repository) func(ghrepo.Repository) bool {
 	}
 }
 
-// A pane whose claim the daemon records no repository for is rendered for that same absent
-// repository, at its launch and at every refresh, and never for its default owner: a tree pane
-// launched on no repository, and one the runtime adopted whose record answers the zero
+// claimsOf records repos for every claim, as the daemon's reader of a claim's repositories does
+// for a claim whose issue's pull requests are in them (appauth.ClaimRepositories).
+func claimsOf(repos ...ghrepo.Repository) appauth.ClaimRepositories {
+	return func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) { return repos, nil }
+}
+
+// A pane whose claim the daemon records no repository for the call is rendered for that same
+// absent repository, at its launch and at every refresh, and never for its default owner: a tree
+// pane launched on no repository, and one the runtime adopted whose record answers the zero
 // Repository (ClaimRepository), are both of them that pane. What its directories hold is what
-// every role's bundle holds — the lease of the owner each one is named for, at the role's own
-// permissions — since what a role may do is its App's installation and not what its claim
-// records (appauth.GitHubCredential, INFRA-2543 R2). Neither pane is logged as a failure.
+// every role's bundle holds — the lease of each owner of a repository its claim records, at the
+// role's own permissions, naming those repositories (appauth.GitHubCredential). Neither pane is
+// logged as a failure.
 func TestAPaneWithNoRepositoryIsRenderedForThatSameAbsentRepository(t *testing.T) {
 	ctx := context.Background()
 	var logs strings.Builder
-	bundle := appauth.GitHubCredential(leaseTokens{},
-		servesOneOf(ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")),
-		ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.Default())
+	recorded := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
+	bundle := appauth.GitHubCredential(leaseTokens{}, servesOneOf(recorded...),
+		ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, claimsOf(recorded...),
+		slog.Default())
+
 	var mu sync.Mutex
 	var asked []string
 	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -886,7 +894,9 @@ func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil,
-			appauth.RoleApps{Plan: planOf43}, slog.Default()),
+			appauth.RoleApps{Plan: planOf43}, nil,
+			slog.Default()),
+
 		controllerCredential: staticControllerCredential,
 		claimRepository:      acmeWidgets,
 		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return "prober", nil },
@@ -927,7 +937,7 @@ func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 		return planOf43(ctx, issue, role)
 	}
 	apps := appauth.RoleApps{Deployed: appauth.DeploymentApps{"checker": appauth.Implement}, Plan: plans}
-	credential := appauth.GitHubCredential(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil, apps, slog.Default())
+	credential := appauth.GitHubCredential(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil, apps, nil, slog.Default())
 	var built []string
 	counting := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		built = append(built, issue+"/"+string(role))
@@ -983,7 +993,9 @@ func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	credential := appauth.GitHubCredential(pairTokens{},
 		servesOneOf(ghrepo.MustParse("cybermonklabs/legion"), ghrepo.MustParse("sjawhar/ygo")),
-		pair, nil, nil, appauth.RoleApps{}, slog.Default())
+		pair, nil, nil, appauth.RoleApps{}, claimsOf(ghrepo.MustParse("sjawhar/ygo")),
+		slog.Default())
+
 	f := newFakeServerRuntime(t, credential, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	token, err := claim.NewToken("omp", "LEGION-48", claim.RoleImplementer)
 	if err != nil {

@@ -67,7 +67,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
    If neutrality is uncertain or disputed, or behaviour changes, return the change to implementation.
-   The tester fails the round, and the reviewer requests changes.
+   The tester fails the round, and the reviewer requests changes; in the one pass after the third round, they give the change to the implementer on Envoy instead.
    Run no check on that rejected own commit as a substitute for returning it.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
@@ -78,7 +78,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
-   Keep each repository's protection and last-push-approval restrictions.
+   Keep each repository's protection and last-push-approval restrictions, read as part 2 of `skill://legion-pr-state` says.
 
 6. **Mark live checks only where compatible.**
    For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.

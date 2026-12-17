@@ -48,7 +48,7 @@ import (
 // A Dispatch of a release before read requests lists verify requests alone (verifyRequestKeys), so
 // it reads none of these and leaves each in the bucket until its TTL; a listener of a release
 // before them decodes one as a record stored under another key than its own and keeps none of it
-// (decodeState).
+// (DecodeState).
 const (
 	// readKeyPrefix begins every read request's key: readKeyPrefix, then the head's record key,
 	// five tokens as a verify request has (isRequestKey).

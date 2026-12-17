@@ -2090,7 +2090,7 @@ export const dispatchToolSpecs = [
       "ask, is 400 INVALID_ANSWER; an ask already answered is 409 ASK_CLOSED, one already " +
       "resolved 409 ASK_RESOLVED, and one on a closed issue 409 ISSUE_CLOSED. The answer goes to " +
       "the agent that asked, to each follower of the ask, and to each agent and role its text " +
-      "names. In a session where AskGate is on, AskGate reviews the answer before it is sent.",
+      "names.",
     arguments: (z) => ({
       ask: z
         .string()
@@ -3131,12 +3131,34 @@ export const dispatchToolSpecs = [
       "verdict only when the proposed group exactly matches the run's ordered members and heads. " +
       "Otherwise its verdict is not_tested. The report lists any CI runs the bot started " +
       "and each reason the day fails as a print-only day. These reasons are no group, no run, " +
-      "no known membership, a CI run the bot started, or a day not over. With no such reason, " +
-      "it says the day stands. Any comparison coverage diagnostics follow in a separate Diagnostics " +
+      "no known membership, a CI run the bot started, a day not over, or a stage or land group. " +
+      "With no such reason, it says the day stands. Any comparison coverage diagnostics follow in a separate Diagnostics " +
       "section: groups_not_tested and no_known_cause. These diagnostics never fail the day. " +
       "--json prints the complete wire answer.",
     arguments: (z) => ({
       repo: z.string().describe("The repository, owner/name, such as cybermonklabs/legion."),
+      day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
+      json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    }),
+    validation: {
+      check: (value) => mergeBotDayProblem(value) === undefined,
+      message: "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+      refusal: (value) =>
+        mergeBotDayProblem(value) ?? "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_merge_bot_staging",
+    example: { repo: "acme/widgets", day: "2026-12-07" },
+    description:
+      "Read the merge bot's stagings started on one UTC day, oldest first. Each staging shows " +
+      "its verdict, ordered members, sent and intended pushes, runs, cancellation counts and " +
+      "member departures with their reasons, tests and issue comment links. Tests and comment " +
+      "links are empty for projects the caller cannot see. This command writes nothing. " +
+      "--json prints the complete wire answer.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name."),
       day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
       json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
     }),
@@ -3342,16 +3364,14 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_delete",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Delete a document of an issue or of a project, on an open or a closed issue, written in or not. " +
-      "Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when, " +
-      "and appends artifact.removed to the issue's history, or to a project document's own events. " +
-      "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
-      "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
-      "while its events, comments, asks, reviews, check results and links still read as for a live document; " +
-      "dispatch artifact-restore brings it back, and no upload can take its name or its slug until then. " +
-      "A second delete of a deleted document changes nothing and prints who deleted it and when. " +
-      "The issue's primary document and a document that plays a role, such as the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE, saying which; " +
-      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      "Remove a document of an open issue that is still untouched: made by typing a title and never written in. " +
+      "Only a person's credential removes one; a session's credential is refused 403 OAUTH_SCOPE_REQUIRED. " +
+      "The removal is permanent: Dispatch keeps no row of the document and marks nothing deleted, appends artifact.removed to the issue's history, " +
+      "and the document's name takes a new upload. No restore brings it back. " +
+      "A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link is refused 409 ARTIFACT_NOT_UNTOUCHED, saying which; " +
+      "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
+      "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
+      "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3359,7 +3379,7 @@ export const dispatchToolSpecs = [
       artifact: z
         .string()
         .describe(
-          "The document's artifact id, slug, or filename; a deleted one is found by each too."
+          "The document's artifact id, slug, or filename; a document already marked deleted is found by each too."
         ),
     }),
     validation: documentOwnerValidation(true),
@@ -3369,14 +3389,10 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_restore",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. " +
-      "It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, " +
-      "and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. " +
-      "A restore of a live document changes nothing and prints the document. " +
-      "Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. " +
-      "Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
-      "dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; " +
-      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
+      "every restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
+      "A document already marked deleted stays deleted, and its reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when; " +
+      "its events, comments, asks, reviews, check results and links still read as for a live document. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3644,7 +3660,7 @@ export const dispatchToolSpecs = [
       "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
       "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
       "It answers a decision or unread with a reason, never a partial decision. " +
-      "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+      "This POST writes no row and appends no event.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
       body: z

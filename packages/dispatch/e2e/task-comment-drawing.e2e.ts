@@ -116,7 +116,7 @@ import {
   watchAnswers,
 } from "./task-drawing/surfaces";
 import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
-import { expect, test } from "./test";
+import { type Browser, expect, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
@@ -147,20 +147,20 @@ test("task drawing/version-tree: a stored version drawn from its server tree hid
 });
 
 // SLOW(>=2s): four documents written and each stored version opened with the display trees taken
-// out of every answer, so the version view parses its Markdown with the editor's setMarkdown.
-test("task drawing/version-browser-parse: a version drawn from its own Markdown by the editor's parse keeps the html atom and hides it", async ({
+// out of every answer, so the version view parses its Markdown with the editor's setMarkdown; then
+// two definition texts stored and each version opened for the same parse.
+test("task drawing/browser-parse: a version drawn from its own Markdown by the editor's parse keeps the html atom and hides it, and the editor's parse of a definition of [x] or [ ] after a task reads the box as the task's, with no link", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(180_000);
-  await versionBrowserParseRow(browser, testInfo);
-});
-
-// SLOW(>=2s): two versions stored and each opened for the editor's own parse of its Markdown.
-test("task drawing/definition-browser-parse: the editor's parse of a definition of [x] or [ ] after a task reads the box as the task's, with no link", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  await definitionBrowserParseRow(browser, testInfo);
+  test.setTimeout(300_000);
+  await test.step("forms: each version drawn from the editor's parse of its Markdown", async () => {
+    await versionBrowserParseRow(browser, testInfo);
+  });
+  await test.step("definitions: each definition text read by the editor's parse", async () => {
+    // Both parts seed the same project key; the definitions start from an empty database.
+    await resetDatabase();
+    await definitionBrowserParseRow(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): four documents written, each opened as its stored version and, its issue closed,
@@ -172,11 +172,9 @@ test("task drawing/read-access selection: a selection dragged from the task's bo
   await readAccessSelectionRow(browser, testInfo);
 });
 
-// SLOW(>=2s): thirteen open asks, the Inbox, and each ask's card picked in the reading column.
-test("task drawing/block-small: an ask card's question body draws the form's box, state and block with its comment hidden", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(180_000);
+/** Thirteen open asks, the Inbox, and each ask's card picked in the reading column, each
+ *  question drawn whole. */
+async function blockSmallPart(browser: Browser, testInfo: TestInfo): Promise<void> {
   const asks = await seedAsks(askFixtures());
   const evidence = new RowEvidence(testInfo, "task drawing/block-small");
   const alice = await probedContext(browser, FIXTURE_WORDS);
@@ -214,13 +212,10 @@ test("task drawing/block-small: an ask card's question body draws the form's box
     await alice.close();
   }
   await evidence.attach();
-});
+}
 
-// SLOW(>=2s): one ask of over 500 nodes, the Inbox, its card picked, and its body drawn in slices.
-test("task drawing/block-sliced: a question of over 500 nodes draws through the sliced build and replace with its comment hidden and its tree unchanged", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
+/** One ask of over 500 nodes, the Inbox, its card picked, and its body drawn in slices. */
+async function blockSlicedPart(browser: Browser, testInfo: TestInfo): Promise<void> {
   const fixture = slicedFixture();
   const [ask] = await seedAsks([fixture]);
   const evidence = new RowEvidence(testInfo, "task drawing/block-sliced");
@@ -256,6 +251,22 @@ test("task drawing/block-sliced: a question of over 500 nodes draws through the 
     await alice.close();
   }
   await evidence.attach();
+}
+
+// SLOW(>=2s): thirteen open asks, the Inbox, and each ask's card picked in the reading column;
+// then one ask of over 500 nodes, the Inbox again, its card picked, and its body drawn in slices.
+test("task drawing/block: an ask card's question body draws the form's box, state and block with its comment hidden, and a question of over 500 nodes draws through the sliced build and replace with its tree unchanged", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  await test.step("small questions: each card question drawn whole", async () => {
+    await blockSmallPart(browser, testInfo);
+  });
+  await test.step("sliced question: a question of over 500 nodes drawn in slices", async () => {
+    // Both parts seed the same project key; the sliced question starts from an empty database.
+    await resetDatabase();
+    await blockSlicedPart(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): thirteen open asks and the Inbox, each short row's preview read.
@@ -653,28 +664,25 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
 });
 
 // SLOW(>=2s): separate asks and contexts read a pending preview's exact source and completed
-// recovery, then a failed preview with the drawing engine's chunk refused and reloads spent.
-test("task drawing/source-fallbacks: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it", async ({
+// recovery, then a failed preview with the drawing engine's chunk refused and reloads spent; then
+// a two-comment document written and edited, the command line run three times, the versions
+// panel's diff drawn, and a search read in the palette.
+test("task drawing/source: a preview whose parse is owed, and one whose drawing module failed to load, each hold their exact source with the comment, and the owed one then draws without it; and the command line, the version diff and the raw search excerpt keep both comments of a two-comment source byte for byte", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   await test.step("pending fallback: exact source with its comment, then recovery", async () => {
     await pendingSourceRow(browser, testInfo);
   });
   await test.step("failed fallback: exact source with its comment when the module fails", async () => {
-    // Both parts seed the same project key; the failed fallback starts from an empty database.
+    // Each part seeds the same project key, so each after the first starts from an empty database.
     await resetDatabase();
     await failedSourceRow(browser, testInfo);
   });
-});
-
-// SLOW(>=2s): a two-comment document written and edited, the command line run three times, the
-// versions panel's diff drawn, and a search read in the palette.
-test("task drawing/source-bytes: the command line, the version diff and the raw search excerpt keep both comments of a two-comment source byte for byte", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(180_000);
-  await sourceBytesRow(browser, testInfo);
+  await test.step("source bytes: the command line, the version diff and the raw search excerpt", async () => {
+    await resetDatabase();
+    await sourceBytesRow(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): a target document, a citing document whose five blocks the test hook cuts, a
