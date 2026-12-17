@@ -76,7 +76,7 @@ var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vecto
 // off, still leaves the observed repairs queued. A second of reads keeps the pick's transaction
 // within the 5 s every transaction of the server keeps.
 const (
-	meaningVectorOwnerUnreadableStartWait = time.Second
+	meaningVectorOwnerUnreadableStartWait = 0
 	meaningVectorOwnerUnreadableStartPoll = 20 * time.Millisecond
 )
 
