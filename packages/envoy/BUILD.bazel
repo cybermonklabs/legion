@@ -58,6 +58,19 @@ exports_files(
     ],
 )
 
+# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "docker/Dockerfile",
+        "docker/merge-window.Dockerfile",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
 # under this directory.
@@ -946,13 +959,14 @@ exports_files(
 # naming it when there is none. Then the wrapper runs
 # `docker buildx build --tag` with that tag and with the options, the Dockerfile and the context
 # this command names. Its data are the Dockerfile, the .dockerignore and each COPY source: the two
-# notices scripts, go.mod and go.sum, and the three directories the Dockerfile copies whole, as the
-# context_files of each package under them (every file but the test files and testdata the
-# .dockerignore drops, BUILD.bazel included), so a test file of them reaches no image build and
-# Bazel compiles nothing of the command on the host before Docker compiles it inside the image.
-# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The wrapper is in
-# its deps (merge_window_image_build), not its data: it runs the build and is not a file the build
-# reads, and that check lets the data hold only files the build reads.
+# notices scripts, go-licenses' module under tools/pinned, go.mod and go.sum, and the three
+# directories the Dockerfile copies whole, as the context_files of each package under them (every
+# file but the test files and testdata the .dockerignore drops, BUILD.bazel included), so a test
+# file of them reaches no image build and Bazel compiles nothing of the command on the host before
+# Docker compiles it inside the image. .github/scripts/check-image-trigger-paths.sh holds the list
+# to the Dockerfile.
+# The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
+# a file the build reads, and that check lets the data hold only files the build reads.
 # keep
 step_test(
     name = "merge_window_image",
@@ -977,6 +991,7 @@ step_test(
         "//packages/envoy/internal/logging:context_files",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
     ],
     tags = [
         "no-sandbox",
@@ -1040,6 +1055,7 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
+        "//tools:pinned_go_licenses",
     ],
     deadline = 1200,
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
@@ -1327,6 +1343,8 @@ step_test(
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
+        # go-third-party-notices.sh builds go-licenses from it.
+        "//tools:pinned_go_licenses",
     ],
     directory = "packages/envoy",
     tags = [
