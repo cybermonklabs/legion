@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -234,6 +235,20 @@ func (j joinedStep) head() string {
 	return cmp.Or(j.row.HandoffCommit, j.told)
 }
 
+// standsAt says whether the step's report stands at pr's head: it is of that head, or every move
+// from the head it is of to pr's head is judged a forward merge of main, which keeps a pass and an
+// approval (spec v129 R13, R27; the owner's answers of 2026-12-19: a merge of main keeps each pass
+// and never resets an approval). A move still owed its judgement holds the whole join before this is
+// read (settleJoin, movesOwed).
+func (j joinedStep) standsAt(pr record.PullRequest) bool {
+	head := j.head()
+	if head == pr.HeadSHA {
+		return true
+	}
+	decided, forward := classify.ForwardMergesFrom(pr, head)
+	return decided && forward
+}
+
 // workFrom is the step of w's task whose work the steps standing at from read: the first step
 // before from's place whose recorded type is implementation, the step a failed step returns the
 // work to when its report names none (returnTarget), whose completion reported the commit the
@@ -284,9 +299,10 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
-//   - A push is on its way while a review of the join holds an approval: every report stays, and
-//     the join waits for the head the push brings, where it judges each other case here as if that
-//     head's synchronize had come first. Nothing restarts or returns on the head the push leaves.
+//   - A push is on its way while a review of the join holds an approval, or a move of the head is
+//     owed its judgement (moveReadOwed): every report stays, and the join waits for the head the
+//     push brings or the judgement, where it judges each other case here as if that head's
+//     synchronize had come first. Nothing restarts or returns on the head the push leaves.
 //   - A report is of another head: each stale step starts again on the pull request's head,
 //     and the join waits for its report before returning or advancing.
 //   - Each step passed on the current heads, but GitHub has not given a merge state the round ends
@@ -310,6 +326,9 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		if !slices.Contains(task.JoinReported, at) {
 			return nil
 		}
+	}
+	if pr != nil && !pr.Linked && movesOwed(*pr) {
+		return nil
 	}
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
@@ -367,7 +386,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	}
 	var stale []joinedStep
 	for _, step := range steps {
-		if pr != nil && (step.head() != pr.HeadSHA || step.invalidated) {
+		if pr != nil && (!step.standsAt(*pr) || step.invalidated) {
 			stale = append(stale, step)
 		}
 	}

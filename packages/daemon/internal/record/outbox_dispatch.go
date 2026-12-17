@@ -263,13 +263,18 @@ type PlanDocument struct {
 	Version    int    `json:"version"`
 }
 
-// PlanRecordTask is one task of a plan: its id, its steps in order, each a role or `role:key`, and
-// the tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for
-// a task that needs none. Needs is nil in a row the release before wrote, which carried no needs:
-// the write then carries no member, and Dispatch reads the plan's needs as not recorded. The
-// release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
-// "Rolling back the release that records each task's needs", takes `needs` off each queued row
-// before that release boots.
+// PlanRecordTask is one task of a plan: its id, its steps in order, each a role or `role:key`, the
+// tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for a
+// task that needs none, whether its work merges by itself (the walk's Merges), and the branch it
+// works on (record.PlanTask.BranchOf), "" for a task that has not started, which has none yet. A
+// waiting issue of another project reads the task's merge and branch back from Dispatch to know
+// when all of the issue's planned merges are on its default branch (blockers' workMerged). Needs is
+// nil in a row the release before the needs wrote, and Merges and Branch in a row the release before
+// them wrote: the write then carries no member, and Dispatch reads that part of the plan as not
+// recorded. The releases before decode strictly (DisallowUnknownFields), so the ways back in
+// docs/kubernetes.md, "Rolling back the release that records each task's needs" and "Rolling back
+// the release that records each task's merge and branch", take those members off each queued row
+// before such a release boots.
 //
 // Each step is its own word (plan.Words), so the two steps of a join (`tester+reviewer`) are two
 // words: a Dispatch of the release before the one that joins steps refuses a word with `+` (400
@@ -277,9 +282,11 @@ type PlanDocument struct {
 // release takes either form, so neither the daemon nor Dispatch need deploy first. A later release
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID     string    `json:"id"`
+	Steps  []string  `json:"steps"`
+	Needs  *[]string `json:"needs,omitempty"`
+	Merges *bool     `json:"merges,omitempty"`
+	Branch *string   `json:"branch,omitempty"`
 }
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }

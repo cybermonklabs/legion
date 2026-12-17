@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps, fixes}. plan is " +
 			"the plan of the " +
 			"issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, " +
-			"tasks: [{id, steps, needs}]}, " +
-			"needs null where the write recorded none, and the plan null for an issue " +
+			"tasks: [{id, steps, needs, merges, branch}]}, " +
+			"needs, merges and branch each null where the writes recorded none, and the plan null for an issue " +
 			"with none; ratings is the rating of its retros, in the " +
 			"order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step " +
 			"records, ended_at the latest end and duration_seconds the whole seconds between them, each null where " +

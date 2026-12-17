@@ -163,6 +163,16 @@
         "string"
       ]
     },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssuePlanV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "plan_artifact_id": {
       "type": "string"
     },
@@ -186,6 +196,12 @@
     },
     "project": {
       "type": "string"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePullRequest"
+      },
+      "type": "array"
     },
     "rank": {
       "type": "string"

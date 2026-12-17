@@ -40,11 +40,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -159,9 +163,8 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 // head conflicting before the reviewer completes, and the reviewer's completion then has the daemon
 // ask the implementer to merge forward. It then reads the pr-blocked notices the architect took
 // since the round began: one, naming the stalled-work skill and the counted and conflict rounds,
-// where notice says so, else none; and the implementer's phases row's count of rounds.
+// where notice says so, else none; and the task's count of rounds (counts).
 func (r *stalledRounds) round(counted int, head string, conflict bool, wantCounted, wantConflicts int, notice bool) {
-	t := r.t
 	name := fmt.Sprintf("counted round %d", counted)
 	if conflict {
 		name = "the conflict round"
@@ -186,9 +189,9 @@ func (r *stalledRounds) round(counted int, head string, conflict bool, wantCount
 			r.told = append(r.told, stalledNotice{Round: name, Reason: each.Reason})
 		}
 	}
-	row := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleImplementer)
-	r.note("after %s at %s: the implementer's row counts %d rounds, %d of them conflict rounds; the architect took pr-blocked %q",
-		name, head, row.Rounds, row.ConflictRounds, blocked)
+	counts := r.counts()
+	r.note("after %s at %s: the task counts %d rounds, %d of them conflict rounds; the architect took pr-blocked %q",
+		name, head, counts.Rounds, counts.ConflictRounds, blocked)
 	assertion := fmt.Sprintf("pr-blocked-at-%d", counted)
 	if conflict {
 		assertion = "pr-blocked-at-conflict"
@@ -196,9 +199,9 @@ func (r *stalledRounds) round(counted int, head string, conflict bool, wantCount
 	if notice {
 		assertion = fmt.Sprintf("notice-at-%d", counted)
 	}
-	if row.Rounds-row.ConflictRounds != wantCounted || row.ConflictRounds != wantConflicts {
-		r.fail(assertion, "after %s the row counts %d rounds with %d conflict rounds, want %d counted and %d conflict",
-			name, row.Rounds, row.ConflictRounds, wantCounted, wantConflicts)
+	if counts.Rounds-counts.ConflictRounds != wantCounted || counts.ConflictRounds != wantConflicts {
+		r.fail(assertion, "after %s the task counts %d rounds with %d conflict rounds, want %d counted and %d conflict",
+			name, counts.Rounds, counts.ConflictRounds, wantCounted, wantConflicts)
 	}
 	if !notice {
 		if len(blocked) != 0 {
@@ -337,11 +340,34 @@ func (r *stalledRounds) reviewerAgain() *liveClaimant {
 }
 
 // keep notes the run's report: each pr-blocked notice the architect took, with the round it
-// followed, and the implementer's row's counts of rounds.
+// followed, and the task's counts of rounds (counts).
 func (r *stalledRounds) keep() {
 	encoded := fmt.Sprintf("%q", r.told)
 	r.note("every pr-blocked notice the architect took: %s", encoded)
-	row := rolePhaseRow(r.t, r.st.Pool(), r.key, claim.RoleImplementer)
+	counts := r.counts()
 	r.note("report: {\"check\": \"c-stalled-work part one\", \"rounds\": %d, \"conflict_rounds\": %d, \"cap_told\": %d, \"pr_blocked\": %d}",
-		row.Rounds, row.ConflictRounds, row.CapTold, len(r.told))
+		counts.Rounds, counts.ConflictRounds, counts.CapTold, len(r.told))
+}
+
+// counts is the issue's counts of returns where the daemon keeps them (record.Store.ReturnCounts):
+// on the plan_tasks row of its one task, default, since the daemon writes the project's default
+// steps as the plan of an issue no owner's plan reached, and on the implementer's phases row only
+// for an issue with no plan rows, which this issue is not once the daemon has started its work.
+func (r *stalledRounds) counts() record.ReturnCounts {
+	r.t.Helper()
+	var counts record.ReturnCounts
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, r.key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the record holds no issue %s", r.key)
+		}
+		counts, err = r.records.ReturnCounts(ctx, tx, r.key, issue.Generation, planwords.DefaultTask)
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the counts of returns of %s: %v", r.key, err)
+	}
+	return counts
 }

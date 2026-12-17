@@ -103,8 +103,14 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
-			t.Fatalf("the turn read %v singly and listed the project %d times, want the one listing and no single read", asked, listings)
+		// The listing names no pull request, so each blocker it shows open is read once more, singly,
+		// for the turn's read of its merge (readMerges); the children come from the listing alone.
+		var blocking []string
+		for i := 1; i <= blockers.ReadFanout+1; i++ {
+			blocking = append(blocking, ownBlocker(i))
+		}
+		if asked, listings := slices.Sorted(slices.Values(client.asked())), client.listings(); !slices.Equal(asked, slices.Sorted(slices.Values(blocking))) || listings != 1 {
+			t.Fatalf("the turn read %v singly and listed the project %d times, want the one listing and each blocker read once for its merge", asked, listings)
 		}
 		if row := tickMirrored(t, pool)[filedChild]; row.Status != "triage" || row.Parent != startedParent {
 			t.Fatalf("the mirror holds %s as %+v, want the listing's reading: triage under %s", filedChild, row, startedParent)

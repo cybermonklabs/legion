@@ -203,6 +203,10 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			if !strings.Contains(statement.SQL, "from pull_requests") {
 				continue
 			}
+			if mirrorRead(statement.SQL) {
+				wantNoHistoryKey(t, "the record of "+key, statement)
+				continue
+			}
 			if !strings.Contains(statement.SQL, "from pull_requests where issue = any($1)") {
 				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
 				continue
@@ -260,6 +264,10 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
 	}
 	for _, statement := range trace.since(mark) {
+		if mirrorRead(statement.SQL) {
+			wantNoHistoryKey(t, "the missing issue", statement)
+			continue
+		}
 		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
@@ -279,6 +287,25 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	}
 	t.Logf("control: omitting root %s changes %s's root rank from %q to %q",
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
+}
+
+// mirrorRead is whether sql is the blocked judgement's read of the Dispatch mirror
+// (record.Postgres.DispatchIssuesOf, through blockers.Load): it reads the pull requests of each
+// issue it loads that the daemon records, which decide whether that issue's work has merged (R14),
+// and only the rows of the keys it is given and the issues they wait on.
+func mirrorRead(sql string) bool {
+	return strings.Contains(sql, "from dispatch_issues i left join dispatch_claims c")
+}
+
+// wantNoHistoryKey fails t where statement, a mirror read reader sent, names an issue of the
+// history among its keys: the judgement loads the rows of the issues it judges, never the project's.
+func wantNoHistoryKey(t *testing.T, reader string, statement tracedStatement) {
+	t.Helper()
+	for _, arg := range statement.Args {
+		if keys, ok := arg.([]string); ok && slices.ContainsFunc(keys, historyKey) {
+			t.Errorf("%s read the mirror of %v, which names an issue of the history", reader, keys)
+		}
+	}
 }
 
 // omitRecordIssue removes a related issue from the projection's input as a negative control.

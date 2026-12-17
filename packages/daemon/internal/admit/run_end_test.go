@@ -90,7 +90,7 @@ func appliedFactKinds(t *testing.T) []string {
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
+			EntrySweep GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
@@ -534,7 +534,6 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// A merge read's end with no answer names no issue here, so it moves nothing.
 		intake.MergeUnread{},
-		intake.ForwardMergeComputed{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

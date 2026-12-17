@@ -409,7 +409,9 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // It starts when its needs are done (startReady); the issue stands where its tasks then put it
 // (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
 // start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
-// (moveTask), and the issue stands where its tasks then put it (putScope): for a task alone, the
+// (moveTask), the run's plan node is written again, naming that branch (WritePlan), whether the
+// start then runs or open children hold it, and the issue stands where its tasks then put it
+// (putScope): for a task alone, the
 // phase of step 1. The Dispatch status of that phase is queued over the status Dispatch shows, not
 // through Engine.status: a hold changes no status, so the record still reads the status of the phase
 // the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
@@ -502,6 +504,10 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		return err
+	}
+	// The start may have given the task its branch (startTaskCopy), which the plan node names.
+	if err := e.WritePlan(ctx, tx, s.issue); err != nil {
 		return err
 	}
 	s.issue.Status = status

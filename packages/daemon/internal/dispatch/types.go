@@ -23,9 +23,6 @@ type Client interface {
 	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
 	// the line that wait for a slot.
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
-	// ForwardMerges reads one pair through Dispatch's conflict worker. A failed or unsupported
-	// remote read is recorded by the caller, not retried as an outbox delivery failure.
-	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -317,12 +314,16 @@ type PlanDocument struct {
 }
 
 // PlanTask is one task of a plan's write: its id, its steps in order, each a role or `role:key`,
-// and the tasks it needs, each by its id, [] for a task that needs none. A nil Needs writes no
-// member, which Dispatch reads as needs not recorded.
+// the tasks it needs, each by its id, [] for a task that needs none, whether its work merges by
+// itself, and the branch it works on, "" for a task with no branch yet. A nil Needs, Merges or
+// Branch writes no member, which Dispatch reads as not recorded. Dispatch fills a merge and a branch
+// at the version it holds, so the daemon writes the plan again when a task takes its branch.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID     string    `json:"id"`
+	Steps  []string  `json:"steps"`
+	Needs  *[]string `json:"needs,omitempty"`
+	Merges *bool     `json:"merges,omitempty"`
+	Branch *string   `json:"branch,omitempty"`
 }
 
 // LegionLabel is the Dispatch label that hands an issue to Legion. A human sets it from the issue
@@ -438,6 +439,63 @@ type Issue struct {
 	// (intake.DetailLinks).
 	Links      []IssueLink
 	LinksKnown bool
+	// PullRequests is every pull request Dispatch attributes to the issue as its row read lists
+	// them (`pull_requests`): the open ones first, then the merged ones, then the closed ones, empty
+	// for none. PullRequestsKnown says the read listed them at all: a Dispatch release that serves
+	// no `pull_requests`, and an Issue made from a listing, say nothing of them, which is never no
+	// pull request.
+	PullRequests      []IssuePullRequest
+	PullRequestsKnown bool
+	// Plan is the plan of the issue's newest run as its row read serves it (`plan`), nil where the
+	// read serves none: an issue with no plan record, a Dispatch release that serves no plan, and an
+	// Issue made from a listing. The blocker merge read takes the issue's planned merges from it
+	// (IssuePlan.Planned).
+	Plan *IssuePlan
+}
+
+// IssuePlan is the plan of an issue's newest run as Dispatch's row read serves it: the run and each
+// task of the plan with what decides the issue's planned merges.
+type IssuePlan struct {
+	Generation int64           `json:"generation"`
+	Tasks      []IssuePlanTask `json:"tasks"`
+}
+
+// IssuePlanTask is one task of an IssuePlan: its id, the tasks it needs, whether its work merges by
+// itself, and the branch it works on, "" for a task with no branch yet. Each of the three is nil
+// where the daemon that wrote the plan did not record it: a daemon release before the member.
+type IssuePlanTask struct {
+	ID     string    `json:"id"`
+	Needs  *[]string `json:"needs"`
+	Merges *bool     `json:"merges"`
+	Branch *string   `json:"branch"`
+}
+
+// Planned is the branch of each of the plan's planned merges, each task whose work merges by itself
+// as its writer recorded it, in the plan's order, "" for one with no branch yet. Nil where the plan
+// cannot say: a task whose merge or branch its writer did not record, or no task that merges.
+func (p *IssuePlan) Planned() []string {
+	if p == nil {
+		return nil
+	}
+	var planned []string
+	for _, task := range p.Tasks {
+		if task.Merges == nil || task.Branch == nil {
+			return nil
+		}
+		if *task.Merges {
+			planned = append(planned, *task.Branch)
+		}
+	}
+	return planned
+}
+
+// IssuePullRequest is the pull request Dispatch attributes to an issue, as its issue reads name
+// it: its repository, number, state (open, merged or closed) and address.
+type IssuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	URL    string `json:"url"`
 }
 
 // IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its

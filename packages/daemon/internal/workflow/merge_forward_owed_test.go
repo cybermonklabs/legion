@@ -27,9 +27,11 @@ import (
 // The plan `implementer reviewer planner`: a daemon before this one asked the implementer in
 // reviewing (legacyRoundAsk), and a later read finds the head mergeable, which clears the record's
 // confirmed conflict and leaves the ask, which the implementer can still act on. The approval then
-// starts the planner, which is held, as the fence reads it: the owed ask decides, whatever GitHub
-// last answered for the head.
-func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T) {
+// starts the planner, past the task's last review step, where the merge of the base is the
+// merger's (L25, withdrawPastReview): the implementer is told once that the merge is no longer its
+// work, and the planner is not held, as the fence reads it, whatever GitHub last answered for the
+// head.
+func TestAPlannerStartedPastTheReviewIsNotHeldAndTheImplementersAskIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
 	pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), "implementer", "reviewer", "planner")
@@ -45,13 +47,13 @@ func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T)
 		t.Fatalf("after the approval the issue is in %s, want planning", got)
 	}
 	want := []record.MergeForwardMessage{implementerAsked(phase.Reviewing, why), heldIn(claim.RoleReviewer, phase.Reviewing, why),
-		heldIn(claim.RolePlanner, phase.Planning, why)}
+		withdrawnIn(phase.Planning, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-		t.Errorf("the merge-forward messages are %+v, want %+v: the planner starts while the implementer's ask is owed", got, want)
+		t.Errorf("the merge-forward messages are %+v, want %+v: past the review the implementer's ask is withdrawn and the planner is not held", got, want)
 	}
 	issue := storedIssue(t, pool, "LEGION-208")
-	if worker, held := heldWorker(issue, nil, recordedPR(t, pool, "LEGION-208"), record.StandsAt(issue)); !held || worker != claim.RolePlanner {
-		t.Errorf("the fence's held rule names %q (held %t), want the planner", worker, held)
+	if worker, held := heldWorker(issue, nil, recordedPR(t, pool, "LEGION-208"), record.StandsAt(issue)); held {
+		t.Errorf("the fence's held rule names %q, want nobody: the merge is the merger's past the review", worker)
 	}
 }
 

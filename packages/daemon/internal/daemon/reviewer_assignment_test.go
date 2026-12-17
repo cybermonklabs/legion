@@ -96,7 +96,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
 		reviewCommits:   w.reviewCommits,
-		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, base, head string) error {
+		prepareReview: func(_ context.Context, _ string, _, _ ghrepo.Repository, _, base, head string) error {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
 			rig.prepared = append(rig.prepared, preparedReview{base: base, head: head})

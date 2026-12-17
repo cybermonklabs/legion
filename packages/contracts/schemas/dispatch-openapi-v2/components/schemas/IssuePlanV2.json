@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanTaskV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "generation",
+    "tasks"
+  ],
+  "type": "object"
+}

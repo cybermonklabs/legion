@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
@@ -2177,16 +2178,15 @@ type issuePullRequest struct {
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own
-// backlink count where its query asks for none (issueReadCountsBacklinks), and GET
-// /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
-// its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
-// one batch of the row's statement and its external links', the two statements PATCH's answer
-// runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
-// getIssueV2 does not name it, since issueReadV2 carries no pull request
-// (dispatch://INFRA-4071/spec R2).
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart) but pullRequests and
+// plan, less the issue's own backlink count where its query asks for none
+// (issueReadCountsBacklinks), and GET /api/v2/issues/{key} its pull requests, its newest plan, its
+// artifacts unless its exclude= names them and each other part only where its include= names it
+// (the route map's J3). Given no part, readIssueParts reads the row alone: one batch of the row's
+// statement and its external links', the two statements PATCH's answer runs
+// (loadIssueWithProgress), and no second batch.
 type issueReadParts struct {
-	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, pullRequests, plan, approvalGate bool
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
@@ -2212,6 +2212,8 @@ type issueRead struct {
 	gatedSteps        []string
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	pullRequests      []issuePullRequest
+	plan              *workflowstore.Plan
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
@@ -2325,6 +2327,26 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 				return nil
 			}
 			read.pullRequest = pullRequest
+			return err
+		})
+	}
+	if parts.pullRequests && !atCut {
+		first.Queue(issuePullRequestsStatement, key).Query(func(rows pgx.Rows) error {
+			read.pullRequests = []issuePullRequest{}
+			for rows.Next() {
+				pullRequest, err := scanIssuePullRequest(rows)
+				if err != nil {
+					return err
+				}
+				read.pullRequests = append(read.pullRequests, *pullRequest)
+			}
+			return rows.Err()
+		})
+	}
+	if parts.plan {
+		first.Queue(workflowstore.NewestPlanStatement, key).Query(func(rows pgx.Rows) error {
+			plan, err := workflowstore.NewestPlanOf(rows, key)
+			read.plan = plan
 			return err
 		})
 	}
@@ -2575,20 +2597,26 @@ func issueBlocksSelect(from string) string {
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
 // issuePullRequestStatement reads the pull request pull_request_heads attributes to an issue, $1
-// its key: an open one first, else a merged one, else a closed one, and within each state the
-// order of delivery.NewestMergeFirst. Open and closed rows hold no merged_at (upsertHeadRow writes
-// it only for merged rows), so they order by the highest number, then the repository. Open and
-// merged rows are thus in delivery.NewestPullRequestHead's order, so the header and the results
-// read name the same pull request.
+// its key: the first of issuePullRequestsStatement's order. Open and merged rows are in
+// delivery.NewestPullRequestHead's order, so the header and the results read name the same pull
+// request.
 //
 // It answers no row for an issue none is attributed to. Its filter is the leading column of
 // pull_request_heads_issue_head (issue_key, head_sha), and an issue's rows are its handful of
 // pull requests. scanIssuePullRequest decodes it.
-const issuePullRequestStatement = `
+const issuePullRequestStatement = issuePullRequestsStatement + `
+		limit 1
+	`
+
+// issuePullRequestsStatement reads every pull request pull_request_heads attributes to an issue,
+// $1 its key: the open ones first, then the merged ones, then the closed ones, and within each
+// state the order of delivery.NewestMergeFirst. Open and closed rows hold no merged_at
+// (upsertHeadRow writes it only for merged rows), so they order by the highest number, then the
+// repository.
+const issuePullRequestsStatement = `
 		select repo, number, state, url from pull_request_heads
 		where issue_key = $1
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
-		limit 1
 	`
 
 // scanIssuePullRequest decodes the row issuePullRequestStatement answers. Its address is the url

@@ -116,10 +116,10 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 
 // WaitSilenceBound is how long a phase worker may be quiet before the daemon calls it silent
 // while its issue is one the daemon records as waiting on another issue: the issue gave its
-// admission slot back for a Dispatch blocker that is not done, or for an open child its own first
-// phase waits for (record.Issue.ReleasedForWaitAt, admit's releaseSlotsForWaits). It is used in
-// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker) and in place of
-// `backstop_minutes` by the idle backstop (podBackstopDue, internal/daemon's fireDueBackstops).
+// admission slot back for a wait on another issue (record.Issue.ReleasedForWaitAt, admit's
+// releaseSlotsForWaits). It is used in place of `worker_silence_minutes` by the silence rule
+// (SilentPhaseWorker) and in place of `backstop_minutes` by the idle backstop (podBackstopDue,
+// internal/daemon's fireDueBackstops).
 //
 // It is 24 hours because that is the longest wait dispatch://INFRA-2040 lets a worker declare,
 // so a quiet by the worker's own word and a quiet by the daemon's record both leave a worker

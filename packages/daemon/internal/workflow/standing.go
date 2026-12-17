@@ -461,15 +461,11 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 }
 
 // standingPart composes the worker's task, its working copy and the inputs it reads.
-// A supplied pull request is reused rather than read again.
+// A supplied pull request is reused rather than read again. The issue's phases rows are read once,
+// where a step's text reads them or, in merging, where the own pull request's line says whether
+// its approval stands (the reviewer row's decision, liveApproval).
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, pull taskPull) (Standing, error) {
 	issue, w := s.issue, s.walk
-	if place, _ := w.placeIn(w.workPhase(issue)); w.Stored && place.Kind == record.PlaceStep && rows == nil {
-		var err error
-		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
-			return Standing{}, err
-		}
-	}
 	told, err := planToldOf(issue, s.plan, w.Task)
 	if err != nil {
 		return Standing{}, err
@@ -482,11 +478,17 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if pull.first {
 		pr = nil
 	}
+	works := w.workPhase(issue)
+	if place, _ := w.placeIn(works); rows == nil && (w.Stored && place.Kind == record.PlaceStep || works == phase.Merging && pr != nil) {
+		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+			return Standing{}, err
+		}
+	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
 	if err != nil {
 		return Standing{}, err
 	}
-	if at.pull, at.links, err = e.pullRequestText(ctx, tx, s, pr); err != nil {
+	if at.pull, at.links, err = e.pullRequestText(ctx, tx, s, rows, pr); err != nil {
 		return Standing{}, err
 	}
 	return at, nil
@@ -651,19 +653,29 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 }
 
 // pullRequestText is what a step of s's task is told of its pull requests (pullRequestPart): own,
-// the task's own pull request (nil for none), and, for the task that works the issue's links
-// (worksLinks), the linked pull requests beside it (issuePullRequests); and links, those linked
-// pull requests alone (linkedPart).
-func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (pull, links string, err error) {
+// the task's own pull request (nil for none), with, in merging, its live approval, the reviewer
+// row's decision (liveApproval) read from rows, the issue's phases rows where the caller read them
+// (nil for none); and, for the task that works the issue's links (worksLinks), the linked pull
+// requests beside it (issuePullRequests); and links, those linked pull requests alone (linkedPart).
+func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, own *record.PullRequest) (pull, links string, err error) {
 	works := s.workPhase()
+	var approval *record.ReviewDecision
+	if works == phase.Merging && own != nil {
+		if rows == nil {
+			if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
+				return "", "", err
+			}
+		}
+		approval = phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer).Decision
+	}
 	if !worksLinks(s) {
-		return pullRequestPart(works, own, scopedPulls{}), "", nil
+		return pullRequestPart(works, own, approval, scopedPulls{}), "", nil
 	}
 	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
 	if err != nil {
 		return "", "", err
 	}
-	return pullRequestPart(works, own, pulls), linkedPart(works, pulls), nil
+	return pullRequestPart(works, own, approval, pulls), linkedPart(works, pulls), nil
 }
 
 // acceptancePart is the `Pull request:` line of the phase-finished notice that hands the architect
@@ -720,7 +732,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
-	at.own = pullRequestPart(works, pr, scopedPulls{})
+	at.own = pullRequestPart(works, pr, phaseRowIn(rows, issue, w, claim.RoleReviewer).Decision, scopedPulls{})
 	if at.pullNotes, err = pullRequestNotes(issue, works, pr); err != nil {
 		return Standing{}, err
 	}
@@ -837,13 +849,15 @@ func pullRequestBase(base string) string {
 }
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
-// (Standing.pull), pr being its task's own and pulls the linked ones beside it
-// (issuePullRequests): each pull request named as owner/name#number.
+// (Standing.pull), pr being its task's own, approval the live approval of it (the reviewer row's
+// decision, liveApproval), and pulls the linked ones beside it (issuePullRequests): each pull
+// request named as owner/name#number.
 // After its own, or `none of its own` where it has none, come the open linked pull
 // requests, with drafts marked outside the round, then holding links with no open row. In merging,
-// each ready linked pull request also says whether an approval stands at its head (approvalStands).
+// the own pull request and each ready linked one also say whether an approval stands at its head
+// (approvalStands).
 // With no pulls it is the line of the task's own pull request alone (Standing.own), "" for none.
-func pullRequestPart(at phase.Phase, pr *record.PullRequest, pulls scopedPulls) string {
+func pullRequestPart(at phase.Phase, pr *record.PullRequest, approval *record.ReviewDecision, pulls scopedPulls) string {
 	var named []string
 	switch {
 	case pr != nil && pr.Number != 0:
@@ -855,7 +869,20 @@ func pullRequestPart(at phase.Phase, pr *record.PullRequest, pulls scopedPulls) 
 	if len(named) == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" %s: %s.", pullRequestLabel, strings.Join(named, "; "))
+	text := fmt.Sprintf(" %s: %s.", pullRequestLabel, strings.Join(named, "; "))
+	if at == phase.Merging && pr != nil && approval != nil {
+		judged := *pr
+		judged.ReviewDecision = approval
+		switch {
+		case approvalStands(judged):
+			text += fmt.Sprintf(" An approval stands at head %s. After the required checks pass at head %s on base %s, merge only head %s.", pr.HeadSHA, pr.HeadSHA, pr.Base, pr.HeadSHA)
+		case approving(approval) && classify.ApprovalWaits(judged):
+			text += fmt.Sprintf(" An approval is yes, and its merge waits on the daemon's read of the move to head %s: do not merge head %s on base %s until the daemon says it may.", pr.HeadSHA, pr.HeadSHA, pr.Base)
+		default:
+			text += fmt.Sprintf(" Until the daemon says an approval stands at head %s on base %s, do not merge it. No approval stands at this head.", pr.HeadSHA, pr.Base)
+		}
+	}
+	return text
 }
 
 // linkedPullRequestsLabel is the label of the line of a start's task that names the pull requests
@@ -905,11 +932,10 @@ func linkedClause(outside bool) string {
 }
 
 // approvalStands says whether the decision pr holds of its own (record.PullRequest.ReviewDecision,
-// dispatch://INFRA-5910 decision 7) approves the code at pr's head (classify.ApprovalStands): what
+// dispatch://INFRA-5910 decision 7) is yes and lets pr's head merge (classify.ApprovalStands): what
 // the merger is told before it merges a linked pull request (pullRequestPart).
 func approvalStands(pr record.PullRequest) bool {
-	d := pr.ReviewDecision
-	return d != nil && d.State == "approved" && classify.ApprovalStands(pr, d.Head)
+	return classify.ApprovalStands(pr)
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps

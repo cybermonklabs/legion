@@ -295,6 +295,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`](rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md#rolling-back-the-release-that-records-each-tasks-needs).
 
+#### Rolling back the release that records each task's merge and branch
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-merge-and-branch.md`](rollbacks/sections/rolling-back-the-release-that-records-each-tasks-merge-and-branch.md#rolling-back-the-release-that-records-each-tasks-merge-and-branch).
+
 #### Rolling back the release that wakes a role on a followed topic
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md#rolling-back-the-release-that-wakes-a-role-on-a-followed-topic).

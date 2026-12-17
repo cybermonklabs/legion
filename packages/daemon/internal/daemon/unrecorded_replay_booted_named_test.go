@@ -115,6 +115,17 @@ func replayNamedSubtests(t *testing.T) {
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
 		}
+		// The live synchronize pushes the rig's own commit live onto moved, not a merge of main
+		// (replayGitHub.commit): the merge-state read judges that move not forward, which sets the
+		// approval of moved to no.
+		pr, approved, yes := r.approval()
+		judged := slices.IndexFunc(pr.MoveReads, func(m record.MoveRead) bool {
+			return m.Before == r.moved && m.SHA == r.live && m.Forward != nil && !*m.Forward
+		})
+		if approved != r.moved || judged < 0 || yes {
+			t.Fatalf("the approval of %s at %s with move reads %+v is yes=%t, want it set to no by the judgement of moved..live: the live synchronize merges nothing of main",
+				r.named(approved), r.named(pr.HeadSHA), pr.MoveReads, yes)
+		}
 	})
 
 	// review-read-fails: the review App's review, whose body the listener truncated, is kept; the

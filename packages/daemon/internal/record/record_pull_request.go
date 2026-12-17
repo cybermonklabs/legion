@@ -324,24 +324,22 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
-	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
-	// answer, nil while none was observed in this stretch of work. It is independent of the
-	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
-	// and recording a read or its answer never changes the ask.
+	// MoveReads are the moves of the head whose judgement something waits on (MoveRead), each pair
+	// of heads once and the newest last, at most MaxMoveReads. They are independent of the
+	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes them.
 	//
-	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
-	// merging, which replaces the observation with a new identity even at a previously observed
-	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
-	// once, only while its generation, task, repository, number, base, head and identity still
-	// match and the issue still stands in merging in a tree that does not linger.
-	// What clears it: any transition into implementing (dropMergeForward), a move into
+	// Who writes them: Engine.oweMoveRead, after a synchronize or changed-head reopen whose move an
+	// approval that is yes, a passed task's pass or a landed merge forward waits on; and
+	// Engine.mergeability, which records the merge-state read's judgement of each owed move it
+	// answered. What clears them: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
-	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
+	// (Store.ClearGeneration), which end the stretch of work.
 	//
-	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
-	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
-	// Neither pending nor answered observations move a phase, start a role or send a message.
-	ForwardRead *ForwardRead
+	// Who reads them: classify's ForwardMergesFrom, the one walk of the moves from a head to the
+	// head the pull request stands at, which an approval, a pass (workflow's PassStandsAt) and a
+	// completion at a replaced head (workflow's replacedCarries) ask; and the merge-state read, which
+	// reads each owed move.
+	MoveReads []MoveRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
 	// names the head and the issue generation it is of, and stands for that head and generation

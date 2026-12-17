@@ -473,7 +473,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
-		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		workflow.outboxSweep, workflow.owedRest, workflow.outboxOnClock = o.outboxSweep, o.owedRest, o.outboxOnClock
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}

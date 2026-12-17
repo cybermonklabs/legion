@@ -32,11 +32,17 @@ func PlanID(issue string, generation uint64) string {
 // the version in force's (record.PlanVersion.Source), which each walk carries: owner, with the
 // document and the version of it Legion took, or default, the project's default steps, with
 // neither. It holds each task of the plan, with its steps in order, each a role or `role:key`
-// (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
+// (plan.Step.String), the tasks it needs, each by the id register_plan resolved
 // (record.PlanTask.Needs), [] where it needs none: the one record of the needs that Dispatch
-// serves, which refuses a need naming a task the node does not hold. The node is written at the
-// start of work and again, whole, at each later version Legion takes. Both read every task's walk
-// with its plan rows. A run with no plan rows has the default task of record.TodaysSteps.
+// serves, which refuses a need naming a task the node does not hold; whether its work merges by
+// itself (Walk.Merges); and the branch it works on (taskBranch). A waiting issue of another project
+// reads the merges and branches back to know when all of the issue's planned merges are on its
+// default branch (blockers' workMerged). The node is written at the start of work, again, whole, at
+// each later version Legion takes, and again in the transaction of every later start that gives a
+// task its branch, whether it starts the task's role or open Dispatch children hold that start
+// (startReady, and a stopped task's start again, startAtFirstStep). Each
+// reads every task's walk with its plan rows. A run with no plan rows has the default task of
+// record.TodaysSteps, which merges and works on the issue's own branch.
 func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
 	if len(walks) > 0 && walks[0].Version.Source == record.PlanSourceOwner {
@@ -45,10 +51,25 @@ func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
 	}
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
-		needs := append([]string{}, w.Needs...)
-		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		needs, merges, branch := append([]string{}, w.Needs...), w.Merges, taskBranch(issue, w)
+		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs, Merges: &merges, Branch: &branch}
 	}
 	return node
+}
+
+// taskBranch is the branch w's task works on as the plan node names it: "" for a task of plan rows
+// that has not started (it waits, or a stop took it before its first step), which takes its branch
+// at its first start (record.Store.AssignTaskBranch), and else the branch of its walk, the issue's
+// own branch for a run with no plan rows.
+func taskBranch(issue record.Issue, w Walk) string {
+	switch {
+	case w.Stored && (w.State == record.TaskWaiting || w.State == record.TaskStopped && !w.Place.Started()):
+		return ""
+	case w.Branch == "":
+		return claim.IssueBranch(issue.Key)
+	default:
+		return w.Branch
+	}
 }
 
 // passOverEarlierOwners deletes each plan of issue that only earlier owners gave, before its first
@@ -374,7 +395,8 @@ func listed(words []string, conjunction string) string {
 // TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
 // (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
 // the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
-// carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
+// carry has written its plan rows (record.Store.CarryPlan), and at a stopped task's start again,
+// which may give the task its branch (startAtFirstStep). A record key that is no issue key
 // writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {

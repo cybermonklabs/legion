@@ -20,6 +20,9 @@ go_library(
 go_test(
     name = "classify_test",
     srcs = [
+        "approval_ends_test.go",
+        "approval_yes_test.go",
+        "approver_push_test.go",
         "conflict_needs_merge_test.go",
         "decisions_export_test.go",
         "deploy_order_test.go",

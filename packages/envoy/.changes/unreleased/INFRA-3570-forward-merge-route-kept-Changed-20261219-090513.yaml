@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/repositories/{owner}/{repo}/forward-merge` has no caller in this release's Legion daemon, which reads a merge from the commit's parents on GitHub. The route stays in this release, because the daemon of the release before still calls it while a release rolls and after a rollback of the daemon alone. The next release removes it.
+time: 2026-12-19T09:05:13Z
+custom:
+    Issue: INFRA-3570

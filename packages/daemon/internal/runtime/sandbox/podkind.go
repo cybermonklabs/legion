@@ -690,8 +690,9 @@ func roleHomesVolumes() []corev1.Volume {
 // is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
 // stamps none), and, to a review role (launch.reviewRole: the reviewer, or a role of type review
-// the deployment or the issue's plan defines) the daemon gives a recorded head, that head and the
-// pull request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), by which its
+// the deployment or the issue's plan defines) the daemon gives a recorded head, that head, the
+// pull request's base tip and its repository, which role-init fetches them from
+// (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewRepositoryEnv), by which its
 // role-init knows to prepare them (internal/launcher's roleWorkspace); then where its gh reads its
 // credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
@@ -703,6 +704,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
+			{Name: workspace.ReviewRepositoryEnv, Value: l.spec.ReviewRepository.String()},
 		}
 	}
 	return slices.Concat(

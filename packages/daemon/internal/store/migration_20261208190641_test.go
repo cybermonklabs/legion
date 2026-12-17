@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -33,34 +34,33 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 		t.Fatalf("after the migration forward_read columns = %q, want the new column", got)
 	}
 
-	pending := record.ForwardMergeRead{ID: "obs-1", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "a0", Head: "b0"}
-	read := &record.ForwardRead{ForwardMergeRead: pending}
+	// The read is written as the release that added the column encoded it (its record.ForwardRead):
+	// the read's identity fields at the top level of the object. The types are gone from today's
+	// record (20261219012127_move_reads), so the test spells the JSON itself.
+	readOf := func(number int) string {
+		return fmt.Sprintf(`{"id": "obs-1", "generation": 1, "task": "", "repo": "acme/widgets", "number": %d, "baseBranch": "main", "from": "a0", "head": "b0"}`, number)
+	}
 	ask := record.MergeForward{
 		Head: "a0", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging, Why: record.ConflictMergeNext,
 		AskedAt: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), Landed: "b0",
 	}
-	held := map[string]record.PullRequest{}
+	type held struct{ asks, reads bool }
+	rows := map[string]held{}
 	for _, project := range []string{"LEGION", "OTHER"} {
-		held[project+"-1"] = record.PullRequest{ForwardRead: read}
-		held[project+"-2"] = record.PullRequest{MergeForward: &ask, ForwardRead: read}
-		held[project+"-3"] = record.PullRequest{MergeForward: &ask}
+		rows[project+"-1"] = held{reads: true}
+		rows[project+"-2"] = held{asks: true, reads: true}
+		rows[project+"-3"] = held{asks: true}
 	}
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		for at, key := range slices.Sorted(maps.Keys(held)) {
-			pr := held[key]
+		for at, key := range slices.Sorted(maps.Keys(rows)) {
+			row := rows[key]
 			// Each issue holds a distinct pull request under the repository-and-number key.
-			pr.Number = 42 + at
-			if pr.ForwardRead != nil {
-				read := *pr.ForwardRead
-				read.Number = pr.Number
-				pr.ForwardRead = &read
-			}
-			held[key] = pr
+			number := 42 + at
 			// The issue and its pull request are written in the columns their tables have at this
-			// version, the ask and the read encoded as PutPullRequest encodes them: today's writers
-			// name columns later migrations add, such as children_wait_owner
-			// (20261209072212_children_wait_owner) and draft (20261212225005_pull_request_draft).
+			// version: today's writers name columns later migrations add, such as
+			// children_wait_owner (20261209072212_children_wait_owner) and draft
+			// (20261212225005_pull_request_draft).
 			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, repo, github_repo, default_branch, title, phase, generation,
 				status, rank, last_dispatch_seq) values ($1, $2, $1, 'acme/widgets', 'acme/widgets', 'main', $1, 'merging', 1, 'retro', 'U', 1)`,
 				key, strings.Split(key, "-")[0]); err != nil {
@@ -68,32 +68,26 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			}
 			var mergeForward, forwardRead []byte
 			var err error
-			if pr.MergeForward != nil {
-				if mergeForward, err = json.Marshal(pr.MergeForward); err != nil {
+			if row.asks {
+				if mergeForward, err = json.Marshal(ask); err != nil {
 					return err
 				}
 			}
-			if pr.ForwardRead != nil {
-				if forwardRead, err = json.Marshal(pr.ForwardRead); err != nil {
-					return err
-				}
+			if row.reads {
+				forwardRead = []byte(readOf(number))
 			}
 			if _, err = tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing,
 				fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, merge_forward, forward_read)
 				values ($1, 'acme/widgets', $2, $3, 'b0', now(), '[]', 0, 0, '[]', 0, '', '', 'open', $4, $5)`,
-				key, pr.Number, "legion/"+key, mergeForward, forwardRead); err != nil {
+				key, number, "legion/"+key, mergeForward, forwardRead); err != nil {
 				return err
 			}
 		}
-		for _, payload := range []struct {
-			issue   string
-			payload record.OutboxPayload
-		}{
-			{"LEGION-1", held["LEGION-1"].ForwardRead.ForwardMergeRead},
-			{"OTHER-1", held["OTHER-1"].ForwardRead.ForwardMergeRead},
-			{"LEGION-1", record.MergeQueueRead{Number: 42, Head: "b0"}},
-		} {
-			row, err := record.NewOutboxRow(payload.issue, payload.payload, time.Now().UTC())
+		// The release queued a forward_merge_read row for each pending read. Its payload type is gone
+		// from today's record, so each is queued as a merge-queue read and then given that kind: the
+		// way back deletes by kind alone.
+		for _, issue := range []string{"LEGION-1", "OTHER-1", "LEGION-1"} {
+			row, err := record.NewOutboxRow(issue, record.MergeQueueRead{Number: 42, Head: "b0"}, time.Now().UTC())
 			if err != nil {
 				return err
 			}
@@ -101,7 +95,8 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec(ctx, `update outbox set kind = 'forward_merge_read' where id in (select id from outbox order by id limit 2)`)
+		return err
 	}); err != nil {
 		t.Fatalf("seed the store the release wrote: %v", err)
 	}

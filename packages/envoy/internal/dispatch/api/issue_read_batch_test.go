@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // fullIssueRead is an issue holding one of everything GET /api/v1/issues/{key} answers, so a
@@ -584,14 +585,17 @@ func issueRowReadPath(key string) string {
 // thousands of bytes.
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		issueRowStatement:           "issueRowStatement",
-		issueExternalLinksStatement: "issueExternalLinksStatement",
-		issueArtifactsStatement:     "issueArtifactsStatement",
-		issueBlocksStatement:        "issueBlocksStatement",
-		issueGatedStepsStatement:    "issueGatedStepsStatement",
-		issueChildrenStatement:      "issueChildrenStatement",
-		artifactVersionsStatement:   "artifactVersionsStatement",
-		issueCommentCountStatement:  "issueCommentCountStatement",
+		issueRowStatement:                 "issueRowStatement",
+		issueExternalLinksStatement:       "issueExternalLinksStatement",
+		issueArtifactsStatement:           "issueArtifactsStatement",
+		issueBlocksStatement:              "issueBlocksStatement",
+		issueGatedStepsStatement:          "issueGatedStepsStatement",
+		issueChildrenStatement:            "issueChildrenStatement",
+		artifactVersionsStatement:         "artifactVersionsStatement",
+		issueCommentCountStatement:        "issueCommentCountStatement",
+		issuePullRequestStatement:         "issuePullRequestStatement",
+		issuePullRequestsStatement:        "issuePullRequestsStatement",
+		workflowstore.NewestPlanStatement: "workflowstore.NewestPlanStatement",
 	}
 	names := make([]string, len(statements))
 	for index, statement := range statements {
@@ -608,13 +612,14 @@ func issueReadStatementNames(statements []string) []string {
 }
 
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
-// is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
-// comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
-// batch of the row's statement and its external links', whatever the issue holds: an issue with
-// two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
-// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
-// ISSUE_NOT_FOUND.
+// is read (loadIssue) and as the detail answers it, its pull requests, [] for an issue with none,
+// and the plan of its newest run, null for an issue with none, and nothing of the issue's
+// documents, asks, comments or children. Read with no Dispatch-Trees header, as here, it costs one
+// round trip, one batch of the row's statement, its external links', its pull requests' and its
+// newest plan's, whatever the issue holds: an issue with two documents of two versions each, a
+// file, three asks and a child with a grandchild runs no statement on any of them. Each reader the
+// detail takes reads it alike - a person, an agent's bearer, and a broker-issued token, the Legion
+// daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -631,12 +636,21 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if slices.Contains(batched, issueArtifactsStatement) {
 		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
 	}
-	if want := []string{issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
+	if want := []string{issueRowStatement, issueExternalLinksStatement, issuePullRequestsStatement, workflowstore.NewestPlanStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
 		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
 			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
+	if pullRequests, held := row["pull_requests"]; !held || string(pullRequests) != "[]" {
+		t.Errorf("the row read of %s, which no pull request is attributed to, carries pull_requests %s (held %t), want []",
+			fixture.key, pullRequests, held)
+	}
+	if plan, held := row["plan"]; !held || string(plan) != "null" {
+		t.Errorf("the row read of %s, which holds no plan, carries plan %s (held %t), want null", fixture.key, plan, held)
+	}
+	delete(row, "pull_requests")
+	delete(row, "plan")
 	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)

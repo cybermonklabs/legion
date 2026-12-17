@@ -3,8 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "blockers",
     srcs = [
+        "accept.go",
         "admission.go",
         "blockers.go",
+        "merge_rule.go",
+        "merged_while_stood.go",
         "mirror.go",
         "slots.go",
         "waited_on.go",
@@ -14,6 +17,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
@@ -29,6 +33,13 @@ go_test(
         "blockers_test.go",
         "claim_mirror_test.go",
         "main_test.go",
+        "merge_helpers_test.go",
+        "merge_planned_test.go",
+        "merge_prune_test.go",
+        "merge_recorded_test.go",
+        "merge_rule_test.go",
+        "merge_test.go",
+        "merged_while_stood_test.go",
         "mirror_test.go",
         "slots_test.go",
         "waited_on_test.go",
@@ -44,8 +55,10 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/testpg",

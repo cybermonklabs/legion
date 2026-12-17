@@ -895,6 +895,137 @@ func TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun(t *testing.T) {
 	}
 }
 
+// planTasksOf is the tasks member of a plan write's answer, which must be 200.
+func planTasksOf(t *testing.T, what string, response *httptest.ResponseRecorder) json.RawMessage {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
+	}
+	tasks, held := decodeBody[map[string]json.RawMessage](t, response)["tasks"]
+	if !held {
+		t.Fatalf("%s answers no tasks: %s", what, response.Body.String())
+	}
+	return tasks
+}
+
+// Each task of a plan write carries whether its work merges by itself and the branch it works on,
+// "" before the task starts, and the write answers them as it stored them; a task written with
+// neither answers both null, apart from false and "", on /api/v1 and /api/v2 alike. A later write
+// at the plan's version fills a task's branch and changes no step and no need, on either version,
+// and a write of a lower version changes nothing, whatever it carries.
+func TestAPlanWriteRecordsEachTasksMergeAndBranch(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issues := createListedIssues(t, handler, "LEG", 2)
+	daemon := daemonSessionOf("LEG")
+	document := uuid.NewString()
+	owner := func(version int, tasks ...map[string]any) map[string]any {
+		return map[string]any{"actor": daemon, "generation": 1, "source": "owner", "artifact_id": document, "version": version, "tasks": tasks}
+	}
+	put := func(version, issue, id string, body any) *httptest.ResponseRecorder {
+		return sessionRequest(t, handler, http.MethodPut, "/api/"+version+"/issues/"+issue+"/plans/"+id, body)
+	}
+
+	recorded := uuid.NewString()
+	given := `[{"id":"a","steps":["implementer","reviewer"],"needs":[],"merges":false,"branch":""},` +
+		`{"id":"b","steps":["implementer"],"needs":["a"],"merges":true,"branch":""}]`
+	if tasks := planTasksOf(t, "the first write", put("v1", issues[0], recorded, owner(2,
+		map[string]any{"id": "a", "steps": []string{"implementer", "reviewer"}, "needs": []string{}, "merges": false, "branch": ""},
+		map[string]any{"id": "b", "steps": []string{"implementer"}, "needs": []string{"a"}, "merges": true, "branch": ""},
+	))); !jsonEqual(t, tasks, given) {
+		t.Fatalf("the first write answers the tasks %s, want %s", tasks, given)
+	}
+	started := `[{"id":"a","steps":["implementer","reviewer"],"needs":[],"merges":false,"branch":"legion/LEG-1-a"},` +
+		`{"id":"b","steps":["implementer"],"needs":["a"],"merges":true,"branch":""}]`
+	if tasks := planTasksOf(t, "a's branch at the plan's version", put("v2", issues[0], recorded, owner(2,
+		map[string]any{"id": "a", "steps": []string{"tester"}, "needs": []string{"b"}, "merges": false, "branch": "legion/LEG-1-a"},
+		map[string]any{"id": "b", "steps": []string{"implementer", "reviewer"}, "needs": []string{}, "merges": true, "branch": ""},
+	))); !jsonEqual(t, tasks, started) {
+		t.Fatalf("a's branch written at the plan's version answers the tasks %s, want %s: a's branch filled, no step and no need changed", tasks, started)
+	}
+	if tasks := planTasksOf(t, "a lower version", put("v1", issues[0], recorded, owner(1,
+		map[string]any{"id": "a", "steps": []string{"implementer"}, "needs": []string{}, "merges": true, "branch": "legion/LEG-1-a"},
+		map[string]any{"id": "b", "steps": []string{"implementer"}, "needs": []string{"a"}, "merges": false, "branch": "legion/LEG-1-b"},
+	))); !jsonEqual(t, tasks, started) {
+		t.Fatalf("a lower version answers the tasks %s, want the plan as it stands, %s", tasks, started)
+	}
+
+	unrecorded := uuid.NewString()
+	none := `[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"],"needs":null,"merges":null,"branch":null}]`
+	if tasks := planTasksOf(t, "a default plan with neither member", put("v2", issues[1], unrecorded, defaultPlanBody(daemon, 1))); !jsonEqual(t, tasks, none) {
+		t.Fatalf("a default plan written with neither member answers the tasks %s, want %s", tasks, none)
+	}
+	filling := defaultPlanBody(daemon, 1)
+	filling["tasks"] = []map[string]any{{"id": "default", "steps": defaultStepLine, "merges": true, "branch": "legion/LEG-2"}}
+	filled := `[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"],"needs":null,"merges":true,"branch":"legion/LEG-2"}]`
+	if tasks := planTasksOf(t, "the default plan with its merge and branch", put("v1", issues[1], unrecorded, filling)); !jsonEqual(t, tasks, filled) {
+		t.Fatalf("the default plan written again with its merge and branch answers the tasks %s, want %s", tasks, filled)
+	}
+}
+
+// The read of one issue (GET /api/v2/issues/{key}, which the Legion daemon reads with
+// exclude=artifacts) serves plan: null for an issue with no plan, and otherwise the plan of its
+// newest run, the highest generation whatever order the runs' plans were written in, as stored:
+// {generation, tasks: [{id, needs, merges, branch}]}, each member of a task null where its write did
+// not record it. A write at that plan's version that fills a branch is served by the next read, and
+// the read without exclude serves the same plan.
+func TestTheIssueReadServesThePlanOfItsNewestRun(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issues := createListedIssues(t, handler, "LEG", 2)
+	planned, unplanned := issues[0], issues[1]
+	daemon := daemonSessionOf("LEG")
+	planOf := func(target string) json.RawMessage {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+		}
+		plan, held := decodeBody[map[string]json.RawMessage](t, response)["plan"]
+		if !held {
+			t.Fatalf("read %s answers no plan member: %s", target, response.Body.String())
+		}
+		return plan
+	}
+	reads := func(issue string) []string {
+		return []string{"/api/v2/issues/" + issue + "?exclude=artifacts", "/api/v2/issues/" + issue}
+	}
+	for _, target := range reads(unplanned) {
+		if plan := planOf(target); string(plan) != "null" {
+			t.Errorf("read %s of an issue with no plan answers the plan %s, want null", target, plan)
+		}
+	}
+
+	newest, document := uuid.NewString(), uuid.NewString()
+	ownersPlan := func(branch string) map[string]any {
+		return map[string]any{
+			"actor": daemon, "generation": 2, "source": "owner", "artifact_id": document, "version": 1,
+			"tasks": []map[string]any{
+				{"id": "a", "steps": []string{"implementer"}, "needs": []string{}, "merges": true, "branch": branch},
+				{"id": "b", "steps": []string{"implementer", "reviewer"}},
+			},
+		}
+	}
+	putPlanRecordOK(t, handler, planned, newest, ownersPlan(""))
+	earlier := defaultPlanBody(daemon, 1)
+	earlier["tasks"] = []map[string]any{{"id": "default", "steps": defaultStepLine, "needs": []string{}, "merges": true, "branch": "legion/" + planned}}
+	putPlanRecordOK(t, handler, planned, uuid.NewString(), earlier)
+	want := `{"generation":2,"tasks":[{"id":"a","needs":[],"merges":true,"branch":""},{"id":"b","needs":null,"merges":null,"branch":null}]}`
+	for _, target := range reads(planned) {
+		if plan := planOf(target); !jsonEqual(t, plan, want) {
+			t.Errorf("read %s answers the plan %s, want generation 2's, %s", target, plan, want)
+		}
+	}
+
+	if response := sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+planned+"/plans/"+newest, ownersPlan("legion/"+planned+"-a")); response.Code != http.StatusOK {
+		t.Fatalf("write a's branch onto %s's plan: status=%d body=%s, want 200", planned, response.Code, response.Body.String())
+	}
+	filled := `{"generation":2,"tasks":[{"id":"a","needs":[],"merges":true,"branch":"legion/` + planned + `-a"},{"id":"b","needs":null,"merges":null,"branch":null}]}`
+	if plan := planOf(reads(planned)[0]); !jsonEqual(t, plan, filled) {
+		t.Errorf("the row read after a's branch was written answers the plan %s, want %s", plan, filled)
+	}
+}
+
 // planRecordLine is a plan as a reader receives it, on one line, so two compare whole and a
 // difference prints whole.
 func planRecordLine(plan *model.PlanRecord) string {

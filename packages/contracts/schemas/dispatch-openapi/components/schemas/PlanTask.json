@@ -1,7 +1,19 @@
 {
   "properties": {
+    "branch": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "id": {
       "type": "string"
+    },
+    "merges": {
+      "type": [
+        "null",
+        "boolean"
+      ]
     },
     "needs": {
       "items": {
@@ -25,7 +37,9 @@
   "required": [
     "id",
     "steps",
-    "needs"
+    "needs",
+    "merges",
+    "branch"
   ],
   "type": "object"
 }

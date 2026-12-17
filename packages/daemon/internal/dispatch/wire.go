@@ -72,6 +72,13 @@ type issueResponse struct {
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
 	ExternalLinks []IssueLink `json:"external_links"`
+	// PullRequests is nil where the answer carries no `pull_requests`, a Dispatch release that
+	// names no pull request of the issue, or a null, and a slice, empty for an issue with none,
+	// where it carries a list (Issue.PullRequestsKnown).
+	PullRequests []IssuePullRequest `json:"pull_requests"`
+	// Plan is nil where the answer carries no `plan`, a Dispatch release that serves none, or a
+	// null, an issue with no plan record (Issue.Plan).
+	Plan *IssuePlan `json:"plan"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
@@ -99,6 +106,9 @@ func (r issueResponse) issue() Issue {
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
+		PullRequests:           r.PullRequests,
+		PullRequestsKnown:      r.PullRequests != nil,
+		Plan:                   r.Plan,
 	}
 }
 

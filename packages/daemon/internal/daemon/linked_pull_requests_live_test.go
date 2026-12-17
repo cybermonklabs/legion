@@ -39,6 +39,9 @@ const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
 	dropOutboxKindsMigration       = 20261207062440
+	blockerMergesMigration         = 20261214041717
+	moveReadsMigration             = 20261219012127
+	approvalYesOrNoMigration       = 20261219012128
 )
 
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
@@ -47,8 +50,10 @@ const (
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips
 // stepRunsMigration, legacyReviewerRunsMigration and generationBoundsMigration: main before the
 // step runs merged held none of them, the step-run fill reads pull_requests.merged_as_own, which the
-// rekey adds, and the generation bounds check a column the step runs add. The daemon's boot applies
-// all six in version order, whose versions schema_version does not record.
+// rekey adds, and the generation bounds check a column the step runs add. Nor does it apply this
+// release's own blockerMergesMigration, moveReadsMigration and approvalYesOrNoMigration, which
+// main never held: the last reads pull_requests.review_decision, which the rekey adds. The daemon's
+// boot applies all nine in version order, whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -64,7 +69,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	for _, migration := range all {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-			legacyReviewerRunsMigration, generationBoundsMigration:
+			legacyReviewerRunsMigration, generationBoundsMigration, blockerMergesMigration, moveReadsMigration, approvalYesOrNoMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

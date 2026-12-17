@@ -229,6 +229,7 @@ func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github gi
 		rules := w.readBaseRules(ctx, github, pr, base)
 		fact.Rules = &rules
 	}
+	fact.Moves, fact.MovesUnread = w.readMoves(ctx, github, pr)
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...)
 	return fact, err
 }
@@ -323,9 +324,10 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 }
 
 // answerIncomplete says whether fact, an answer a read applied, is one the readers read again
-// before they leave the pull request (classify.MergeAnswerIncomplete).
+// before they leave the pull request (classify.MergeAnswerIncomplete), or one that left a move it
+// owed a judgement unread (intake.PullRequestMergeability.MovesUnread), which the merge waits on.
 func answerIncomplete(fact intake.PullRequestMergeability) bool {
-	return classify.MergeAnswerIncomplete(record.PullRequest{MergeState: fact.MergeState, Mergeability: fact.Mergeable,
+	return fact.MovesUnread > 0 || classify.MergeAnswerIncomplete(record.PullRequest{MergeState: fact.MergeState, Mergeability: fact.Mergeable,
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 

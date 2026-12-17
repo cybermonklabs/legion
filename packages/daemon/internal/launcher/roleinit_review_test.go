@@ -44,6 +44,19 @@ const (
 	setupGitProbeEnv       = "LEGION_LAUNCHER_TEST_SETUP_GIT_PROBE"
 )
 
+// A daemon of an earlier release, which a rollback runs, tells a reviewer a head but no repository:
+// role-init does not refuse the launch on that, and goes on to the fetch, which then reaches the
+// shared clone's repository (workspace.PreparePodReviewObjects).
+func TestAReviewerToldNoRepositoryIsNotRefusedForIt(t *testing.T) {
+	// Not parallel: t.Setenv.
+	t.Setenv(workspace.ReviewHeadEnv, strings.Repeat("1", 40))
+	t.Setenv(workspace.ReviewRepositoryEnv, "")
+	err := prepareReviewObjects(t.Context(), t.TempDir())
+	if err != nil && strings.Contains(err.Error(), workspace.ReviewRepositoryEnv) {
+		t.Fatalf("preparing a review with no repository = %v, want no refusal naming %s", err, workspace.ReviewRepositoryEnv)
+	}
+}
+
 // TestMain keeps the leftover stage's guarded environment and runs the probe before the tests.
 // The role-init those rows start prints the role's processes it finds when RoleInit fails
 // through roleLeftovers.
@@ -361,7 +374,7 @@ func (s *reviewStage) roleEnv(workspaceDir, head string, extra ...string) []stri
 		"TMPDIR="+s.tmp)
 	env = append(env, extra...)
 	if head != "" {
-		env = append(env, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+s.base)
+		env = append(env, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+s.base, workspace.ReviewRepositoryEnv+"=acme/widgets")
 	}
 	return env
 }

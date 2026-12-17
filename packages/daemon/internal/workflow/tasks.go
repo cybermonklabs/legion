@@ -74,12 +74,15 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // the issue holds it (childrenHoldingStart, on the pull request of the task), the task moves to its
 // first step all the same and the issue waits in awaiting_children holding that start in its place
 // (holdFirstStep), so no role of the task starts while the parent waits, and the return starts it
-// (ReturnFromChildren).
+// (ReturnFromChildren). The held start has given the task its branch (startTaskCopy) before the
+// guard, so the node written after the call's starts names it (below).
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
 // before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
 // and the architect is told the gate's opening once, after that start (noticeFor), so the rows
 // read status, node, start, notice for every plan; a gate that starts no task writes neither.
+// Every task that took its branch after that node, started or held, is named by one more node
+// once every start of the call is made.
 // Each task's scope is read on stored as the writes before it left it (TaskScope.plan), so a ready
 // start reads the plan twice: where the start gives the task its branch (startTaskCopy) and where
 // it writes the issue and its status (arrive's tasksStanding).
@@ -106,8 +109,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	// opening holds until the first task the gate's opening starts has written the plan node and
-	// the notice, each once.
-	opening := trigger == TriggerGateOpened
+	// the notice, each once. unnamed says a task took its branch after that node, a start held for
+	// open children among them, so the node names no branch of it yet.
+	opening, unnamed := trigger == TriggerGateOpened, false
 	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
@@ -178,6 +182,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				if err := readAgain(); err != nil {
 					return err
 				}
+				unnamed = true
 				continue
 			}
 		}
@@ -197,6 +202,8 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, stored)); err != nil {
 				return err
 			}
+		} else {
+			unnamed = true
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
 		// one, and no report (firstStartPull), though its step's record still starts at the task's
@@ -217,7 +224,14 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	return nil
+	// Each task this call started or held for open children took its branch (startTaskCopy), and
+	// the return out of awaiting_children gives none. The node the gate's opening wrote names the
+	// first task's; one more node, once every start is made, names the branch of each task started
+	// or held after it, which a waiting issue of another project reads (blockers' workMerged).
+	if !unnamed {
+		return nil
+	}
+	return e.writePlanOn(ctx, tx, written, walksOf(written.Key, stored))
 }
 
 // holdFirstStep holds the start of s's task's first step, of the phase first, for open, the open

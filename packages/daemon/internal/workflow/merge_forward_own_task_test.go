@@ -299,8 +299,7 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	}
 	for _, task := range []string{"a", "b"} {
 		pr := ownTaskPullRequest(t, pool, task)
-		pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-" + task, Generation: 1, Task: task,
-			Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, Head: pr.HeadSHA}}
+		pr.MoveReads = []record.MoveRead{{Before: "before-" + task, SHA: pr.HeadSHA}}
 		seedPR(t, pool, pr)
 	}
 
@@ -314,8 +313,8 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 
 	for _, task := range []string{"a", "b"} {
 		pr := ownTaskPullRequest(t, pool, task)
-		if pr.MergeForward != nil || pr.ForwardRead != nil {
-			t.Errorf("task %s's pull request after the leave holds ask %+v and read %+v, want neither", task, pr.MergeForward, pr.ForwardRead)
+		if pr.MergeForward != nil || pr.MoveReads != nil {
+			t.Errorf("task %s's pull request after the leave holds ask %+v and move reads %+v, want neither", task, pr.MergeForward, pr.MoveReads)
 		}
 	}
 }

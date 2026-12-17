@@ -7,9 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ReviewDecision is what one review decided: its state (changes_requested or approved), its body,
-// handed to the next implementer, the head it was written on, whose code an approval approves,
-// and whether a person wrote it.
+// ReviewDecision records the review's state, the commit it read and its GitHub identity. An approval
+// is yes or no (spec v129 R13): yes from its review until a reset sets it to no, which EndedReason
+// names (classify.Approved). Head is the commit the review read, never a commit an approval is
+// judged against later.
 //
 // Person is whether the review came from an account with write access to the repository rather
 // than from the reviewer's own session of the review App (workflow's DecidesRound), which are the
@@ -46,15 +47,21 @@ import (
 // DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
 // after a technical handoff, or for the entry sweep to reach its deadline.
 type ReviewDecision struct {
-	State          string               `json:"state"`
-	Body           string               `json:"body,omitempty"`
-	Head           string               `json:"head,omitempty"`
-	Refused        string               `json:"refused,omitempty"`
-	ToldStuckHead  string               `json:"toldStuckHead,omitempty"`
-	ToldStuckState MergeState           `json:"toldStuckState,omitempty"`
-	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
-	Person         bool                 `json:"person,omitempty"`
-	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	State          string      `json:"state"`
+	Body           string      `json:"body,omitempty"`
+	Head           string      `json:"head,omitempty"`
+	ReviewID       int64       `json:"reviewId,omitempty"`
+	EndedReason    string      `json:"endedReason,omitempty"`
+	MergeHold      string      `json:"mergeHold,omitempty"`
+	Refused        string      `json:"refused,omitempty"`
+	ToldStuckHead  string      `json:"toldStuckHead,omitempty"`
+	ToldStuckState MergeState  `json:"toldStuckState,omitempty"`
+	ToldStuck      []StuckTold `json:"toldStuck,omitempty"`
+	Person         bool        `json:"person,omitempty"`
+	// Login is the login of the person whose review this is, where Person is set: a move that person
+	// pushed since the approval ends it (classify.ApproverPushed).
+	Login         string               `json:"login,omitempty"`
+	DeferredStuck *DeferredReviewStuck `json:"deferredStuck,omitempty"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting
@@ -91,8 +98,7 @@ const (
 // predates submitted_at carried, one whose time could not be read, and every mark recorded before
 // the field. Among reviews that all carry a time the order does not depend on delivery; with an
 // untimed review in play it is not transitive, so the outcome can depend on the order reviews are
-// delivered in. No stored mark can recover a time it never had. The order decides a round only
-// among reviews that arrive before it ends (workflow's review).
+// delivered in. No stored mark can recover a time it never had.
 type ReviewOrder struct {
 	SubmittedAt time.Time
 	ID          int64
