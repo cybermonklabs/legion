@@ -246,6 +246,7 @@ for (const engine of ENGINES) {
           await user.keyboard("x");
           field.maxLength = maxLength;
           field.setSelectionRange(0, 3);
+          // A drag and drop has no user-event form: the row sends the drop the browser sends.
           fireEvent.drop(field);
           move(field);
           expect([field.value, ...selection(field)]).toEqual(["Zed\n- Alpha\n- - Bravox", 0, 3]);
@@ -264,6 +265,7 @@ for (const engine of ENGINES) {
           field.setSelectionRange(21, 21);
           await user.keyboard("x");
           field.setSelectionRange(0, 3);
+          // A drag and drop has no user-event form: the row sends the drop the browser sends.
           fireEvent.drop(field);
           move(field);
           expect(field.value).toBe("\n- Alpha\n- Zed\n  - Bravox");

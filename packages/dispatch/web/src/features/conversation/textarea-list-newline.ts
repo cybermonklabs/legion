@@ -24,7 +24,7 @@ import {
   type SplitOutcome,
   splitContext,
 } from "./textarea-list-newline-split-context";
-import { type NewlineItem, newlineItem } from "./textarea-list-place";
+import { type NewlineItem, newlineItem, wordsSplitPlace } from "./textarea-list-place";
 import { blockEnd } from "./textarea-list-tree";
 
 /**
@@ -80,13 +80,16 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
  *  `[x]Zed`, for the item `located`: the editor's Enter there makes the item that task, with the
  *  words after the box as its own, rather than split it (`taskFromBox` in the Proof editor), so
  *  the key puts in the space after which GFM reads a task's words, and the caret goes after it,
- *  where the editor's caret stands. Undefined for any other place and any other box, where the key
- *  splits the words, as anywhere else. */
+ *  where the editor's caret stands. The caret stands there too where the place rule puts it there
+ *  (`wordsSplitPlace`), as in a mark's opening delimiters right after the box or at the start of
+ *  its words, which the editor holds as one place with the box's end. Undefined for any other
+ *  place and any other box, where the key splits the words, as anywhere else. */
 function taskBoxPlan(text: string, located: NewlineItem): NewlinePlan | undefined {
-  const { head, nodes, offset } = located;
+  const { found, head, nodes, offset } = located;
   const words = head.wordsStart;
   const boxEnd = words + TASK_BOX_WIDTH;
-  if (!boxAsksTask(text, head, nodes) || offset !== boxEnd) return undefined;
+  if (!boxAsksTask(text, head, nodes)) return undefined;
+  if (wordsSplitPlace(text, found.item, head, nodes, offset).place !== boxEnd) return undefined;
   return {
     caret: boxEnd + 1,
     edits: [{ end: boxEnd, start: boxEnd, text: " " }],
@@ -129,14 +132,22 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   if (outcome === undefined) return undefined;
   if (outcome.kind === "replan") return newlinePlan(text, outcome.at);
   if (outcome.kind === "join") {
-    const plan = newlinePlan(editedText(text, [outcome.join]), outcome.at);
+    const { join, unescaped } = outcome;
+    const plan = newlinePlan(editedText(text, [join]), outcome.at);
     if (plan === undefined || plan === "unchanged") return plan;
     const { intent } = plan;
-    const edits = composeEdits(text, outcome.join, plan.edits);
-    if (intent.kind !== "split") return { ...plan, edits };
+    const composed = composeEdits(text, join, plan.edits);
+    // An escape that only kept the plan reading words goes, with the characters it put in before
+    // the caret, which the plan writes past it.
+    const edits = unescaped
+      ? composed.filter((edit) => edit.start !== join.start || edit.text !== join.text)
+      : composed;
+    const back = edits.length < composed.length ? join.text.length - (join.end - join.start) : 0;
+    const caret = plan.caret - back;
+    if (intent.kind !== "split") return { ...plan, caret, edits };
     // A cut inside the backslash the join writes stands where the join starts.
-    const cut = placeBefore([outcome.join], intent.cut) ?? outcome.join.start;
-    return { ...plan, edits, intent: { ...intent, cut } };
+    const cut = placeBefore([join], intent.cut) ?? join.start;
+    return { ...plan, caret, edits, intent: { ...intent, cut } };
   }
   const plan = finishSplit(text, context, outcome.form);
   if (plan === undefined || outcome.ownLine === undefined) return plan;

@@ -118,7 +118,7 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
   }
   const words = afterOpeners(written, own.children, start);
   const { marks } = splitMarks(text, node.children, split.cut);
-  if (marks.some((mark) => mark.delimiter === undefined && !mark.code)) return words;
+  if (marks.some((mark) => mark.kind === "link")) return words;
   const head = markerAt(text, names.item.at);
   // A blank the key keeps stands on the new item's marker line, never its line break.
   const blank = (at: number) => /^[^\S\r\n]$/u.test(written[at] ?? "");
@@ -129,7 +129,7 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
     kept = fresh.at + token.length + padding;
     const blanksAfter =
       /[ \t]/.test(text[split.cut] ?? "") &&
-      !marks.some((mark) => mark.code) &&
+      !marks.some((mark) => mark.kind === "code") &&
       trailingBreakAt(text, node.children, split.cut) === undefined;
     if (blanksAfter && padding > 1 && !blank(kept)) return fresh.at + token.length + 1;
   }
@@ -200,8 +200,7 @@ function caretCuts(text: string, located: NewlineItem): Set<number> {
   if (inner === undefined) return cuts;
   const wordsEnd = nodes.at(-1)?.position?.end.offset ?? inner.end;
   const linkEnds =
-    inner.delimiter === undefined &&
-    !inner.code &&
+    inner.kind === "link" &&
     /^\s*$/u.test(codeBetween(text, place, inner.wordsEnd)) &&
     (spaces === undefined || /^\s*$/u.test(text.slice(inner.end, wordsEnd)));
   if (linkEnds) cuts.add(inner.end);
@@ -211,20 +210,22 @@ function caretCuts(text: string, located: NewlineItem): Set<number> {
 }
 
 /** Whether the newline key acts right after a task's box that ends at `boxEnd` for the caret
- *  `located` reads (`newlineItem`): where it stands there, or, from the mark's start where the
- *  editor's caret stands before it (`markStart`), where it stands in a mark at the end of its
- *  line's words, or at the start of a later line's words of a mark other than a code span, whose
- *  words before that line's break are blanks: the editor holds that line break as a space of the
- *  words, so the caret stands after blanks alone there too. */
+ *  `located` reads (`newlineItem`): where it stands there, or where the place rule puts it there
+ *  (`wordsSplitPlace`), as in a mark's opening delimiters right after the box or at the start of
+ *  its words, which the editor holds as one place with the box's end; or, from the mark's start
+ *  where the editor's caret stands before it (`markStart`), where it stands in a mark at the end of
+ *  its line's words with nothing but blanks of the mark's words before it. At the start of a later
+ *  line's words, or in that line's indent, the editor's caret stands after the line break, which
+ *  it holds as a space of the words, and so not right after the box. */
 function afterBox(text: string, located: NewlineItem, boxEnd: number): boolean {
   const { found, head, nodes, offset } = located;
   if (offset === boxEnd) return true;
   const { place } = wordsSplitPlace(text, found.item, head, nodes, offset);
+  if (place === boxEnd) return true;
   const inner = splitMarks(text, nodes, place).marks.at(-1);
-  if (inner === undefined) return false;
-  const lineEnded = /^[ \t]*$/.test(text.slice(place, lineEndAt(text, place)));
-  const laterLine = !inner.code && lineStart(text, place) > inner.wordsStart;
-  if (!lineEnded && !laterLine) return false;
+  if (inner === undefined || !/^[ \t]*$/.test(text.slice(place, lineEndAt(text, place)))) {
+    return false;
+  }
   const outer = markStart(text, place, inner);
   return outer !== undefined && afterBox(text, outer, boxEnd);
 }

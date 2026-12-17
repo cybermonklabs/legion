@@ -2256,18 +2256,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "failure.reason",
   },
   {
-    file: `${FEATURES}/conversation/textarea-list-newline-in-words.ts`,
-    holds:
-      "the words the newline key writes at a split with an escape's characters put in, which go into the box's draft",
-    written: "edit.text",
-  },
-  {
-    file: `${FEATURES}/conversation/textarea-list-newline-in-words.ts`,
-    holds:
-      "the literal words at the newline key's cut with the escapes it writes, which go into the box's draft",
-    written: "escaped",
-  },
-  {
     file: `${FEATURES}/credentials/MachineLoginsSection.tsx`,
     holds: "a login's subject, the Kubernetes identity its token names",
     written: "login.subject",

@@ -13,7 +13,7 @@
 import { expect, test } from "bun:test";
 
 import type { SourceEdit } from "./textarea-list-edits";
-import { splitPlan } from "./textarea-list-fixture";
+import { pressNewline, splitPlan } from "./textarea-list-fixture";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { checkedNewline } from "./textarea-list-newline-intent";
 
@@ -416,80 +416,61 @@ for (const [name, text, plan, carets] of [
   });
 }
 
-// At the end of a line inside a link whose words hold only blanks before the caret, the editor's
-// caret stands before the link: right after a box the link follows, the key makes the task there,
-// and the contract writes that box intent from such a caret, but not from one before the blanks.
-test("the newline contract writes a box intent from a caret the key reads right after the box", () => {
-  const text = "- [x][  \n  a](u)";
-  const plan: NewlinePlan = {
-    caret: 6,
-    edits: [{ end: 5, start: 5, text: " " }],
-    intent: { kind: "box", words: 2 },
-  };
-  expect(checkedNewline(text, plan, 7)).toEqual({ caret: 6, end: 5, start: 5, text: " " });
-  expect(() => checkedNewline(text, plan, 6)).toThrow("the caret stands");
-});
-
-// So does a caret at the start of the next line's words in such a link, in that line's indent or
-// quote markers, or right inside a mark that opens those words, where the link's words before the
-// soft line break are blanks: the editor holds that line break as a space of the words. The
-// contract writes the box intent from those carets, and the split at the box's end, the key's plan
-// for a caret right after the link's bracket, errs there.
-for (const [text, box, split, carets] of [
+// In a link glued to a task's box, as `[x][`, whose words hold only blanks before a line break,
+// the editor holds those blanks and the line break as one space, the first of the link's words.
+// A caret right after the link's bracket stands before that space, and one between the blanks and
+// the line break stands inside it, as near its start as its end or nearer its start: the editor's
+// caret stands right after the box, where its Enter makes the task the box asks for, and the key
+// writes that box intent. A caret after the line break, at its line's start, in its indent or
+// before the next words, stands after that space, where the editor's Enter splits the item: the
+// key keeps the link over the blanks and the line break in the split item, closing it on the next
+// line, and opens it again in the new item, as after a hard break, and the contract throws on the
+// box intent there. A hard break of spaces is one unit of the editor too: a caret among its spaces
+// stands at its nearer edge, before the break nearer its start, after it nearer its end.
+for (const [text, box, boxCarets, splitCarets, written, caret] of [
   [
     "- [x][ \n  a](u) b",
     { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
-    splitPlan(
-      0,
-      2,
-      5,
-      [
-        { end: 4, start: 4, text: "\\" },
-        { end: 5, start: 5, text: "\n- " },
-      ],
-      10
-    ),
+    [5, 6, 7],
     [8, 9, 10],
+    "- [x][ \n  ](u)\n- [a](u) b",
+    18,
   ],
   [
     "- [x][ \n  *a*](u) b",
     { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
-    splitPlan(
-      0,
-      2,
-      5,
-      [
-        { end: 4, start: 4, text: "\\" },
-        { end: 5, start: 5, text: "\n- " },
-      ],
-      10
-    ),
-    [10, 11],
+    [6, 7],
+    [8, 9, 10, 11],
+    "- [x][ \n  ](u)\n- [*a*](u) b",
+    19,
   ],
   [
     "> - [x][ \n>   a](u) b",
     { caret: 8, edits: [{ end: 7, start: 7, text: " " }], intent: { kind: "box", words: 4 } },
-    splitPlan(
-      2,
-      4,
-      7,
-      [
-        { end: 6, start: 6, text: "\\" },
-        { end: 7, start: 7, text: "\n> - " },
-      ],
-      14,
-      { lead: 2 }
-    ),
+    [8, 9],
     [10, 11, 12, 13, 14],
+    "> - [x][ \n>   ](u)\n> - [a](u) b",
+    24,
+  ],
+  [
+    "- [x][  \n  a](u) b",
+    { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
+    [6, 7],
+    [8, 9, 10, 11],
+    "- [x][  \n  ](u)\n- [a](u) b",
+    19,
   ],
 ] as const) {
-  test(`the newline contract writes a box intent from a later line of a link glued to the box: ${JSON.stringify(text)}`, () => {
+  test(`the newline key in a link glued to a box makes the task before its first space and splits after it: ${JSON.stringify(text)}`, () => {
     const [edit] = box.edits;
-    for (const caret of carets) {
-      expect(checkedNewline(text, box, caret)).toEqual({ ...edit, caret: box.caret });
-      expect(() => checkedNewline(text, split, caret)).toThrow(
-        "the key makes the task the box asks for"
-      );
+    const task = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
+    for (const at of boxCarets) {
+      expect(pressNewline(text, at)).toEqual({ caret: box.caret, text: task });
+      expect(checkedNewline(text, box, at)).toEqual({ ...edit, caret: box.caret });
+    }
+    for (const at of splitCarets) {
+      expect(pressNewline(text, at)).toEqual({ caret, text: written });
+      expect(() => checkedNewline(text, box, at)).toThrow("the caret stands");
     }
   });
 }

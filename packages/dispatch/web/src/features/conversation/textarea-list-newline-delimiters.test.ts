@@ -51,26 +51,27 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
-// A literal run that the split cuts between two of its delimiters gets each delimiter after the
-// caret escaped once. That escape also keeps the new item's words from opening with a bullet, so
-// they read as the rest of the run, one star for each written after the caret.
+// A literal run that the split cuts between two of its delimiters keeps its part before the caret
+// as written, which pairs with nothing at the end of the split item's words, and gets each
+// delimiter after the caret escaped once. That escape keeps the new item's words from opening
+// with a bullet, so they read as the rest of the run, one star for each written after the caret.
 for (const [before, at, after, caret] of [
   [
     "- Alpha x **Bol\n- d** y\n  - Bravo\n- Charlie",
     20,
-    "- Alpha x **Bol\n- d\\*\n- \\* y\n  - Bravo\n- Charlie",
-    24,
+    "- Alpha x **Bol\n- d*\n- \\* y\n  - Bravo\n- Charlie",
+    23,
   ],
   [
     "1. **Bol\n2. d text** Alpha\n   1. Bravo\n2. Charlie",
     19,
-    "1. **Bol\n2. d text\\*\n3. \\* Alpha\n   1. Bravo\n2. Charlie",
-    24,
+    "1. **Bol\n2. d text*\n3. \\* Alpha\n   1. Bravo\n2. Charlie",
+    23,
   ],
-  ["- a|***", 6, "- a|\\*\\*\n- \\*", 11],
-  ["- a\n- |\\***", 10, "- a\n- |\\*\\*\n- \\*", 14],
+  ["- a|***", 6, "- a|**\n- \\*", 9],
+  ["- a\n- |\\***", 10, "- a\n- |\\**\n- \\*", 13],
 ] as const) {
-  test(`the newline key escapes each delimiter of a split literal run once: ${JSON.stringify(before)} at ${at}`, () => {
+  test(`the newline key escapes the part of a split literal run that would read otherwise: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
   });
 }

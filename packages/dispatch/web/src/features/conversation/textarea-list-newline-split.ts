@@ -25,14 +25,17 @@ import {
 } from "./textarea-list-marker";
 import { itemDepth, markerLineEnd, moveItem, shiftLines, writeLine } from "./textarea-list-move";
 import { rowsOutsideTables } from "./textarea-list-newline-escapes";
+import { markSplit } from "./textarea-list-newline-mark-split";
 import {
+  lengthened,
   type SplitContext,
   type SplitForm,
   type SplitOutcome,
+  splitDelimiters,
   wordsAfterLine,
 } from "./textarea-list-newline-split-context";
 import { needsSpaceAt } from "./textarea-list-place";
-import { type Inline, type Item, type List, lineStart, lineView } from "./textarea-list-reading";
+import { type Item, type List, lineStart, lineView } from "./textarea-list-reading";
 import { blockEnd } from "./textarea-list-tree";
 
 /**
@@ -261,13 +264,16 @@ function endWordsAt(from: number, backslash: string, closer: number): NonNullabl
  *  line: the break written as a backslash after `backslash`, and the place right before it, where
  *  the key splits in the text that writes as before a break written so (`join`). Where the place
  *  rule moves a caret at that place there (`splitMarks`), as where the backslash lets a literal
- *  run of `*`, `_` or `~` right before it, among the words `nodes`, open a mark with a later run,
- *  a mark the blank kept it from opening, that run is escaped first, and the key splits in the
- *  text that writes at the break again, as the place rule reads the text before the key: escaped,
- *  the run reads as the same words, as the editor writes them. */
+ *  run of `*`, `_` or `~` right before it, among the words of `context`, open a mark with a later
+ *  run, a mark the blank kept it from opening, that run is escaped first, and the key splits in
+ *  the text that writes at the break again, as the place rule reads the text before the key:
+ *  escaped, the run reads as the same words. The split leaves the run at the end of the split
+ *  item's words, apart from that later run, so it keeps the escape only where the closing
+ *  delimiters written after it would read it otherwise there (`markSplit`), and else the key
+ *  writes it as the person did (`unescaped`). */
 function breakJoin(
   text: string,
-  nodes: readonly Inline[],
+  { nodes, runs }: Pick<SplitContext, "nodes" | "runs">,
   start: number,
   end: number,
   backslash = ""
@@ -282,7 +288,22 @@ function breakJoin(
     return { at, join, kind: "join" };
   }
   const escaped = escapedRun(text, run);
-  return { at: start + escaped.text.length - (run[1] - run[0]), join: escaped, kind: "join" };
+  const kept = markSplit(text, nodes, runs, {
+    after: "",
+    before: "",
+    cut: start,
+    innerAfter: "]",
+    innerBefore: "[",
+    marks: splitMarks(text, nodes, start).marks,
+    openingEscaped: false,
+    resume: end,
+  }).leftEdits.every((edit) => edit.end <= run[0] || edit.start >= run[1]);
+  return {
+    at: start + escaped.text.length - (run[1] - run[0]),
+    join: escaped,
+    kind: "join",
+    unescaped: kept,
+  };
 }
 
 /** The list `item` holds whose first item's marker stands at `at` in `text`, as the sublist after
@@ -333,25 +354,22 @@ function placeContinuation(
 
 /** What a split at the end of the words writes before its new marker line, once the marks the
  *  caret stands in close there (`closeMarksAtEnd`): the edits of the marker line it empties and of
- *  those marks (`edits`), where the marks open again (`reopens`), how many characters the key puts
- *  in before the line break (`closed`), and where the new marker line goes (`split`). */
+ *  those marks (`edits`), where the marks open again (`reopens`), the changes it makes to the
+ *  person's bytes of the new item's words (`escapes`), how many characters the key puts in before
+ *  the line break (`closed`), and where the new marker line goes (`split`). */
 interface EndSplit {
   readonly edits: readonly SourceEdit[];
   readonly reopens: readonly SourceEdit[];
+  readonly escapes: readonly SourceEdit[];
   readonly closed: number;
   readonly split: number;
 }
 
 /** How the marks the caret stands in at the end of the words close there: their closing edits,
- *  where they open again and how many characters the key puts in before the line break
- *  (`closed`), or the outcome where the split goes elsewhere. */
+ *  where they open again, the changes to the new item's words and how many characters the key
+ *  puts in before the line break (`closed`), or the outcome where the split goes elsewhere. */
 type MarksAtEnd =
-  | {
-      readonly kind: "closed";
-      readonly edits: readonly SourceEdit[];
-      readonly reopens: readonly SourceEdit[];
-      readonly closed: number;
-    }
+  | ({ readonly kind: "closed" } & Omit<EndSplit, "split">)
   | NonNullable<SplitOutcome>;
 
 /** The marks the caret stands in at the end of the words (`MarksAtEnd`). A mark that goes on past
@@ -368,14 +386,16 @@ type MarksAtEnd =
  *  the line, where the caret stands before or among two or more spaces that are a hard break, the
  *  editor's caret stands before the break, and its new item's words open with it, which spaces
  *  cannot write on a marker line: the key writes the break as a backslash and splits right before
- *  it, as before a break written so (`join`, `trailingBreakAt`, `breakJoin`). */
+ *  it, as before a break written so (`join`, `trailingBreakAt`, `breakJoin`). The closing and
+ *  opening delimiters, and the changes to the person's delimiters beside them, are `markSplit`'s,
+ *  from the cut and the next line's words, as for a split inside the words: those before the cut
+ *  go in with the closing delimiters, those after it among the escapes. */
 function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
-  const { closers, inner, innerClosers, lineEnd, linkClosers, linkOpeners, nodes, openers, place } =
-    context;
+  const { inner, lineEnd, linkAt, marks, nodes, place, runs } = context;
   if (inner === undefined) {
     const spaces = trailingBreakAt(text, nodes, place);
-    if (spaces !== undefined) return breakJoin(text, nodes, spaces.start, spaces.end);
-    return { closed: 0, edits: [], kind: "closed", reopens: [] };
+    if (spaces !== undefined) return breakJoin(text, context, spaces.start, spaces.end);
+    return { closed: 0, edits: [], escapes: [], kind: "closed", reopens: [] };
   }
   const flanking = inner.delimiter !== undefined;
   const { backslash, cut } = closingPlace(text, nodes, inner.wordsStart, place, flanking);
@@ -389,14 +409,31 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
   // among, the editor's new item opens with that break, as outside every mark: the key writes it
   // as a backslash, which a marker line can hold, and splits right before it.
   const spaces = next < inner.wordsEnd ? trailingBreakAt(text, nodes, place) : undefined;
-  if (spaces !== undefined) return breakJoin(text, nodes, spaces.start, spaces.end);
+  if (spaces !== undefined) return breakJoin(text, context, spaces.start, spaces.end);
   if (next >= inner.wordsEnd) return linkOverLineBreak(text, context, inner, cut, backslash, next);
   // A link keeps the blanks before the caret that GFM reads as words inside its brackets, past
   // the closing delimiters of the marks inside it, and opens again before the next line's
   // blanks, where those marks open after them.
-  const linkEnd =
-    linkClosers === "" ? cut : cut + text.slice(cut, place).replace(/[ \t]+$/, "").length;
-  const linkNext = linkOpeners === "" ? next : wordsAfterLine(text, lineEnd, /^\r?/);
+  const linkEnd = linkAt === -1 ? cut : cut + text.slice(cut, place).replace(/[ \t]+$/, "").length;
+  const linkNext = linkAt === -1 ? next : wordsAfterLine(text, lineEnd, /^\r?/);
+  // A backslash break that ends the line opens the new item's words, so the right side reads from
+  // it: the run after it can pair with the delimiters before it.
+  const resume = /^[ \t]*\\$/.test(text.slice(cut, lineEnd)) ? lineEnd - 1 : next;
+  const split = markSplit(text, nodes, runs, {
+    after: linkEnd < lineEnd ? text[linkEnd] : "",
+    before: "",
+    cut,
+    innerAfter: linkEnd === cut ? "]" : text[cut],
+    innerBefore: next > linkNext ? text[next - 1] : "[",
+    marks,
+    openingEscaped: false,
+    resume,
+  });
+  const { closers, innerClosers, linkClosers, linkOpeners, openers } = splitDelimiters(
+    text,
+    marks,
+    split
+  );
   const reopens =
     linkNext === next
       ? [{ end: next, start: next, text: openers }]
@@ -411,7 +448,13 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
           { end: cut, start: cut, text: `${backslash}${innerClosers}` },
           { end: linkEnd, start: linkEnd, text: linkClosers },
         ];
-  return { closed: backslash.length + closers.length, edits, kind: "closed", reopens };
+  return {
+    closed: lengthened(split.leftEdits) + backslash.length + closers.length,
+    edits: [...split.leftEdits, ...edits],
+    escapes: split.rightEdits,
+    kind: "closed",
+    reopens,
+  };
 }
 
 /** The split at the end of the words of `inner`, a mark whose words go on past the line with
@@ -421,13 +464,15 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
  *  the words, and the new marker line takes the place of the line break, the blanks around it and
  *  the next line's quotes and indent, with the marks open again over one space, right before the
  *  link's closing delimiter: the link's words take in its line break, so its `close` takes in that
- *  line's quotes and indent, and the caret ends before that space. The item's later lines move
- *  after that delimiter's line. Where two or more spaces that the caret stands before or among are
- *  a hard break, the editor's new item opens with the break: where words follow the link in the
- *  paragraph, the key writes the break as a backslash, `backslash` before it, which a marker line
- *  can hold, and splits right before it, as before a break written so, and the link opens again
- *  in the new item around it (`join`); where nothing follows the link, the break alone is no words
- *  GFM reads, and the new item starts after the link (`endWordsAt`). */
+ *  line's quotes and indent, and the caret ends before that space. The marks around the link take
+ *  their delimiters, and the changes to the person's beside them, from `markSplit`. The item's
+ *  later lines move after that delimiter's line. Where two or more spaces that the caret stands
+ *  before or among are a hard break, the editor's new item opens with the break: where words
+ *  follow the link in the paragraph, the key writes the break as a backslash, `backslash` before
+ *  it, which a marker line can hold, and splits right before it, as before a break written so,
+ *  and the link opens again in the new item around it (`join`); where nothing follows the link,
+ *  the break alone is no words GFM reads, and the new item starts after the link
+ *  (`endWordsAt`). */
 function linkOverLineBreak(
   text: string,
   context: SplitContext,
@@ -436,22 +481,34 @@ function linkOverLineBreak(
   backslash: string,
   next: number
 ): NonNullable<SplitOutcome> {
-  const { closers, closing, emptyBox, intent, leftLine, lineEnd, newMarker, newWidth, openers } =
-    context;
+  const { emptyBox, intent, leftLine, lineEnd, marks, newMarker, newWidth, nodes, runs } = context;
   if (/^ {2,}$/.test(text.slice(cut, lineEnd))) {
     if (/^\s*$/u.test(text.slice(inner.end, context.paragraphEnd))) {
       return endWordsAt(cut, backslash, next);
     }
-    return breakJoin(text, context.nodes, cut, lineEnd, backslash);
+    return breakJoin(text, context, cut, lineEnd, backslash);
   }
+  const split = markSplit(text, nodes, runs, {
+    after: "",
+    before: emptyBox.at(-1) ?? "",
+    cut,
+    innerAfter: "]",
+    innerBefore: "[",
+    marks,
+    openingEscaped: false,
+    resume: next,
+  });
+  const { closers, closing, openers } = splitDelimiters(text, marks, split);
   const close = `${text.slice(next, inner.end)}${closers.slice(closing[0].length)}`;
   const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
   return {
     form: {
-      edits: [...leftLine.edits, { end: next, start: cut, text: line }],
-      escapes: [],
+      edits: [...leftLine.edits, ...split.leftEdits, { end: next, start: cut, text: line }].sort(
+        (a, b) => a.start - b.start
+      ),
+      escapes: split.rightEdits,
       intent,
-      lineCaret: cut + line.length - 1,
+      lineCaret: cut + lengthened(split.leftEdits) + line.length - 1,
       openings: { rows: [] },
       reopens: [],
       shiftAfter: next,
@@ -471,16 +528,18 @@ function linkOverLineBreak(
  *  new box keeps an empty first paragraph, with a blank line between the box and that content.
  *
  *  Where the paragraph the key splits goes on past the split's line (`goesOn`), the line after it
- *  opens the new item's content (`placeContinuation`, `newWords`): not after a task's new box,
- *  which the paragraph goes on after, nor where a split mark opens again before its words. Its
- *  later lines go on under it, its lazy lines moved to the new item's content column, where GFM
- *  can read a line under the new item's first line as a table's delimiter row though it read the
- *  lazy lines as words (`rows`): `x | y` and `-|-` under `- a | b | c`, which GFM reads as a table
- *  in no lazy lines. */
+ *  opens the new item's content (`placeContinuation`): not after a task's new box, which the
+ *  paragraph goes on after. Where a split mark opens again before its words, its opening
+ *  delimiters open that line, after the indent the line is written with, and so open no block
+ *  there; anywhere else its opening is one the escape pass judges (`newWords`). Its later lines go
+ *  on under it, its lazy lines moved to the new item's content column, where GFM can read a line
+ *  under the new item's first line as a table's delimiter row though it read the lazy lines as
+ *  words (`rows`): `x | y` and `-|-` under `- a | b | c`, which GFM reads as a table in no lazy
+ *  lines. */
 function ownLineForm(text: string, context: SplitContext, written: EndSplit): SplitForm {
   const { blankMarkerLine, box, emptyBox, found, goesOn, head, intent, lead, lineEnd } = context;
   const { markerLead, newMarker, newWidth, oldWidth, paragraph, runEnd, start, table } = context;
-  const { closed, reopens, split } = written;
+  const { closed, escapes, reopens, split } = written;
   const own: SourceEdit[] = [...written.edits];
   const markerLineAt = (blankMarkerLine ? head.end : split) + closed;
   const line = `${newMarker}${emptyBox}`;
@@ -493,13 +552,12 @@ function ownLineForm(text: string, context: SplitContext, written: EndSplit): Sp
     own.push({ end: at, start: at, text: quotedBlankLine(text, start, head) });
   }
   const continues =
-    reopens.length === 0 &&
-    box === undefined &&
-    !blankMarkerLine &&
-    paragraph?.type === "paragraph" &&
-    goesOn;
+    box === undefined && !blankMarkerLine && paragraph?.type === "paragraph" && goesOn;
   const next = text.indexOf("\n", lineEnd) + 1;
-  const newWords = continues ? { at: sourceLine(text, next).contentStart, marker: "" } : undefined;
+  const newWords =
+    continues && reopens.length === 0
+      ? { at: sourceLine(text, next).contentStart, marker: "" }
+      : undefined;
   // The new item's content column past the item's indent, its marker right of the item's own lead
   // where it stands after another (`markerLead`).
   const width = newWidth + markerLead.length - lead.length;
@@ -512,7 +570,7 @@ function ownLineForm(text: string, context: SplitContext, written: EndSplit): Sp
       : [];
   return {
     edits: own,
-    escapes: [],
+    escapes,
     intent,
     lineCaret: markerLineAt + line.length,
     openings: { newWords, rows },
@@ -542,7 +600,7 @@ function joinedForm(
   listEnd: number
 ): SplitForm | undefined {
   const { found, intent, newHead, newMarker, newWidth } = context;
-  const { closed, reopens, split } = written;
+  const { closed, escapes, reopens, split } = written;
   const joined: SourceEdit[] = [...written.edits];
   joined.push({ end: sublist.at, start: split, text: newMarker });
   // The new item's content column, where each item of the sublist goes.
@@ -570,7 +628,7 @@ function joinedForm(
   }
   return {
     edits: joined,
-    escapes: [],
+    escapes,
     intent,
     joins: true,
     // The caret ends right before the inner marker, at the start of the new item's words.
@@ -607,6 +665,7 @@ export function splitAtEnd(text: string, context: SplitContext): SplitOutcome {
   const written: EndSplit = {
     closed: marks.closed,
     edits: [...leftLine.edits, ...marks.edits],
+    escapes: marks.escapes,
     reopens: marks.reopens,
     split,
   };
