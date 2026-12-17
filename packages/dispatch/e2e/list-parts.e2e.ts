@@ -410,7 +410,7 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   );
   await expect(card).toHaveRole("article");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  await expect(card).toHaveClass(/(^| )border-l-dot-warning( |$)/);
+  await expect(card).toHaveClass(/(^| )border-l-ink-disabled( |$)/);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }

@@ -434,7 +434,7 @@ export function FieldClear({
   const tooltips = useTooltips();
   return (
     <div
-      className={`border-t ${tooltips ? borderDefault : pageHairBorder} ${sticky ? `sticky bottom-0 ${tooltips ? card : ON_PAGE.panel}` : ""}`}
+      className={`border-t ${tooltips ? borderDefault : pageHairBorder} ${sticky ? `sticky -bottom-1 ${tooltips ? card : ON_PAGE.panel}` : ""}`}
       ref={footRef}
     >
       <button

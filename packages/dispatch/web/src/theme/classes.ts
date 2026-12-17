@@ -617,10 +617,11 @@ registerText(
 export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
 /** Ask cards use a left border for urgency, keeping the distinction visible without spending
- * space in the card's content flow. */
+ * space in the card's content flow: grey for every urgency but Blocking, which is red, as the
+ * urgency's word is (the design's Part 5, rule 7: red is what is wrong now). */
 export const askUrgencyBlockingBorder = "border-l-dot-danger";
-export const askUrgencyHighBorder = "border-l-dot-warning";
-export const askUrgencyMedBorder = "border-l-accent";
+export const askUrgencyHighBorder = "border-l-ink-disabled";
+export const askUrgencyMedBorder = "border-l-ink-disabled";
 export const askUrgencyLowBorder = "border-l-ink-disabled";
 /** Reusable urgency accents for cards that need priority without adding another chip to the
  * content flow. */
