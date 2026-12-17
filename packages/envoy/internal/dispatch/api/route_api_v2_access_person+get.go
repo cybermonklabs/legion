@@ -16,10 +16,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"person's credentials: the answer the secrets broker reads. Only a verified service-account token whose " +
 			"subject DISPATCH_ACCESS_ACCOUNTS names reads it; every other caller is 403 ACCESS_ACCOUNT_REQUIRED. A query " +
 			"that names no person is 400 INVALID_QUERY.",
-		Handler:  s.getPersonAccessAnswer,
-		Read:     readNoHistory,
-		Query:    personAccessAnswerQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: model.PersonAnswer{}},
+		Handler: s.getPersonAccessAnswer,
+		Read:    readNoHistory,
+		Query:   personAccessAnswerQuery{},
+		Shape: routeShape{Status: http.StatusOK, Response: model.PersonAnswer{},
+			NoETag: "Its as_of is the database's now() of the read's own statement (access.PersonAnswer)."},
 		Resource: "person", Kind: kindSingleton,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, accessAccountRefusal, accessPersonMissingRefusal},
 	}
