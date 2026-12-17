@@ -7,10 +7,13 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
@@ -50,12 +53,12 @@ var boundaryChecks = []struct {
 // The planted package is checked from source by the same code as the real ones.
 func TestNoCodeOutsideABoundaryPolicyReadsItsCodes(t *testing.T) {
 	t.Parallel()
-	lookup, err := testtypes.CompiledDependencies("../../...")
+	inventory, err := daemonInventoryOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	imports := importer.ForCompiler(fset, "gc", lookup)
+	imports := importer.ForCompiler(fset, "gc", inventory.lookup)
 	t.Run("planted field read", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_claim_write.go", `package supervise
 import (
@@ -150,37 +153,121 @@ func plantedSQLStateText(err error) string {
 		})
 	})
 
-	// The daemon module's directory in the checkout: under Bazel the test runs in its runfiles,
-	// which hold no module (testcheckout).
-	root := testcheckout.In(t, filepath.Join("..", ".."))
-	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "./...")
-	cmd.Dir = root
-	out, err := cmd.Output()
-	if err != nil {
-		if e, ok := err.(*exec.ExitError); ok {
-			t.Fatalf("list daemon packages: %v: %s", err, e.Stderr)
-		}
-		t.Fatal(err)
-	}
-	var rows []string
-	for pathAndDir := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		path, dir, ok := strings.Cut(pathAndDir, "\t")
-		if !ok {
-			t.Fatalf("go list returned no directory for %q", pathAndDir)
-		}
-		if exemptBoundaryPackage(path) {
-			continue
-		}
-		pkg, err := testtypes.CheckPackage(fset, imports, path, dir)
-		if err != nil {
-			t.Errorf("%v", err)
-			continue
-		}
-		rows = append(rows, readBoundaryCodes(fset, root, pkg)...)
+	rows, errs := inventory.reads(fset)
+	for _, err := range errs {
+		t.Errorf("%v", err)
 	}
 	if len(rows) != 0 {
 		t.Errorf("%d reads outside the boundary policies:\n%s", len(rows), strings.Join(rows, "\n"))
 	}
+}
+
+// daemonInventory is the daemon module's packages that the boundary inventory reads, and the
+// compiler's types of what they import (daemonInventoryOnce).
+type daemonInventory struct {
+	// root is the daemon module's directory in the checkout: under Bazel the test runs in its
+	// runfiles, which hold no module (testcheckout).
+	root string
+	// packages is each package of the module that no exemption covers (exemptBoundaryPackage),
+	// in the go command's order.
+	packages []daemonPackage
+	// lookup opens the compiler's types of each package those packages import and of each
+	// package a planted file imports (plantedImports), from the build cache
+	// (testtypes.CompiledDependencies). It names no package of the module that nothing imports,
+	// cmd/legion and the test helpers among them, since no check reads their own types and the
+	// go command would build each of them for nothing.
+	lookup importer.Lookup
+}
+
+// daemonPackage is one package of the daemon module, by its import path and its directory.
+type daemonPackage struct{ path, dir string }
+
+// plantedImports is each package a planted file of the inventory tests imports, which the lookup
+// holds beside the module's own imports.
+var plantedImports = []string{
+	"errors", "fmt", "io/fs", "log", "os", "path/filepath", "strconv", "syscall",
+	pgconnPath, unixPath, daemonModule + "/internal/claim", faultPath,
+}
+
+// daemonInventoryOnce lists the daemon module and builds the export data of what it imports once
+// for the test binary: both inventory tests read it.
+var daemonInventoryOnce = sync.OnceValues(listDaemonInventory)
+
+func listDaemonInventory() (daemonInventory, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return daemonInventory{}, err
+	}
+	inv := daemonInventory{root: filepath.Join(dir, "..", "..")}
+	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
+	cmd.Dir = inv.root
+	out, err := cmd.Output()
+	if err != nil {
+		if e, ok := err.(*exec.ExitError); ok {
+			return daemonInventory{}, fmt.Errorf("list daemon packages: %v: %s", err, e.Stderr)
+		}
+		return daemonInventory{}, fmt.Errorf("list daemon packages: %w", err)
+	}
+	imports := map[string]bool{}
+	for _, path := range plantedImports {
+		imports[path] = true
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			return daemonInventory{}, fmt.Errorf("go list returned no directory for %q", line)
+		}
+		if exemptBoundaryPackage(fields[0]) {
+			continue
+		}
+		inv.packages = append(inv.packages, daemonPackage{path: fields[0], dir: fields[1]})
+		for _, path := range strings.Fields(fields[2]) {
+			if path != "C" {
+				imports[path] = true
+			}
+		}
+	}
+	inv.lookup, err = testtypes.CompiledDependencies(slices.Sorted(maps.Keys(imports))...)
+	return inv, err
+}
+
+// reads type-checks each package of the inventory and answers the boundary reads of each, in the
+// inventory's order, and why each package that did not check did not. GOMAXPROCS workers check
+// packages beside each other, each through an importer of its own over the one lookup, since the
+// gc importer keeps the packages it has imported in a map that no lock guards.
+func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []error) {
+	type result struct {
+		rows []string
+		err  error
+	}
+	results := make([]result, len(inv.packages))
+	next := make(chan int)
+	var workers sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		workers.Go(func() {
+			imports := importer.ForCompiler(fset, "gc", inv.lookup)
+			for i := range next {
+				pkg, err := testtypes.CheckPackage(fset, imports, inv.packages[i].path, inv.packages[i].dir)
+				if err != nil {
+					results[i].err = err
+					continue
+				}
+				results[i].rows = readBoundaryCodes(fset, inv.root, pkg)
+			}
+		})
+	}
+	for i := range inv.packages {
+		next <- i
+	}
+	close(next)
+	workers.Wait()
+	for _, r := range results {
+		if r.err != nil {
+			errs = append(errs, r.err)
+		}
+		rows = append(rows, r.rows...)
+	}
+	return rows, errs
 }
 
 type plantedBoundaryRead struct {

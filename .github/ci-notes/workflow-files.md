@@ -56,5 +56,5 @@ check is measured by its own copy of it, as every Bazel test of `.github/workflo
 selects is. The script reports every fault of every file in one run; its header says what each
 fault is.
 
-The checker also reads Bazel's cache-fill helper and the program checks in `.dispatch/spec`.
-Its sparse checkout includes `.github`, `bazel` and `.dispatch` so those inputs are present.
+The checker also reads Bazel's cache-fill helper.
+Its sparse checkout includes `.github` and `bazel` so those inputs are present.

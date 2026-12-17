@@ -34,6 +34,7 @@ func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string
 // (appauth.GitHubBundles). The fault: the refusal logged for each checker pane at every tick for
 // the pane's life.
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const checker, critic claim.Role = "checker", "critic"
 	var logs strings.Builder
