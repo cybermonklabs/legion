@@ -335,9 +335,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads
 // (access.SessionContentClause) notifies inside its own statement, when the statement wrote a row,
 // so every Dispatch process hears it once the write commits and none hears a write that did not:
-// the tie a broker-issued token records (access.TieSession; api's recordSessionToken), the reached
-// projects (access.RecordListedReach, which no code in this tree calls yet), and the writes later
-// slices add, of a stored listener answer. It carries no payload. A later slice moves each
+// the tie a broker-issued token records (access.TieSession; api's recordSessionToken) and the
+// reached projects (access.RecordListedReach). It carries no payload. A later slice moves each
 // process's document access epoch on it, so a
 // document socket asks its rule again before its next frame; a project's owner, visibility or
 // access list and a group announce on store.AccessChangedChannel instead.
