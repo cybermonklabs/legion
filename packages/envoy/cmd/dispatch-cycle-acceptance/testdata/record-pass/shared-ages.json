@@ -1,0 +1,136 @@
+{
+  "readings": [
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_authid",
+      "kind": "r",
+      "age": 185000000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_database",
+      "kind": "r",
+      "age": 185010000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_auth_members",
+      "kind": "r",
+      "age": 185020000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_db_role_setting",
+      "kind": "r",
+      "age": 185030000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_tablespace",
+      "kind": "r",
+      "age": 185040000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_shdepend",
+      "kind": "r",
+      "age": 185050000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_shdescription",
+      "kind": "r",
+      "age": 185060000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_shseclabel",
+      "kind": "r",
+      "age": 185070000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_replication_origin",
+      "kind": "r",
+      "age": 185080000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_subscription",
+      "kind": "r",
+      "age": 185090000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_parameter_acl",
+      "kind": "r",
+      "age": 185100000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_authid",
+      "kind": "r",
+      "age": 199600000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_database",
+      "kind": "r",
+      "age": 199610000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_auth_members",
+      "kind": "r",
+      "age": 199620000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_db_role_setting",
+      "kind": "r",
+      "age": 199630000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_tablespace",
+      "kind": "r",
+      "age": 199640000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_shdepend",
+      "kind": "r",
+      "age": 199650000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_shdescription",
+      "kind": "r",
+      "age": 199660000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_shseclabel",
+      "kind": "r",
+      "age": 199670000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_replication_origin",
+      "kind": "r",
+      "age": 199680000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_subscription",
+      "kind": "r",
+      "age": 199690000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_parameter_acl",
+      "kind": "r",
+      "age": 199700000
+    }
+  ]
+}

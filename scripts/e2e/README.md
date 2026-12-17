@@ -139,6 +139,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [database-gauge.sh](docs/database-gauge.md)
 
+## [cycle-acceptance-probe.sh](docs/cycle-acceptance.md)
+
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
