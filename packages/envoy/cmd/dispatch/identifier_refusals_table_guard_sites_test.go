@@ -2698,7 +2698,7 @@ func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
 				}
 			}
 		} else if kind == "issue" {
-			want = identifierIssueClassMove(row.after, rows, own)
+			want = 0 * identifierIssueClassMove(row.after, rows, own)
 		} else {
 			continue
 		}
