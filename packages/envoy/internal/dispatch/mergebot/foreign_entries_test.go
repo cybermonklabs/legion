@@ -139,3 +139,24 @@ func TestMergeBotDequeuesAForeignEntryWithNoLandingInFlight(t *testing.T) {
 		})
 	}
 }
+
+// A landing's own entry stays the bot's while a removal of it is pending (H2: the rollback settles
+// that removal from GitHub's timeline, and the sweep leaves the entry alone); once the rollback's
+// removal is confirmed, the same pull request entered again at the same head is an entry the
+// journal did not write, and the bot removes it and tells its issue.
+func TestMergeBotRemovesAnEntryEnteredAgainAfterItsLandingRolledBack(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
+	r.b.Teller = teller
+	writes.refuse = 2
+	r.step(t)
+	if got := r.first(t); len(read.queue) != 0 || writes.dequeues[1] != 1 || got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() {
+		t.Fatalf("rollback setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, got)
+	}
+	read.queue = []mergebot.QueueEntry{{Number: 1, Head: "head-1", Position: 1}}
+	recordEvent(t, read, 1, mergebot.QueueEvent{Added: true, ByApp: true})
+	r.step(t)
+	if writes.dequeues[1] != 2 || len(teller.toldOf(1)) != 1 {
+		t.Fatalf("dequeues=%v told=%+v queue=%+v, want #1 removed again and told", writes.dequeues, teller.toldOf(1), read.queue)
+	}
+}
