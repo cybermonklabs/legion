@@ -2987,7 +2987,7 @@ func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
 //
 // A decision in which the store refused a claim write (Machine.refusal) ends by reading the claim's
 // row and building the machine again over it (settleRefusal), before anything else of its end
-// reads the claim: the place an event carried, HandleTurnOutcome's answer, and
+// reads the claim: the place and the credit an event carried, HandleTurnOutcome's answer, and
 // unlock, which publishes. It makes nothing more of the decision once the refusal stands — no
 // settle, and no wake parked again, whose place it gives up instead — and it returns the refusal,
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
@@ -3020,6 +3020,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	defer func() { m.launchWritten = nil }()
 	m.answering = answered
 	defer func() { m.answering = nil }()
+	// A refresh post carries a credit of the gate, and this decision is the last place that credit
+	// can come back if the machine does not take it: a state whose row ignores the post, a settle
+	// or fence that returns first, or a post for another claim (RefreshGate, the rule of return).
+	if stale, ok := ev.(StalePlugin); ok && stale.Credit != nil {
+		defer m.settleUntakenCredit(stale.Credit)
+	}
 	// A launch the boot placed carries its place in the wake pacing, and this decision is the
 	// last place that place can be given up if the machine does not take it: a fence or a row
 	// that refuses or ignores the event, a launch the tree lifecycle refuses or the pause's gate
@@ -6222,6 +6228,7 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
 		return nil
 	}
+	relaunching()
 	if outside {
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}

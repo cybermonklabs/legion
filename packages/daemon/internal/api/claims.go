@@ -756,6 +756,11 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
+// staleClaim reports c's recorded contract and whether the claim is a stale process the daemon is
+// relaunching. A claim holds a capability hash only in a live state (registered, ready, working,
+// idle — supervise.HoldsCapability): the relaunch that follows a stale registration or a
+// boot-time refreshPlugin moves the claim out of those states in the same decision that discovers
+// it, and Machine.persist clears the hash the moment it does, so a caller that can still
 // authenticate here is necessarily in that window — after the daemon has found it stale (at
 // boot, or at the registration that recorded the mismatch) and before its relaunch has taken
 // effect. A relaunch the launch path refuses (a tree cleanup reserved, a store error) leaves the
@@ -765,10 +770,12 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // relaunch nothing (PluginRelaunchable false, LEGION-164's degraded Kubernetes mode) never
 // starts that relaunch, so a stale claim there is left running and answered as any other:
 // refusing it would stall agents that work today.
+//
 // Three of its four terms are the rule internal/supervise holds for both readers of it
 // (supervise.StaleRefusesCalls): the recorded contract is not this daemon's, the claim is in no
 // update round, and a relaunch onto this daemon's plugin can reach the claim at all — which is
 // false on a daemon that can relaunch nothing and false for a claim whose launch installs no
+// plugin (Options.PluginRelaunchable, Options.NoPluginInstall — a Claude Code role's plugin in
 // a pod is its image's own claude-envoy, which no install reaches). Nothing relaunches either
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
@@ -798,7 +805,6 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // supervise's own reader of the shared rule adds no such term, because the one place it is
 // asked has answered it already: a pending delivery is handed to no claim that is not ready or
 // idle (supervise's staleRefusesClaim, sendPending).
-// its phase reminder on a relaunch that has not begun. A working claim needs
 //
 // The turn term is asked first, and the shared rule asks the daemon whether the claim's launch
 // installs a plugin only of a claim its cheap terms find stale, under ctx, the request's own

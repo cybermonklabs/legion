@@ -75,9 +75,9 @@ func TestAStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
 			if tc.charged && h.claim().DeathCharged {
 				t.Fatal("the stop did not clear the charged death")
 			}
+			// Stay stopped beyond the old turn: the kept position spends no turn.
 			h.clock.Advance(2 * (wakeInterval + wakePart))
 			pacer.Join(wakepace.Second) // Spend the refilled burst.
-			// Stay stopped beyond the old turn: the kept position spends no turn.
 			queue := wakepace.Second
 			if tc.charged || tc.ownFirst {
 				queue = wakepace.First
@@ -186,8 +186,8 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
-	younger := pacer.Join(wakepace.Second)
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+	younger := pacer.Join(wakepace.Second)
 	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.wantStarts(h.token, 1)
 	if h.m.View().WakeWaiting != nil {
@@ -229,8 +229,8 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 			if _, out := returned.Let(); !out {
 				t.Fatal("the returned place did not have its turn")
 			}
-			younger := pacer.Join(wakepace.Second)
 			h.must(tc.end)
+			younger := pacer.Join(wakepace.Second)
 			h.must(tc.next)
 			fresh := waitingPlace(t, h.m)
 			if !younger.Before(fresh) {
@@ -252,8 +252,8 @@ func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
 	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	joined := waitingPlace(t, h.m).JoinedAt()
-	h.clock.Advance(2 * (wakeInterval + wakePart))
 	h.must(RequestStop{Claim: h.token, By: AskedByController})
+	h.clock.Advance(2 * (wakeInterval + wakePart))
 	waited := h.clock.Now().Sub(joined)
 	h.must(RequestRetry{Claim: h.token})
 	h.wantStarts(h.token, 1)

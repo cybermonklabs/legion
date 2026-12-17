@@ -400,6 +400,9 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
+	if stoppedAtAcceptance(s) {
+		return ownerStopped, nil
+	}
 	if _, ok := ownersAcceptance(s); !ok {
 		return ownerElsewhere, nil
 	}

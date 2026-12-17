@@ -8,9 +8,11 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// stable-delivery-id (20261214145907): the 77 entries this branch's base held below it at
-// 175e05bd, main's, the engine pull request's and W1Fix's (working-copy-command among them); W2's
-// (CONTRIBUTING.md).
+// stable-delivery-id (20261214145907): the 82 entries this branch holds below it, main's at
+// 0ba29150 with idle-release-removed and working-copy-command. Every new entry takes the UTC
+// second its script ran (scripts/daemon-contract-entry.sh), so a new entry sorts above every
+// merged one. A change that raises the floor (version.go's rule) adds here each merged entry that
+// then sorts below the new floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -69,23 +71,27 @@ var mainEntriesBelowTheFloor = []int{
 	20261205154217, // plan-roles
 	20261205161145, // production-checks
 	20261205194654, // role-profile
+	20261205210926, // merged-new-work-requests
 	20261205222410, // repository-role
 	20261205232616, // launch-profile
 	20261206024004, // workspace-merged-heads
 	20261206033633, // working-holder-times
 	20261206051627, // launch-due-and-failure-hour
+	20261206090929, // joined-step-reports
 	20261206215122, // task-attestations
 	20261207043452, // workspace-release-confirmation
 	20261207092854, // plan-stored-file
 	20261207105549, // completion-phase
 	20261207143754, // reviewer-no-auto-maintenance
 	20261208050656, // unread-merger-completion
+	20261208114946, // check-report-result-prefix
 	20261209015059, // step-run-waits
 	20261209115026, // watched-workflows-alert-route
 	20261209150614, // retired-merger-retries
 	20261211120656, // retired-activity
-	20261212154642, // pause-without-pacing
-	20261212205340, // lazy-plugin-relaunch
+	20261211144214, // retired-owed-bridge
+	20261213110235, // review-assignment
+	20261214022113, // gone-review-give-ups
 	20261214065839, // completion-run-phase
 	20261214073354, // phase-entry-role
 	20261214082110, // idle-release-removed

@@ -1171,19 +1171,28 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's three steps (the replay of unapplied launch rows, replayLaunches, the replay of
-	// terminal facts, replayTerminal, and the recovery of the late counts, recoverLateCounts) run on
-	// ctx, each on a budget of its own, not on starting: the steps of supervision's start before
-	// them can spend the whole of starting's budget. Each replay takes that budget per read and per
-	// fact, since one budget would end it on the number of facts no daemon applied.
-	// recoverLateCounts runs one transaction on context.WithTimeout(ctx, bootTimeout), which counts
-	// its budget from before the wait for a connection. All three are boot steps run one after
-	// another on start's goroutine after the claims' restore, so they share one hold mark (a
-	// sequential flow).
+	// The settle's four steps (the restore of the held catch-ups, the replay of unapplied launch
+	// rows, replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the
+	// late counts, recoverLateCounts) run on ctx, each on a budget of its own, not on starting: the
+	// steps of supervision's start before them can spend the whole of starting's budget. The
+	// restore, replayLaunches and replayTerminal are bounded as each read and fact of a replay is:
+	// each waits at most replayAcquire for a connection of the pool, and each transaction it opens
+	// runs at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay
+	// takes that bound per read and per fact, since one budget would end it on the number of facts
+	// no daemon applied. recoverLateCounts runs one transaction on context.WithTimeout(ctx,
+	// bootTimeout), which counts its budget from before the wait for a connection. All four are boot
+	// steps run one after another on start's goroutine after the claims' restore, so they share one
+	// hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := store.WithTransactionTracking(ctx)
+			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
+			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
+			cancelRestoring()
+			if err != nil {
+				return err
+			}
 			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
 				return err
 			}
@@ -3406,6 +3415,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
+		RefreshGate:        refreshGate,
 		PodStarts:          podStarts(cfg, p.clock),
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
@@ -3424,6 +3434,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
+	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.backends, supervisionOf.planRole = backends, planRole
@@ -3944,8 +3955,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // A claim in a pod round is passed over and a claim in a plugin round is not. That term is the
 // lane's own rather than this pass's: staleForTheLane holds it and says what each kind of round
 // reads as and why, because the count of what the lane has left must name the claims this pass
-// moves that plugin when the issue's pod is next made; until then the claim is served on the
-// contract it speaks. Which update rounds pass a claim over is
+// posts and no others (claimsToRefresh).
 //
 // A daemon that cannot relaunch onto a plugin (PluginRelaunchable false: Kubernetes with no
 // plugin pair known) posts nothing; it logs one Error line per stale claim at boot only — a sweep's
@@ -4873,25 +4883,29 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:           st,
-		records:         records,
-		project:         cfg.Project,
-		projectToken:    p.project,
-		runtime:         cfg.Runtime.Name,
-		admissionCap:    cfg.AdmissionCap,
-		p0Bound:         cfg.AdmissionP0Bound,
-		startedAt:       startedAt,
-		now:             p.clock.Now,
-		secretsLogin:    p.secretsLogin,
-		deployment:      s.deploymentWith,
-		reports:         s.capabilityReports,
-		wakes:           s.waitingWakes,
-		registrations:   s.registrationWatches,
-		repositories:    p.repositories,
-		caches:          s.cacheStatuses,
-		gatedSteps:      cfg.Gates.Steps(),
-		experiments:     cfg.ExperimentsDeclared(),
-		settings:        api.SettingsOf(cfg),
+		store:         st,
+		records:       records,
+		project:       cfg.Project,
+		projectToken:  p.project,
+		runtime:       cfg.Runtime.Name,
+		admissionCap:  cfg.AdmissionCap,
+		p0Bound:       cfg.AdmissionP0Bound,
+		startedAt:     startedAt,
+		now:           p.clock.Now,
+		secretsLogin:  p.secretsLogin,
+		deployment:    s.deploymentWith,
+		reports:       s.capabilityReports,
+		wakes:         s.waitingWakes,
+		catchUps:      catchUps,
+		registrations: s.registrationWatches,
+		repositories:  p.repositories,
+		caches:        s.cacheStatuses,
+		gatedSteps:    cfg.Gates.Steps(),
+		experiments:   cfg.ExperimentsDeclared(),
+		settings:      api.SettingsOf(cfg),
+		// The same rule the lane itself reads, over the same configuration, so the count the state
+		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
+		// NoPluginInstall option).
 		noPluginInstall: stateNoPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,

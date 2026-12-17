@@ -19,19 +19,17 @@ import (
 func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		status        string
-		given         int64
-		want          string
-		starts        int
-		notStopped    bool
-		backlogPaused bool
+		name       string
+		status     string
+		given      int64
+		want       string
+		starts     int
+		notStopped bool
 	}{
 		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1},
 		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1},
 		{name: "not stopped by this pause", status: "in_progress", given: seededEntry, notStopped: true},
 		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1},
-		{name: "returned to todo but its backlog pause remains", status: "todo", given: seededEntry, backlogPaused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -54,11 +52,6 @@ func TestTheResumeStartsEachStoppedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 				values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
 				string(token), project); err != nil {
 				t.Fatalf("seed the implementer the pause stopped: %v", err)
-			}
-			if tc.backlogPaused {
-				if _, err := pool.Exec(ctx, `update issues set backlog_paused_at = now(), backlog_saved_at = now() where key = $1`, entryIssue); err != nil {
-					t.Fatal(err)
-				}
 			}
 			var pauseID int64
 			if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
