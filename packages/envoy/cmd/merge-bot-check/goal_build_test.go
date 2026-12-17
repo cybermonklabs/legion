@@ -151,6 +151,31 @@ func goalReport(r *goalRecord) string {
 	return strings.Join(lines, "\n")
 }
 
+// goalJobMinutesFor is job-minutes.sh's file for r's two windows, each UTC day they touch loaded
+// whole: 20 runs of 600 job-minutes the week before and 30 runs of 900 in the window. edit, where
+// set, changes it before it is written.
+func goalJobMinutesFor(r *goalRecord, edit func(*goalJobMinutesDoc)) json.RawMessage {
+	window := func(name string, from, to time.Time, runs, minutes int64) goalJobMinutesWindow {
+		w := goalJobMinutesWindow{Name: name, From: from, To: to, Runs: &runs, JobMinutes: &minutes}
+		for day := from.UTC().Truncate(24 * time.Hour); day.Before(to); day = day.AddDate(0, 0, 1) {
+			w.Days = append(w.Days, goalJobMinutesDay{Day: day.Format(time.DateOnly), Complete: true})
+		}
+		return w
+	}
+	doc := goalJobMinutesDoc{Repo: r.Repo, Windows: []goalJobMinutesWindow{
+		window("the week before", r.From.Add(-goalWeek), r.From, 20, 600),
+		window("the window", r.From, r.end(), 30, 900),
+	}}
+	if edit != nil {
+		edit(&doc)
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
 // goalTopStarvedRecord is the plan's top-starved.json, built in memory: the highest-ranked ready
 // pull request stays unmerged all week while 700 lower-ranked ones each merge within an hour, and
 // every other condition passes. #1, the only P1 pull request, is created an hour before the window
@@ -170,10 +195,6 @@ func goalTopStarvedRecord() *goalRecord {
 		Groups: []groupRecord{
 			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}},
 			{ID: "start", PassAt: goalAt(-time.Minute), Judgement: 2, Members: []goalMember{}, LeftOut: []goalLeftOut{starved}},
-		},
-		JobWeeks: []goalJobWeek{
-			{From: goalAt(-goalWeek), Runs: []goalRunJobs{{Run: 900, Jobs: []goalJob{{ID: 9000, Status: "completed", StartedAt: goalAt(-6 * 24 * time.Hour), CompletedAt: goalAt(-6*24*time.Hour + 30*time.Minute)}}}}},
-			{From: goalWeekStart, Runs: []goalRunJobs{}},
 		},
 		Stagings: []stagingRead{},
 	}
@@ -204,7 +225,6 @@ func goalTopStarvedRecord() *goalRecord {
 		r.Groups = append(r.Groups, group)
 		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: commit, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
 		r.Runs = append(r.Runs, run)
-		r.JobWeeks[1].Runs = append(r.JobWeeks[1].Runs, goalRunJobs{Run: run.ID, Jobs: []goalJob{{ID: int64(30000 + k), Status: "completed", StartedAt: pass.Add(6 * time.Minute), CompletedAt: pass.Add(36 * time.Minute)}}})
 		r.Landed = append(r.Landed, landedRecord{
 			Commit: commit, Tree: tree, MergedAt: merged, Check: check, EvidenceTree: tree, Publications: publications,
 			Evidence: runEvidence{

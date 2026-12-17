@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +24,7 @@ import (
 //     merges it is 0, the smaller of the two, and cannot fail;
 //   - the week before's merges not read, a ready pull request with no ready record from its
 //     creation or with no GitHub facts, a staging with members and no start, no group at or before
-//     the start, no group runs and a number a merged search lists twice are each UNKNOWN, and a
-//     week whose listing found no runs has UNKNOWN job-minutes.
+//     the start, no group runs and a number a merged search lists twice are each UNKNOWN.
 func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	t.Parallel()
 	const h, m = time.Hour, time.Minute
@@ -200,12 +201,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.MergedBefore = []int{90, 90}
 			return b.record()
 		}, []string{"UNKNOWN: #90 is listed more than once in GitHub's merged search of the week before"}, []string{"the week before's: 0.29"}},
-		// A week whose listing found no ci.yaml run has job-minutes not read, not 0.
-		{"a week whose listing found no runs", func() *goalRecord {
-			b := newGoalBuild()
-			b.r.JobWeeks = []goalJobWeek{{From: goalWeekStart.Add(-goalWeek), Runs: []goalRunJobs{}}, {From: goalWeekStart, Runs: []goalRunJobs{{Run: 7, Jobs: []goalJob{{ID: 1, Status: "completed", StartedAt: goalAt(h), CompletedAt: goalAt(h + 30*m)}}}}}}
-			return b.record()
-		}, []string{"runner job-minutes, the week before: UNKNOWN (the week's listing found no ci.yaml run)", "runner job-minutes, the window: 30 over 1 runs"}, []string{"over 0 runs"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -218,6 +213,74 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			for _, absent := range tc.absent {
 				if strings.Contains(report, absent) {
 					t.Errorf("the report gives %q:\n%s", absent, report)
+				}
+			}
+		})
+	}
+}
+
+// Each week's runner job-minutes come from the file job-minutes.sh writes, which goal records
+// (goalJobMinutesFor builds one): the window's figure when the file holds goal's own window, for
+// goal's repository, with each UTC day it touches loaded whole and at least one run. Anything else
+// is UNKNOWN naming why, and gates nothing.
+func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		build        func(r *goalRecord)
+		want, absent []string
+	}{
+		{"a complete pair", func(r *goalRecord) { r.JobMinutes = goalJobMinutesFor(r, nil) },
+			[]string{"runner job-minutes, the week before: 600 over 20 runs", "runner job-minutes, the window: 900 over 30 runs"}, []string{"job-minutes, the week before: UNKNOWN", "job-minutes, the window: UNKNOWN"}},
+		{"a day of the week before not loaded whole", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) {
+				d.Windows[0].Days[2] = goalJobMinutesDay{Day: "2026-12-04", Reason: "37 runs left unread (the run had not completed)"}
+			})
+		}, []string{"runner job-minutes, the week before: UNKNOWN (2026-12-04 is not loaded whole: 37 runs left unread (the run had not completed))", "runner job-minutes, the window: 900 over 30 runs"}, nil},
+		{"a day of the window missing from the file", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Windows[1].Days = slices.Delete(d.Windows[1].Days, 3, 4) })
+		}, []string{"runner job-minutes, the window: UNKNOWN (2026-12-12 is not in the job-minutes file)", "runner job-minutes, the week before: 600 over 20 runs"}, nil},
+		{"no file given", func(*goalRecord) {},
+			[]string{"runner job-minutes, the week before: UNKNOWN (no --job-minutes-file was given)", "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)"}, nil},
+		{"a file that could not be read", func(r *goalRecord) { r.JobMinutesError = "--job-minutes-file minutes.json cannot be read" },
+			[]string{"runner job-minutes, the week before: UNKNOWN (--job-minutes-file minutes.json cannot be read)", "runner job-minutes, the window: UNKNOWN (--job-minutes-file minutes.json cannot be read)"}, nil},
+		{"windows that are not goal's", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Windows[1].From = d.Windows[1].From.Add(time.Hour) })
+		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file has no window from 2026-12-09T05:00:00Z to 2026-12-16T05:00:00Z)", "runner job-minutes, the week before: 600 over 20 runs"}, nil},
+		{"another repository's file", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Repo = "acme/other" })
+		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file is for acme/other, not acme/widgets)"}, []string{"over 30 runs"}},
+		{"a window with no runs", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) {
+				zero := int64(0)
+				d.Windows[0].Runs, d.Windows[0].JobMinutes = &zero, &zero
+			})
+		}, []string{"runner job-minutes, the week before: UNKNOWN (the job-minutes file counts no ci.yaml run)"}, []string{"over 0 runs"}},
+		{"a window with no figure", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Windows[1].JobMinutes = nil })
+		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file gives no runs or job-minutes for the window)"}, nil},
+		{"a file that is not job-minutes.sh's", func(r *goalRecord) { r.JobMinutes = json.RawMessage(`{"windows":"none"}`) },
+			[]string{"runner job-minutes, the window: UNKNOWN (the job-minutes file is not job-minutes.sh's output"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGoalBuild().record()
+			tc.build(r)
+			out := checkGoal(r, options{})
+			report := goalReport(r)
+			for _, want := range tc.want {
+				if !strings.Contains(report, want) {
+					t.Errorf("the report omits %q:\n%s", want, report)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(report, absent) {
+					t.Errorf("the report gives %q:\n%s", absent, report)
+				}
+			}
+			for _, unknown := range out.unknown {
+				if strings.Contains(unknown, "job-minutes") {
+					t.Errorf("job-minutes gate the verdict: UNKNOWN %q", unknown)
 				}
 			}
 		})

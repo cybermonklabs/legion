@@ -39,6 +39,8 @@ type options struct {
 	order string
 	// githubTokenCommand is goal's --github-token-command, empty for GH_TOKEN.
 	githubTokenCommand string
+	// jobMinutesFile is goal's --job-minutes-file, job-minutes.sh's file, empty for none.
+	jobMinutesFile string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -86,7 +88,7 @@ var subcommands = []subcommand{
 		collectHandover, checkHandover),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
-	newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no landed tree adds a failed test.\nEvidence: Dispatch's recorded groups and stagings back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover, group runs, the job-minutes of every ci.yaml run of both weeks, exact-tree job artifacts and the main record at merge time.",
+	newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no landed tree adds a failed test.\nEvidence: Dispatch's recorded groups and stagings back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover, group runs, exact-tree job artifacts and the main record at merge time. The runner job-minutes of both weeks, which gate nothing, come from --job-minutes-file, the file cmd/merge-bot-check/job-minutes.sh writes from the spend dataset for the same --from and --days.",
 		collectGoal, checkGoal),
 	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
 		collectPrivateNames, checkPrivateNames),
@@ -170,6 +172,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
 		fs.IntVar(&o.days, "days", 7, "number of days")
 		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token and again after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
+		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
 	case "untouched":
 		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
 		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")

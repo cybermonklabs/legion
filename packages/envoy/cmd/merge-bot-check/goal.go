@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,27 +59,94 @@ type goalLeftOut struct {
 	Rank   *goalRank `json:"rank,omitempty"`
 }
 
-// goalJobWeek holds the jobs of one week's ci.yaml runs, every run of every event (pull requests,
-// pushes, merge groups, the bot's staging pushes) and each run's jobs of every attempt, for the
-// runner job-minutes the report prints. A read error, of the week's runs or of one run's jobs,
-// leaves the week's job-minutes UNKNOWN and gates nothing.
-type goalJobWeek struct {
-	From      time.Time     `json:"from"`
-	Runs      []goalRunJobs `json:"runs"`
-	ReadError string        `json:"read_error,omitempty"`
+// goalJobMinutesDoc is the file job-minutes.sh writes and goal reads with --job-minutes-file: for
+// each of goal's two windows, its distinct ci.yaml runs and their job-minutes from the spend
+// dataset, and whether the dataset loaded each UTC day of the window whole.
+type goalJobMinutesDoc struct {
+	Repo    string                 `json:"repo"`
+	Windows []goalJobMinutesWindow `json:"windows"`
 }
 
-type goalRunJobs struct {
-	Run       int64     `json:"run"`
-	Jobs      []goalJob `json:"jobs"`
-	ReadError string    `json:"read_error,omitempty"`
+type goalJobMinutesWindow struct {
+	Name       string              `json:"name"`
+	From       time.Time           `json:"from"`
+	To         time.Time           `json:"to"`
+	Runs       *int64              `json:"runs"`
+	JobMinutes *int64              `json:"job_minutes"`
+	Days       []goalJobMinutesDay `json:"days"`
 }
 
-type goalJob struct {
-	ID          int64     `json:"id"`
-	Status      string    `json:"status"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at"`
+type goalJobMinutesDay struct {
+	Day      string `json:"day"`
+	Complete bool   `json:"complete"`
+	Reason   string `json:"reason"`
+}
+
+// goalReadJobMinutes reads --job-minutes-file whole, for goal's record: the file as it is, or why it
+// could not be read, and neither where no file is named.
+func goalReadJobMinutes(path string) (json.RawMessage, string) {
+	if path == "" {
+		return nil, ""
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		reason := err
+		if inner := errors.Unwrap(err); inner != nil {
+			reason = inner
+		}
+		return nil, fmt.Sprintf("--job-minutes-file %s cannot be read: %v", path, reason)
+	}
+	if !json.Valid(b) {
+		return nil, fmt.Sprintf("--job-minutes-file %s is not JSON", path)
+	}
+	return b, ""
+}
+
+// goalJobMinutes is the runner job-minutes of goal's window name, from from to to, as the recorded
+// job-minutes file gives them, or UNKNOWN with the reason: no file, a file not read, not in
+// job-minutes.sh's form or for another repository, no window of exactly those times, a UTC day the
+// window touches missing from the file or not loaded whole, or no run in it.
+func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
+	switch {
+	case r.JobMinutesError != "":
+		return "UNKNOWN (" + r.JobMinutesError + ")"
+	case r.JobMinutes == nil:
+		return "UNKNOWN (no --job-minutes-file was given)"
+	}
+	var doc goalJobMinutesDoc
+	if err := json.Unmarshal(r.JobMinutes, &doc); err != nil {
+		return fmt.Sprintf("UNKNOWN (the job-minutes file is not job-minutes.sh's output: %v)", err)
+	}
+	if !strings.EqualFold(doc.Repo, r.Repo) {
+		return fmt.Sprintf("UNKNOWN (the job-minutes file is for %s, not %s)", doc.Repo, r.Repo)
+	}
+	i := slices.IndexFunc(doc.Windows, func(w goalJobMinutesWindow) bool { return w.From.Equal(from) && w.To.Equal(to) })
+	if i < 0 {
+		return fmt.Sprintf("UNKNOWN (the job-minutes file has no window from %s to %s)", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	}
+	w := doc.Windows[i]
+	loaded := make(map[string]goalJobMinutesDay, len(w.Days))
+	for _, d := range w.Days {
+		loaded[d.Day] = d
+	}
+	var gaps []string
+	for day := from.UTC().Truncate(24 * time.Hour); day.Before(to); day = day.AddDate(0, 0, 1) {
+		switch d, ok := loaded[day.Format(time.DateOnly)]; {
+		case !ok:
+			gaps = append(gaps, day.Format(time.DateOnly)+" is not in the job-minutes file")
+		case !d.Complete:
+			gaps = append(gaps, day.Format(time.DateOnly)+" is not loaded whole: "+d.Reason)
+		}
+	}
+	switch {
+	case len(gaps) > 0:
+		return "UNKNOWN (" + strings.Join(gaps, "; ") + ")"
+	case w.Runs == nil || w.JobMinutes == nil:
+		return "UNKNOWN (the job-minutes file gives no runs or job-minutes for " + name + ")"
+	case *w.Runs == 0:
+		return "UNKNOWN (the job-minutes file counts no ci.yaml run)"
+	}
+	return fmt.Sprintf("%d over %d runs", *w.JobMinutes, *w.Runs)
 }
 
 // end is the window's end: Days whole days after From, the cutover's time.
@@ -87,11 +156,11 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // time: GitHub's merged pull requests of the window and of the week before; the bot's recorded
 // groups, stagings and tree checks from the day before the window through its end, and back to the
 // day before the earliest creation among the pull requests merged in the window or ready in it;
-// GitHub's facts of each of those pull requests; the window's group runs; each landed commit's
-// exact-tree evidence and main record; and last, since they gate nothing, the jobs of every ci.yaml
-// run of each week. Every GitHub read keeps to the shared rate budgets (goalBudget): a core read
-// waits for the core budget's reset while the budget is at its floor, which on a busy repository
-// makes the job reads wait for several hourly resets.
+// GitHub's facts of each of those pull requests; the window's group runs; and each landed commit's
+// exact-tree evidence and main record. It records --job-minutes-file, job-minutes.sh's file of
+// each week's runner job-minutes from the spend dataset, as it is (goalReadJobMinutes), and reads no
+// job from GitHub. Every GitHub read keeps to the shared rate budgets (goalBudget): a core read
+// waits for the core budget's reset while the budget is at its floor.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)
@@ -99,6 +168,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		return fmt.Errorf("--from is no RFC 3339 time: %w", err)
 	}
 	r.From, r.Days = from.UTC(), o.days
+	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
 	c.budget = &goalBudget{remaining: -1}
 	if o.githubTokenCommand != "" {
@@ -279,7 +349,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		r.Landed = append(r.Landed, land)
 	}
-	r.JobWeeks = []goalJobWeek{c.goalReadJobWeek(ctx, o.repo, r.From.Add(-goalWeek), r.From), c.goalReadJobWeek(ctx, o.repo, r.From, end)}
 	return nil
 }
 
@@ -418,39 +487,6 @@ func selectRecordedMain(ctx context.Context, repo string, at time.Time, records 
 	return mergebotgithub.SelectMainRecord(ctx, repo, publications, at, load)
 }
 
-// goalJobMinutes is the sum of the durations of the jobs of every ci.yaml run of the week that from
-// starts, in minutes, or UNKNOWN with the reason where any of them cannot be read, or where the
-// week's listing found no run.
-func goalJobMinutes(weeks []goalJobWeek, from time.Time) string {
-	i := slices.IndexFunc(weeks, func(w goalJobWeek) bool { return w.From.Equal(from) })
-	if i < 0 {
-		return "UNKNOWN (not read)"
-	}
-	week := weeks[i]
-	if week.ReadError != "" {
-		return "UNKNOWN (" + week.ReadError + ")"
-	}
-	if len(week.Runs) == 0 {
-		return "UNKNOWN (the week's listing found no ci.yaml run)"
-	}
-	var total time.Duration
-	for _, run := range week.Runs {
-		if run.ReadError != "" {
-			return fmt.Sprintf("UNKNOWN (run %d: %s)", run.Run, run.ReadError)
-		}
-		if len(run.Jobs) == 0 {
-			return fmt.Sprintf("UNKNOWN (run %d has no jobs)", run.Run)
-		}
-		for _, j := range run.Jobs {
-			if j.Status != "completed" || j.StartedAt.IsZero() || j.CompletedAt.Before(j.StartedAt) {
-				return fmt.Sprintf("UNKNOWN (run %d job %d has no finished duration)", run.Run, j.ID)
-			}
-			total += j.CompletedAt.Sub(j.StartedAt)
-		}
-	}
-	return fmt.Sprintf("%.0f over %d runs", total.Minutes(), len(week.Runs))
-}
-
 // goalCheckRepeats makes a number a merged search lists more than once UNKNOWN, naming it: the live
 // searches refuse a repeat, and a repeat in a recorded file would count one merge twice.
 func goalCheckRepeats(numbers []int, search string, out *result) {
@@ -501,8 +537,8 @@ func goalCheckMerged(r *goalRecord, out *result) {
 // checkGoal judges R10 over the window: the population of pull requests ready at any time in it
 // (goalPopulation), R10's rules on it (goalJudgePopulation), the share of group runs cancelled, and
 // each landed commit's exact-tree evidence against the main record at its merge. A window with no
-// ready pull request is UNKNOWN. The report also gives the runner job-minutes of both weeks, every
-// ci.yaml job's, which gate nothing.
+// ready pull request is UNKNOWN. The report also gives the runner job-minutes of both weeks from the
+// recorded job-minutes file (goalJobMinutes), which gate nothing.
 func checkGoal(r *goalRecord, _ options) result {
 	var out result
 	if r.From.IsZero() || r.Days < 1 {
@@ -544,10 +580,10 @@ func checkGoal(r *goalRecord, _ options) result {
 		goalJudgePopulation(r, readiness, population, &out)
 	}
 	for _, week := range []struct {
-		name string
-		from time.Time
-	}{{"the week before", from.Add(-goalWeek)}, {"the window", from}} {
-		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r.JobWeeks, week.from)))
+		name     string
+		from, to time.Time
+	}{{"the week before", from.Add(-goalWeek), from}, {"the window", from, end}} {
+		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r, week.name, week.from, week.to)))
 	}
 	bound := map[string]bool{}
 	for _, pr := range r.PullRequests {

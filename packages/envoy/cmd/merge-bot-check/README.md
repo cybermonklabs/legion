@@ -78,12 +78,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   pull requests are ready and not merged at the end than at the start;
   when 20% or more of group runs are cancelled; or when a landed tree adds a failed test not on
   `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
-  median wait of the merged pull requests and the runner job-minutes of both weeks: every job of
-  every `ci.yaml` run (pull requests, pushes, merge groups, the bot's staging), UNKNOWN where a
-  job cannot be read or the week's listing found no run; these gate nothing.
+  median wait of the merged pull requests and the runner job-minutes of both weeks, from
+  `--job-minutes-file` (below); these gate nothing.
   Merged pull requests come from one GitHub search per day, and group runs from separate push
   and merge-group queries per day. A day at GitHub's 1,000-result limit gives UNKNOWN rather
-  than a partial verdict; the job-minutes' listing of every run reads such a day again in halves.
+  than a partial verdict.
   Each pull request the window's merged search lists must have a
   `merged_at` inside the window in its own facts, and each whose `merged_at` is inside it must be in
   the search; any other gives UNKNOWN naming it. So does a number that the merged search of the
@@ -95,23 +94,36 @@ Both help forms accept `-h` and exit successfully without reading an API.
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
   absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that
   response names, or an hour on when it names none, and then goes on. This covers the pull-request
-  facts, the run slices, the main records' publications, each landed commit's tree, evidence run,
-  jobs, artifacts and downloads, and the job-minutes reads, which come last. The run may therefore
-  wait for the hourly reset, several times on a busy repository: cybermonklabs/legion starts about
-  2,000 `ci.yaml` runs a day, and their jobs take about 30,000 calls for both weeks, so a run takes
-  about three hours. A core read GitHub refuses because the budget is spent (403 or 429, none left)
-  is sent again after the reset. A token whose core limit is 5,000 an hour or less never rises above
-  the floor, so the collection stops at once and is UNKNOWN: a person's token is such a token. The
-  job-minutes stay UNKNOWN only when a job cannot be read.
-  A GitHub App installation token lasts an hour, so `--github-token-command` gives goal its token:
-  goal runs the command, in place of reading `GH_TOKEN`, for the first token, again after each wait
-  for a reset, and once on a 401, when it sends the refused request again. A command that fails, or
-  a second 401, makes the collection UNKNOWN, naming the command's exit. goal never logs, records or
-  prints the token or anything else the command prints. c-goal runs with the cybermonklabs App
-  installation, and may take about three hours:
+  facts, the run slices, the main records' publications, and each landed commit's tree, evidence
+  run, jobs, artifacts and downloads. goal reads no job for the job-minutes, so a run takes minutes
+  and the hold is a safety that should not trigger. A core read GitHub refuses because the budget
+  is spent (403 or 429, none left) is sent again after the reset. A token whose core limit is 5,000
+  an hour or less never rises above the floor, so the collection stops at once and is UNKNOWN: a
+  person's token is such a token.
+  `--github-token-command` gives goal its token: goal runs the command, in place of reading
+  `GH_TOKEN`, for the first token, again after each wait for a reset, and once on a 401, when it
+  sends the refused request again, since a GitHub App installation token lasts an hour. A command
+  that fails, or a second 401, makes the collection UNKNOWN, naming the command's exit. goal never
+  logs, records or prints the token or anything else the command prints.
+  The runner job-minutes of both weeks come from the spend dataset, not from GitHub.
+  `job-minutes.sh` beside this README writes, for goal's window and the week before it, the
+  distinct `ci.yaml` runs of cybermonklabs/legion and the minutes their jobs ran (a job a re-run
+  copied, or one that did not run, counts nothing), and every UTC day each window touches with
+  whether the dataset loaded that day whole; it lists the days itself, so a day with no load row
+  reads "no load recorded". `--dataset` names the spend dataset (`<project>.agent_spend`), which the
+  deployment's spend README gives, with the readers who may query it under "Who can query"; the
+  script needs `bq`, `jq` and GNU `date`, and one of those readers' identities. One run scans about
+  869 MB for two weeks. goal records the file `--job-minutes-file`
+  names, so `--from-file` gives the same report. A week's job-minutes is UNKNOWN, naming why, when
+  no file is given; when the file cannot be read, is not the script's or is for another repository;
+  when it holds no window with exactly goal's times; when a day the week touches is missing from it
+  or not loaded whole; or when it counts no run. c-goal runs with the cybermonklabs App
+  installation:
 
   ```sh
+  cmd/merge-bot-check/job-minutes.sh --dataset <spend dataset> --from <cutover> --days 7 > job-minutes.json
   go run ./cmd/merge-bot-check goal --repo cybermonklabs/legion --from <cutover> --days 7 \
+    --job-minutes-file job-minutes.json \
     --github-token-command 'gh-app-token agent --owner cybermonklabs --repo legion' --record <file>
   ```
 

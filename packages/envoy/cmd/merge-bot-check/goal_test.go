@@ -241,3 +241,28 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 		})
 	}
 }
+
+// --job-minutes-file is read whole and recorded as it is; a missing or unreadable file, or one that
+// is not JSON, is recorded as the reason in its place, and no flag records neither.
+func TestGoalReadsTheJobMinutesFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	good, bad := filepath.Join(dir, "minutes.json"), filepath.Join(dir, "minutes.txt")
+	if err := os.WriteFile(good, []byte(`{"repo":"acme/widgets","windows":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, content, reason string }{
+		{"", "", ""},
+		{good, `{"repo":"acme/widgets","windows":[]}`, ""},
+		{filepath.Join(dir, "missing.json"), "", "--job-minutes-file " + filepath.Join(dir, "missing.json") + " cannot be read"},
+		{bad, "", "--job-minutes-file " + bad + " is not JSON"},
+	} {
+		content, reason := goalReadJobMinutes(tc.path)
+		if string(content) != tc.content || !strings.HasPrefix(reason, tc.reason) || (tc.reason == "") != (reason == "") {
+			t.Errorf("%q read %q with reason %q; want %q and %q", tc.path, content, reason, tc.content, tc.reason)
+		}
+	}
+}

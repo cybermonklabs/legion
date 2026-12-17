@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,9 +11,6 @@ import (
 	"strings"
 	"time"
 )
-
-// errGoalRunsCapped is a run slice at GitHub's 1000-result limit, whose runs cannot all be read.
-var errGoalRunsCapped = errors.New("at GitHub's 1000-result limit")
 
 // GitHub caps each filtered Actions query at 1000 results. Keep each query to
 // one UTC day and refuse saturated slices rather than judging a partial set.
@@ -50,56 +46,10 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 	return runs, nil
 }
 
-// goalAllRuns lists every ci.yaml run created from from to end, end excluded, whatever its event
-// (pull requests, pushes, merge groups, the bot's staging pushes), for the runner job-minutes: a
-// day at a time, and a slice at GitHub's 1000-result limit read again as two halves, down to a
-// minute, so a busy day is read whole rather than refused.
-func (c *apiClient) goalAllRuns(ctx context.Context, repo string, from, end time.Time) ([]workflowRun, error) {
-	var runs []workflowRun
-	seen := map[int64]bool{}
-	var list func(start, until time.Time) error
-	list = func(start, until time.Time) error {
-		rows, err := c.goalRunSlice(ctx, repo, "", start, until)
-		if errors.Is(err, errGoalRunsCapped) && until.Sub(start) > time.Minute {
-			half := start.Add(until.Sub(start) / 2).Truncate(time.Second)
-			if err := list(start, half); err != nil {
-				return err
-			}
-			return list(half, until)
-		}
-		if err != nil {
-			return err
-		}
-		for _, run := range rows {
-			if seen[run.ID] {
-				return fmt.Errorf("ci.yaml run %d appears in multiple time slices", run.ID)
-			}
-			seen[run.ID] = true
-			runs = append(runs, run)
-		}
-		return nil
-	}
-	for start := from; start.Before(end); start = start.Add(24 * time.Hour) {
-		until := start.Add(24 * time.Hour)
-		if until.After(end) {
-			until = end
-		}
-		if err := list(start, until); err != nil {
-			return nil, err
-		}
-	}
-	return runs, nil
-}
-
-// goalRunSlice lists the ci.yaml runs of event created from start to end, end excluded, or of every
-// event where event is empty. A slice at GitHub's 1000-result limit is errGoalRunsCapped.
+// goalRunSlice lists the ci.yaml runs of event created from start to end, end excluded, and refuses
+// a slice at GitHub's 1000-result limit.
 func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start, end time.Time) ([]workflowRun, error) {
-	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "per_page": {"100"}}
-	if event != "" {
-		query.Set("event", event)
-	} else {
-		event = "every-event"
-	}
+	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "event": {event}, "per_page": {"100"}}
 	var runs []workflowRun
 	seen := map[int64]bool{}
 	total := -1
@@ -116,7 +66,7 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 			return nil, fmt.Errorf("ci.yaml %s run slice has no readable total_count", event)
 		}
 		if *response.Total >= 1000 {
-			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs, %w", event, start.UTC().Format(time.RFC3339), *response.Total, errGoalRunsCapped)
+			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs, at GitHub's 1000-result limit", event, start.UTC().Format(time.RFC3339), *response.Total)
 		}
 		if total < 0 {
 			total = *response.Total
@@ -185,8 +135,8 @@ const goalSearchPath = "/search/issues"
 // remaining is -1 and limit 0 until one names them. collectGoal sets one on its client
 // (apiClient.budget), which notes each GitHub response and holds each core read while the core
 // budget is at goalBudgetFloor or under it: the pull-request facts, the run slices, the main
-// records' publications, each landed commit's tree, evidence run, jobs, artifacts and downloads,
-// and the job-minutes reads. searchReset, when set, is the reset of the search budget the latest
+// records' publications, and each landed commit's tree, evidence run, jobs, artifacts and
+// downloads. searchReset, when set, is the reset of the search budget the latest
 // search response said was spent: the next search waits for it rather than being refused. A nil
 // budget never holds.
 type goalBudget struct {
@@ -309,62 +259,4 @@ func (c *apiClient) renewToken(ctx context.Context) error {
 	}
 	c.githubToken = token
 	return nil
-}
-
-// goalRunJobs reads the jobs of every attempt of each run, for job-minutes. A run whose jobs cannot
-// be read keeps the error; job-minutes gate nothing, so the collection goes on.
-func (c *apiClient) goalRunJobs(ctx context.Context, repo string, runs []workflowRun) []goalRunJobs {
-	read := make([]goalRunJobs, 0, len(runs))
-	for _, run := range runs {
-		jobs, err := c.goalJobs(ctx, repo, run.ID)
-		row := goalRunJobs{Run: run.ID, Jobs: jobs}
-		if err != nil {
-			row = goalRunJobs{Run: run.ID, ReadError: err.Error()}
-		}
-		read = append(read, row)
-	}
-	return read
-}
-
-// goalReadJobWeek reads the jobs of every ci.yaml run created from from to end, end excluded
-// (goalAllRuns), for that week's runner job-minutes. A listing that cannot be read leaves the
-// week's job-minutes UNKNOWN; they gate nothing, so the collection goes on.
-func (c *apiClient) goalReadJobWeek(ctx context.Context, repo string, from, end time.Time) goalJobWeek {
-	week := goalJobWeek{From: from, Runs: []goalRunJobs{}}
-	runs, err := c.goalAllRuns(ctx, repo, from, end)
-	if err != nil {
-		week.ReadError = err.Error()
-		return week
-	}
-	week.Runs = c.goalRunJobs(ctx, repo, runs)
-	return week
-}
-
-// goalJobs reads one run's jobs of every attempt, page by page. A refusal is an error, never an
-// empty list, and so is a list that ends short of its total_count.
-func (c *apiClient) goalJobs(ctx context.Context, repo string, run int64) ([]goalJob, error) {
-	var jobs []goalJob
-	for page := 1; ; page++ {
-		b, headers, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=all&per_page=100&page=%d", repo, run, page), nil)
-		if err != nil {
-			return nil, err
-		}
-		var response struct {
-			Total *int      `json:"total_count"`
-			Jobs  []goalJob `json:"jobs"`
-		}
-		if err := json.Unmarshal(b, &response); err != nil || response.Jobs == nil {
-			return nil, fmt.Errorf("run %d jobs: invalid page", run)
-		}
-		jobs = append(jobs, response.Jobs...)
-		if !strings.Contains(headers.Get("Link"), `rel="next"`) {
-			if response.Total != nil && *response.Total != len(jobs) {
-				return nil, fmt.Errorf("run %d jobs: read %d of %d", run, len(jobs), *response.Total)
-			}
-			return jobs, nil
-		}
-		if len(response.Jobs) == 0 {
-			return nil, fmt.Errorf("run %d jobs: an empty page claims a next page", run)
-		}
-	}
 }

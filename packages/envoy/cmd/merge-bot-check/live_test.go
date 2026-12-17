@@ -238,8 +238,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	weekBeforeRun := workflowRun{ID: 4000, Event: "merge_group", HeadSHA: "earlier-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-3 * 24 * time.Hour)}
 	// Runs of ci.yaml that are no group run: a pull request's in each week and a push to main in the
-	// window. Their jobs count in the runner job-minutes of both weeks; the cancelled rule counts
-	// group runs only.
+	// window. The cancelled rule counts group runs only.
 	otherRuns := []workflowRun{
 		{ID: 3999, Event: "pull_request", HeadBranch: "feature", HeadSHA: "pr-a", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-2 * 24 * time.Hour)},
 		{ID: 9000, Event: "pull_request", HeadBranch: "feature", HeadSHA: "pr-b", Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: fixture.From.Add(2 * time.Hour)},
@@ -393,11 +392,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			jobs := fixture.Landed[0].Evidence.Jobs
 			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
-		case strings.HasPrefix(path, "/repos/acme/widgets/actions/runs/") && strings.HasSuffix(path, "/jobs"):
-			if r.URL.Query().Get("filter") != "all" {
-				t.Errorf("job-minutes read %s without every attempt", r.URL)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []goalJob{{ID: 1, Status: "completed", StartedAt: fixture.From, CompletedAt: fixture.From.Add(30 * time.Minute)}}})
 		case path == "/repos/acme/widgets/actions/runs/201/artifacts":
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
 		case path == "/repos/acme/widgets/actions/artifacts/701/zip":
@@ -415,9 +409,17 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	t.Setenv("DISPATCH_URL", server.URL)
 	record := filepath.Join(t.TempDir(), "goal.json")
 	from := fixture.From.Format(time.RFC3339)
+	// The job-minutes come from job-minutes.sh's file for the run's two windows, read and recorded
+	// whole; a file that cannot be read is UNKNOWN in the report and gates nothing.
+	minutes := filepath.Join(t.TempDir(), "job-minutes.json")
+	minutesFile := goalJobMinutesFor(&goalRecord{Repo: "acme/widgets", From: fixture.From, Days: 2}, nil)
+	if err := os.WriteFile(minutes, minutesFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const weekBeforeMinutes, windowMinutes = "runner job-minutes, the week before: 600 over 20 runs", "runner job-minutes, the window: 900 over 30 runs"
 	var stdout, stderr bytes.Buffer
 	search.fresh()
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
 	}
 	b, err := os.ReadFile(record)
@@ -438,14 +440,21 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if !strings.Contains(stdout.String(), "4 ready pull requests") || !strings.Contains(stdout.String(), "ready and not merged: 1 at the start, 1 at the end") {
 		t.Fatalf("stdout %s; want #4 among the 4 ready pull requests, waiting at the start and at the end", &stdout)
 	}
-	if len(collected.JobWeeks) != 2 || len(collected.JobWeeks[0].Runs) != 2 || len(collected.JobWeeks[1].Runs) != 1402 ||
-		!strings.Contains(stdout.String(), "runner job-minutes, the week before: 60 over 2 runs") || !strings.Contains(stdout.String(), "runner job-minutes, the window: 42060 over 1402 runs") {
-		t.Fatalf("job weeks %+v runs, stdout %s; want every ci.yaml run of each week, 2 and 1402, 30 minutes each", len(collected.JobWeeks), &stdout)
+	var recordedMinutes bytes.Buffer
+	if err := json.Compact(&recordedMinutes, collected.JobMinutes); err != nil || !bytes.Equal(recordedMinutes.Bytes(), minutesFile) || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
+		t.Fatalf("recorded job-minutes %s, stdout %s; want the file whole and each week's figure", collected.JobMinutes, &stdout)
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
-		t.Fatalf("replay exit %d: %s", code, &stderr)
+	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
+		t.Fatalf("replay exit %d: %s%s; want each week's figure from the recorded file", code, &stdout, &stderr)
+	}
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes + ".missing"}, &stdout, &stderr); code != 0 ||
+		!strings.Contains(stdout.String(), "runner job-minutes, the window: UNKNOWN (--job-minutes-file "+minutes+".missing cannot be read") {
+		t.Fatalf("a missing job-minutes file: exit %d: %s%s; want exit 0 and the job-minutes UNKNOWN", code, &stdout, &stderr)
 	}
 	saturated.Store(true)
 	search.fresh()
@@ -480,8 +489,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	// Each bulk GitHub read holds at the shared core budget: once one response of it says 4999 calls
 	// remain, or exactly 5000, at or under goalBudgetFloor, no core read reaches the stand-in until
-	// the reset that response names, 2 seconds on. Then the run goes on and reads everything, the
-	// job-minutes of both weeks whole too, also when the floor comes mid-way through the job reads.
+	// the reset that response names, 2 seconds on. Then the run goes on, reads everything and passes.
 	mergedFact.Store(nil)
 	for _, tc := range []struct{ path, left string }{
 		{"/repos/acme/widgets/pulls/1", "5000"},
@@ -493,7 +501,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"/repos/acme/widgets/actions/runs/201/attempts/1/jobs", "4999"},
 		{"/repos/acme/widgets/actions/runs/201/artifacts", "4999"},
 		{"/repos/acme/widgets/actions/artifacts/702/zip", "4999"},
-		{"/repos/acme/widgets/actions/runs/5000/jobs", "4999"},
 	} {
 		reset := time.Now().Truncate(time.Second).Add(2 * time.Second)
 		lowOn.Store(&tc.path)
@@ -504,10 +511,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		search.fresh()
 		stdout.Reset()
 		stderr.Reset()
-		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr)
+		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes}, &stdout, &stderr)
 		output := stdout.String() + stderr.String()
-		if !lowServed.Load() || heldReads.Load() != 0 || code != 0 || strings.Contains(output, "stopped") ||
-			!strings.Contains(stdout.String(), "runner job-minutes, the week before: 60 over 2 runs") || !strings.Contains(stdout.String(), "runner job-minutes, the window: 42060 over 1402 runs") {
+		if !lowServed.Load() || heldReads.Load() != 0 || code != 0 || strings.Contains(output, "stopped") || !strings.Contains(stdout.String(), windowMinutes) {
 			t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 0); output %s", tc.left, tc.path, lowServed.Load(), heldReads.Load(), code, output)
 		}
 	}
@@ -535,19 +541,19 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	}
 	// With --github-token-command every GitHub request carries the token the command gave, and a
-	// token that has served 400 requests expires with a 401: the run takes a new token from the
-	// command each time, sends the refused request again, and finishes with both weeks'
-	// job-minutes, and neither its output nor its record holds a token.
+	// token that has served 10 requests expires with a 401: the run takes a new token from the
+	// command each time, sends the refused request again and passes, and neither its output nor its
+	// record holds a token.
 	command, tokenRuns := goalTokenScript(t)
-	tokenLife.Store(400)
+	tokenLife.Store(10)
 	search.fresh()
 	stdout.Reset()
 	stderr.Reset()
 	tokenRecord := filepath.Join(t.TempDir(), "goal-token.json")
-	code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--github-token-command", command, "--record", tokenRecord}, &stdout, &stderr)
+	code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes, "--github-token-command", command, "--record", tokenRecord}, &stdout, &stderr)
 	recorded, err := os.ReadFile(tokenRecord)
 	if output := stdout.String() + stderr.String(); code != 0 || err != nil || expired.Load() == 0 || int64(tokenRuns()) != expired.Load()+1 ||
-		goalTokenValue.Match(recorded) || goalTokenValue.MatchString(output) || !strings.Contains(stdout.String(), "runner job-minutes, the window: 42060 over 1402 runs") {
+		goalTokenValue.Match(recorded) || goalTokenValue.MatchString(output) || !strings.Contains(stdout.String(), windowMinutes) {
 		t.Errorf("token command: exit=%d (want 0), record read %v, %d tokens for %d expiries (want one more), record holds a token %t; output %s",
 			code, err, tokenRuns(), expired.Load(), goalTokenValue.Match(recorded), output)
 	}

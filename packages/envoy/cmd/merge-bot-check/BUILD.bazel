@@ -54,6 +54,7 @@ go_test(
         "goal_test.go",
         "handover_standin_test.go",
         "handover_test.go",
+        "job_minutes_test.go",
         "live_test.go",
         "main_test.go",
         "native_invocation_test.go",
@@ -63,7 +64,7 @@ go_test(
         "untouched_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["job-minutes.sh"],
     embed = [":merge-bot-check_lib"],
     deps = ["//packages/envoy/internal/dispatch/mergebot"],
 )
