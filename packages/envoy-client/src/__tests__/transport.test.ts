@@ -1384,9 +1384,12 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // The budget is read on `performance.now()` and waited out on `setTimeout`, both of which Bun's
+  // fake clock holds, and the stand-in refuses in promise jobs alone: so the row moves the clock to
+  // a millisecond before the budget ends and reads the claim still trying, then onto its end.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
+    jest.useFakeTimers();
     let calls = 0;
-    const started = performance.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: async () => {
@@ -1394,18 +1397,33 @@ describe("EnvoyClient", () => {
         throw new Error("connection reset");
       },
     });
-    await expect(
-      client.setRole({
+    let outcome: unknown = "still trying";
+    void client
+      .setRole({
         sessionID: "ses_worker",
         role: "controller",
         retryUnansweredConditionally: true,
       })
-    ).rejects.toThrow();
+      .then(
+        () => {
+          outcome = "claimed";
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
+    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
+      await turn();
+      jest.advanceTimersByTime(1);
+    }
+    await turn();
+    expect(outcome).toBe("still trying");
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(outcome).toBeInstanceOf(Error);
     expect(calls).toBeGreaterThan(4);
-    const elapsed = performance.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(30_000);
-    expect(elapsed).toBeLessThan(40_000);
-  }, 45_000);
+  });
 
   test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
     for (const takeover of [false, true]) {
