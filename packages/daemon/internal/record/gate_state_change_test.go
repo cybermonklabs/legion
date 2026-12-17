@@ -120,6 +120,9 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 	}
 	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
+	// A failure below ends the test with the transaction open, and the store's pool waits for its
+	// connection when the test's cleanup closes it: the rollback is the cleanup's, before that close.
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "artifact-302", LatestVersion: 1,
 		ApprovedVersion: new(1), ApprovedMark: EventMark{Seq: 8, At: at}}))
 	if got := gateChangesOf(t, tx, other.Project, other.Key); len(got) != 1 {
