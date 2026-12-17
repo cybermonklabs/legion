@@ -1,10 +1,13 @@
 /**
  * The newline key on a marker line that holds no words: a task's box alone, an uppercase box
- * alone, and a marker before words that open on the next line, where the editor's caret has no
- * place.
+ * alone, a marker before words that open on the next line, where the editor's caret has no place,
+ * and an empty sub-item between two, which the key removes.
  */
 
 import { expect, test } from "bun:test";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
 
 import {
   blockWords,
@@ -13,6 +16,8 @@ import {
   gfmItems,
   gfmTree,
   itemWords,
+  type MarkdownNode,
+  paragraphWords,
 } from "../../__tests__/markdown-list-items";
 import {
   itemRuns,
@@ -632,3 +637,76 @@ test("the newline key on an uppercase box before words on the next line keeps it
     ["words", null, 1, true],
   ]);
 });
+
+/** A node of the tree CommonMark with footnotes reads, with a list's kind. */
+interface ListNode extends MarkdownNode {
+  readonly ordered?: boolean | null;
+  readonly children?: readonly ListNode[];
+}
+
+/** The blocks of `markdown` as CommonMark with footnotes reads them: each list as its kind with
+ *  its items' blocks, a footnote's definition or another block as its blocks, a paragraph as its
+ *  words. A paragraph of a parent item between its sublists reads otherwise than one of an item in
+ *  them. */
+function blocks(markdown: string): unknown[] {
+  const show = (node: ListNode): unknown[] =>
+    (node.children ?? []).map((block) => {
+      if (block.type === "paragraph") return paragraphWords(block);
+      if (block.type !== "list") return { [block.type]: show(block) };
+      return { [block.ordered ? "numbered" : "bullets"]: (block.children ?? []).map(show) };
+    });
+  return show(
+    fromMarkdown(markdown, {
+      extensions: [gfmFootnote()],
+      mdastExtensions: [gfmFootnoteFromMarkdown()],
+    })
+  );
+}
+
+// An empty sub-item between two sub-items loses its marker, and its line, between blank lines,
+// becomes a paragraph line of the parent item at the parent's content column, wherever the caret
+// stands on it: the two sublists read as one after the key, and the words typed there are a
+// paragraph of the parent between them, as the editor holds them. On a footnote's definition the
+// parent's own line holds the label, which takes more columns than the four the definition takes on
+// each later line, so that column is the definition's four and the parent's content past them, not
+// the sub-item's. `|` marks the caret after the key; `items` holds the parent's blocks after the key
+// and once `Zed` is typed, inside the definition where `defined`.
+for (const [before, carets, after, kind, defined] of [
+  ["- p\n  - q\n  - \n  - y", [10, 12, 14], "- p\n  - q\n\n  |\n\n  - y", "bullets", false],
+  [
+    "[^9]: - p\n      - q\n      - \n      - y",
+    [20, 22, 24, 26, 28],
+    "[^9]: - p\n      - q\n\n      |\n\n      - y",
+    "bullets",
+    true,
+  ],
+  [
+    "[^9]: - p\n\n      - q\n      - \n      - y",
+    [25, 29],
+    "[^9]: - p\n\n      - q\n\n      |\n\n      - y",
+    "bullets",
+    true,
+  ],
+  [
+    "[^9]: 1. p\n       - q\n       - \n       - y",
+    [22, 26, 31],
+    "[^9]: 1. p\n       - q\n\n       |\n\n       - y",
+    "numbered",
+    true,
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key removes an empty sub-item between two at its parent's content column: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      const parent = (held: readonly unknown[]) => {
+        const list = [{ [kind]: [held] }];
+        return defined ? [{ footnoteDefinition: list }] : list;
+      };
+      const q = { bullets: [["q"]] };
+      expect(blocks(text)).toEqual(parent(["p", { bullets: [["q"], ["y"]] }]));
+      expect(blocks(typeZed(text, caret))).toEqual(parent(["p", q, "Zed", { bullets: [["y"]] }]));
+    });
+  }
+}

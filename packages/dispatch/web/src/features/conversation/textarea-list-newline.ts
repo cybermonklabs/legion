@@ -5,7 +5,7 @@ import {
   placeAfter,
   placeBefore,
 } from "./textarea-list-edits";
-import { marker, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
+import { boxAsksTask, marker, TASK_BOX_WIDTH } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { emptyItemPlan } from "./textarea-list-newline-empty";
@@ -36,8 +36,9 @@ import { blockEnd } from "./textarea-list-tree";
  *  by the difference between the new and old content columns (`shiftLaterLines`), so a wider
  *  number moves them right and narrower marker padding moves them left, where the new marker line
  *  with no words leaves the lines the item reads lazily right after its marker line at the new
- *  item's content column; a kept box's later lines, the first line of the item's words among them,
- *  move with its marker. Where the marker line the split empties takes the other bullet
+ *  item's content column, and a new marker that stands right of the item's own lead (`newLead`)
+ *  moves them right as far; a kept box's later lines, the first line of the item's words among
+ *  them, move with its marker. Where the marker line the split empties takes the other bullet
  *  (`emptiedLine`), each later item of the list takes it too, so it stays in the list. Then the
  *  escape pass (`escapeLineOpenings`). Undefined where a later item's marker has no place. */
 function finishSplit(
@@ -45,9 +46,9 @@ function finishSplit(
   context: SplitContext,
   form: SplitForm
 ): NewlinePlan | undefined {
-  const { end, found, head, keptBox, leftLine, lineEnd, oldWidth } = context;
+  const { end, found, head, intent, keptBox, lead, leftLine, lineEnd, oldWidth } = context;
   const { edits } = form;
-  const shift = form.writtenWidth - oldWidth;
+  const shift = form.writtenWidth + intent.lead - lead.length - oldWidth;
   const blankLine = context.atEnd && form.shiftAfter === undefined;
   const after = form.shiftAfter ?? (keptBox ? head.end : lineEnd);
   shiftLaterLines(text, head, end, found.item, shift, found.quotes, edits, blankLine, after);
@@ -74,29 +75,17 @@ function splitBranch(text: string, context: SplitContext): SplitOutcome {
   return splitInWords(text, context);
 }
 
-/** The plan of the newline key right after a task's box as the Proof editor's own keys make one
- *  (`taskBoxAt`) with words right after it, as in `[x]Zed`, as plain text, for the item `located`
- *  whose marker `head` reads: the paragraph opens with a text node that starts with it, while a box
- *  that opens a link, as in `[x](a)`, is the link's words. GFM reads it as words, and right after it
- *  the editor's Enter makes the item the task the box asks for, with the words after the box as its
- *  own, rather than split it (`taskFromBox` in the Proof editor), so the key puts in the space
- *  after which GFM reads a task's words, and the caret goes after it, where the editor's caret
- *  stands. Undefined for any other place and any other box, which asks for none there, so the key
+/** The plan of the newline key right after a box that asks for a task (`boxAsksTask`), as in
+ *  `[x]Zed`, for the item `located`: the editor's Enter there makes the item that task, with the
+ *  words after the box as its own, rather than split it (`taskFromBox` in the Proof editor), so
+ *  the key puts in the space after which GFM reads a task's words, and the caret goes after it,
+ *  where the editor's caret stands. Undefined for any other place and any other box, where the key
  *  splits the words, as anywhere else. */
 function taskBoxPlan(text: string, located: NewlineItem): NewlinePlan | undefined {
   const { head, nodes, offset } = located;
   const words = head.wordsStart;
   const boxEnd = words + TASK_BOX_WIDTH;
-  const firstNode = nodes[0];
-  const firstStart = firstNode?.position?.start.offset;
-  const asksTask =
-    firstNode?.type === "text" &&
-    firstStart !== undefined &&
-    firstStart === words &&
-    taskBoxAt(text, words, "editor") &&
-    boxEnd < head.end &&
-    /[^ \t]/.test(text[boxEnd]);
-  if (!asksTask || offset !== boxEnd) return undefined;
+  if (!boxAsksTask(text, head, nodes) || offset !== boxEnd) return undefined;
   return {
     caret: boxEnd + 1,
     edits: [{ end: boxEnd, start: boxEnd, text: " " }],

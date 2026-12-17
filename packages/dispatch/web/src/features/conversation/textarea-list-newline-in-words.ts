@@ -7,9 +7,12 @@ import {
   closingPlace,
   codePlace,
   codeSpanAt,
+  joinedRun,
   literalSplitRun,
   literalTextAt,
   loneBackslashEnds,
+  type Mark,
+  markAtEdge,
   relocatedClose,
   splitMarks,
 } from "./textarea-list-inline";
@@ -25,6 +28,63 @@ import { lineEndAt, lineStart, lineView, sourceLead } from "./textarea-list-read
 
 /** The newline key's split inside an item's words, the one branch of the split that neither stands
  *  at the start of the words nor at their end. */
+
+/** `delimiters` with each `*` written `_` and each `_` written `*`. */
+function otherDelimiter(delimiters: string): string {
+  return delimiters.replace(/[*_]/g, (char) => (char === "*" ? "_" : "*"));
+}
+
+/** The starts of the marks among `marks`, outermost first, that a split inside them writes with the
+ *  other delimiter, `_` for `*` and `*` for `_` (`otherDelimiter`): emphasis or strong right inside
+ *  a mark of the same character. The key writes the two marks' delimiters side by side at the
+ *  split, closing in the split item and opening again in the new one, and where the person's
+ *  delimiters of the two stand side by side on the other edge of that item, as `**` that opens
+ *  emphasis in emphasis, GFM would read both runs as another mark, as `**x**` is strong. So the
+ *  inner mark takes the other character in that item, both its delimiters: in the split item
+ *  (`left`) where it opens right after the outer mark opens, in the new item (`right`) where it
+ *  closes right before the outer mark closes. GFM then reads both marks on each side. */
+function respelledMarks(marks: readonly Mark[]) {
+  const left = new Set<number>();
+  const right = new Set<number>();
+  for (const [index, inner] of marks.entries()) {
+    const outer = marks[index - 1];
+    const char = inner.open[0] ?? "";
+    if (outer === undefined || !outer.flanking || !inner.flanking || !/[*_]/.test(char)) continue;
+    if (outer.open.at(-1) !== char) continue;
+    if (inner.start === outer.wordsStart) left.add(inner.start);
+    if (inner.end === outer.wordsEnd) right.add(inner.start);
+  }
+  return { left, right };
+}
+
+/** `context` with the delimiters the split writes for the marks it respells (`respelledMarks`):
+ *  their closing ones, in the split item, where `left` holds their starts, and their opening ones,
+ *  in the new item, where `right` does. */
+function respelledContext(
+  context: SplitContext,
+  left: ReadonlySet<number>,
+  right: ReadonlySet<number>
+): SplitContext {
+  if (left.size === 0 && right.size === 0) return context;
+  const { linkAt, marks } = context;
+  const closing = context.closing.map((each, index) =>
+    left.has(marks[marks.length - 1 - index]?.start ?? -1) ? otherDelimiter(each) : each
+  );
+  const opening = marks.map((mark) =>
+    right.has(mark.start) ? otherDelimiter(mark.open) : mark.open
+  );
+  const closers = closing.join("");
+  const innerClosers = closing.slice(0, marks.length - 1 - linkAt).join("");
+  return {
+    ...context,
+    closers,
+    closing,
+    innerClosers,
+    linkClosers: closers.slice(innerClosers.length),
+    linkOpeners: opening.slice(0, linkAt + 1).join(""),
+    openers: opening.join(""),
+  };
+}
 
 /** Where the split inside the words stands on its line: the blanks right after the caret, which go
  *  after the new marker (`blanks`), where the words after them start (`resume`), and, at the start
@@ -92,8 +152,15 @@ interface WordsCut {
  *  on the next line at the item's content column, with the marks around it, and opens again in the
  *  new item; the marks inside it close before the run, and so do all of them where no link holds
  *  it, and an empty inline link, which contributes no native content but keeps those breaks inside
- *  the old paragraph, goes after the run. */
-function breakRunCut(text: string, context: SplitContext, completed: BreakRun): WordsCut {
+ *  the old paragraph, goes after the run. A literal run that the words end with, which the closing
+ *  delimiter right after it would join, is escaped (`joinedRun`), and the marks whose starts
+ *  `respelled` holds close with the other delimiter (`respelledMarks`). */
+function breakRunCut(
+  text: string,
+  context: SplitContext,
+  completed: BreakRun,
+  respelled: ReadonlySet<number>
+): WordsCut {
   const { head, marks, nodes, words } = context;
   // The whitespace the marks inside a link cannot close after stays before the run, outside
   // them.
@@ -110,16 +177,24 @@ function breakRunCut(text: string, context: SplitContext, completed: BreakRun): 
     last === undefined
       ? undefined
       : closingPlace(text, nodes, last.wordsStart, from, last.flanking);
-  const cut = closing?.cut ?? from;
+  const wordsEnd = closing?.cut ?? from;
   const close = (each: typeof marks) =>
     each
-      .map((mark) => relocatedClose(text, mark.wordsEnd, mark.end))
+      .map((mark) => {
+        const written = relocatedClose(text, mark.wordsEnd, mark.end);
+        return respelled.has(mark.start) ? otherDelimiter(written) : written;
+      })
       .reverse()
       .join("");
+  const closers = close(before);
+  const joined = joinedRun(text, nodes, wordsEnd, closers[0] ?? "", true);
+  const cut = joined?.[0] ?? wordsEnd;
+  const escaped = text.slice(cut, wordsEnd).replace(/[*_~]/g, "\\$&");
   const prefix = sourceLead(sourceLine(text, head.at), words);
   const breaks = completed.spellings.map((spelling) => `${spelling}\n${prefix}`).join("");
   const after = link === undefined ? "[]()" : close(marks.slice(0, marks.indexOf(link) + 1));
-  const carried = `${closing?.backslash ?? ""}${close(before)}${text.slice(cut, from)}${breaks}${after}`;
+  const backslash = closing?.backslash ?? "";
+  const carried = `${escaped}${backslash}${closers}${text.slice(wordsEnd, from)}${breaks}${after}`;
   return { backslash: "", carried, codeBreak: "", cut, kind: "cut" };
 }
 
@@ -139,10 +214,11 @@ function breakRunCut(text: string, context: SplitContext, completed: BreakRun): 
 function wordsCut(
   text: string,
   context: SplitContext,
-  breakAt: number | undefined
+  breakAt: number | undefined,
+  left: ReadonlySet<number>
 ): WordsCut | { readonly kind: "replan"; readonly at: number } | undefined {
   const { boxEnd, completed, inner, nodes, place } = context;
-  if (completed !== undefined) return breakRunCut(text, context, completed);
+  if (completed !== undefined) return breakRunCut(text, context, completed, left);
   if (breakAt !== undefined && inner?.code) {
     const span = codeSpanAt(text, nodes, inner.start);
     if (span === undefined) return undefined;
@@ -178,28 +254,34 @@ function wordsCut(
  *  strikethrough delimiters the split cuts, outside code and where neither a run of hard breaks nor
  *  a later line's line break (`breakAt`) stands at the caret (`literal`, `literalSplitRun`), where
  *  the words the split leaves end at its start, with whether the new item's words open with its
- *  escaped rest (`escapedRun`); a backslash before a literal `]` right before the caret, where `[`
- *  follows it and no backslash escapes it already (`bracket`); and, in `escapes`, that escaped
- *  rest and a backslash before the colon of an `http:` or `https:` address, or the dot of `www.`,
- *  that the new item's words open with at `resume` (`literalTextAt`). Changing the run's length
- *  can make delimiters pair that GFM read as literal words before the split, and the split can
- *  expose `][` or an address that GFM would read otherwise. */
+ *  escaped rest (`escapedRun`), or, there too, the literal run the words the split leaves end with
+ *  at `cut`, which the closing delimiter the key writes right after it would join (`joinedRun`); a
+ *  backslash before a literal `]` right before the caret, where `[` follows it and no backslash
+ *  escapes it already (`bracket`); and, in `escapes`, that escaped rest, the literal run the new
+ *  item's words open with at `resume`, which the delimiter opened again right before it would
+ *  join, and a backslash before the colon of an `http:` or `https:` address, or the dot of `www.`,
+ *  that the new item's words open with at `resume` (`literalTextAt`); and where those words open
+ *  with punctuation, an escape or a backslash among them, right after the innermost mark opened
+ *  again and punctuation before it, the literal rest of the run that holds that mark's closing
+ *  delimiter. Changing the run's length can make delimiters pair that GFM read as literal words
+ *  before the split, and the split can expose `][` or an address that GFM would read otherwise. */
 function literalEscapes(
   text: string,
   context: SplitContext,
   breakAt: number | undefined,
-  resume: number
+  resume: number,
+  cut: number
 ): {
   readonly literal: readonly [number, number] | undefined;
   readonly escapedRun: boolean;
   readonly bracket: SourceEdit | undefined;
   readonly escapes: readonly SourceEdit[];
 } {
-  const { completed, inner, lineEnd, nodes, place } = context;
+  const { closers, completed, inner, lineEnd, nodes, openers, place } = context;
   const escapes: SourceEdit[] = [];
   const literal =
     completed === undefined && breakAt === undefined && !inner?.code
-      ? literalSplitRun(text, nodes, place)
+      ? (literalSplitRun(text, nodes, place) ?? joinedRun(text, nodes, cut, closers[0] ?? "", true))
       : undefined;
   // Where the split stands inside the run, the new item's words open with its escaped rest.
   const escapedRun = literal !== undefined && place < literal[1];
@@ -209,6 +291,27 @@ function literalEscapes(
       start: place,
       text: text.slice(place, literal[1]).replace(/[*_~]/g, "\\$&"),
     });
+  }
+  const opened = escapedRun
+    ? undefined
+    : joinedRun(text, nodes, resume, openers.at(-1) ?? "", false);
+  if (opened !== undefined) {
+    const [start, end] = opened;
+    escapes.push({ end, start, text: text.slice(start, end).replace(/[*_~]/g, "\\$&") });
+  }
+  // Between punctuation the delimiter opened again can close too, and then a closing run longer
+  // than the mark's own closing delimiter closes nothing (CommonMark's rule of 3).
+  const between =
+    (escapedRun || opened !== undefined || /[\p{P}\p{S}]/u.test(text[resume] ?? "")) &&
+    inner?.flanking === true &&
+    /[\p{P}\p{S}]/u.test(openers.at(-2) ?? "");
+  const rest =
+    between && inner !== undefined
+      ? joinedRun(text, nodes, inner.end, inner.close.at(-1) ?? "", false)
+      : undefined;
+  if (rest !== undefined) {
+    const [start, end] = rest;
+    escapes.push({ end, start, text: text.slice(start, end).replace(/[*_~]/g, "\\$&") });
   }
   const bracketWords =
     text[place - 1] === "]" && text[place] === "[" ? literalTextAt(nodes, place - 1) : undefined;
@@ -291,16 +394,19 @@ function leftLineEnd(
   breakAt: number | undefined,
   literal: readonly [number, number] | undefined
 ): string {
-  const { closers, innerClosers, linkClosers, place } = context;
+  const { innerClosers, linkClosers, place } = context;
   const { backslash, carried, codeBreak } = words;
   if (carried !== undefined) return carried;
   const before =
     breakAt === undefined
       ? text.slice(cut, place)
       : text.slice(cut, breakAt).replace(/[ \t]+$/, "");
-  return literal === undefined
-    ? `${backslash}${codeBreak}${innerClosers}${before}${linkClosers}`
-    : `${backslash}${codeBreak}${before.replace(/[*_~]/g, "\\$&")}${closers}`;
+  if (literal === undefined)
+    return `${backslash}${codeBreak}${innerClosers}${before}${linkClosers}`;
+  // The blanks between the escaped run and the caret stay after the marks that close before them.
+  const escapedEnd = Math.min(literal[1], place);
+  const escaped = text.slice(cut, escapedEnd).replace(/[*_~]/g, "\\$&");
+  return `${backslash}${codeBreak}${escaped}${innerClosers}${text.slice(escapedEnd, place)}${linkClosers}`;
 }
 
 /** The line the split leaves before the new marker line, for the escape pass (`LineOpenings`):
@@ -392,15 +498,60 @@ function reopenedCode(
  *  but the words before a later line's line break lies on the split's line, so none holds a line
  *  break. */
 export function splitInWords(text: string, context: SplitContext): SplitOutcome {
-  const { box, emptyBox, inner, intent, leftLine, lineEnd, linkOpeners, newMarker } = context;
-  const { nodes, openers, padding, runEnd, table, token } = context;
-  const { blanks, breakAt, resume } = inWordsPlace(text, context);
-  const leftWords = wordsCut(text, context, breakAt);
+  const { left, right } = respelledMarks(context.marks);
+  const spelled = respelledContext(context, left, right);
+  const { box, emptyBox, inner, intent, leftLine, lineEnd, linkOpeners, newMarker } = spelled;
+  const { nodes, openers, padding, runEnd, table, token } = spelled;
+  const { blanks, breakAt, resume } = inWordsPlace(text, spelled);
+  const leftWords = wordsCut(text, spelled, breakAt, left);
   if (leftWords?.kind !== "cut") return leftWords;
-  const { bracket, escapedRun, escapes, literal } = literalEscapes(text, context, breakAt, resume);
+  const { bracket, escapedRun, escapes, literal } = literalEscapes(
+    text,
+    spelled,
+    breakAt,
+    resume,
+    leftWords.cut
+  );
   const cut = literal === undefined ? leftWords.cut : literal[0];
-  const { inPadding, kept, keepsBlanks, writtenWidth } = keptBlanks(context, blanks);
-  const leftEnd = leftLineEnd(text, context, leftWords, cut, breakAt, literal);
+  // The person's own delimiters of a respelled mark: its opening one in the split item, its
+  // closing one in the new item.
+  const respelt = (from: number, to: number) => ({
+    end: to,
+    start: from,
+    text: otherDelimiter(text.slice(from, to)),
+  });
+  // A mark of the same character as the innermost one the split closes, closed right at the cut
+  // after opening right where that one's words open, or opened right where the new item's words
+  // open and closing right where that one's words close, stands with all its delimiters beside the
+  // ones the key writes, so it takes the other character too.
+  const closed = inner?.flanking ? markAtEdge(text, nodes, cut, true) : undefined;
+  const reopened_ = inner?.flanking ? markAtEdge(text, nodes, resume, false) : undefined;
+  const edgeLeft =
+    closed !== undefined &&
+    inner !== undefined &&
+    closed.close.at(-1) === spelled.closers[0] &&
+    closed.start === inner.wordsStart
+      ? [closed]
+      : [];
+  const edgeRight =
+    reopened_ !== undefined &&
+    inner !== undefined &&
+    reopened_.open[0] === openers.at(-1) &&
+    reopened_.end === inner.wordsEnd
+      ? [reopened_]
+      : [];
+  const opening = [
+    ...context.marks
+      .filter((mark) => left.has(mark.start))
+      .map((m) => respelt(m.start, m.wordsStart)),
+    ...edgeLeft.flatMap((m) => [respelt(m.start, m.wordsStart), respelt(m.wordsEnd, m.end)]),
+  ];
+  const closing = [
+    ...context.marks.filter((mark) => right.has(mark.start)).map((m) => respelt(m.wordsEnd, m.end)),
+    ...edgeRight.flatMap((m) => [respelt(m.start, m.wordsStart), respelt(m.wordsEnd, m.end)]),
+  ];
+  const { inPadding, kept, keepsBlanks, writtenWidth } = keptBlanks(spelled, blanks);
+  const leftEnd = leftLineEnd(text, spelled, leftWords, cut, breakAt, literal);
   const line = `${leftEnd}${newMarker}${emptyBox}`;
   const reopenLater = inner !== undefined && !inner.code && resume === lineEnd;
   const inside = openers.slice(linkOpeners.length);
@@ -408,7 +559,7 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
   const oneLine =
     (keepsBlanks || inPadding > 0) && !reopenLater ? codeSpansPastLine(text, nodes, resume) : [];
   const outerOpeners = openers.slice(0, openers.length - (inner?.code ? inner.open.length : 0));
-  const code = reopenedCode(text, context, resume, outerOpeners);
+  const code = reopenedCode(text, spelled, resume, outerOpeners);
   const reopened = `${outerOpeners}${code.open}`;
   const resumed = `${linkOpeners}${kept}${reopenLater ? "" : reopened.slice(linkOpeners.length)}`;
   const shift = bracket === undefined ? 0 : bracket.text.length;
@@ -438,18 +589,20 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
     form: {
       edits: [
         ...leftLine.edits,
+        ...opening,
         ...(bracket === undefined ? [] : [bracket]),
         { end: resume, start: cut, text: `${line}${resumed}` },
-      ],
+      ].sort((a, b) => a.start - b.start),
       escapes: [
         ...escapes,
+        ...closing,
         ...oneLine.map((span) => codeOnOneLine(text, span, span.start)),
         ...code.edits,
       ],
       intent,
       lineCaret: cut + line.length + shift + opened,
       openings: {
-        left: leftOpening(text, context, cut, leftEnd),
+        left: leftOpening(text, spelled, cut, leftEnd),
         newWords,
         rows,
       },

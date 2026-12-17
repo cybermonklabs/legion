@@ -4,10 +4,12 @@ import {
   blankStart,
   innerLead,
   type ListMarker,
+  lineColumn,
   marker,
   markerAt,
   markerLine,
   markerToken,
+  nextMarker,
   TASK_BOX_WIDTH,
   taskBoxAt,
 } from "./textarea-list-marker";
@@ -24,7 +26,6 @@ import {
   blockEnd,
   continuedItem,
   holdsBlocks,
-  itemAt,
   itemBlockOnLine,
   type Located,
   locate,
@@ -363,21 +364,6 @@ export function wordsPlace(
   return itemPlace(text, head, offset);
 }
 
-/** `wordsPlace` of `offset` on the marker line whose marker `head` reads, for the item whose place
- *  `offset` stands at (`placeMarker`), which `tree` holds. Only an item whose marker line holds
- *  nothing after its marker but maybe a task's box can open its words on a later line
- *  (`holdsBoxOrNothing`). */
-export function itemWordsPlace(
-  text: string,
-  head: ListMarker,
-  offset: number,
-  tree: readonly Block[]
-): number {
-  const item = placeMarker(text, head, offset);
-  const node = holdsBoxOrNothing(text, item) ? itemAt(tree, item.at) : undefined;
-  return wordsPlace(text, item, offset, node);
-}
-
 /** The list item whose words the line that starts at `start` goes on with after their first
  *  line, a line that looks like a marker included, and the block of those words that holds it
  *  (`continuedItem`, in `tree`, `text`'s own as the box reads it, `boxBlocks`), and where
@@ -408,22 +394,42 @@ export function laterParagraph(text: string, start: number, tree: readonly Block
   );
 }
 
+/** What goes before the marker of the new item that the newline key writes after the lines of the
+ *  item whose marker `head` reads, on a line of its own with no words, where `lead` goes before a
+ *  new marker of its list (`innerLead`). That marker at `lead`, with one blank after it, can have
+ *  its content column left of the one the item's later lines take, and a later item of the list
+ *  between the two columns would then read as the new item's. There the marker goes at the column
+ *  `head` stands at on its line, short of the item's content column and of the columns that read
+ *  as code past the holders' indent, where that column is right of `lead`: only on a footnote
+ *  definition's first line, whose label takes more columns than the four the definition takes on
+ *  each later line, which `lead` holds. Anywhere else, `lead`. */
+function newItemLead(text: string, head: ListMarker, lead: string): string {
+  const content = lead.length + head.width;
+  const base = lead.length - head.indent - (head.needsQuoteSpace && head.indent > 0 ? 1 : 0);
+  const reach = Math.min(content, base + 4);
+  const bare = (nextMarker(head.token) ?? head.token).length + 1;
+  if (lead.length + bare >= reach) return lead;
+  const column = Math.min(lineColumn(text, head.at), reach - 1);
+  return column > lead.length ? `${lead}${" ".repeat(column - lead.length)}` : lead;
+}
+
 /** The item whose words the caret at `caret` stands in, on the line that starts at `start`,
  *  where the item `found` starts and `head` reads its marker; that item's marker, and what goes
  *  before a new marker of its list (`lead`), the line's indent and any markers before the item
- *  written as spaces (`innerLead`). Where `found` opens with a list whose first item's marker
- *  follows `head` on the line, a caret past the place after `head`'s marker and padding stands in
- *  the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's caret stands
- *  in the inner item there. Where `found` opens on that line with a quote or a footnote's
- *  definition that opens with a list, as in `- > - q` or `- [^1]: - q`, or with such blocks nested
- *  on the line down to one that does, as in `- > > - q`, the line is no list item line of `found`,
- *  which the editor holds with no paragraph of its own before that block, but one of that list's
- *  first item: a caret on it stands in that item, as in `> - q` or `> > - q`, at the innermost
- *  block's first level, and a new marker of its list goes after the line's quotes and the
- *  definitions' four columns, the markers before them as spaces. Where the definition itself is
- *  `found`'s first block, the line stays `found`'s own, as no quote's line is: a caret before its
- *  label, in or right after `found`'s marker, stands in `found`, before that first block, as the
- *  editor's caret does there. */
+ *  written as spaces (`innerLead`), and before the marker of the new item the newline key writes
+ *  after its lines with no words (`newLead`, `newItemLead`). Where `found` opens with a list whose
+ *  first item's marker follows `head` on the line, a caret past the place after `head`'s marker
+ *  and padding stands in the inner item, as `itemPlace` reads it, and so on inward, as the Proof
+ *  editor's caret stands in the inner item there. Where `found` opens on that line with a quote or
+ *  a footnote's definition that opens with a list, as in `- > - q` or `- [^1]: - q`, or with such
+ *  blocks nested on the line down to one that does, as in `- > > - q`, the line is no list item
+ *  line of `found`, which the editor holds with no paragraph of its own before that block, but one
+ *  of that list's first item: a caret on it stands in that item, as in `> - q` or `> > - q`, at
+ *  the innermost block's first level, and a new marker of its list goes after the line's quotes
+ *  and the definitions' four columns, the markers before them as spaces. Where the definition
+ *  itself is `found`'s first block, the line stays `found`'s own, as no quote's line is: a caret
+ *  before its label, in or right after `found`'s marker, stands in `found`, before that first
+ *  block, as the editor's caret does there. */
 function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
   let item = found;
   let itemHead = head;
@@ -495,22 +501,24 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
     };
     itemHead = innerHead;
   }
-  return { found: item, head: itemHead, lead: innerLead(text, start, itemHead) };
+  const lead = innerLead(text, start, itemHead);
+  return { found: item, head: itemHead, lead, newLead: newItemLead(text, itemHead, lead) };
 }
 
 /** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
  *  `start` (`locateLine`, in `tree` where given): that item, as `Located`, with its marker `head`,
- *  what goes before a new marker of its list (`lead`), and the words of its first paragraph
- *  (`nodes`), none where it opens with another block. */
+ *  what goes before a new marker of its list (`lead`) and before the marker of the new item the
+ *  newline key writes after its lines with no words (`newLead`), and the words of its first
+ *  paragraph (`nodes`), none where it opens with another block. */
 export function caretLineItem(text: string, start: number, caret: number, tree?: readonly Block[]) {
   const located = locateLine(text, start, tree);
   if (located === undefined) return undefined;
   const lineHead = marker(text, located.item, located.quotes);
   if (lineHead === undefined) return undefined;
-  const { found, head, lead } = caretItem(text, start, caret, located, lineHead);
+  const { found, head, lead, newLead } = caretItem(text, start, caret, located, lineHead);
   const first = found.item.children[0];
   const nodes = first?.type === "paragraph" ? first.children : [];
-  return { found, head, lead, nodes };
+  return { found, head, lead, newLead, nodes };
 }
 
 /** The list item `item` on its own marker line, as `caretLineItem` reads the item a caret at the
@@ -531,16 +539,20 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
 }
 
 /** The item the newline key acts on with the caret at `caret` (`newlineItem`): that item, as
- *  `Located`, with its marker `head`, what goes before a new marker of its list (`lead`), where
- *  its marker line starts (`start`), the block of its words that holds the caret's line
- *  (`paragraph`) and that block's words (`nodes`), where the caret stands in them (`offset`),
- *  whether it stood on a marker line that holds none of those words, or on the line of a task's
- *  box that opens them, before that line's end, where it stands at their very start, before a
- *  hard break they open with (`opensWords`), and the box's reading of the text (`tree`). */
+ *  `Located`, with its marker `head`, what goes before a new marker of its list (`lead`) and before
+ *  the marker of the new item a split writes after its lines with no words (`newLead`,
+ *  `newItemLead`), where its marker line starts (`start`), the block of its words that holds the
+ *  caret's line (`paragraph`) and that block's words (`nodes`), where the caret stands in them
+ *  (`offset`), whether it stood on a marker line that holds none of those words, or on the line of
+ *  a task's box that opens them, before that line's end, where it stands at their very start,
+ *  before a hard break they open with (`opensWords`), and the box's reading of the text (`tree`).
+ *  The newline key's plan writes its new marker after `lead`, or after `newLead` where it holds no
+ *  words, and its contract judges that lead from the caret before the key the same way. */
 export interface NewlineItem {
   readonly found: Located;
   readonly head: ListMarker;
   readonly lead: string;
+  readonly newLead: string;
   readonly start: number;
   readonly paragraph: Block | undefined;
   readonly nodes: readonly Inline[];

@@ -226,10 +226,11 @@ function afterBox(text: string, located: NewlineItem, boxEnd: number): boolean {
  *  intent stands only where the key acts right after the box for that caret (`afterBox`), and a
  *  split nowhere the caret stands right after a box that asks for a task (`boxAsksTask`), where the
  *  key makes that task. For a split, the marker the key writes stands `lead` characters into its
- *  line, which for a split inside or at the end of the words is what goes before a new marker of
- *  the item's list (`lead`) and for a split at the start that, or what stands before the item's own
- *  marker on its line, where no footnote's label stands there; and the words are cut where that
- *  caret splits them (`caretCuts`). */
+ *  line, which for a split inside the words is what goes before a new marker of the item's list
+ *  (`lead`), for a split at the end of the words, whose new marker line holds none, what goes
+ *  before such a marker (`newLead`), and for a split at the start `lead`, or what stands before the
+ *  item's own marker on its line, where no footnote's label stands there; and the words are cut
+ *  where that caret splits them (`caretCuts`). */
 export function intentFault(text: string, names: Named, caret: number): string | undefined {
   const { intent, item } = names;
   const located = newlineItem(text, caret);
@@ -244,13 +245,14 @@ export function intentFault(text: string, names: Named, caret: number): string |
       : `the caret stands at ${caret}, not right after the intent's box at ${boxEnd}`;
   }
   if (intent.kind !== "split") return undefined;
-  const { head, lead, nodes, offset } = located;
+  const { head, lead, newLead, nodes, offset } = located;
   if (offset === head.wordsStart + TASK_BOX_WIDTH && boxAsksTask(text, head, nodes)) {
     return `the key makes the task the box asks for at the caret ${caret}, not a split`;
   }
   const start = lineStart(text, head.at);
   const labeled = labelBeforeMarker(text, start, head);
-  const leads = [lead.length, ...(intent.start && !labeled ? [head.at - start] : [])];
+  const own = intent.start && !labeled ? [head.at - start] : [];
+  const leads = intent.bare ? [newLead.length] : [lead.length, ...own];
   if (intent.lead >= 0 && !leads.includes(intent.lead)) {
     return `the new marker's lead ${intent.lead} is none of ${leads.join(", ")}`;
   }

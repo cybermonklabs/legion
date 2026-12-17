@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 
-import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
+import { type ItemRuns, itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 
 // Inside inline markup the newline key splits the item as the editor's Enter does, which leaves
 // the words on each side of the caret with the marks they had. Each mark the caret stands in, of
@@ -788,3 +788,88 @@ test("the newline key at the end of a later line inside strong opens it again on
     [null, [["Bravo", ""]]],
   ]);
 });
+
+// A run of `*`, `_` or `~` that a hard break of spaces follows opens no mark, as a blank follows
+// it: it is words, as the editor holds them. Before or among the break's spaces the key writes the
+// break as a backslash that opens the new item's words, as before any break; where a later run
+// would close a mark that the backslash right after the run would let it open, the run is escaped,
+// as the editor writes it, so the key splits at the break, not before that mark. GFM reads the
+// split item's words (`left`) and the new item's (`right`) with their boxes (`boxes`), after the
+// items above them (`above`), and `Zed` typed before the break. `|` marks the caret, before the
+// key and after it.
+for (const [before, after, left, right, boxes, above] of [
+  ["- **|  \n  a**", "- \\*\\*\n- |\\\n  a**", "**", "a**", [null, null], []],
+  ["- ** | \n  a**", "- \\*\\*\n- |\\\n  a**", "**", "a**", [null, null], []],
+  ["- **|  \n  a** b", "- \\*\\*\n- |\\\n  a** b", "**", "a** b", [null, null], []],
+  ["- ~~|  \n  a~~", "- \\~\\~\n- |\\\n  a~~", "~~", "a~~", [null, null], []],
+  ["- _|  \n  a_", "- \\_\n- |\\\n  a_", "_", "a_", [null, null], []],
+  ["- x **|  \n  a**", "- x \\*\\*\n- |\\\n  a**", "x **", "a**", [null, null], []],
+  ["- [x] **|  \n  a**", "- [x] \\*\\*\n- [ ] |\\\n  a**", "**", "a**", [true, false], []],
+  ["- **|  \n  a", "- **\n- |\\\n  a", "**", "a", [null, null], []],
+  ["> - **|  \n>   a**", "> - \\*\\*\n> - |\\\n>   a**", "**", "a**", [null, null], []],
+  ["1. **|  \n   a**", "1. \\*\\*\n2. |\\\n   a**", "**", "a**", [null, null], []],
+  [
+    "- p\n  - **|  \n    a**",
+    "- p\n  - \\*\\*\n  - |\\\n    a**",
+    "**",
+    "a**",
+    [null, null],
+    ["p"],
+  ],
+] as const) {
+  test(`the newline key at a hard break after a literal run of delimiters keeps the run words: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    const items = above.map((words): ItemRuns[number] => [null, [[words, ""]]]);
+    const split: ItemRuns[number] = [boxes[0], [[left, ""]]];
+    const added: ItemRuns[number] = [boxes[1], [[right, ""]]];
+    expect(itemRuns(text)).toEqual([...items, split, added]);
+    const typed: ItemRuns[number] = [
+      boxes[1],
+      [
+        ["Zed", ""],
+        [right, ""],
+      ],
+    ];
+    expect(itemRuns(typeZed(text, caret))).toEqual([...items, split, typed]);
+  });
+}
+
+// Inside a mark or a link, a literal run that the closing delimiter the key writes right after it
+// would join, or that the backslash written for a hard break of spaces would let open a mark, is
+// escaped, so the mark closes after it and the run stays the same words, as the editor writes
+// them; the new item opens the marks again before its words, and the part of a run the caret cuts
+// that the reopened delimiter would join is escaped too. After a hard break the split item keeps,
+// a run its words end with is escaped before the mark closes after them. Where an escape or a
+// backslash opens the new item's words right after emphasis opened again after a link's bracket,
+// the literal rest of the run that closes that emphasis is escaped, so it closes where it did.
+// Emphasis right inside emphasis, whose delimiters the key would write beside the person's into
+// runs GFM reads as strong, takes `_` in the item where that happens, so GFM reads both marks on
+// each side; the editor holds one emphasis there and writes it so, a loss of its own. `|` marks
+// the caret, before the key and after it.
+for (const [before, after] of [
+  ["- *x **| b*", "- *x \\*\\**\n- | *b*"],
+  ["- *x *|* b*", "- *x \\**\n- *|\\* b*"],
+  ["- **x *|* b**", "- **x \\***\n- **|\\* b**"],
+  ["- *x **|  \n  a** y*", "- *x \\*\\**\n- *|\\\n  a** y*"],
+  ["- *x **|  \n  a y*", "- *x \\*\\**\n- *|\\\n  a y*"],
+  ["- *x *|*  \n  a** y* b", "- *x \\**\n- *|\\*  \n  a** y* b"],
+  ["- *x **  |\n  a** y* b", "- *x \\*\\**  \n  []()\n- *|a** y* b"],
+  ["- *x **  \n  |a** y* b", "- *x \\*\\**  \n  []()\n- *|a** y* b"],
+  ["- [x **|  \n  a**](u) b", "- [x \\*\\*](u)\n- [|\\\n  a**](u) b"],
+  ["- [x **|  \n  a](u) b", "- [x **](u)\n- [|\\\n  a](u) b"],
+  ["- [*x |** a** y*](u) b", "- [*x* ](u)\n- [*|\\*\\* a*\\* y*](u) b"],
+  ["- [*x **|  \n  a** y*](u) b", "- [*x \\*\\**](u)\n- [*|\\\n  a*\\* y*](u) b"],
+  ["- **x| * a* y** b", "- *_x_*\n- | **\\* a* y** b"],
+  ["- **x * a|* y** b", "- *_x * a_*\n- | *y** b"],
+  ["- **x *|  \n  a* y** b", "- *_x \\*_*\n- **|\\\n  a* y** b"],
+  ["- **x *  \n  |a* y** b", "- *_x *_*  \n  []()\n- **|a* y** b"],
+] as const) {
+  test(`the newline key keeps a literal run beside a mark it closes words: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}

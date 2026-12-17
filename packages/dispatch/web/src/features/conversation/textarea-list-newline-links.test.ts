@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 
-import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
+import { type ItemRuns, itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 
 // At the end of a line, the browser's line break would leave a blank line in a link that goes on
 // past it, and GFM would read the link's brackets as words, so the key splits as the editor's
@@ -590,5 +590,48 @@ for (const [before, after] of [
       [null, words.slice(0, -1)],
       [null, [["Zedb", ""]]],
     ]);
+  });
+}
+
+// Brackets right before a link that holds a hard break of spaces are words, a task's box among
+// them, as GFM reads no task's box without a blank after it: micromark first tries them as a
+// reference link's label, and ends the break past the next line's indent. At the end of the
+// break's line the caret stands after the break, as after any other words, so the key splits
+// after the link, as the editor does, and the new item opens with the words that follow the link,
+// in a quote and under a number too; a later item stays as it was. GFM reads the split item's
+// words before the link (`words`) and the link's (`link`), and the new item's (`rest`), with `Zed`
+// before them once typed. `|` marks the caret, before the key and after it.
+for (const [before, after, words, link, rest, later] of [
+  ["- x[a  |\n  ](u) b", "- x[a  \n  ](u)\n- | b", "x", "a", "b", []],
+  ["- [x][a  |\n  ](u) b", "- [x][a  \n  ](u)\n- | b", "[x]", "a", "b", []],
+  ["- [ ][a  |\n  ](u) b\n- z", "- [ ][a  \n  ](u)\n- | b\n- z", "[ ]", "a", "b", ["z"]],
+  ["- [y][a  |\n  ](u) b", "- [y][a  \n  ](u)\n- | b", "[y]", "a", "b", []],
+  ["1. [x][a  |\n   ](u) b", "1. [x][a  \n   ](u)\n2. | b", "[x]", "a", "b", []],
+  ["- [x][a b  |\n  ](u) c", "- [x][a b  \n  ](u)\n- | c", "[x]", "a b", "c", []],
+  [
+    "> - [x][a  |\n>   ](u) b\n> - z",
+    "> - [x][a  \n>   ](u)\n> - | b\n> - z",
+    "[x]",
+    "a",
+    "b",
+    ["z"],
+  ],
+] as const) {
+  test(`the newline key at the end of a hard break's line in a link after brackets splits after the link: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    const split: ItemRuns[number] = [
+      null,
+      [
+        [words, ""],
+        [link, "link u"],
+      ],
+    ];
+    const kept = later.map((each): ItemRuns[number] => [null, [[each, ""]]]);
+    const added: ItemRuns[number] = [null, [[rest, ""]]];
+    const typed: ItemRuns[number] = [null, [[`Zed ${rest}`, ""]]];
+    expect(itemRuns(text)).toEqual([split, added, ...kept]);
+    expect(itemRuns(typeZed(text, caret))).toEqual([split, typed, ...kept]);
   });
 }

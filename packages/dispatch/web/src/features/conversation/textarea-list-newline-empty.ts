@@ -92,7 +92,9 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
  *  editor's Enter there puts them in a new item after the moved one, whose marker would go on a
  *  line of those blocks. Any other empty item
  *  loses its marker, a task's box with it, and its line becomes a paragraph line: in a sublist, of
- *  the parent item, at that item's content column; at the first level, outside the list. A blank
+ *  the parent item, at that item's content column as a later line of its containers holds it, a
+ *  footnote's label on the parent's line taking its definition's four columns (`sourceLead`); at
+ *  the first level, outside the list. A blank
  *  line, inside the item's quotes, then goes between that line and each line with words right
  *  before and after it, so the words typed there are a paragraph of their own and the list items
  *  around it stay items; the intent names where each goes (`blankLines`). An open fence that the
@@ -171,10 +173,15 @@ export function emptyItemPlan(
   let indent = "";
   if (found.parent !== undefined) {
     const parent = marker(text, found.parent, found.quotes);
-    indent =
-      parent === undefined
-        ? text.slice(from, head.at)
-        : " ".repeat(Math.max(0, parent.baseColumn + contentIndent(parent) - head.baseColumn));
+    if (parent === undefined) {
+      indent = text.slice(from, head.at);
+    } else {
+      // The parent's containers as a later line holds them: a footnote's label on the parent's
+      // own line takes more columns than the four its definition takes on each later line.
+      const parentLine = lineStart(text, parent.at);
+      const base = sourceLead(sourceLine(text, parentLine), parentLine + parent.prefixEnd).length;
+      indent = " ".repeat(Math.max(0, base + contentIndent(parent) - head.baseColumn));
+    }
   }
   const blank = quotedBlankLine(text, start, head);
   const above =

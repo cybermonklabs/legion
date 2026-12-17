@@ -86,6 +86,23 @@ function nodeAt(
   });
 }
 
+/** The outermost strong, emphasis or strikethrough among the words `nodes`, at any depth, that
+ *  ends at `at` (`end`) or starts there; undefined where none does. */
+export function markAtEdge(
+  text: string,
+  nodes: readonly Inline[],
+  at: number,
+  end: boolean
+): Mark | undefined {
+  const node = nodeAt(nodes, (start, stop) =>
+    end ? start < at && at <= stop : start <= at && at < stop
+  );
+  if (node === undefined) return undefined;
+  const mark = markOf(text, node);
+  if (mark?.flanking === true && (end ? mark.end === at : mark.start === at)) return mark;
+  return "children" in node ? markAtEdge(text, node.children, at, end) : undefined;
+}
+
 /** Where the newline key splits the words `nodes` of an item's first paragraph for a caret at
  *  `offset`, which stands in no construct the list keys keep whole (`unitEdge`), and the
  *  marks it splits there (`Mark`), outermost first. The editor has no place in a mark's
@@ -503,6 +520,33 @@ export function literalSplitRun(
   return (now.left && !was.left) || (now.right && !was.right) ? [start, end] : undefined;
 }
 
+/** The part of a literal run of `delimiter`, `*`, `_` or `~`, among the words `nodes`, a link's
+ *  included, that ends at `at` (`before`) or starts there, all of the run or the part a split at
+ *  `at` leaves on that side: where the key writes that delimiter right after it, as a mark's
+ *  closing delimiter, or right before it, as one opened again, GFM reads the two as one run, and
+ *  the mark or the run as other words. Undefined where no such run stands there, as where the
+ *  delimiter there is escaped. */
+export function joinedRun(
+  text: string,
+  nodes: readonly Inline[],
+  at: number,
+  delimiter: string,
+  before: boolean
+): readonly [number, number] | undefined {
+  const charAt = before ? at - 1 : at;
+  if (text[charAt] !== delimiter || !/^[*_~]$/.test(delimiter)) return undefined;
+  let node = nodeAt(nodes, (start, end) => start <= charAt && charAt < end);
+  while (node !== undefined && node.type !== "text" && "children" in node) {
+    node = nodeAt(node.children, (start, end) => start <= charAt && charAt < end);
+  }
+  const from = node?.type === "text" ? node.position?.start.offset : undefined;
+  const to = node?.position?.end.offset;
+  if (from === undefined || to === undefined) return undefined;
+  const [start, end] = delimiterRun(text, delimiter, [charAt, charAt + 1], [from, to]);
+  if (start > charAt) return undefined;
+  return before ? [start, at] : [at, end];
+}
+
 /** A parsed inline child can end at the next line's start, before that line's containers.
  *  Those containers are not part of closing syntax relocated onto the split's earlier line. */
 export function relocatedClose(text: string, wordsEnd: number, end: number): string {
@@ -544,9 +588,11 @@ export interface BreakRun {
  *  backslash of the words or nothing. A caret before a break's source is not after that break,
  *  even when the line's container prefix maps it there. A mark's closing delimiter before `at`
  *  ends a run: breaks on its two sides are two runs, so a break right after a link is a run of
- *  its own though the link's words end with one. Undefined where no break stands right before
- *  `at`, and where a mark's closing delimiter stands between them, as where a link closes right
- *  after the run. */
+ *  its own though the link's words end with one. Each break ends at its line break, where its line
+ *  ends: micromark can end it past the next line's container indent instead, as after brackets
+ *  that it first tried as a reference link's label, as in `[x][a  \n  ](u)`, and the run is the
+ *  same there. Undefined where no break stands right before `at`, and where a mark's closing
+ *  delimiter stands between them, as where a link closes right after the run. */
 export function completedBreakRun(
   text: string,
   nodes: readonly Inline[],
@@ -563,13 +609,15 @@ export function completedBreakRun(
       if ("children" in node) {
         visit(node.children);
         if (spellings.length > 0 && end < to && to <= at) spellings.length = 0;
-      } else if (
-        node.type === "break" &&
-        (to <= at || (at === lineEndAt(text, from) && to === text.indexOf("\n", at) + 1))
-      ) {
+      } else if (node.type === "break") {
+        const broken = text.indexOf("\n", from) + 1;
+        if (broken > at && at !== lineEndAt(text, from)) {
+          spellings.length = 0;
+          continue;
+        }
         if (spellings.length === 0) start = from;
         spellings.push(text.slice(from, lineEndAt(text, from)));
-        end = to;
+        end = broken;
       } else {
         spellings.length = 0;
       }

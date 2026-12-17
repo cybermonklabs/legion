@@ -273,11 +273,13 @@ function wordsExtent(item: Item, paragraph: Block | undefined, lineEnd: number) 
  *  split is at the start of the item and a line the box reads as a chain of empty items follows
  *  its words, the kept item keeps its number: CommonMark counts it on from the new empty item, and
  *  a number that gained a digit would move that otherwise untouched line to another content
- *  column. A marker that holds words keeps the parser's content column; an empty marker takes one
- *  space. Undefined after item 999999999, the largest number CommonMark reads (`nextMarker`). */
+ *  column. A marker that holds words keeps the parser's content column and stands after `lead`; an
+ *  empty marker takes one space, and at the end of the words it stands after `newLead`, which keeps
+ *  a later item of the list out of the new item (`newItemLead`). Undefined after item 999999999,
+ *  the largest number CommonMark reads (`nextMarker`). */
 function newMarkerOf(
   text: string,
-  { head, lead }: NewlineItem,
+  { head, lead, newLead }: NewlineItem,
   atStart: boolean,
   atEnd: boolean,
   leftLine: EmptiedLine,
@@ -291,10 +293,11 @@ function newMarkerOf(
   }
   if (leftLine.bullet !== undefined) token = leftLine.bullet;
   const padding = " ".repeat(newMarkerPadding(head, token, !atEnd));
-  const newHead = newMarkerColumns(lead, token, padding);
+  const markerLead = atEnd && !atStart ? newLead : lead;
+  const newHead = newMarkerColumns(markerLead, token, padding);
   return {
     newHead,
-    newMarker: `\n${lead}${token}${padding}`,
+    newMarker: `\n${markerLead}${token}${padding}`,
     newWidth: newHead.width,
     padding,
     token,
@@ -311,7 +314,7 @@ export function splitContext(
   located: NewlineItem,
   end: number
 ): SplitContext | undefined {
-  const { found, head, lead, paragraph, start, tree } = located;
+  const { found, head, lead, newLead, paragraph, start, tree } = located;
   const { breakOpens, ...placed } = splitPlace(text, located);
   const { blankMarkerLine, box, boxEnd, keptBox, opening, place } = placed;
   const lineEnd = lineEndAt(text, place);
@@ -325,13 +328,14 @@ export function splitContext(
   const leftLine = emptied ? emptiedLine(text, start, found, head, lead) : NO_LINE_EDITS;
   const marker = newMarkerOf(text, located, atStart, atEnd, leftLine, extent.paragraphEnd);
   if (marker === undefined) return undefined;
+  const bare = atEnd && !atStart;
   const intent: SplitIntent = {
-    bare: atEnd && !atStart,
+    bare,
     box: box !== undefined,
     cut: place,
     item: head.at,
     kind: "split",
-    lead: lead.length,
+    lead: (bare ? newLead : lead).length,
     start: atStart,
     words: paragraph?.type === "paragraph" ? paragraph.position?.start.offset : undefined,
     bullet: leftLine.bullet,
