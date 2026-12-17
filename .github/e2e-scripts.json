@@ -941,6 +941,19 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "upgrade-row-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "UPGRADE_ROW_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "An amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, awk, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver, this checkout's Dispatch, Envoy listener and NATS, and a private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host; the model is the driver's stand-in. It boots the whole daemon with a Claude Code implementer on the deployed worker image (sha-f050e034025b, by digest), upgrades the daemon to this checkout's head-built image, and has an update round replace the pod at its bound with a turn running while three person's Sends meet the replacement, then fails where any Send is lost, the session does not resume as the same session, or a Send reaches the model twice or comes back as a card. The driver is bounded at 100 minutes and the whole script at 140.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
     }
   ],
   "elsewhere": [
@@ -1179,6 +1192,10 @@
     {
       "script": "with-managed-settings.sh",
       "needs": "a host whose kernel grants an unprivileged user and mount namespace (unshare -rm), and a command to run in it; it is a harness another proof runs, not a proof of its own, and it judges nothing"
+    },
+    {
+      "script": "upgrade-row.sh",
+      "needs": "a legion-remote-test.sh Job of the build farm at two refs (the head and an old daemon's commit: claude-envoy-v7.3.0, claude-envoy-v8.3.3, claude-envoy-v9.0.2 or a main commit below the head's contract), with a published claude-envoy package (7.3.0, 8.3.3 or 9.0.2) where the case needs one and the tmux source as inputs, go, bun, tmux, psql and the worker image's pinned Claude Code; it runs real Claude Code against a model stand-in and starts its own NATS, listener, Dispatch and daemons"
     }
   ]
 }

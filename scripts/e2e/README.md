@@ -47,6 +47,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [held-in-flight-limit.sh](docs/held-in-flight-limit.md)
 
+## [upgrade-row.sh](docs/upgrade-row.md)
+
 ## [envoy-session-states.sh](docs/envoy-session-states.md)
 
 ## [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
@@ -106,6 +108,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
 
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
+
+## [upgrade-row-kind.sh](docs/upgrade-row-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
 

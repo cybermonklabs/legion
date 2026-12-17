@@ -2648,6 +2648,36 @@ test("the give-up of a card of a Send the bridge held back legacy_unknown writes
   }
 })
 
+// The same give-up where the bridge's first-start rule matched the card's words to a restored row:
+// it answers the card transcript_unread (`refuseByWords`), and Dispatch's thread shows the attempt
+// accepted, so no cannot-tell reply answers the card and the relay gives the frame up. The rule
+// matched those words to a row the session may already hold, so the notice names the Send without
+// them, or the model would read them a second time.
+test("the give-up of a card of a Send whose words the first-start rule matched writes none of the Send's words into the session", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory, "before receipts")
+  acceptedAtDispatch.add(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(await session.deliver(2)).toBe("nak")
+    expect(await session.deliver(3)).toBe("done")
+    expect(inbox.cards()).not.toEqual([])
+    expect(inbox.sends()).toEqual([])
+    expect(inbox.notices()).toHaveLength(1)
+    expect(inbox.notices()[0]?.content).toContain(MESSAGE)
+    expect(
+      inbox.lines.filter(
+        (line) =>
+          line.legacy_uuid === undefined && /frame words|stored words/.test(line.content ?? ""),
+      ),
+    ).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 /** Runs a first pane whose Send the bridge holds, and closes it once its turn state saved the
  *  hold; answers the line the bridge holds, which `sent` reads. The attempt's owner and its
  *  frame's claim live for one process, so a restart starts with neither. */

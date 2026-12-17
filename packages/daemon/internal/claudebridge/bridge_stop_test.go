@@ -742,10 +742,14 @@ func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 		turn := r.beginStopPrompt("stop-no-init")
 		c := r.requestLegacyStop("stop", turn)
 		r.waitInterrupts(1)
-		clock.raise(legacyStopBound - time.Nanosecond)
+		// The 3.5 s at which a plugin whose line states no wait gives the stop up, less the 500 ms
+		// the answer needs to reach it, stated here rather than taken from the bridge's own constants.
+		clock.raise(3*time.Second - time.Nanosecond)
 		c.noAnswer()
-		clock.raise(legacyStopBound)
-		c.stopAnswer("stop", "not_taken")
+		clock.raise(3 * time.Second)
+		if got, answered := c.answerWithin(time.Second); !answered || got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Withdrawn != nil {
+			t.Fatalf("the stop got %+v (answered %t) at 3 s, want stop ok not_taken naming nothing: a line that states no wait is given up at 3.5 s", got, answered)
+		}
 		r.release("stop-result")
 		r.endPrompt("prompt", false)
 	})
