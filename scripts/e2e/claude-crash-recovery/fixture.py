@@ -3169,7 +3169,9 @@ def reoffered_once(c, receipts, sign, redeliver):
         if not answer.get('ok'):
             wait_for(lambda: receipts.of('settled', c.uuid), 'the settled line of the take', 60)
     else:
-        require(answer.get('row_uuid') == row, 'the take does not name the row: ' + repr(answer))
+        # An agent's message names no Dispatch message, and its row id is told to no client, so its
+        # answer names its own uuid alone (namedRow).
+        require(not answer.get('row_uuid'), "the agent's message's take names a row no client was told of: " + repr(answer))
     wait_for(c.idle, "the frame's turn ends", 90)
     rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') in (c.uuid, row)]
     require([r['uuid'] for r in rows] == [row] and c.token in json.dumps(rows[0].get('message')),
