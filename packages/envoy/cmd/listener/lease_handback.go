@@ -2,13 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"strconv"
-
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // A clean-hand-back mark is how a pod that stopped gracefully tells the pod that takes its lease
@@ -59,13 +53,8 @@ func (l *lease) MarkHandBack(ctx context.Context) (bool, error) {
 	if revision == 0 || stale {
 		return false, nil
 	}
-	value, err := json.Marshal(mark)
-	if err != nil {
-		return false, fmt.Errorf("encode the hand-back mark: %w", err)
-	}
-	key := l.handBackKey(revision)
-	if _, _, err := bus.BoundedOn(ctx, l.kv, func() (uint64, error) { return l.kv.PutWithin(ctx, key, value) }); err != nil {
-		return false, fmt.Errorf("write the hand-back mark %s: %w", key, err)
+	if err := l.writeMark(ctx, "hand-back mark", l.handBackKey(revision), mark); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -83,17 +72,10 @@ func (l *lease) HandBackMarked(ctx context.Context, term uint64) (bool, error) {
 	if !candidate {
 		return false, nil
 	}
-	key := l.handBackKey(revision)
-	entry, _, err := bus.BoundedOn(ctx, l.kv, func() (nats.KeyValueEntry, error) { return l.kv.Get(key) })
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the hand-back mark %s: %w", key, err)
-	}
 	var mark handBackMark
-	if err := json.Unmarshal(entry.Value(), &mark); err != nil {
-		return false, fmt.Errorf("decode the hand-back mark %s: %w", key, err)
+	entry, err := l.readMark(ctx, "hand-back mark", l.handBackKey(revision), &mark)
+	if entry == nil || err != nil {
+		return false, err
 	}
 	return mark.Revision == revision, nil
 }

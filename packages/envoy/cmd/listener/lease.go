@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -513,10 +514,7 @@ func (l *lease) SetReceiving(term uint64) {
 	}
 	l.mu.Unlock()
 	if set {
-		select {
-		case l.renewals <- struct{}{}:
-		default:
-		}
+		l.wakeLoop()
 	}
 }
 
@@ -534,10 +532,7 @@ func (l *lease) GiveUp(term uint64) {
 	}
 	l.mu.Unlock()
 	if set {
-		select {
-		case l.renewals <- struct{}{}:
-		default:
-		}
+		l.wakeLoop()
 	}
 }
 
@@ -671,6 +666,15 @@ func (l *lease) writeRelease(record leaseRecord, rev uint64) (uint64, error) {
 func (l *lease) signal() {
 	select {
 	case l.changes <- struct{}{}:
+	default:
+	}
+}
+
+// wakeLoop asks the running loop for a turn now rather than at its next (renewals: a renewal for
+// SetReceiving, a release for GiveUp), without waiting for it.
+func (l *lease) wakeLoop() {
+	select {
+	case l.renewals <- struct{}{}:
 	default:
 	}
 }
@@ -1091,4 +1095,34 @@ func (l *lease) recovered() {
 	}
 	l.failing = false
 	l.logger.Info("listener lease state available again", slog.String("lease", l.key))
+}
+
+// writeMark writes mark, as JSON, under key, one bucket call within ctx: a clean-hand-back mark
+// (MarkHandBack) or a standby mark (MarkStandby). what names the mark in the error.
+func (l *lease) writeMark(ctx context.Context, what, key string, mark any) error {
+	value, err := json.Marshal(mark)
+	if err != nil {
+		return fmt.Errorf("encode the %s: %w", what, err)
+	}
+	if _, _, err := bus.BoundedOn(ctx, l.kv, func() (uint64, error) { return l.kv.PutWithin(ctx, key, value) }); err != nil {
+		return fmt.Errorf("write the %s %s: %w", what, key, err)
+	}
+	return nil
+}
+
+// readMark reads the mark under key into mark, one bucket call within ctx, and returns the entry
+// it decoded: nil, with no error, for a key the bucket has not got. what names the mark in the
+// error.
+func (l *lease) readMark(ctx context.Context, what, key string, mark any) (nats.KeyValueEntry, error) {
+	entry, _, err := bus.BoundedOn(ctx, l.kv, func() (nats.KeyValueEntry, error) { return l.kv.Get(key) })
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the %s %s: %w", what, key, err)
+	}
+	if err := json.Unmarshal(entry.Value(), mark); err != nil {
+		return nil, fmt.Errorf("decode the %s %s: %w", what, key, err)
+	}
+	return entry, nil
 }

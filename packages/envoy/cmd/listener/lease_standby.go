@@ -2,13 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
-
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // A standby mark is how a pod that delivered without a lease tells the pod holding the lease that
@@ -139,17 +133,10 @@ func (l *lease) StandbyMarked(ctx context.Context, term uint64) (bool, error) {
 	if !current {
 		return false, nil
 	}
-	key := l.standbyKey(l.boot)
-	entry, _, err := bus.BoundedOn(ctx, l.kv, func() (nats.KeyValueEntry, error) { return l.kv.Get(key) })
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the standby mark %s: %w", key, err)
-	}
 	var mark standbyMark
-	if err := json.Unmarshal(entry.Value(), &mark); err != nil {
-		return false, fmt.Errorf("decode the standby mark %s: %w", key, err)
+	entry, err := l.readMark(ctx, "standby mark", l.standbyKey(l.boot), &mark)
+	if entry == nil || err != nil {
+		return false, err
 	}
 	if mark.HolderBoot != l.boot || entry.Revision() <= acquired {
 		return false, nil
@@ -177,13 +164,8 @@ func (l *lease) MarkStandby(ctx context.Context) (bool, error) {
 	if record.Released || record.Holder == "" || record.Boot == "" || record.Boot == l.boot {
 		return false, nil
 	}
-	value, err := json.Marshal(mark)
-	if err != nil {
-		return false, fmt.Errorf("encode the standby mark: %w", err)
-	}
-	key := l.standbyKey(record.Boot)
-	if _, _, err := bus.BoundedOn(ctx, l.kv, func() (uint64, error) { return l.kv.PutWithin(ctx, key, value) }); err != nil {
-		return false, fmt.Errorf("write the standby mark %s: %w", key, err)
+	if err := l.writeMark(ctx, "standby mark", l.standbyKey(record.Boot), mark); err != nil {
+		return false, err
 	}
 	return true, nil
 }

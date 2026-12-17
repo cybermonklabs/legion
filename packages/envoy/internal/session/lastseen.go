@@ -107,8 +107,10 @@ func seenUntil(at int64, ttl, retention time.Duration) time.Time {
 // (seenUntil), so nothing LastSeen still reports is dropped. Callers must hold r.mu.
 func (r *SessionRegistry) lastSeenUntilLocked(sessionID string, left time.Time) time.Time {
 	until := left.Add(r.retention())
-	if at, ok := r.seenLocal[sessionID]; ok && seenUntil(at, r.ttl, r.retention()).After(until) {
-		return seenUntil(at, r.ttl, r.retention())
+	if at, ok := r.seenLocal[sessionID]; ok {
+		if end := seenUntil(at, r.ttl, r.retention()); end.After(until) {
+			return end
+		}
 	}
 	return until
 }

@@ -3242,7 +3242,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	default:
 		return
 	}
-	inBound := m.handOverLeft() > 0
+	// The bound decides a progress or a nak alone, so only those read it, before framesMu is
+	// taken: handOverLeft takes eventsMu and the lease's lock, which a done or a received needs
+	// nothing of.
+	inBound := false
+	if reply == relayReplyProgress || reply == relayReplyNak {
+		inBound = m.handOverLeft() > 0
+	}
 	m.framesMu.Lock()
 	frame := m.frames[token]
 	if frame == nil {

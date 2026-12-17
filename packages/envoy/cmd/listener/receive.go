@@ -990,9 +990,7 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 		// stops at that lease's loss deadline, and what they settle and hand back at a later end
 		// at its hand-over bound, before the adopt serves the term again (sessionRelays.setOwned,
 		// sessionRelays.termContext, sessionRelays.handOverLeft).
-		r.relays.setOwned(&relayTerm{ctx: ctx,
-			untilLoss:  func() time.Duration { return l.UntilLoss(status.Term) },
-			handedOver: func() time.Duration { return l.UntilHandedOver(status.Term) }})
+		r.relays.setOwned(leaseRelayTerm(ctx, l, status.Term))
 		r.logger.Info(leaseJoinedHolderLine,
 			slog.String("consumer", r.consumer), slog.String("lease", status.How.String()), slog.Uint64("term", status.Term))
 		return
@@ -1017,6 +1015,16 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 	cancel()
 	_ = waitUnlessDone(ctx, time.Until(decided.Add(relayFormerSettle)))
 	r.end(ctx)
+}
+
+// leaseRelayTerm is the term the relays serve (sessionRelays.setOwned) while this pod holds term
+// of l, under ctx: each act they start on a session's consumer stops at the lease's loss deadline
+// (lease.UntilLoss), and what they settle and hand back once the term ends is held to its hand-over
+// bound (lease.UntilHandedOver).
+func leaseRelayTerm(ctx context.Context, l *lease, term uint64) *relayTerm {
+	return &relayTerm{ctx: ctx,
+		untilLoss:  func() time.Duration { return l.UntilLoss(term) },
+		handedOver: func() time.Duration { return l.UntilHandedOver(term) }}
 }
 
 // The lines a pod that received without a lease logs as the lease it joined decides its term
@@ -1089,9 +1097,7 @@ func (r *durableReceiver) adopt(ctx, termCtx context.Context, status leaseStatus
 			slog.Bool("hand_back", status.HandBack), slog.Bool("adopted", true))
 		term.askSettle()
 	}
-	r.relays.setOwned(&relayTerm{ctx: termCtx,
-		untilLoss:  func() time.Duration { return l.UntilLoss(status.Term) },
-		handedOver: func() time.Duration { return l.UntilHandedOver(status.Term) }})
+	r.relays.setOwned(leaseRelayTerm(termCtx, l, status.Term))
 	return r.receive(ctx, termCtx)
 }
 
@@ -1291,8 +1297,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	}
 	relaying := &relayTerm{ctx: termCtx}
 	if l != nil {
-		relaying.untilLoss = func() time.Duration { return l.UntilLoss(term) }
-		relaying.handedOver = func() time.Duration { return l.UntilHandedOver(term) }
+		relaying = leaseRelayTerm(termCtx, l, term)
 	}
 	r.relays.setOwned(relaying)
 	go t.handle(r)
