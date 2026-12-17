@@ -61,6 +61,12 @@ const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WE
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness =
   process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
+// The tab-updates file (e2e/tab-updates.multiprocess.e2e.ts): it runs only in a run that names the
+// shortened retirement bound it waits out, `DISPATCH_TEST_BUILD_RETIRED_AFTER`, which its target
+// (//packages/dispatch:e2e_tab_updates) sets beside a second build of this tree as B, so the
+// other two-process runs, whose B is this tree's dist or a previous release, leave it out.
+const tabUpdatesSpecs = /\/tab-updates\.multiprocess\.e2e\.ts$/;
+const namesTabUpdates = Boolean(process.env.DISPATCH_TEST_BUILD_RETIRED_AFTER);
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -148,6 +154,7 @@ const multiprocessProjects = [
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+            ...(namesTabUpdates ? [] : [tabUpdatesSpecs]),
           ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,

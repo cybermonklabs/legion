@@ -260,6 +260,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BUILD_RETIRED_AFTER": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.BuildRetiredAfter != 0 {
+			t.Errorf("DISPATCH_TEST_BUILD_RETIRED_AFTER unset: BuildRetiredAfter = %v, want 0 (the server's own ten minutes)", boot.BuildRetiredAfter)
+		}
+		const shortBound = 15 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":               "1",
+			"DISPATCH_TEST_BUILD_RETIRED_AFTER": shortBound.String(),
+		})
+		if boot.BuildRetiredAfter != shortBound {
+			t.Errorf("DISPATCH_TEST_BUILD_RETIRED_AFTER: BuildRetiredAfter = %v, want %v", boot.BuildRetiredAfter, shortBound)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.BuildRetiredAfter != shortBound {
+			t.Errorf("DISPATCH_TEST_BUILD_RETIRED_AFTER: the router is handed BuildRetiredAfter = %v, want %v", options.BuildRetiredAfter, shortBound)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BUILD_RETIRED_AFTER": invalid},
+				fmt.Sprintf("DISPATCH_TEST_BUILD_RETIRED_AFTER=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BUILD_RETIRED_AFTER": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_DEFINE_BOUND": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.DefineBound != 0 {
 			t.Errorf("DISPATCH_TEST_DEFINE_BOUND unset: DefineBound = %v, want 0 (the server's own 150 seconds)", boot.DefineBound)

@@ -21,9 +21,12 @@ const dashboardBuildWatchRetry = time.Second
 // what makes the fleet serve one build, and the hub signals it after each LISTEN that succeeds too,
 // so a leaving announced while the listener had no connection is caught up after the reconnect.
 // The retirement is a moment no notification marks, so the watch arms a timer on the server's
-// clock for it, and only while a page of another build is open here. A process gone without
-// deregistering leaves the registry only at its prune (processes.PruneAge), so its leaving is told
-// then.
+// clock for it whenever the fleet serves one build not yet retired, whether or not a page of
+// another build is open here: a tab whose socket a stopping process closed reconnects to this one
+// after the watch's pass, and is told as its socket opens, and the timer closes it at the
+// retirement all the same. That costs each process one more pass for each deploy. A process gone
+// without deregistering leaves the registry only at its prune (processes.PruneAge), so its leaving
+// is told then.
 func (s *server) runDashboardBuildWatch(ctx context.Context, wake <-chan struct{}) {
 	var due clock.Timer
 	defer func() {
@@ -63,28 +66,24 @@ func (s *server) runDashboardBuildWatch(ctx context.Context, wake <-chan struct{
 // another build's entry chunk is told which build that is (update_available, once per live build),
 // or, once that build is past buildRetiredAfter, closed as retired with
 // contracts.LiveSocketBuildRetiredClose, as a socket of such a page opening then is. It answers how
-// long until that build retires while it told a page that is not yet retired, and zero otherwise:
-// while two builds or none are live nothing is told, since a reload could land on either.
+// long until that build retires while it is not yet retired, and zero otherwise: while two builds
+// or none are live nothing is told, since a reload could land on either, and once the one build is
+// retired no moment is left to wait for.
 func (s *server) tellPagesOfTheLiveBuild(ctx context.Context) (time.Duration, error) {
 	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
 	if err != nil || !ok {
 		return 0, err
 	}
-	told := false
 	for _, socket := range s.liveSockets.all() {
 		if socket.build == live || len(socket.build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(socket.build) {
 			continue
 		}
-		if retiresIn < 0 {
+		if retiresIn <= 0 {
 			s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(socket.build))
 			socket.shutWith(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 			continue
 		}
 		socket.tell(live)
-		told = true
 	}
-	if !told {
-		return 0, nil
-	}
-	return retiresIn, nil
+	return max(retiresIn, 0), nil
 }

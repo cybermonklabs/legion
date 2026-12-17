@@ -131,6 +131,10 @@ type bootConfig struct {
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
 	ListenerTakeoverWindow time.Duration
+	// BuildRetiredAfter is how long the fleet serves one dashboard build alone before a page of
+	// another build is retired, zero for the server's own ten minutes; only
+	// DISPATCH_TEST_BUILD_RETIRED_AFTER, under the test hooks, sets it.
+	BuildRetiredAfter time.Duration
 	// DefineBound is how long one Define may run, zero for the server's own 150 seconds
 	// (api.DefineBound); only DISPATCH_TEST_DEFINE_BOUND, under the test hooks, sets it, and only
 	// shorter.

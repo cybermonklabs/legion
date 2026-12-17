@@ -251,6 +251,12 @@ type Deps struct {
 	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
+	// BuildRetiredAfter replaces how long the fleet serves one dashboard build alone before a page
+	// of another build is retired (buildRetiredAfter, dashboard_builds.go). Zero keeps ten minutes;
+	// a deployment leaves it zero, and only a test process sets another (cmd/dispatch:
+	// DISPATCH_TEST_BUILD_RETIRED_AFTER, under the test hooks), so a browser row sees a page retired
+	// without waiting the production bound.
+	BuildRetiredAfter time.Duration
 	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
 	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
@@ -550,6 +556,8 @@ type DepsInput struct {
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// BuildRetiredAfter replaces the ten-minute retirement bound; see Deps.BuildRetiredAfter.
+	BuildRetiredAfter time.Duration
 	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
 	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
@@ -696,6 +704,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
+		BuildRetiredAfter:        input.BuildRetiredAfter,
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,

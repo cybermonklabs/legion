@@ -549,6 +549,38 @@ test("shows a reloadable update notice when one build other than the tab's is li
   }
 });
 
+// Dispatch answers the build check of a page whose build it retired as it answers every request of
+// that page, 410 BUILD_RETIRED: the check says so (`requireBuildReload`), so the page offers Reload
+// even where its reader dismissed the notice before - and here, in front of its reader, holding
+// nothing, it offers Reload rather than reloading, as a retired socket's close does.
+test("a build check answered 410 BUILD_RETIRED offers Reload, even after the notice was dismissed", async () => {
+  const user = userEvent.setup();
+  const currentScript = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 410,
+      body: { code: "BUILD_RETIRED", error: "this page's version of Dispatch is retired" },
+    })
+  );
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireNewerBuild());
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    const notice = await screen.findByRole("status", { name: "A new version is available" });
+    expect(notice.querySelector("button")).toHaveTextContent("Reload");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    reload.mockRestore();
+    fetch.mockRestore();
+    currentScript.remove();
+    view.unmount();
+  }
+});
+
 test("an unknown event offers Reload without a build check or automatic reload", async () => {
   const user = userEvent.setup();
   const fetch = spyOn(globalThis, "fetch");

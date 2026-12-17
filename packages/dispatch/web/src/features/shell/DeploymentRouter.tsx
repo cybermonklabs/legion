@@ -1,4 +1,4 @@
-import { type BrowserHistory, createBrowserHistory, type History } from "@remix-run/router";
+import { Action, type BrowserHistory, createBrowserHistory, type History } from "@remix-run/router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { unstable_HistoryRouter as HistoryRouter } from "react-router-dom";
 
@@ -24,9 +24,12 @@ function fullLoadHistory(browser: BrowserHistory, fullLoad: () => boolean): Hist
     createURL: (to) => browser.createURL(to),
     encodeLocation: (to) => browser.encodeLocation(to),
     go: (delta) => browser.go(delta),
+    // The history tells its listener of a replace and a push it made itself as well as of a step
+    // back or forward (v5Compat), so only the step, whose address the browser has already moved
+    // to, reloads.
     listen: (listener) =>
       browser.listen((update) => {
-        if (fullLoad()) {
+        if (update.action === Action.Pop && fullLoad()) {
           window.location.reload();
           return;
         }

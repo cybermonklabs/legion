@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -31,11 +32,8 @@ const pageBuildMaxBytes = 256
 // stopped halfway and undone is told of the one live build at once (update_available) and keeps
 // working through the ten minutes after the last process of any other build left. Ten minutes is
 // about twice the five to seven minutes a roll of production takes from its first new process to
-// the last old one's leaving, read from production's access log for the thirteen deploys of
-// 2026-12-03 to 2026-12-17 that changed the page build (INFRA-9223): a page loaded from an old
-// process during the roll has the roll over again to settle. Under the hour this replaces, every
-// old tab measured then kept its socket 54 to 114 minutes after its build stopped being served, and
-// its requests for up to eight days, because nothing refused them.
+// the last old one's leaving, so a page loaded from an old process during the roll has the roll
+// over again to settle.
 const buildRetiredAfter = 10 * time.Minute
 
 // DashboardBuildsChannel is the Postgres channel the registry notifies, with an empty payload, when
@@ -136,7 +134,7 @@ func (s *server) oneLiveBuild(ctx context.Context) (entry string, retiresIn time
 			(select max(p.heartbeat_at) from server_processes p where p.dashboard_build <> b.build and p.dashboard_build <> '')
 		) + make_interval(secs => $2) - now())::float8
 		from dashboard_builds b
-		where b.build = $1`, builds[0], buildRetiredAfter.Seconds()).Scan(&entry, &seconds)
+		where b.build = $1`, builds[0], cmp.Or(s.deps.BuildRetiredAfter, buildRetiredAfter).Seconds()).Scan(&entry, &seconds)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && entry == "") {
 		return "", 0, false, nil
 	}
@@ -161,5 +159,5 @@ func (s *server) retiredBuild(ctx context.Context, build string) (live string, r
 	if err != nil || !ok {
 		return "", false, err
 	}
-	return live, live != build && retiresIn < 0, nil
+	return live, live != build && retiresIn <= 0, nil
 }

@@ -1,12 +1,17 @@
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_BUILD_RETIRED,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { requireNewerBuild, subscribeReload } from "../../api/event-compatibility";
+import {
+  requireBuildReload,
+  requireNewerBuild,
+  subscribeReload,
+} from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -58,16 +63,17 @@ declare global {
 // is not this tab's. One request answers it, from whichever process the load balancer picks, since
 // every process reads the same registry; asking `/` instead named the build of that one process,
 // so during a rolling update or a rollback, while two builds are live, a tab was told to reload
-// into a page the next request could replace with its own build again. Anything but a 200 offers
-// nothing: a 404 from a process older than the route (one of the two during a roll), a 401, a 5xx,
-// and a network failure, which rejects and which the caller swallows. A page that names no entry
-// chunk offers nothing either: the build ID it falls back to (`runningBuild`) is never a live entry
-// path, so under `bun run dev` every focus would offer a reload. The check names the page's build,
-// as every request of the page does (`DispatchApiClient.answered`).
+// into a page the next request could replace with its own build again. A 410 BUILD_RETIRED says
+// the page's build is retired, as Dispatch answers every request of the page once it is. Anything
+// else but a 200 offers nothing: a 404 from a process older than the route (one of the two during
+// a roll), a 401, a 5xx, and a network failure, which rejects and which the caller swallows. A page
+// that names no entry chunk offers nothing either: the build ID it falls back to (`runningBuild`)
+// is never a live entry path, so under `bun run dev` every focus would offer a reload. The check
+// names the page's build, as every request of the page does (`DispatchApiClient.answered`).
 //
 // The request is held to the read deadline, its body included, so a check Dispatch never answers
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
-async function deploymentChanged(): Promise<boolean> {
+async function deploymentVerdict(): Promise<"newer" | "retired" | undefined> {
   const running = runningBuild();
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
@@ -75,16 +81,20 @@ async function deploymentChanged(): Promise<boolean> {
     signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
   });
   if (response.status !== 200) {
-    return false;
+    if (response.status !== 410) return undefined;
+    const { code } = (await response.json()) as { code?: unknown };
+    return code === DISPATCH_BUILD_RETIRED ? "retired" : undefined;
   }
   const { live } = (await response.json()) as { live?: unknown };
   if (!Array.isArray(live) || live.length !== 1) {
-    return false;
+    return undefined;
   }
   const [newest] = live;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  return typeof newest === "string" &&
+    DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) &&
+    newest !== running
+    ? "newer"
+    : undefined;
 }
 
 // Set from the start of a navigation away from this page (`beforeunload`, or the Navigation API's
@@ -382,9 +392,10 @@ export function DeploymentResilience(): ReactNode {
         return;
       }
       lastVersionCheckAt.current = now;
-      void deploymentChanged()
-        .then((changed) => {
-          if (changed) requireNewerBuild();
+      void deploymentVerdict()
+        .then((verdict) => {
+          if (verdict === "newer") requireNewerBuild();
+          if (verdict === "retired") requireBuildReload();
         })
         .catch(() => undefined);
     };

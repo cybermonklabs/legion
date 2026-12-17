@@ -67,7 +67,7 @@ func liveSocketOfBuild(rig *liveSocketRig, build string) string {
 }
 
 // A page names its build on its live socket's upgrade. Once the fleet has served one build alone
-// for an hour, a page of another build is told that its build is retired: Dispatch accepts the
+// for buildRetiredAfter, a page of another build is told that its build is retired: Dispatch accepts the
 // upgrade, so the page reads the close code, and closes the socket at once with
 // contracts.LiveSocketBuildRetiredClose, which the page turns into Reload.
 func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
@@ -165,62 +165,67 @@ func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
 // rollback), while the one live build first started less than buildRetiredAfter ago, or within
 // buildRetiredAfter of the fleet last serving another build: the end of a rollout that kept two
 // builds live past buildRetiredAfter, a rollback to a build that first started days ago, and the
-// undo of a rollout stopped halfway, whose process left by deregistering or by dying.
+// undo of a rollout stopped halfway, whose process left by deregistering or by dying. Of these, a
+// page that names another build's entry chunk while one build is live is told which (`told`,
+// update_available) as its socket opens; every other socket is told nothing.
 func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 	t.Parallel()
+	const live = "/assets/index-new.js"
 	for _, row := range []struct {
 		name, build string
 		header      http.Header
 		// arrange publishes and registers the builds the row reads.
 		arrange func(t *testing.T, database *store.Store)
+		// told is the entry chunk the socket is told of as it opens, or empty for none.
+		told string
 	}{
-		{"the live build's own", "/assets/index-new.js", asUser("alice"), oneSettledBuild},
-		{"an entry chunk longer than 256 bytes", "/assets/index-" + strings.Repeat("x", 256) + ".js", asUser("alice"), oneSettledBuild},
-		{"a value that is no entry chunk", "1764470000000", asUser("alice"), oneSettledBuild},
-		{"the dev build", "dev", asUser("alice"), oneSettledBuild},
-		{"a bearer that names no build", "", withBearer("agent-token"), oneSettledBuild},
+		{"the live build's own", "/assets/index-new.js", asUser("alice"), oneSettledBuild, ""},
+		{"an entry chunk longer than 256 bytes", "/assets/index-" + strings.Repeat("x", 256) + ".js", asUser("alice"), oneSettledBuild, ""},
+		{"a value that is no entry chunk", "1764470000000", asUser("alice"), oneSettledBuild, ""},
+		{"the dev build", "dev", asUser("alice"), oneSettledBuild, ""},
+		{"a bearer that names no build", "", withBearer("agent-token"), oneSettledBuild, ""},
 		{"two live builds", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			registerProcess(t, database, "build-old", 0)
-		}},
+		}, ""},
 		{"a live build that first started half the bound ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			firstStartedAgo(t, database, "build-new", buildRetiredAfter/2)
-		}},
+		}, live},
 		{"no live process", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			publishBuild(t, database, "build-new", "/assets/index-new.js")
 			publishBuild(t, database, "build-old", "/assets/index-old.js")
 			firstStartedAgo(t, database, "build-new", 2*time.Hour)
 			served(t, database, "build-old", 3*time.Hour, 2*time.Hour)
-		}},
+		}, ""},
 		{"a rollout that kept two builds live past the bound, the earlier build's last process gone half the bound ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			served(t, database, "build-old", 3*time.Hour, buildRetiredAfter/2)
-		}},
+		}, live},
 		{"a rollback to a build that first started days ago, the newer build's last process gone half the bound ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			firstStartedAgo(t, database, "build-new", 72*time.Hour)
 			served(t, database, "build-old", 2*time.Hour, buildRetiredAfter/2)
-		}},
+		}, live},
 		{"another build started half the bound ago and not yet registered", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			publishBuild(t, database, "build-next", "/assets/index-next.js")
 			served(t, database, "build-next", buildRetiredAfter/2, 72*time.Hour)
-		}},
+		}, live},
 		{"a rollout stopped halfway, its process deregistered just now", "/assets/index-next.js", asUser("alice"),
 			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
 				if _, err := database.Pool.Exec(context.Background(),
 					`delete from server_processes where instance = $1::uuid`, instance); err != nil {
 					t.Fatalf("deregister build-next's process: %v", err)
 				}
-			})},
+			}), live},
 		{"a rollout stopped halfway, its process gone without deregistering half the bound ago", "/assets/index-next.js", asUser("alice"),
 			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
 				if _, err := database.Pool.Exec(context.Background(),
 					`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`, instance, (buildRetiredAfter / 2).Seconds()); err != nil {
 					t.Fatalf("lapse build-next's process: %v", err)
 				}
-			})},
+			}), live},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -229,16 +234,13 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 			client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, row.build), row.header).
 				servedBy(rig.database).read()
 			// A served socket answers a frame it cannot read with an error frame and stays open; a
-			// closed one ends before any frame. A page of another build that is not retired is told
-			// of the one live build first, where there is one.
-			client.sendText(t, []byte(`{"type":"unsubscribe"}`))
-			frame := client.next(t, "the refusal of the probe")
-			if _, told := frame.(LiveUpdateAvailable); told {
-				frame = client.next(t, "the refusal of the probe, after update_available")
+			// closed one ends before any frame. The refusal goes on the queue the open path's
+			// update_available went on, so it follows that frame where there is one, and is the next
+			// frame where there is none.
+			if row.told != "" {
+				client.updateAvailable(t, row.told, "the socket as it opens")
 			}
-			if refusal, ok := frame.(LiveError); !ok || refusal.Code != "INVALID_FRAME" {
-				t.Fatalf("frame = %+v, want the probe's INVALID_FRAME", frame)
-			}
+			client.probeNothingBefore(t, "the socket after what it is told as it opens")
 			if !client.open() {
 				t.Fatal("the socket ended, want it served")
 			}

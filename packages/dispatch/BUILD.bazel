@@ -436,6 +436,17 @@ bun_build(
     script = "build:web",
 )
 
+# A second build of this tree's web app, whose entry chunk differs from :web_dist's only by its
+# stamp (DISPATCH_BUILD), for the tab-updates row (:e2e_tab_updates), where Dispatch B serves it as
+# the build a deploy replaces.
+bun_build(
+    name = "web_dist_second",
+    srcs = _BUILD_DATA,
+    env = {"DISPATCH_BUILD": "bazel-second"},
+    out_dir = "web/dist",
+    script = "build:web",
+)
+
 # The historical web app the full lane's live-socket rows serve beside this tree's
 # (e2e/legacy-web-dist.ts, which pins LEGACY_PRE_6421_COMMIT and refuses a build whose COMMIT is
 # another): the build of that commit, `web/` and `COMMIT`, which the remote cache keeps.
@@ -1193,6 +1204,48 @@ step_test(
         "exclusive",
         "leg-prepare:dispatch-host",
         "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: the tab-updates row (e2e/tab-updates.multiprocess.e2e.ts), against the harness's
+# Postgres in Docker, with Dispatch A serving this tree's web app (:web_dist) and B a second build
+# of it (:web_dist_second, DISPATCH_E2E_WEB_DIST_B), and the retirement bound shortened to 20 s
+# for both (DISPATCH_TEST_BUILD_RETIRED_AFTER, under the test hooks): B stops, and an open tab of
+# B's page is told of A at once, loads A at its next navigation, and is retired after the bound.
+# e2e/playwright.config.ts runs that file only in a run that sets the bound, so :e2e_multiprocess
+# leaves it out.
+step_test(
+    name = "e2e_tab_updates",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT_OPTIONS + [
+        "--second-web-dist",
+        "$(rlocationpath :web_dist_second)",
+        "--",
+        "bash",
+        "-c",
+        "DISPATCH_E2E_WEB_DIST_B=\"$DISPATCH_E2E_SECOND_WEB_DIST\" " +
+        "DISPATCH_TEST_BUILD_RETIRED_AFTER=20s " +
+        "bun run e2e:multiprocess:run -- --output e2e/test-results/e2e_tab_updates tab-updates.multiprocess",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_harness_data",
+        ":web_dist_second",
+        "e2e/tab-updates.multiprocess.e2e.ts",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
         "no-sandbox",
         "requires-network",
         "x86_64",

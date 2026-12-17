@@ -11,17 +11,21 @@ import {
 import { writeStorage } from "../writes/write-storage";
 import { DeploymentRouter } from "./DeploymentRouter";
 
-/** Where the app is, two links within it and a button that moves by code, as the app's pages do. */
+/** Where the app is, two links within it, a button that moves by code, and one that writes the
+ *  page's own state into its address (a replace), as the app's pages do. */
 function Pages(): React.ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
   return (
     <>
-      <output aria-label="Page">{location.pathname}</output>
+      <output aria-label="Page">{`${location.pathname}${location.search}`}</output>
       <Link to="/issues/ACME-1">First issue</Link>
       <Link to="/issues/ACME-2">Second issue</Link>
       <button onClick={() => navigate("/inbox")} type="button">
         Inbox
+      </button>
+      <button onClick={() => navigate("?status=closed", { replace: true })} type="button">
+        Closed only
       </button>
     </>
   );
@@ -78,6 +82,20 @@ test("a navigation by code after the page's build is retired is a full page load
   await user.click(screen.getByRole("button", { name: "Inbox" }));
   expect(pages.assign.mock.calls).toEqual([[`${window.location.origin}/inbox`]]);
   expect(pages.page()).toBe("/");
+});
+
+// A replace writes the page's own state into its address - a filter, a pane - rather than moving to
+// another page, and the app makes one from an effect with no press at all, so it stays in the app
+// after a newer build is known: neither a load nor a reload.
+test("a replace after a newer build is known stays in the app", async () => {
+  const user = userEvent.setup();
+  using pages = renderPages();
+
+  act(() => requireNewerBuild());
+  await user.click(screen.getByRole("button", { name: "Closed only" }));
+  expect(pages.page()).toBe("/?status=closed");
+  expect(pages.assign).not.toHaveBeenCalled();
+  expect(pages.reload).not.toHaveBeenCalled();
 });
 
 // A newer server's event this build cannot read says a newer build exists, not that it is the one

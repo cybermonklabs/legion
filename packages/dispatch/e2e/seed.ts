@@ -93,12 +93,13 @@ function keepBuilds(which: string): string {
 }
 
 /**
- * Retires the build this stack serves for every page that opens a live socket after it: the
- * dashboard_builds row of each build a live process serves names another entry chunk and a first
- * start two hours ago, which, with no other build served in the hour, is a retired build to
- * Dispatch (`retiredBuild`, `api/dashboard_builds.go`). The values it changes are kept first, in a
- * table no reset empties, and the next reset puts them back whatever became of the row that
- * retired the build (`retiredBuildsTable`). Answers how many builds it retired.
+ * Retires the build this stack serves for every page that opens a live socket or sends a request
+ * after it: the dashboard_builds row of each build a live process serves names another entry chunk
+ * and a first start two hours ago, which, with no other build served in the ten minutes before
+ * (`buildRetiredAfter`), is a retired build to Dispatch (`retiredBuild`, `api/dashboard_builds.go`).
+ * The values it changes are kept first, in a table no reset empties, and the next reset puts them
+ * back whatever became of the row that retired the build (`retiredBuildsTable`). Answers how many
+ * builds it retired.
  */
 export async function retireTheServedBuild(): Promise<number> {
   await sql(`DO $$

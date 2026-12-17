@@ -548,7 +548,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer s.liveSockets.remove(socket)
 	if live != "" && live != build {
 		// The fleet serves one build that is not the page's, not yet retired: the page is told at
-		// once, as the build watch told the pages open when it came to serve it.
+		// once, as the build watch told the pages open when it came to serve it. The watch's timer
+		// for the build's retirement closes this socket then too.
 		socket.tell(live)
 	}
 	defer conn.Close()

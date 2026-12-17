@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,6 +53,40 @@ func rolling(t *testing.T, database *store.Store) string {
 	return registerProcess(t, database, "build-old", 0)
 }
 
+// watchBuilds runs rig's build watch until the test ends, and answers the wake it listens on, which
+// a test signals as the shared listener does on DashboardBuildsChannel.
+func watchBuilds(t *testing.T, rig *liveSocketRig) chan<- struct{} {
+	t.Helper()
+	wake := make(chan struct{}, 1)
+	ctx, stop := context.WithCancel(t.Context())
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		rig.served.runDashboardBuildWatch(ctx, wake)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Receive(t, "the build watch to return once its context ended", watched)
+	})
+	return wake
+}
+
+// watchTimer answers the deadline of the timer the build watch arms beside the prior ones, once it
+// has, and requires it about buildRetiredAfter ahead.
+func watchTimer(t *testing.T, fake *clocktest.Fake, prior []time.Time, what string) time.Time {
+	t.Helper()
+	var due time.Time
+	for _, deadline := range fake.AwaitArmed(t, what, len(prior)+1) {
+		if !slices.ContainsFunc(prior, deadline.Equal) {
+			due = deadline
+		}
+	}
+	if ahead := due.Sub(fake.Now()); ahead <= buildRetiredAfter-time.Minute || ahead > buildRetiredAfter {
+		t.Fatalf("%s: armed %s ahead, want about buildRetiredAfter (%s)", what, ahead, buildRetiredAfter)
+	}
+	return due
+}
+
 // Once every live process serves one build, a page of another build is told which one, once, on
 // its live socket: while two builds are live it is told nothing, since a reload could land on
 // either; the last process of the earlier build leaving tells it; a second pass over the same
@@ -90,17 +125,7 @@ func TestTheBuildWatchTellsPagesOnItsWake(t *testing.T) {
 	old := rolling(t, rig.database)
 	page := rig.dialBuild(t, "/assets/index-old.js", asUser("alice"))
 	rig.sockets(t, 1)
-	wake := make(chan struct{}, 1)
-	ctx, stop := context.WithCancel(t.Context())
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		rig.served.runDashboardBuildWatch(ctx, wake)
-	}()
-	t.Cleanup(func() {
-		stop()
-		testwait.Receive(t, "the build watch to return once its context ended", watched)
-	})
+	wake := watchBuilds(t, rig)
 
 	deregister(t, rig.database, old)
 	wake <- struct{}{}
@@ -176,29 +201,10 @@ func TestTheBuildWatchPassesAgainWhenTheBuildRetires(t *testing.T) {
 	page.updateAvailable(t, "/assets/index-new.js", "the page of build-old, just after build-old left")
 
 	prior := fake.Armed()
-	wake := make(chan struct{}, 1)
-	ctx, stop := context.WithCancel(t.Context())
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		rig.served.runDashboardBuildWatch(ctx, wake)
-	}()
-	t.Cleanup(func() {
-		stop()
-		testwait.Receive(t, "the build watch to return once its context ended", watched)
-	})
+	watchBuilds(t, rig)
 	// The watch's first pass arms its timer for the retirement, beside the timers armed before it
 	// (each socket's age); the database's clock then moves past it, as the server's does.
-	armed := fake.AwaitArmed(t, "the build watch's timer for build-old's retirement", len(prior)+1)
-	var due time.Time
-	for _, deadline := range armed {
-		if !slices.ContainsFunc(prior, deadline.Equal) {
-			due = deadline
-		}
-	}
-	if wait := due.Sub(fake.Now()); wait <= buildRetiredAfter-time.Minute || wait > buildRetiredAfter {
-		t.Fatalf("the build watch armed its timer %s ahead, want about buildRetiredAfter (%s)", wait, buildRetiredAfter)
-	}
+	due := watchTimer(t, fake, prior, "the build watch's timer for build-old's retirement")
 	firstStartedAgo(t, rig.database, "build-new", 2*buildRetiredAfter)
 	served(t, rig.database, "build-old", 3*buildRetiredAfter, buildRetiredAfter+time.Minute)
 	fake.Set(due)
@@ -207,6 +213,32 @@ func TestTheBuildWatchPassesAgainWhenTheBuildRetires(t *testing.T) {
 	}
 	if wait, err := rig.served.tellPagesOfTheLiveBuild(t.Context()); err != nil || wait != 0 {
 		t.Fatalf("a pass once build-old retired answered %s, %v; want no wait", wait, err)
+	}
+}
+
+// The watch arms its timer for the retirement whenever the fleet serves one build not yet retired,
+// though no page of another build is open here: in a roll, a stopping process closes its pages'
+// sockets and they reconnect to a process whose watch has already passed. Such a page is told as
+// its socket opens, and the timer then closes it at the retirement; a watch that armed its timer
+// only for a page it told would leave that page open, and an idle page would never be retired.
+func TestTheBuildWatchArmsItsTimerForAPageWhoseSocketOpensAfterItsPass(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC))
+	rig := newLiveSocketRig(t, testServerOptions{clock: fake}, nil)
+	deregister(t, rig.database, rolling(t, rig.database))
+
+	prior := fake.Armed()
+	watchBuilds(t, rig)
+	// No socket is open: the one timer armed beside those armed before the watch is the watch's.
+	due := watchTimer(t, fake, prior, "the build watch's timer for build-new's retirement, with no page open")
+
+	page := rig.dialBuild(t, "/assets/index-old.js", asUser("alice"))
+	page.updateAvailable(t, "/assets/index-new.js", "a page of build-old opening after the watch's pass")
+	firstStartedAgo(t, rig.database, "build-new", 2*buildRetiredAfter)
+	served(t, rig.database, "build-old", 3*buildRetiredAfter, buildRetiredAfter+time.Minute)
+	fake.Set(due)
+	if closed := page.closeError(t); closed.Code != contracts.LiveSocketBuildRetiredClose {
+		t.Fatalf("the page of build-old closed with %d %q at its build's retirement, want %d", closed.Code, closed.Text, contracts.LiveSocketBuildRetiredClose)
 	}
 }
 
@@ -224,7 +256,7 @@ func TestTheRegistryTellsTheFleetWhenAProcessOfADashboardBuildLeaves(t *testing.
 	if err != nil {
 		t.Fatalf("open the LISTEN connection: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `listen `+DashboardBuildsChannel); err != nil {
 		t.Fatalf("listen: %v", err)
 	}

@@ -3419,16 +3419,19 @@ test("a kept 410 BUILD_RETIRED is taken up as still out, and as interrupted past
 // A write the reader pressed that Dispatch refused `410 BUILD_RETIRED` is kept refused first - so
 // the reload the shell then makes takes it up and sends it again under its key - and only then
 // tells the shell that a press was refused (`requirePressReload`). A quiet write (a read mark) is
-// no press of the reader's and tells the shell nothing; nor does a press refused any other way.
-test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told, and a quiet one or another refusal tells it nothing", async () => {
+// no press of the reader's and tells the shell nothing; nor does a press refused any other way, nor
+// an inline one, whose surface shows the refusal and which the store does not keep, so a reload
+// would lose it.
+test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told, and a quiet, an inline or another refusal tells it nothing", async () => {
   await onFakeClock(async () => {
     const told: Record<string, unknown[]> = {};
     const tabs: KeptTab[] = [];
     try {
-      for (const [name, presentation, code] of [
-        ["pressed", "composer", "BUILD_RETIRED"],
-        ["quiet", "quiet", "BUILD_RETIRED"],
-        ["deleted", "composer", "ARTIFACT_DELETED"],
+      for (const [name, presentation, code, inline] of [
+        ["pressed", "composer", "BUILD_RETIRED", false],
+        ["quiet", "quiet", "BUILD_RETIRED", false],
+        ["inline", "indicator", "BUILD_RETIRED", true],
+        ["deleted", "composer", "ARTIFACT_DELETED", false],
       ] as const) {
         const tab = keptTab();
         tabs.push(tab);
@@ -3446,6 +3449,7 @@ test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told
           void writes
             .run({
               detail: { olderBuildShowsIt: false },
+              inline,
               kind: olderBuildWrite,
               label: name,
               presentation,
@@ -3459,7 +3463,12 @@ test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told
         }
         told[name] = seen;
       }
-      expect(told).toEqual({ deleted: [], pressed: [["press-retired", "refused"]], quiet: [] });
+      expect(told).toEqual({
+        deleted: [],
+        inline: [],
+        pressed: [["press-retired", "refused"]],
+        quiet: [],
+      });
     } finally {
       for (const tab of tabs) tab.close();
     }
