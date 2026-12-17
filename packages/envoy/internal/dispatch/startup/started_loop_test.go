@@ -127,16 +127,6 @@ func relationsRead(t *testing.T, database *store.Store, sent sentStatement) []st
 	return slices.Compact(names)
 }
 
-// requireLapseWait fails unless wait is the loop's timer armed for a lapse of a live member's
-// heartbeat after passes passes: ahead of now, and at most processes.LiveWindow ahead.
-func requireLapseWait(t *testing.T, what string, wait dutytest.Wait, now time.Time, passes int64) {
-	t.Helper()
-	if !wait.OK || wait.Passes != passes || !wait.At.After(now) || wait.At.After(now.Add(processes.LiveWindow)) {
-		t.Fatalf("after %s the announcer waits %+v, want its timer armed after %d passes for the next lapse of a live member's heartbeat, "+
-			"after %v and at most %v later", what, wait, passes, now, processes.LiveWindow)
-	}
-}
-
 // requireLapseAt fails unless wait is the loop's timer armed after passes passes for lapse, the
 // lapse of a live process's heartbeat on the database's clock, which the pass read from before to
 // after: on the loop's clock, read at now, the database's time left until lapse.
@@ -204,26 +194,29 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 // fleet the announcer reads once its heartbeat lapses (processes.LiveWindow), long before a prune
 // removes the row: each whole pass arms the loop's timer for the earliest lapse of a live process's
 // heartbeat, and the pass at that time finds the lapse and announces the build the rest serve. A
-// C1 process whose heartbeat ticks on a clock nothing moves, and a live C2 process; the C2
-// process's announcer runs Run's loop on a fake clock and no wake. The C1 row is stamped an hour
-// ahead through the boot pass, so the pass reads it live however late it runs, and then stamped at
-// the database's clock, its last heartbeat. Once that clock has passed the heartbeat's lapse, the
-// test moves the fake to the timer the boot pass armed, and C2 is announced at a database time from
-// the lapse to a live window after it, with the C1 row still in the registry.
+// C1 process and a C2 process whose heartbeats tick on a clock nothing moves, the C2 row stamped
+// two hours ahead so it stays live; the C2 process's announcer runs Run's loop on a fake clock and
+// no wake. The C1 row is stamped an hour ahead through the boot pass, so the pass reads it live
+// however late it runs and arms the timer for that heartbeat's lapse, the earliest
+// (requireLapseAt), and then stamped at the database's clock, its last heartbeat. Once that clock
+// has passed the heartbeat's lapse, the test moves the fake to the timer the boot pass armed, and
+// C2 is announced at a database time from the lapse to a live window after it, with the C1 row
+// still in the registry.
 func TestAProcessWhoseHeartbeatStopsLeavesTheFleetAtItsLapse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	killed := registerStopped(t, database, c1)
-	register(t, database, c2)
-	stampHeartbeat(t, database, killed.ID, time.Hour)
+	stampHeartbeat(t, database, registerStopped(t, database, c2).ID, 2*time.Hour)
+	bootLapse := stampHeartbeat(t, database, killed.ID, time.Hour).Add(processes.LiveWindow)
 	publisher := &recordingPublisher{}
 	announcer := New(serving(database.Pool, publisher, c2))
 	fake := fakeLoopClock()
 	announcer.clock = fake
 	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, make(chan struct{})) })
 	run.Next(t, "the announcer's wait before its boot pass")
+	before := databaseNow(t, database)
 	due := run.Next(t, "the announcer's wait after its boot pass")
-	requireLapseWait(t, "a boot pass that read a C1 and a C2 process live", due, fake.Now(), 1)
+	requireLapseAt(t, "a boot pass that read a C1 and a C2 process live", due, fake.Now(), bootLapse, before, databaseNow(t, database), 1)
 	requireEnvelopes(t, database, publisher)
 
 	lapse := stampHeartbeat(t, database, killed.ID, 0).Add(processes.LiveWindow)
@@ -250,19 +243,20 @@ func TestAProcessWhoseHeartbeatStopsLeavesTheFleetAtItsLapse(t *testing.T) {
 
 // The cutoff a whole pass keeps for the passes at a lapse is the one it read the live processes by,
 // in the same read: a process the pass counted live, whose heartbeat lapses after that read and
-// before the pass ends, is found at the next lapse. A C1 process, stamped an hour ahead, and a live
-// C2 process, with an announcement of C1 that another process inserted and nobody published; the
-// C2 process's announcer runs Run's loop on a fake clock and no wake. Its boot pass reads both
-// processes live, announces nothing and publishes C1, whose publish the test holds while it stamps
-// the C1 row a live window behind the database's clock: lapsed, after the pass's read. Once the
-// publish is released and the pass has armed the loop's timer, the test moves the fake to it, and
-// that pass announces C2.
+// before the pass ends, is found at the next lapse. A C1 process stamped an hour ahead and a C2
+// process stamped two hours ahead, whose heartbeats tick on a clock nothing moves, with an
+// announcement of C1 that another process inserted and nobody published; the C2 process's
+// announcer runs Run's loop on a fake clock and no wake. Its boot pass reads both processes live,
+// announces nothing and publishes C1, whose publish the test holds while it stamps the C1 row a
+// live window behind the database's clock: lapsed, after the pass's read. Once the publish is
+// released and the pass has armed the loop's timer for the lapse of the C1 heartbeat it read, the
+// earliest (requireLapseAt), the test moves the fake to it, and that pass announces C2.
 func TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	lapsing := registerStopped(t, database, c1)
-	register(t, database, c2)
-	stampHeartbeat(t, database, lapsing.ID, time.Hour)
+	stampHeartbeat(t, database, registerStopped(t, database, c2).ID, 2*time.Hour)
+	bootLapse := stampHeartbeat(t, database, lapsing.ID, time.Hour).Add(processes.LiveWindow)
 	if _, err := database.Pool.Exec(testwait.Context(t), `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2)`,
 		c1, buildKinds[c1]); err != nil {
 		t.Fatalf("insert an announcement as another process does: %v", err)
@@ -274,12 +268,14 @@ func TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse(t *testin
 	announcer.clock = fake
 	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, make(chan struct{})) })
 	run.Next(t, "the announcer's wait before its boot pass")
+	before := databaseNow(t, database)
 	run.Release(t)
 	testwait.Receive(t, "the boot pass's publish of C1", entered)
+	after := databaseNow(t, database)
 	stampHeartbeat(t, database, lapsing.ID, -processes.LiveWindow)
 	publisher.release()
 	due := run.Next(t, "the announcer's wait after its boot pass")
-	requireLapseWait(t, "a boot pass that read a C1 and a C2 process live", due, fake.Now(), 1)
+	requireLapseAt(t, "a boot pass that read a C1 and a C2 process live", due, fake.Now(), bootLapse, before, after, 1)
 	requireEnvelopes(t, database, publisher, c1)
 
 	run.Release(t)
@@ -331,13 +327,16 @@ func TestALapsedProcessThatRejoinsWakesTheAnnouncer(t *testing.T) {
 
 // A pass that finds announceLock held decides nothing, since the holder decides only for the
 // commit it serves itself, and a holder whose heartbeat lapsed is no member of the fleet it reads:
-// the pass asks for its retry announceRetry on, and the retry, with the lock free, announces. A
-// live C1 process, and its announcer on a fake clock and no wake; the test holds the lock in a
-// transaction of its own through the boot pass, then ends it and moves the fake to the retry.
+// the pass asks for its retry announceRetry on, and the retry, with the lock free, announces. A C1
+// process whose heartbeat ticks on a clock nothing moves, stamped an hour ahead so it stays live
+// and lapses at one moment of the database's clock, and its announcer on a fake clock and no wake;
+// the test holds the lock in a transaction of its own through the boot pass, then ends it and
+// moves the fake to the retry, which arms the loop's timer for that lapse (requireLapseAt).
 func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	register(t, database, c1)
+	live := registerStopped(t, database, c1)
+	lapse := stampHeartbeat(t, database, live.ID, time.Hour).Add(processes.LiveWindow)
 	ctx := testwait.Context(t)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -364,9 +363,11 @@ func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("give back announceLock: %v", err)
 	}
+	before := databaseNow(t, database)
 	run.Release(t)
 	fake.Set(due.At)
-	requireLapseWait(t, "the retry with the lock free", run.Next(t, "the announcer's wait after its retry"), fake.Now(), 2)
+	retried := run.Next(t, "the announcer's wait after its retry")
+	requireLapseAt(t, "the retry with the lock free", retried, fake.Now(), lapse, before, databaseNow(t, database), 2)
 	requireEnvelopes(t, database, publisher, c1)
 }
 
