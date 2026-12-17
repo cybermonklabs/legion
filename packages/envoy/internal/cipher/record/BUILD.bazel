@@ -34,6 +34,7 @@ go_test(
         "stored_text_test.go",
     ],
     embed = [":record"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/proof",

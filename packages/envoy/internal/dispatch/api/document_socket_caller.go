@@ -33,12 +33,13 @@ var documentSocketRoute = apiRoute{routeRow: routeRow{
 // access-log record the API gives it, and a sign-in cookie sent beside it decides nothing. The
 // credential is refused as bearerPerson refuses it, a read-only one joins its room read-only
 // (docs.SocketCaller.ReadOnly), and what admitted it is recorded for the socket's heartbeat
-// (admittedSocketCredential). An upgrade that presents none is passed on as it came, and the
-// document service reads its sign-in (docs.Service.resolveSocketCaller).
-func (s *server) admitDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
+// (admittedSocketCredential). An upgrade that presents none is held to the room's project by its
+// sign-in (seenDocumentSocket).
+func (s *server) admitDocumentSocketCaller(socket documentSocket) http.HandlerFunc {
+	signedIn := s.seenDocumentSocket(socket)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !presentsAuthorization(r) {
-			next(w, r)
+			signedIn(w, r)
 			return
 		}
 		person, credential, ok := s.bearerPerson(w, r)
@@ -48,7 +49,7 @@ func (s *server) admitDocumentSocketCaller(next http.HandlerFunc) http.HandlerFu
 		if admitted, held := r.Context().Value(admittedSocketCredentialKey{}).(*atomic.Pointer[admittedSocketCredential]); held {
 			admitted.Store(admittedOf(credential))
 		}
-		next(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.SocketCaller{Actor: person, ReadOnly: credential.ReadOnly})))
+		socket.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.SocketCaller{Actor: person, ReadOnly: credential.ReadOnly})))
 	}
 }
 
@@ -97,7 +98,8 @@ const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 // documentSocketStillResolves is what a document socket's heartbeat asks (whileCallerResolves):
 // whether the credential that admitted the socket still resolves to what admitted it. For an
-// upgrade that presented no Authorization header that is its sign-in alone (signInStillResolves).
+// upgrade that presented no Authorization header that is its sign-in alone, with that person's
+// read of the room's project (signInStillReadsRoom).
 // For a broker-issued token it is whether the broker still holds the token live
 // (callerStillResolves): the broker fixes a token's scopes for its whole life. A personal token is
 // resolved again and held to the scopes and the read-only mark that admitted it
@@ -107,7 +109,7 @@ const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 // heartbeat, and a credential that admitted nothing keeps nothing open.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	if !presentsAuthorization(r) {
-		return s.signInStillResolves(r)
+		return s.signInStillReadsRoom(r)
 	}
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.callerStillResolves(r)

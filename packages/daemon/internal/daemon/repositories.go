@@ -276,7 +276,7 @@ func (r *repositories) servesLocked(repo ghrepo.Repository) bool {
 // under the name resolved carries and then the other name of the configured pair that names it
 // (ghrepo.Under), so an issue resolved to the repository as it was is recorded on the one GitHub
 // holds now, under one name: Resolution.Repo and Resolution.GitHubRepo agree, as a record demands
-// (record.Store.PutIssue). A name no preparation has recorded a read for answers false: the
+// (record.Store.PutStanding). A name no preparation has recorded a read for answers false: the
 // preparation of an issue admission would record on it reads GitHub (prepareRead), or, in the
 // boot's listing, leaves it for the recovery to read (leaveForRecovery), and the issue is
 // recorded or refused on what GitHub says then.
@@ -614,7 +614,9 @@ const repositoryReads = 8
 // per repository, since an owner's installation may cover only some of its repositories), one after
 // the other, each bounded by reads().attempt, and reads on past a read that fails: apps holds
 // each read that answered, and unread is why the reads did not answer for name, naming the first
-// role App whose read failed, "" when every one answered.
+// role App whose read failed, "" when every one answered. Under github_apps.one_app_for_both_roles
+// (oneApp) both roles are one App, whose one installation covers name or not for both, so it reads
+// the implement App's alone (distinctApps) and answers the review role with that read.
 //
 // A name a configured pair holds is read under that name alone, following no redirect
 // (InstalledUnder): GitHub redirects the name a transfer moved a repository away from to where the
@@ -628,7 +630,7 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 	if _, paired := w.repositories.renames.Partner(name.String()); paired {
 		installed = w.installs.InstalledUnder
 	}
-	for _, role := range appauth.Roles {
+	for _, role := range distinctApps(w.oneApp) {
 		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
 		answered, err := installed(read, role, name)
 		cancel()
@@ -641,6 +643,9 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 			// text is.
 			unread = fmt.Sprintf("the %s App's installation on %s could not be read: %s", role, name, storetext.FarSideError(err.Error()))
 		}
+	}
+	if w.oneApp {
+		apps.review = apps.implement
 	}
 	return apps, unread
 }
@@ -2688,12 +2693,39 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 // prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
 // reading other roots' chains again, only when observe is set: release_children's child is that
-// view already.
+// view already. It first applies, in order, the Dispatch events of an earlier status write a
+// caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
+// them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
-	recorded, err := w.recordOf(ctx, issue.Key)
-	if err != nil {
-		return issue, err
+	var recorded *record.Issue
+	var pending *intake.OwnWritePending
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		return err
+	}); err != nil {
+		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
 	}
+	if pending != nil {
+		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
+			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		}); err != nil {
+			return issue, err
+		}
+		var err error
+		if recorded, err = w.recordOf(ctx, issue.Key); err != nil {
+			return issue, err
+		}
+	}
+	return w.prepareIssueOn(ctx, issue, recorded, observe)
+}
+
+// prepareIssueOn is prepareIssue's preparation of issue once recorded is its record as it stands.
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
+	var err error
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {

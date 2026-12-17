@@ -1512,6 +1512,24 @@ test(
   }
 );
 
+test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHUB_TOKEN_UNAVAILABLE is", async () => {
+  for (const [status, code, retryable] of [
+    [503, "GITHUB_TOKEN_UNAVAILABLE", false],
+    [502, "GITHUB_UPSTREAM", true],
+    [404, undefined, true],
+    [404, "GITHUB_TOKEN_UNAVAILABLE", true],
+    [503, "GITHUB_APP_NOT_INSTALLED", true],
+    [404, "GITHUB_APP_NOT_INSTALLED", false],
+  ] as const) {
+    const client = createApiClient(
+      stubFetch(() => Response.json({ code, error: "GitHub could not be read" }, { status })).fetch
+    );
+    const error: unknown = await client.githubRest("repos/acme/widgets/pulls/7").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isRetryableQueryError(error)).toBe(retryable);
+  }
+});
+
 // A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
 // address shows the deleted page at once rather than asking again; a `410` of any other code is
 // no answer about a document, and is retried as any other failure is.
@@ -1955,6 +1973,139 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     },
   ]);
   expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
+});
+
+// A page reads the records its references name in one request. A Dispatch from before that route
+// - `legion-envoy-v37.0.0`, which a release rolls out from, and which answers a page of this
+// build while the roll runs - answers it no route on every attempt. Every record is then read at
+// its own route, which every build serves, and the page draws what it would have drawn; from
+// then on the client asks the route no more.
+test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
+  const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/reference-reads",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === reads[0]) return Response.json({ key: "CORE-1", title: "Ship it" });
+    if (path === reads[1]) {
+      return Response.json(
+        {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        { headers: { "Retry-After": "Wed, 16 Dec 2026 04:00:00 GMT" }, status: 404 }
+      );
+    }
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  // A refusal's member carries its whole body and the `Retry-After` its route wrote, as written,
+  // as the read of several would have handed them on.
+  expect(await api.getReferenceReads(reads)).toEqual({
+    items: [
+      { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+      {
+        body: {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        read: reads[1] as string,
+        retry_after: "Wed, 16 Dec 2026 04:00:00 GMT",
+        status: 404,
+      },
+    ],
+    limit: 2,
+    offset: 0,
+    total: 2,
+  });
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  expect(several.length).toBeGreaterThan(0);
+  expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
+
+  expect((await api.getReferenceReads([reads[0] as string])).items).toEqual([
+    { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+  ]);
+  expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
+});
+
+// Where it reads each record alone, the page holds at most as many of those reads open at once as
+// a browser opens to one host: a page can name a few hundred records.
+test("the reads of each record alone run a few at a time, and answer in the order asked", async () => {
+  const reads = Array.from({ length: 40 }, (_, index) => `/api/v1/issues/CORE-${index + 1}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    // Each read stays open until the microtasks of every other started read have run.
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+
+  const answer = await api.getReferenceReads(reads);
+
+  expect(answer.items?.map((item) => item.read)).toEqual(reads);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
+});
+
+// The bound is the page's, not each read's: a page sends its references in several reads of
+// several at once (`features/refs/reference-reads-together.ts`), and against a Dispatch with no
+// such route all of their reads of each record alone share the six.
+test("the reads of each record alone stay a few at a time across reads of several made at once", async () => {
+  const named = (from: number) =>
+    Array.from({ length: 20 }, (_, index) => `/api/v1/issues/CORE-${from + index}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    // Each read stays open until the microtasks of every other started read have run.
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+  // The first read finds the route absent, so the three below each read record by record.
+  await api.getReferenceReads([]);
+  most = 0;
+
+  const batches = [named(1), named(21), named(41)];
+  const answers = await Promise.all(batches.map((reads) => api.getReferenceReads(reads)));
+
+  expect(answers.map((answer) => answer.items?.map((item) => item.read))).toEqual(batches);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
 });
 
 // Only a Dispatch that serves no states route is read through the full list: a states read the

@@ -206,7 +206,7 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 // that the machine refuses or that fails is logged and leaves the assignment recorded and the
 // answer as it is.
 func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string) {
-	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer)
+	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer, "")
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the reviewer an assignment retries", "issue", issue)
 		return ""
@@ -249,7 +249,7 @@ type assignmentRefusal struct{ code, message string }
 // OwnPullRequest).
 func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (
 	refusal *assignmentRefusal, own int, err error) {
-	ownRow, err := s.records.PullRequest(ctx, tx, issue)
+	ownRow, err := s.records.MergePullRequestRow(ctx, tx, issue)
 	if err != nil {
 		return nil, 0, err
 	}

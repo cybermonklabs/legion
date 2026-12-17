@@ -49,13 +49,18 @@ sh_binary(
     srcs = ["ready.sh"],
 )
 
-# Each test target holds //:bazel_pins (.bazelversion), as the test macros give theirs.
+# Each test target holds //:bazel_pins (.bazelversion), as the test macros give theirs. The check
+# is port_hold_test's runner, which sets PGPORT and PORTTAKER_VERDICT: ci-service-inner keeps it
+# out of CI's selection, as bazel/go/defs.bzl and bazel/sh/defs.bzl tag their service runners.
 sh_test(
     name = "port_hold_check",
     size = "medium",
     srcs = ["port_hold_check.sh"],
     data = ["//:bazel_pins"],
-    tags = ["manual"],
+    tags = [
+        "ci-service-inner",
+        "manual",
+    ],
 )
 
 # medium (300 s): the server's 60 s health check and the check's 60 s wait for porttaker's verdict.

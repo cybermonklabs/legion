@@ -393,10 +393,10 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
 	}
 	documentOpened := 0
-	document := rig.served.documentSocketHandler(func(w http.ResponseWriter, _ *http.Request) {
+	document := rig.served.documentSocketHandler(socketStandIn(func(w http.ResponseWriter, _ *http.Request) {
 		documentOpened++
 		w.WriteHeader(http.StatusNoContent)
-	})
+	}))
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
 	documentName := http.MethodGet + " " + documentSocketRoute.Pattern
 	response = httptest.NewRecorder()

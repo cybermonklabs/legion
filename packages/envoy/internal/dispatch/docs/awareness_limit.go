@@ -205,6 +205,9 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 	return &awarenessLimitConn{Conn: conn, room: room, end: end, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
 }
 
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *awarenessLimitConn) CloseWrite() error { return closeWrite(c.Conn) }
+
 // Read hands ygo the rewritten stream: it reads whole frames from the socket until it has bytes
 // for ygo, as the socket's own reads would block until a frame arrives.
 //

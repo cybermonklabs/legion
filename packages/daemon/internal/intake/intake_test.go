@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -193,8 +194,9 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 		t.Fatalf("the handlers saw %+v for an unrecorded issue's view, want only %+v", seen, want)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted,
+		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+
 	}); err != nil {
 		t.Fatalf("record LEGION-208: %v", err)
 	}
@@ -681,23 +683,35 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 // GitHub sends the pull_request action `dequeued` when a pull request leaves the merge queue, and
 // the listener publishes it with the keys it writes for every pull_request action (Envoy's
 // normalizer, packages/envoy/internal/contracts/normalize.go) and GitHub's reason for the removal,
-// which the fact leaves out. On an issue's branch the event is the pull request and the head it
-// left the queue at. One with no head names no head, so it is no fact, as a synchronize with none
-// is no fact.
+// `MERGE` where the pull request left the queue by its merge. On an issue's branch the event is the
+// pull request, the head it left the queue at and that reason. A reason that is absent, as from a
+// listener that relays none, null, empty or no string is no reason, as the listener's own rule
+// has it. A removal that says `merged` carries the merge as the pull request's closed decodes it,
+// and one that does not carries none. One with no head names no head, so it is no fact, as a
+// synchronize with none is no fact.
 // One on a branch that is no issue's is no fact either, as every pull request event there is
 // (decodePullRequest), so it is acknowledged without a transaction.
 func TestDecodeADequeuedPullRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
-	envelope := func(branch, head string) []byte {
+	mergedAt := time.Date(2026, 9, 23, 0, 0, 1, 0, time.UTC)
+	envelope := func(branch, head string, reason json.RawMessage, merged bool) []byte {
 		t.Helper()
-		payload, err := json.Marshal(map[string]string{
+		fields := map[string]any{
 			"kind": "pr", "action": "dequeued", "repo": "sjawhar/legion", "number": "42", "title": "Captured GitHub event",
 			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
 			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
 			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
-			"body": "Dispatch: LEGION-208", "reason": "MANUAL",
-		})
+			"body": "Dispatch: LEGION-208",
+		}
+		if merged {
+			fields["merged"], fields["merge_commit_sha"], fields["merged_by"] = "true", "merge-captured", "github-merge-queue[bot]"
+			fields["merged_at"] = mergedAt.Format(time.RFC3339)
+		}
+		if reason != nil {
+			fields["reason"] = reason
+		}
+		payload, err := json.Marshal(fields)
 		if err != nil {
 			t.Fatalf("marshal the dequeued payload: %v", err)
 		}
@@ -712,17 +726,33 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 		}
 		return data
 	}
+	dequeued := func(reason string) PullRequestDequeued {
+		return PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured", Reason: reason}
+	}
+	byItsMerge := dequeued("MERGE")
+	byItsMerge.Merge = &PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured",
+		Base: "main", MergedAt: mergedAt}
 	for _, tc := range []struct {
 		name, branch, head string
+		reason             json.RawMessage
+		merged             bool
 		want               Fact
 	}{
-		{name: "on an issue's branch, with its head", branch: "legion/LEGION-208", head: "head-captured",
-			want: PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured"}},
-		{name: "on an issue's branch, with no head", branch: "legion/LEGION-208"},
-		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured"},
+		{name: "on an issue's branch, with its head and its reason", branch: "legion/LEGION-208", head: "head-captured",
+			reason: json.RawMessage(`"MANUAL"`), want: dequeued("MANUAL")},
+		{name: "on an issue's branch, by its merge", branch: "legion/LEGION-208", head: "head-captured",
+			reason: json.RawMessage(`"MERGE"`), want: dequeued("MERGE")},
+		{name: "on an issue's branch, by its merge, with the merge it reports", branch: "legion/LEGION-208", head: "head-captured",
+			reason: json.RawMessage(`"MERGE"`), merged: true, want: byItsMerge},
+		{name: "from a listener that relays no reason", branch: "legion/LEGION-208", head: "head-captured", want: dequeued("")},
+		{name: "with a null reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`null`), want: dequeued("")},
+		{name: "with an empty reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`""`), want: dequeued("")},
+		{name: "with a reason that is no string", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`7`), want: dequeued("")},
+		{name: "on an issue's branch, with no head", branch: "legion/LEGION-208", reason: json.RawMessage(`"MERGE"`), merged: true},
+		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured", reason: json.RawMessage(`"MERGE"`), merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelope(tc.branch, tc.head), nil)
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelope(tc.branch, tc.head, tc.reason, tc.merged), nil)
 			if err != nil {
 				t.Fatalf("decode the dequeued event: %v", err)
 			}
@@ -739,28 +769,54 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 // pushed to, is a fact of the issue (decodePullRequest), recorded for the task whose branch it is
 // on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
 // request on the issue's own branch. The same events on the issue's own branch are the issue's
-// facts too.
+// facts too. Each decodes to the fact of its action, opened or synchronize, whose Branch is the
+// event's head_ref exactly, the later give's suffix kept, and names the branch's issue (claim.BranchIssue):
+// neither fact carries an issue of its own, so its branch is what names the issue.
 func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
 	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
-	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
-		captured := capturedGitHubEnvelope(t, file)
+	for _, tc := range []struct {
+		file, fact string
+		// branchOf answers the Branch of a fact of the file's action, false for a fact of any
+		// other type.
+		branchOf func(Fact) (string, bool)
+	}{
+		{file: "pr-opened.json", fact: "PullRequestOpened", branchOf: func(fact Fact) (string, bool) {
+			opened, ok := fact.(PullRequestOpened)
+			return opened.Branch, ok
+		}},
+		{file: "pr-synchronized.json", fact: "PullRequestSynchronized", branchOf: func(fact Fact) (string, bool) {
+			pushed, ok := fact.(PullRequestSynchronized)
+			return pushed.Branch, ok
+		}},
+	} {
+		captured := capturedGitHubEnvelope(t, tc.file)
 		if !bytes.Contains(captured, issueBranch) {
-			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", tc.file)
 		}
 		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, captured, nil)
 		if err != nil || onIssue.Fact == nil {
-			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", tc.file, onIssue.Fact, err)
 		}
 		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
 			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
 			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, onTask, nil)
 			if err != nil {
-				t.Fatalf("decode %s from %s: %v", file, branch, err)
+				t.Fatalf("decode %s from %s: %v", tc.file, branch, err)
 			}
 			if got.Fact == nil {
-				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", file, branch)
+				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", tc.file, branch)
+			}
+			decoded, ok := tc.branchOf(got.Fact)
+			if !ok {
+				t.Fatalf("%s from the task's branch %s decoded %#v, want a %s", tc.file, branch, got.Fact, tc.fact)
+			}
+			if issue, isIssueBranch := claim.BranchIssue(decoded); issue != "LEGION-208" || !isIssueBranch {
+				t.Fatalf("the %s from %s names the issue %q, %t (claim.BranchIssue of %q), want LEGION-208, true", tc.fact, branch, issue, isIssueBranch, decoded)
+			}
+			if decoded != branch {
+				t.Fatalf("%s from the task's branch %s decoded a %s on %q, want %q exactly: the pull request would be recorded for another task's branch", tc.file, branch, tc.fact, decoded, branch)
 			}
 		}
 	}
@@ -1048,9 +1104,9 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
 // push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
 // issue's branch, so the golden pull requests, on a branch of their own, decode to none, and the
-// same event on an issue's branch decodes to its fact. The push golden's fact is compared whole
-// with the golden's own payload, so a listener change that stops sending a key the daemon reads
-// fails here.
+// same event on an issue's branch decodes to its fact. The push golden's fact and the dequeued
+// golden's are each compared whole with the golden's own payload, so a listener change that stops
+// sending a key the daemon reads fails here.
 func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -1123,19 +1179,19 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 			if (kind == "pr" || kind == "review" || kind == "push") && decoded.Fact == nil {
 				t.Fatalf("%s's %s event decoded no fact", repository, kind)
 			}
-			if kind == "push" {
-				// decodePush reads before, pusher and sender with `, _`, so a listener that stopped
-				// sending one of them would leave the decode above green and lose the field. The
-				// golden is the listener's own output, so comparing the whole decoded fact with the
-				// golden's payload is the cross-package contract: a key the daemon reads may not go.
-				field := func(key string) string {
-					t.Helper()
-					value, ok := golden.Payload[key].(string)
-					if !ok {
-						t.Fatalf("the push golden carries no string %q, which decodePush reads", key)
-					}
-					return value
+			// The decodes read these keys with `, _`, so a listener that stopped sending one of them
+			// would leave the decode above green and lose the field. The golden is the listener's own
+			// output, so comparing the whole decoded fact with the golden's payload is the
+			// cross-package contract: a key the daemon reads may not go.
+			field := func(key string) string {
+				t.Helper()
+				value, ok := golden.Payload[key].(string)
+				if !ok {
+					t.Fatalf("the %s golden carries no string %q, which the daemon's decode reads", filepath.Base(path), key)
 				}
+				return value
+			}
+			if kind == "push" {
 				want := Push{
 					Repo:   repository.String(),
 					Branch: issueBranch,
@@ -1146,6 +1202,24 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				}
 				if got, ok := decoded.Fact.(Push); !ok || got != want {
 					t.Fatalf("%s's push decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)
+				}
+			}
+			if golden.Payload["action"] == "dequeued" {
+				number, err := strconv.Atoi(field("number"))
+				if err != nil {
+					t.Fatalf("the dequeued golden's number: %v", err)
+				}
+				want := PullRequestDequeued{Repo: repository.String(), Number: number, HeadSHA: field("head_sha"), Reason: field("reason")}
+				if field("merged") == "true" {
+					mergedAt, err := time.Parse(time.RFC3339, field("merged_at"))
+					if err != nil {
+						t.Fatalf("the dequeued golden's merged_at: %v", err)
+					}
+					want.Merge = &PullRequestMerged{Repo: repository.String(), Number: number, MergeSHA: field("merge_commit_sha"),
+						HeadSHA: field("head_sha"), Base: field("base_ref"), MergedAt: mergedAt.UTC()}
+				}
+				if got, ok := decoded.Fact.(PullRequestDequeued); !ok || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s's dequeued decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)
 				}
 			}
 		})

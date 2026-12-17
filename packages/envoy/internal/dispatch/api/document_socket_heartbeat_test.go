@@ -148,7 +148,7 @@ func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
 // (looked), those that return with the caller resolved (resolved) or refused (refused), and those
 // that start once the test has said the caller ended (end). On the rigs that take it it is the
 // API's Identity, whose only caller once the setup's requests have answered is a socket's
-// heartbeat: the document socket's signInStillResolves, and the live socket's callerStillResolves
+// heartbeat: the document socket's signInStillReadsRoom, and the live socket's callerStillResolves
 // for a caller with no bearer. A lookup counts as after the end when it starts after end, so one
 // already under way when the caller ended, which may find them either way, is not counted.
 type countedLogins struct {
@@ -328,7 +328,7 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 
 // A document socket whose upgrade presents no Authorization header is admitted by its sign-in
 // cookie (docs.Service.resolveSocketCaller), so its heartbeat re-checks that cookie
-// (documentSocketStillResolves, signInStillResolves). The socket stays open while the cookie
+// (documentSocketStillResolves, signInStillReadsRoom). The socket stays open while the cookie
 // resolves, and closes at the first heartbeat after the session's end. The heartbeats are on the
 // server's clock, a fake the row moves one heartbeat at a time, and the order is read off it and
 // off the heartbeat's lookups of the cookie (countedLogins): each of the four heartbeats the row

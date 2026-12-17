@@ -17,10 +17,10 @@ type InProcessServer = testnatsinprocess.Server
 // and its store removed when t ends, and returns it with its client URL. It is the server a
 // forced-order test of the daemon holds: packages/envoy/scripts/forced-order.sh -C packages/daemon
 // builds the test binary with a nats-server that carries the hold points
-// (testnatsinprocess.Hook), which no container can. It links the nats-server the module requires,
-// v2.15.1, the version the VM hub runs, or, under forced-order.sh -server 2.15.3, the clustered
-// hub's, and is the test's alone, so none of URL's reset, leak check or one-test-at-a-time hold
-// applies to it.
+// (testnatsinprocess.Hook), which no release binary can. It links the nats-server the module
+// requires, v2.15.1, the version the VM hub runs, or, under forced-order.sh -server 2.15.3, the
+// clustered hub's, and is the test's alone, so none of URL's reset, leak check or
+// one-test-at-a-time hold applies to it.
 func StartInProcess(t testing.TB) (*InProcessServer, string) {
 	t.Helper()
 	return testnatsinprocess.Start(t)
@@ -28,7 +28,7 @@ func StartInProcess(t testing.TB) (*InProcessServer, string) {
 
 // InProcessURL returns a server from the in-process pool, empty and held for t until t ends.
 // It uses URL's reset and leak check, but never reads the external-server variables or starts a
-// container. Main shuts down the pool's servers.
+// process. Main shuts down the pool's servers.
 func InProcessURL(t testing.TB) string {
 	t.Helper()
 	return reset(t, &inProcessPool).url

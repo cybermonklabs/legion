@@ -800,6 +800,57 @@ func TestDeleteOfAMarkedDocumentChangesNothing(t *testing.T) {
 	}
 }
 
+// A document a database holds marked deleted, on an issue closed since, is answered 204 by either
+// delete route before the closed issue's refusal (removeArtifact), and nothing changes: the row,
+// the mark and its count, and the document's events stay as they were. The control is the same
+// document with its mark cleared, as a restore of a build of the marked delete left it: both
+// routes refuse it 409 ISSUE_CLOSED and leave it as it was, so the 204s are the mark's, read
+// before the issue's state.
+func TestDeleteOfAMarkedDocumentOfAClosedIssueChangesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "TEST", "A marked document of a closed issue", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Marked draft")
+	markDeleted(t, database, document.ID, 1)
+	requireDeletedBy(t, database, document.ID, "user", "alice")
+	closeIssue(t, handler, issue.Key)
+	// held is what the database holds of the document: its row, its row of artifact_deletions,
+	// which holds the mark and the count, and how many events name it.
+	held := func() string {
+		t.Helper()
+		var state string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select jsonb_build_object(
+				'row', (select to_jsonb(a) from artifacts a where a.id = $1::uuid),
+				'deletion', (select to_jsonb(d) from artifact_deletions d where d.artifact_id = $1::uuid),
+				'events', (select count(*) from events where payload->'artifact'->>'id' = $1::uuid::text))::text
+		`, document.ID).Scan(&state); err != nil {
+			t.Fatalf("read what the database holds of %s: %v", document.ID, err)
+		}
+		return state
+	}
+	before := held()
+
+	for _, version := range []string{"v1", "v2"} {
+		if response := removalAt(t, handler, version, document.ID); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+			t.Fatalf("delete the marked document of the closed issue at /api/%s: status=%d body=%s, want 204 and no body",
+				version, response.Code, response.Body.String())
+		}
+	}
+	if after := held(); after != before {
+		t.Fatalf("the marked document after the deletes is\n%s\nand before them it was\n%s", after, before)
+	}
+
+	unmarkDeleted(t, database, document.ID)
+	unmarked := held()
+	for _, version := range []string{"v1", "v2"} {
+		assertRefusedOnClosedIssue(t, "the delete of the unmarked document at /api/"+version, removalAt(t, handler, version, document.ID))
+	}
+	if after := held(); after != unmarked {
+		t.Fatalf("the unmarked document after the refusals is\n%s\nand before them it was\n%s", after, unmarked)
+	}
+}
+
 // Removing the document the search fill's cursor names leaves the fill's progress row as it was,
 // and the boot's fill still runs after it. document_search_backfill holds one row (migration
 // 20261101182501), whose artifact_id is the keyset cursor: the highest document id the pass has

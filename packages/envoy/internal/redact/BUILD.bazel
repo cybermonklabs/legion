@@ -25,6 +25,7 @@ go_test(
         "walk_test.go",
     ],
     embed = [":redact"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/testport",

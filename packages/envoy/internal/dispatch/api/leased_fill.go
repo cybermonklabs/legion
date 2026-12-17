@@ -26,15 +26,17 @@ type fillLoop struct {
 	// loop is given (waitThenDone): five minutes for the embedding and search items fills,
 	// one minute for meaning vectors, and unleasedFillRetry for the unleased fills.
 	retry time.Duration
-	// gone is the store's sentinel for the pass's progress row not being there to read, and table
-	// the table that row lives in, which the line that says so names.
+	// gone is the store's sentinel for the pass's progress row, or a table or function its
+	// statements use, not being there (store's progressRowGone), and table the progress table, which
+	// the line that says so names as progress_table: the fill's record, not the object found missing,
+	// which the line's error names.
 	gone  error
 	table string
 	// expectedRetry is an optional sentinel for a pass that already logged why it yielded.
 	// The loop retries it without also logging a failure.
 	expectedRetry error
-	// The loop's own lines: a pass that failed, a read of done that failed, and the progress row
-	// gone (progressRowGone).
+	// The loop's own lines: a pass that failed, a read of done that failed, and the progress row, or
+	// a table or function the fill uses, gone (progressRowGone).
 	failedLine, doneFailedLine, goneLine string
 }
 
@@ -135,23 +137,23 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 	return done
 }
 
-// progressRowGone answers whether err is the fill's progress row not being there to read - the
-// row gone, the table it lives in gone, or a function the fill's migration made gone (fill.gone,
-// the store's sentinel for that fill, including store.ErrBM25CountsFillGone and
-// store.ErrMeaningVectorsFillProgressGone). It writes the line that says so instead
-// of the failure's own line. Both loops call it on a failed pass, and waitThenDone calls it on
-// a failed completion read; the loop stops when it answers true. runBM25CountsFillOn calls it too,
-// on a failure of the reopen and of the read of done it makes before it tries for the lease, and
-// returns when it answers true.
-// What each absence means is the store's to say, in one sentinel
-// every read of that row answers with (store's progressRowGone), rather than in a SQLSTATE this
-// package would have to match for itself: the row gone (no row), its table gone (undefined_table),
-// or a function the fill's migration made gone (undefined_function), which the BM25 counts fill's
-// statements (search_items_bm25_fingerprint and the functions beside it, 20261213152844) and the
-// meaning vector fill's batch (meaning_vectors_fill_batch, 20261212052520) call.
+// progressRowGone answers whether err carries fill.gone, the store's sentinel for that fill, and
+// writes the line that says so (fill.goneLine, with the error and the fill's progress table as
+// progress_table) instead of the failure's own line. Both loops call it on a failed pass, and
+// waitThenDone calls it on a failed completion read; the loop stops when it answers true.
+// runBM25CountsFillOn calls it too, on a failure of the reopen and of the read of done it makes
+// before it tries for the lease, and returns when it answers true.
+// What each absence means is the store's to say, in one sentinel, rather than in a SQLSTATE this
+// package would have to match for itself. The store wraps an error in the sentinel only on the
+// statements it passes through its own progressRowGone, and there it wraps the progress row gone
+// (no row), any table gone (undefined_table) and any function gone (undefined_function), whichever
+// object the error names. Which statements those are, and which absences a fill instead logs and
+// tries again after, each sentinel's comment says (store.ErrBM25CountsFillGone,
+// store.ErrMeaningVectorsFillProgressGone).
 //
 // It is a reason to stop rather than to try again. Nothing in this release deletes these
-// records: migrations create each table and insert its one row -
+// records, or the tables and functions their fills use: migrations create each table and insert
+// its one row -
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
@@ -177,7 +179,7 @@ func (fill fillLoop) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false
 	}
-	slog.Error(fill.goneLine, "error", err, "table", fill.table)
+	slog.Error(fill.goneLine, "error", err, "progress_table", fill.table)
 	return true
 }
 

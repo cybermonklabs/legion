@@ -226,6 +226,11 @@ type queuedClass struct {
 	// both guarded by that shadow's mu (roomShadow.measure).
 	shadowed      bool
 	shadowChanged bool
+	// queuedAt is when the class was classified (queueUpdateClass), and committedAt when the
+	// room append that stored it committed, in Unix nanoseconds, 0 until then: the store wait's
+	// parts (holdTimings).
+	queuedAt    time.Time
+	committedAt atomic.Int64
 }
 
 func (s *Service) lockState(room string) *roomState {
@@ -444,7 +449,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	class.update = update
-	queued := &queuedClass{documentUpdateClass: class}
+	queued := &queuedClass{documentUpdateClass: class, queuedAt: time.Now()}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
 	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {

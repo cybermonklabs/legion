@@ -110,6 +110,29 @@ func connectWithScope(t *testing.T, serverURL, artifactID, login, scope, text st
 	return requireScopeAndText(t, connectPeer(t, serverURL, artifactID, login), login, scope, text)
 }
 
+// connectCurrentPage connects login's browser as a page of this build opens artifactID once it has
+// read the document's text (currentPageURL), and requires scope and text as connectWithScope does.
+// connectWithScope's socket carries no capability and no count: it is an earlier page's, which a
+// document deleted at least once refuses 409 EARLIER_PAGE_REFUSED at its upgrade.
+func connectCurrentPage(t *testing.T, database *store.Store, serverURL, artifactID, login, scope, text string) *docstest.Peer {
+	t.Helper()
+	peer := docstest.Dial(t, currentPageURL(t, database, serverURL, artifactID),
+		http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+	return requireScopeAndText(t, peer, login, scope, text)
+}
+
+// currentPageURL is artifactID's document socket as a page of this build opens it once it has read
+// the document's text: with the document-delete capability and the count of deletes that read
+// answers, the document's count as it stands (countedSocketURL, readDeletes).
+func currentPageURL(t *testing.T, database *store.Store, serverURL, artifactID string) string {
+	t.Helper()
+	deletes, err := readDeletes(context.Background(), database.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the count of deletes of %s: %v", artifactID, err)
+	}
+	return countedSocketURL(serverURL, artifactID, strconv.FormatInt(deletes, 10))
+}
+
 // requireScopeAndText authenticates login's connected browser as the dashboard's editor does and
 // fails unless the room granted scope ("read-write" or "readonly") and the browser holds the
 // stored document text. It is what connectWithScope does after the dial, for a test whose

@@ -19,7 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
@@ -233,12 +235,16 @@ func socketRoom(r *http.Request) string {
 // socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
 // once (admitDocument).
 //
-// A socket is held to the document's count of deletes once the document is found live, before it
-// takes any place (admitDeleteFence): a page that sends a count (the query's delete_count) below
-// the document's is closed with documentDeletedCloseCode, a malformed one is refused 400, and a
-// page that sends none is admitted as before; a resident room instance that is behind the
-// document's count, or that has dropped an update the gate refused, is closed, and the socket
-// with it, so that it connects again to a room loaded from the store.
+// An earlier page's socket (webcaps.DocumentSocketIsEarlierPage) is refused 409 before its upgrade
+// for a document deleted at least once, marked or restored, before the document's issue is read
+// (refuseEarlierPage), so it is answered 409 and not the 404 a marked document answers. A socket is
+// held to the document's count of deletes once the document is found live, before it takes any
+// place (admitDeleteFence): a page with the capability that sends a count (the query's
+// delete_count) below the document's, or none at a count above 0, is closed with
+// documentDeletedCloseCode, and a malformed count is refused 400; a resident room instance that is
+// behind the document's count, or that has dropped an update the gate refused, is closed, and the
+// socket with it, so that it connects again to a room loaded from the store. The socket's token
+// step reads the count again (authorizeSchemaVersion).
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -274,44 +280,62 @@ func socketRoom(r *http.Request) string {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	caller, err := s.resolveSocketCaller(r)
+	s.serveSocket(w, r, caller, err)
+}
+
+// ServeSignedIn serves a document socket request whose sign-in the caller has read already as
+// login, the person it admits, Proven as resolveSocketCaller admits one, and reads the sign-in no
+// second time: the API's check of the room's project reads it to judge the room and names the
+// person on the request's access-log line (api.seenDocumentSocket), then hands it here. It is
+// ServeHTTP in every other step.
+func (s *Service) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
+	s.serveSocket(w, r, SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}, nil)
+}
+
+// serveSocket is ServeHTTP for a request whose sign-in admitted caller, or failed with signIn.
+func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, caller SocketCaller, signIn error) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
 	}
 	room := socketRoom(r)
-	caller, err := s.resolveSocketCaller(r)
-	if err != nil {
-		if errors.Is(err, identity.ErrSignInUnavailable) {
-			identity.WriteError(w, err)
-			return
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if signIn != nil {
+		refuseSignIn(w, signIn)
 		return
 	}
 	id, err := uuid.Parse(room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return
 	}
 	if id.String() != room {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
-	// A document an earlier build's delete marked reads as one whose row has gone (issueOpen), so
-	// no room of it opens here: its browser is answered not found.
+	// An earlier page is refused for a document deleted at least once whatever its mark reads now,
+	// so the refusal comes before the issue's read, which answers a marked document as not found:
+	// the page keeps its editor on a 409 and stays offline, as it does on a 404.
+	query := r.URL.Query()
+	earlier := webcaps.DocumentSocketIsEarlierPage(query)
+	var earlierDeletes int64
+	if earlier {
+		var refused bool
+		if earlierDeletes, refused = s.refuseEarlierPage(w, r, room); refused {
+			return
+		}
+	}
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return
 	}
-	// A document an earlier build's delete marked was answered not found just above. A browser's
-	// WebSocket does not expose the status of a refused upgrade, so the page sees a socket that
-	// failed to open and its provider reconnects; the page learns of the delete from its read of
-	// the document's text (410 ARTIFACT_DELETED) or from the event. A page that read the document
-	// at a lower count of deletes than the document's is closed with documentDeletedCloseCode, and
-	// a room instance that is behind the document's count or has dropped an update is closed and
-	// kept from the socket (admitDeleteFence), before anything else is taken for it.
-	if s.admitDeleteFence(w, r, room) {
+	// A page that read the document at a lower count of deletes than the document's is closed with
+	// documentDeletedCloseCode, and a room instance that is behind the document's count or has
+	// dropped an update is closed and kept from the socket (admitDeleteFence), before anything else
+	// is taken for it.
+	deletes, refused := s.admitDeleteFence(w, r, query, room, earlier, earlierDeletes)
+	if refused {
 		return
 	}
 	// A retired document takes no new text (RetireDocument), so no socket opens on it: its
@@ -347,7 +371,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{actor: caller.Actor, readOnly: caller.ReadOnly, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
+	connection := &connectionState{actor: caller.Actor, readOnly: caller.ReadOnly, issue: issue, admission: &schemaAdmission{
+		earlierPage: earlier, deletes: deletes, cancel: cancel, end: newSocketEnd(ctx, r.Context()),
+	}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -416,13 +442,49 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
 	retired, err := documentRetired(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return true
 	}
 	if retired {
 		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
 	}
 	return retired
+}
+
+func documentNotFound(w http.ResponseWriter) {
+	http.Error(w, "document not found", http.StatusNotFound)
+}
+
+// RefuseHiddenDocument answers a document socket's request for a document whose project the person
+// does not read as ServeHTTP answers a room no document has: 404 with the same body and the same
+// process header (ProcessHeader), so the two cannot be told apart. The API calls it once its check of
+// the document's project refuses the person (seenDocumentSocket), before the service reads anything
+// of the room.
+func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
+	if s.hostname != "" {
+		w.Header().Set(ProcessHeader, s.hostname)
+	}
+	documentNotFound(w)
+}
+
+// RefuseSignIn answers a document socket's request whose sign-in did not resolve as ServeHTTP
+// answers one: 503 SIGNIN_UNAVAILABLE where the issuer could not be asked (identity.WriteError),
+// else 401, with the process header (ProcessHeader). The API calls it when its own read of the
+// sign-in, made for its check of the document's project (seenDocumentSocket), fails, so the service
+// never reads the sign-in a second time and admits a socket the check never judged.
+func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
+	if s.hostname != "" {
+		w.Header().Set(ProcessHeader, s.hostname)
+	}
+	refuseSignIn(w, err)
+}
+
+func refuseSignIn(w http.ResponseWriter, err error) {
+	if errors.Is(err, identity.ErrSignInUnavailable) {
+		identity.WriteError(w, err)
+		return
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above
@@ -463,6 +525,9 @@ type processHeaderConn struct {
 	net.Conn
 	line []byte
 }
+
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *processHeaderConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *processHeaderConn) Write(p []byte) (int, error) {
 	line := c.line
@@ -622,6 +687,14 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission.page = schemaPageOf(query)
 	admission.writable = open && !connection.readOnly && fleet.admits(admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
+	// A socket that comes to a room instance that has failed is refused: the close of its room,
+	// which the failure started, would end this one with no close frame. The admission is recorded
+	// before the instance is read, so a failure after the read finds this socket among those its
+	// room's close waits for (awaitCloseFrames), and the socket is closed with 4412 as it joins
+	// (bindSocketLocked).
+	if s.liveInstance(room).deliveryFailure() != nil {
+		return websocket.ConnectionConfig{}, false
+	}
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
 	// load finishes (awarenessRelay.RoomActivated), and the connection registered above is what
@@ -644,19 +717,28 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // admitted with (schemaAdmissions.writable); read-only in every other case. It never refuses: a
 // refusal closes the socket with 4401, after which the provider never reconnects.
 //
-// The answer is the admission alone, for a page that carried a count of the document's deletes
-// and for one that carried none, as the release before that count answers it: it reads no row and
-// takes no lock, so a writer holding the document's lock delays no page's answer, and it closes no
-// socket. A server that writes no delete mark and serves no restore keeps every document's count
-// where the admission read it. A room that has dropped an update the gate refused since the
-// admission looked takes nothing more of the socket all the same: the gate refuses every run of
-// that instance (gateAppend, errRoomDroppedRefusal), and the next admission refuses it
-// (admitDeleteFence). A document removed since is a room over nothing, whose append fails and
-// which the removal closes (documentRemoved).
+// Before it answers, it reads the document's count of deletes again (readLiveDeletes), with no
+// lock, so a writer holding the document's lock delays no page's answer: the read sees every
+// delete and restore that committed before it, and the append gate and the store hold cover the
+// ones after. A count that is not the one the admission held the socket to (admitDeleteFence), or
+// a document deleted or gone since, closes the socket before any answer (countClose): its context
+// is cancelled with the close's cause and the answer is read-only, which the socket's end keeps
+// from the page, so the page reads the close and no answer, on which it neither applies nor prunes
+// what it saved. A room that has dropped an update the gate refused since the admission looked
+// takes nothing more of the socket all the same: the gate refuses every run of that instance
+// (gateAppend, errRoomDroppedRefusal), and the next admission refuses it (admitDeleteFence).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
-	var admission *schemaAdmission
-	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {
-		admission = connection.admission
+	connection, ok := ctx.Value(connectionContextKey{}).(*connectionState)
+	if !ok {
+		return websocket.ConnectionConfig{ReadOnly: true}, nil
+	}
+	admission := connection.admission
+	s.socketPause(ctx, room, SocketPauseBeforeToken)
+	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
+	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
+	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
+		admission.closeFor(cause)
+		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
 	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
 }

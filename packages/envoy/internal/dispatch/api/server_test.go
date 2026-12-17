@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -49,9 +51,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,6 +148,9 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// documentTestHooks is the document service's Deps.TestHooks, which a test that parks a
+	// socket's token step through the API's socket-pause routes needs.
+	documentTestHooks bool
 	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
 	// reads alone. False, the default, drains it, so a search reads every write the test made.
@@ -171,6 +178,9 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
+	// is the deployment with none, which refreshes no linked account's token and revokes none.
+	githubOAuth *githuboauth.Client
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -392,6 +402,11 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// ciRecords is Deps.CIRecords, the listener's CI record the check states settler reads; nil
+	// is the process with no NATS. checkStatesCurrentHeadExpiry is
+	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
+	ciRecords                    delivery.CIRecords
+	checkStatesCurrentHeadExpiry bool
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -571,9 +586,16 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
+	// A server with the test hooks holds one set of the safe delete's switches, which its API and
+	// its document service share, as cmd/dispatch builds one under DISPATCH_TEST_HOOKS=1.
+	var safeDeleteHooks *safedeletehooks.Switches
+	if options.testHooks {
+		safeDeleteHooks = &safedeletehooks.Switches{}
+	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -619,7 +641,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubTokenKeys:  testSigningKey,
+		GitHubOAuth:      options.githubOAuth,
 		TestHooksEnabled: options.testHooks,
+		SafeDeleteHooks:  safeDeleteHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
@@ -659,6 +684,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 		Logger:                 options.logger,
+		CIRecords:              options.ciRecords,
+
+		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -1532,12 +1560,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 // dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
 // reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
 // route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
+// issue. The description is the tool's generated copy (toolspec.DispatchTools), the text the
 // catalogue serves, so a change of the code in either the description or the route fails here.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
 	var description string
-	for _, tool := range contracts.DispatchTools {
+	for _, tool := range toolspec.DispatchTools {
 		for _, argument := range tool.Arguments {
 			if tool.Name == "dispatch_issue" && argument.Name == "external" {
 				description = argument.Description
@@ -2508,6 +2536,26 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	if references != 1 {
 		t.Fatalf("the document's edges to %s = %d, want 1", issue.Key, references)
 	}
+}
+
+// socketStandIn is a document socket (documentSocket) that hands every socket it is given to
+// itself, for a test that walks the document socket's chain (documentSocketHandler) with the
+// service replaced. Its refusals answer as the service's do: 404 for a hidden room, 401 for a
+// sign-in that does not resolve.
+type socketStandIn func(http.ResponseWriter, *http.Request)
+
+func (serve socketStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) { serve(w, r) }
+
+func (serve socketStandIn) ServeSignedIn(w http.ResponseWriter, r *http.Request, _ string) {
+	serve(w, r)
+}
+
+func (socketStandIn) RefuseHiddenDocument(w http.ResponseWriter) {
+	http.Error(w, "document not found", http.StatusNotFound)
+}
+
+func (socketStandIn) RefuseSignIn(w http.ResponseWriter, _ error) {
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 // cookieRequest sends one request to a newCookieServer handler as alice, with body as its JSON.

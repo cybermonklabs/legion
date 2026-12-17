@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# The rig of `.github/workflows/ci.yaml#tool-fallback` and `.github/workflows/ci.yaml#tool-fallback-arm` jobs, the live
+# The rig of `.github/workflows/tool-fallback.yaml#tool-fallback` and `.github/workflows/tool-fallback.yaml#tool-fallback-arm` jobs, the live
 # proof that every tool install of this repository reads the second source .github/ci-tools.yaml
 # names when the first source does not serve the bytes, and that no unverified byte is ever
 # installed (dispatch://INFRA-1873).
-# Those two jobs are this script's only callers, and it is this script's own exercise: every
-# verb below either prints a reading a job is judged on or refuses the job itself, so a rig that
-# misbehaves is a job that fails, and both jobs run on every change that touches what they prove
-# (the step files of both, //.github/ci/jobs:tool-fallback_steps and tool-fallback-arm_steps, hold
-# this file, and the `changes` job's one tool_fallback output selects both jobs).
+# Those jobs, and tool-fallback-arm-bazel beside them, are this script's only callers, and it is
+# this script's own exercise: every verb below either prints a reading a job is judged on or
+# refuses the job itself, so a rig that misbehaves is a job that fails. The workflow runs on a
+# daily schedule at main's tip and on a dispatch of any branch, so a change to what they prove is
+# proven by its next scheduled run or by a dispatch of the change's branch.
 # A second source nothing exercises rots, and this repository's own principle is that testing
 # means booting and running it, so the rig is part of the proof rather than a test beside it.
 #
@@ -85,8 +85,8 @@
 #
 #   stop-fault
 #       The same four proxy variables, emptied in $GITHUB_ENV and printed. The steps after it
-#       must not go through a proxy that stops with the job: the ci-ok-report step every job
-#       ends with can call GitHub's API with gh.
+#       must not go through a proxy that stops with the job: a step a later change adds after
+#       it can call GitHub's API with gh.
 #       The two bypass lists stay as `start-fault` wrote them, because with no proxy set
 #       nothing reads them.
 #
@@ -141,7 +141,7 @@
 #       Bun's npm package holds the binary alone, so a Bun that second source served leaves no
 #       bunx behind and .github/actions/setup-bun links one again; an install that left none
 #       answers every version reading of `bun` and fails at the first `bunx` of a later job,
-#       which is ci.yaml's lint, test, ci-caches and docs-site jobs and
+#       which is the test legs of ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and
 #       .github/workflows/dispatch-browser.yaml.
 #       `installed-bun` takes the same reading, so the arm64 job takes it from there; the x64
 #       job, which reads its faulted head installs tool by tool with `version-answers`,
@@ -281,7 +281,7 @@ stand_in="$stand_in_bin/curl"
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
 STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
 
-# The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
+# The hosts both jobs fault, written here and in no step of .github/workflows/tool-fallback.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
 # rather than the whole githubusercontent.com domain, and get.helm.sh, the one host that
 # publishes helm's release tarball and the helm row's primary.
@@ -291,14 +291,15 @@ STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker
 # crane's copy answered curl exit 22 behind that fault). objects.githubusercontent.com is the
 # host release downloads ended at before, and the issue's own check names it.
 # get.helm.sh is faulted where get.pulumi.com is not: get.pulumi.com is the second source of the
-# docker provider plugin row, and get.helm.sh is no row's second source. The ci-images job fills
-# the helm copy from get.helm.sh, and that job runs no step of this rig.
+# docker provider plugin row, and get.helm.sh is no row's second source. The ci-images job of
+# .github/workflows/image-publish.yaml fills the helm copy from get.helm.sh, and that job runs no
+# step of this rig.
 # A release host that moves again is one edit here. What catches the move is the second-source
 # cases of the `tool-fallback` job: each of them fails when the origin served nothing for its
 # row, which is what a primary that answered after all leaves behind.
 FAULT_HOSTS="github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh"
 
-# The address `.github/workflows/ci.yaml#tool-fallback` job writes at every seam and every
+# The address `.github/workflows/tool-fallback.yaml#tool-fallback` job writes at every seam and every
 # dead proxy that stands for a second source that cannot be reached: the CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE of its controls, and the http_proxy and https_proxy
 # of its base-pulumi control, each of them `http://127.0.0.1:1`.
@@ -329,7 +330,7 @@ LADDER_CEILING=150
 
 # How many fetches of one run may carry CI_TOOLS_PROOF_FULL_LADDER, read by `ladder-report`
 # over the log the stand-in wrote.
-# That variable is set at exactly one step, `.github/workflows/ci-job-tool-fallback.yaml#CI_TOOLS_PROOF_FULL_LADDER: crane-head`, the head's install-crane step, so one install
+# That variable is set at exactly one step, `.github/workflows/tool-fallback.yaml#CI_TOOLS_PROOF_FULL_LADDER: crane-head`, the head's install-crane step, so one install
 # keeps the pinned ladder. That one install makes four fetches through the stand-in: the
 # release asset behind the fault, which ci_tools__fetch_release reads
 # (`.github/scripts/ci-tools.sh#ci_tools__fetch_release`), and then the pull token, the blob request to the package
@@ -874,7 +875,7 @@ stage() {
     rm -f "$file"
   done
   [ -z "$failures" ] ||
-    die "no correct bytes for$failures, so the origin cannot stand in for their source; the copy of every ghcr-mirror row is filled by .github/scripts/mirror-ci-tools.sh in the ci-images job this job needs"
+    die "no correct bytes for$failures, so the origin cannot stand in for their source; the copy of every ghcr-mirror row is filled by .github/scripts/mirror-ci-tools.sh in the ci-images job of .github/workflows/image-publish.yaml, on each push to main"
   note "the payload the origin serves is $payload"
 }
 
@@ -1078,7 +1079,7 @@ start_fault() {
 
 # stop_fault: the four proxy variables emptied, which is where a job stops going through the
 # fault. The proxy process itself ends with the job; what must end before that is every later
-# step reading it, since the ci-ok-report step each job ends with can call GitHub's API with gh and a
+# step reading it, since a step a later change adds after it can call GitHub's API with gh and a
 # proxy about to go would carry those calls.
 stop_fault() {
   [ "$#" -eq 0 ] || die "stop-fault takes no argument, and this call gave $#"
@@ -1330,7 +1331,7 @@ installed_bun() {
 # Bun's npm package holds the binary alone, so a Bun its second source served arrives with no
 # bunx beside it and .github/actions/setup-bun links one again after the fetch; an install that
 # left none is a job whose every reading of bun passes and whose first bunx fails, which is the
-# lint, test, ci-caches and docs-site jobs of .github/workflows/ci.yaml and the merge-reports
+# test legs of .github/workflows/ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and the merge-reports
 # step of .github/workflows/dispatch-browser.yaml — during the very outage this proof exists to
 # survive.
 # A version alone would catch neither half of it: a bunx that is not there answers no version
@@ -1439,7 +1440,7 @@ PY
 # payload_path <row>: the file `stage` wrote this row's own pinned bytes to, which is the name
 # the origin serves them under on its ghcr route (payload_names above writes both names).
 # A case that must put those bytes on the runner copies them from there, so this rig's own
-# directory layout is named here and in no step of .github/workflows/ci.yaml.
+# directory layout is named here and in no step of .github/workflows/tool-fallback.yaml.
 payload_path() {
   [ "$#" -eq 1 ] || die "payload-path takes a row, and this call gave $#"
   local row=$1 second
@@ -1720,7 +1721,7 @@ ladder_report() {
   # measurement is also out of window would otherwise take one of those arms and say nothing
   # of the records at all.
   if [ "$bypass_records" -gt "$LADDER_RECORDS" ]; then
-    echo "::error::ci-tools-proof: $bypass_records fetches of this job carried CI_TOOLS_PROOF_FULL_LADDER, over the $LADDER_RECORDS this rig holds that count to, and the names they carried it under are: $kept. The variable belongs at one step's env: in .github/workflows/ci-job-tool-fallback.yaml and nowhere else, so a second step's env: that carries it is what to read that file for. Where instead the one kept case now makes more requests than it did, measure them again and move LADDER_RECORDS at the top of this script. Move .github/scripts/ci-tools-proof.test.sh with it: that file writes this number in the text of every case that reads the count and builds its fixture on a kept case of three records, so a bound moved alone reddens it, which is the reading that asks for the measurement." >&2
+    echo "::error::ci-tools-proof: $bypass_records fetches of this job carried CI_TOOLS_PROOF_FULL_LADDER, over the $LADDER_RECORDS this rig holds that count to, and the names they carried it under are: $kept. The variable belongs at one step's env: in .github/workflows/tool-fallback.yaml and nowhere else, so a second step's env: that carries it is what to read that file for. Where instead the one kept case now makes more requests than it did, measure them again and move LADDER_RECORDS at the top of this script. Move .github/scripts/ci-tools-proof.test.sh with it: that file writes this number in the text of every case that reads the count and builds its fixture on a kept case of three records, so a bound moved alone reddens it, which is the reading that asks for the measurement." >&2
     problems=$((problems + 1))
   fi
   if [ -n "$unrecognised" ]; then

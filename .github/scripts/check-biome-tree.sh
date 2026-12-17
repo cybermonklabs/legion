@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The lint-fast job's Biome step: `biome check .` over the whole tree, run with the Biome that bun.lock
+# The Biome check of the whole tree, `biome check .`, run with the Biome that bun.lock
 # pins, with Biome's own output and exit status, and a failure for each file that Biome skips for
 # its size.
 #
 # Biome reads nothing of a file at or above files.maxSize. It prints a diagnostic ("The size of the
 # file is ..., which exceeds the configured maximum of ...") and still exits 0: an info up to Biome
-# 2.4.11, a warning from 2.4.12 (biomejs/biome#9980), and this step runs without
-# --error-on-warnings. So a file that grew past the limit dropped out of the check, and the step
+# 2.4.11, a warning from 2.4.12 (biomejs/biome#9980), and this check runs without
+# --error-on-warnings. So a file that grew past the limit dropped out of the check, and the check
 # stayed green.
 #
 # Biome decides which limit applies to a file: biome.json's, an override's, or Biome's default of
@@ -22,7 +22,9 @@
 # file. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
-# CI runs it in ci.yaml's lint-fast job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
+# CI runs it as the test target //.github/scripts:check_biome_tree, and its tests
+# (check-biome-tree.test.sh) as //.github/scripts:check_biome_tree_test, each in a leg of a test
+# job of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

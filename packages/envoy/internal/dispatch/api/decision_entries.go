@@ -53,8 +53,8 @@ import (
 // changed, and changed_since_tie, true when the node's text changed after the tuple
 // (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
 // reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none; a reading whose own document a delete marked is left out, its node and tuples
-// kept, so the restore lists it again.
+// it holds none; a reading whose own document an earlier build's delete marked is left out, its
+// node and tuples kept (this build marks and restores no document).
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`

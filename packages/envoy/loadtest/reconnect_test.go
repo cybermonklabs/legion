@@ -101,7 +101,7 @@ func TestSummarizeReconnectsGroupsTheWindowsReconnectsByKind(t *testing.T) {
 	if all.Refetches != 2 || all.RefetchRequests != 12 || all.RefetchFailures != 1 || all.RefetchBytes != 11000 || all.RefetchMs.N != 12 {
 		t.Fatalf("all refetches %+v", all)
 	}
-	if want := (stat{N: 2, P50: 10, P90: 10, P99: 10, Max: 20}); all.ReplayMs != want {
+	if want := (stat{N: 2, P50: 10, P90: 10, P95: 10, P99: 10, Max: 20}); all.ReplayMs != want {
 		t.Fatalf("replay ms %+v, want %+v: only the reconnects that replayed a frame", all.ReplayMs, want)
 	}
 	if all.StartMs.Max != 9 {

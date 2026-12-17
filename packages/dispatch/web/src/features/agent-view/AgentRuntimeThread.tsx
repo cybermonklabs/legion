@@ -648,11 +648,14 @@ export function AgentRuntimeThread({
     // assistant-ui's composer has already emptied the box when this runs. The write store owns the
     // message from here, under its key, and keeps its draft for Retry after a refusal.
     onNew: async (message: { content: readonly { type: string; text?: string }[] }) => {
-      const body = message.content
+      const text = message.content
         .filter((part) => part.type === "text")
         .map((part) => part.text ?? "")
-        .join("\n")
-        .trim();
+        .join("\n");
+      // A message sends as written, except one that opens with `/` or `!` after whitespace: the
+      // session's host runs it as a command or a shell command only from the start of the body.
+      const lead = text.trimStart();
+      const body = lead.startsWith("/") || lead.startsWith("!") ? text.trim() : text;
       const press = submittedAt.current;
       submittedAt.current = undefined;
       onSend(body, undefined, press);

@@ -90,6 +90,9 @@ type dispatchRooms struct {
 	AppendedUpdates  uint64            `json:"appended_updates"`
 	AppendRoundTrips uint64            `json:"append_round_trips"`
 	BatchSizes       map[string]uint64 `json:"batch_sizes"`
+	// HoldMs is the store wait's parts on a build that serves them (docs.RoomFigures.HoldMs):
+	// each part's histogram, by bucket upper bound in milliseconds ("inf" past the last).
+	HoldMs map[string]map[string]uint64 `json:"hold_ms,omitempty"`
 }
 
 // windowReading is what the rooms' counters read at one end of the window. Each source's error
@@ -271,6 +274,15 @@ func summarizeRooms(start, end windowReading, sampler *roomSampler, sent int) *r
 			AppendRoundTrips: b.AppendRoundTrips - a.AppendRoundTrips, BatchSizes: map[string]uint64{}}
 		for k, v := range b.BatchSizes {
 			rb.BatchSizes[k] = v - a.BatchSizes[k]
+		}
+		if b.HoldMs != nil {
+			rb.HoldMs = map[string]map[string]uint64{}
+			for part, buckets := range b.HoldMs {
+				rb.HoldMs[part] = map[string]uint64{}
+				for k, v := range buckets {
+					rb.HoldMs[part][k] = v - a.HoldMs[part][k]
+				}
+			}
 		}
 		out.Batches = rb
 	}

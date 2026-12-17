@@ -20,10 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedSocketURL is artifactID's document socket as the page's provider opens it, with the
-// count its read of the document's text answered in delete_count, or with none where count is "".
+// countedSocketURL is artifactID's document socket as a page with the document-delete capability
+// opens it, with the count its read of the document's text answered in delete_count, or with none
+// where count is "".
 func countedSocketURL(serverURL, artifactID, count string) string {
-	url := socketURL(serverURL, artifactID)
+	url := socketURL(serverURL, artifactID) + "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
 	if count != "" {
 		url += "&delete_count=" + count
 	}
@@ -50,13 +51,9 @@ func requireClosedWithTheDeletedCode(t *testing.T, connection *gws.Conn) {
 	}
 }
 
-// A page that read a document before a delete and connects after the restore is closed with the
-// code the page reads as "this document was deleted since you opened it": the restore leaves the
-// document's count of deletes where the delete raised it, so the count the page carries is the one
-// thing that tells its connection from one that read the document after the restore. It is closed
-// before any sync, so nothing the page's browser kept of the document reaches a room. A page that
-// carries the document's count or a higher one is admitted, and so is one that carries none: a page
-// of the build before this one sends no count, and is held to the clause on two builds.
+// A page with the document-delete capability is admitted at the document's count of deletes, and
+// at a higher one: a page that read the document after its delete and restore carries the count
+// they raised. A page below the count is closed with the deleted code (TestTheDeleteCheck).
 func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -68,21 +65,9 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("a count below the document's is closed with the deleted code before any sync", func(t *testing.T) {
-		connection, response, err := dialCounted(t, server.URL, artifactID, "0")
-		if err != nil {
-			t.Fatalf("connect a page that read the document before its delete: response=%#v err=%v, want an upgrade the server closes", response, err)
-		}
-		testcleanup.Add(t, func() { _ = connection.Close() })
-		requireClosedWithTheDeletedCode(t, connection)
-		if service.srv.GetDoc(artifactID) != nil {
-			t.Fatalf("the refused socket loaded a room of %s", artifactID)
-		}
-	})
 	for _, admitted := range []struct{ name, count string }{
 		{"the document's own count is admitted", "1"},
 		{"a count above the document's is admitted", "2"},
-		{"no count is admitted, as a page of the build before sends", ""},
 	} {
 		t.Run(admitted.name, func(t *testing.T) {
 			peer := docstest.Dial(t, countedSocketURL(server.URL, artifactID, admitted.count),
@@ -104,8 +89,9 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	}
 }
 
-// A deleted document's socket is refused whatever count it carries: the row reads as one that has
-// gone until the restore, so the count is never judged.
+// A deleted document's socket of a page with the document-delete capability is refused 404
+// whatever count it carries: the row reads as one that has gone until the restore, so the count is
+// never judged. An earlier page's is refused 409 (TestTheDeleteCheck).
 func TestADeletedDocumentsSocketIsRefusedWhateverCountItCarries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

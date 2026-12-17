@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,6 +171,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 					if response.Code != want {
 						t.Errorf("DISPATCH_TEST_HOOKS=%q: POST %s answered %d %s, want %d", value, hook, response.Code, response.Body.String(), want)
 					}
+				}
+			}
+		})
+		// One set of the safe delete's switches, under the test hooks alone, which the document
+		// service and the API both hold: a PUT of the switches through the router sets the very
+		// switches documentDeps hands the service.
+		t.Run("safe delete switches", func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.SafeDeleteHooks != nil {
+				t.Error("without DISPATCH_TEST_HOOKS the boot holds switches of the safe delete, want production's nil")
+			}
+			for value, want := range map[string]int{"1": http.StatusNoContent, "": http.StatusNotFound} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value})
+				request := signedIn(t, httptest.NewRequest(http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+					strings.NewReader(`{"capability_check_off": true}`)), "alice")
+				request.Header.Set("Sec-Fetch-Site", "same-origin")
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, request)
+				if response.Code != want {
+					t.Errorf("DISPATCH_TEST_HOOKS=%q: PUT /api/v1/artifacts/_test/safe-delete answered %d %s, want %d", value, response.Code, response.Body.String(), want)
+				}
+				if value == "" {
+					continue
+				}
+				if service := documentDeps(boot, "", docs.Deps{}).SafeDeleteHooks; service == nil || service != boot.SafeDeleteHooks || service.CapabilityCheckOn() {
+					t.Errorf("DISPATCH_TEST_HOOKS=1: the document service holds switches %p reading the capability check on %t, want the boot's %p, which the API's PUT turned off",
+						service, service.CapabilityCheckOn(), boot.SafeDeleteHooks)
 				}
 			}
 		})
@@ -374,6 +402,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_MERGE_BOT_FAST": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MERGE_BOT_FAST"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.MergeBotFast {
+			t.Errorf("%s unset: MergeBotFast true", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.MergeBotFast {
+			t.Errorf("%s=1: MergeBotFast false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.MergeBotFast {
+			t.Errorf("%s=true: MergeBotFast true, want only 1 to set it", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader, the bot's pauses under the setting, is TestMergeBotStagingRuntime's fast cases.
+	},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcileAtStart {
 			t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START unset: CIReconcileAtStart true")
@@ -476,35 +518,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
-	"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{}); boot.TaskProgressMaintenance != 0 {
-			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE unset: TaskProgressMaintenance = %v, want 0 (the document service's minute)", boot.TaskProgressMaintenance)
-		}
-		const quick = 2 * time.Second
-		boot := resolveWith(t, map[string]string{
-			"DISPATCH_TEST_HOOKS":                     "1",
-			"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": quick.String(),
-		})
-		if boot.TaskProgressMaintenance != quick {
-			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE: TaskProgressMaintenance = %v, want %v", boot.TaskProgressMaintenance, quick)
-		}
-		// Its reader: the document service main builds (documentDeps), which ticks its task
-		// progress reconciliation at it under the test hooks (docs' testhooks_task_progress_test.go).
-		if deps := documentDeps(boot, "", docs.Deps{}); deps.TaskProgressMaintenance != quick || !deps.TestHooks {
-			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE: the document service is built with TaskProgressMaintenance %v and TestHooks %t, want %v and true",
-				deps.TaskProgressMaintenance, deps.TestHooks, quick)
-		}
-		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": invalid},
-				fmt.Sprintf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE=%q (expected a positive Go duration)", invalid))
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1m"}); boot.TaskProgressMaintenance != time.Minute {
-			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE=1m: got %v, want the default minute", boot.TaskProgressMaintenance)
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "61s"},
-			`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE="61s" (expected at most 1m0s`)
-		refusedWith(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ProcessHeartbeat != 0 {

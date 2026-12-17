@@ -7,15 +7,16 @@ body: |-
   document after a rebuild, and sends none of them. A read-only page drops no saved edit. The Inbox
   shows **Unsent edits that could not be sent**, which lists each such document by its id. Each
   entry has **Discard**, and an entry whose edits typed text shows that text as **Position
-  unknown**, with **Copy text**; an entry of only deletions or formatting changes says so and has
-  no text to copy. **Discard** is the only way an edit goes, and signing in or out removes none.
-  A document's page shows the same line beside its connection, and where its document is gone it
-  shows the edits in its place.
+  unknown**, with **Copy text**; an entry whose edits carry no text, a deletion or a formatting
+  change among them, says so and has none to copy. **Discard** is the only way an edit goes, and
+  signing in or out removes none; where the browser refuses a **Discard**, the entry says so and
+  stays. A document's page shows the same line beside its connection, and where its document is
+  gone it shows the edits in its place.
   A page saves its edits under a key a page of `legion-envoy-v36.7.0` or `legion-envoy-v37.0.0`
   never reads, in the same browser store, and reads both: such a page's 404 or restore deletes none
   of them. An edit that no longer fits, saved by such a page, moves to the new key as the page marks
-  it. Each saved edit
-  records the signed-in login and shows only to that login, also when that login may not read its
+  it. Each saved edit records the signed-in login and shows only to that login, also when that
+  login may not read its
   document; an edit an earlier build saved names none and shows to whoever signs in, once that
   person may read the document or the document is gone.
   The page offers **Delete** only on an issue's documents, refuses it on a closed issue, says in

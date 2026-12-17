@@ -123,49 +123,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 // CapWaitPostsPerHour). Its transaction ends before HTTP. Ambiguous transport failures keep the
 // reservation.
 func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time, perMinute, perHour int) (int64, time.Time, error) {
-	if installation == "" {
-		return 0, time.Time{}, fmt.Errorf("check-write token has no installation scope")
-	}
-	tx, err := e.Pool.Begin(ctx)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation); err != nil {
-		return 0, time.Time{}, err
-	}
-	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
-		return 0, time.Time{}, err
-	}
-	// Both thresholds use the same snapshot. With a strict lower bound, the nth newest
-	// timestamp is when the window frees a slot, including tied or future-dated attempts.
-	var hour, minute *time.Time
-	err = tx.QueryRow(ctx, `select
-		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2
-			order by attempted_at desc offset $4 limit 1),
-		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$3
-			order by attempted_at desc offset $5 limit 1)`,
-		installation, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute)
-	if err != nil {
-		return 0, time.Time{}, err
-	}
-	var due time.Time
-	if hour != nil {
-		due = hour.Add(time.Hour)
-	}
-	if minute != nil {
-		if frees := minute.Add(time.Minute); frees.After(due) {
-			due = frees
-		}
-	}
-	if !due.IsZero() {
-		return 0, due, tx.Commit(ctx)
-	}
-	var id int64
-	if err = tx.QueryRow(ctx, `insert into merge_window_post_attempts (installation,attempted_at) values ($1,$2) returning id`, installation, now).Scan(&id); err != nil {
-		return 0, time.Time{}, err
-	}
-	return id, time.Time{}, tx.Commit(ctx)
+	return reserveCheckWrite(ctx, e.Pool, installation, &now, perMinute, perHour)
 }
 
 type repositoryToken struct {
@@ -627,10 +585,14 @@ func (r publicationRun) matches(head string, appID int64) bool {
 	return r.ID > 0 && r.Name == CheckRunName && r.Head == head && r.App.ID == appID
 }
 
+// errPublicationHistoryIncomplete is a check history whose pages GitHub answered do not hold the
+// number of runs its total_count names.
+var errPublicationHistoryIncomplete = errors.New("GitHub's check history is incomplete")
+
 // GitHub documents filter=latest by completed_at, not create id. Preserve that response and
 // supplement it with bounded history: a later-accepted request can have an older completed_at.
-// A greater id flags uncertainty only, never hosted required-check precedence. At most ten
-// history pages (1,000 runs) are considered per head, also within the shared 60-request budget.
+// A greater id flags uncertainty only, never hosted required-check precedence. Each head's
+// history is limited to ten pages and 1,000 runs, within the shared 60-request budget.
 // An incomplete history is unread; it cannot authorize new success.
 func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, head string, appID int64, reads *publicationReadBudget) (publicationObservation, error) {
 	var observed publicationObservation
@@ -638,8 +600,8 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 		return observed, errors.New("GitHub did not identify the check writer")
 	}
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/commits/" + url.PathEscape(head) +
-		"/check-runs?check_name=" + url.QueryEscape(CheckRunName) + "&app_id=" + strconv.FormatInt(appID, 10) + "&per_page=100"
-	body, err := e.readPublicationPage(ctx, token, path+"&filter=latest", reads)
+		"/check-runs?check_name=" + url.QueryEscape(CheckRunName) + "&app_id=" + strconv.FormatInt(appID, 10)
+	body, err := e.readPublicationPage(ctx, token, path+"&filter=latest&per_page=100", reads)
 	if err != nil {
 		return observed, err
 	}
@@ -668,44 +630,48 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	expected := -1
 	observed.ids = []int64{}
 	observed.byExternalID = map[string]int64{}
-	for page := 1; page <= 10; page++ {
-		total, runs, err := e.publicationPage(ctx, token, path+"&filter=all&page="+strconv.Itoa(page), head, appID, reads)
-		if err != nil {
-			return observed, err
-		}
-		if total > 1000 || (expected != -1 && total != expected) {
-			return observed, errors.New("GitHub's check history exceeds the bound or changed during observation")
-		}
-		expected = total
-		for _, run := range runs {
-			if seen[run.ID] {
-				return observed, errors.New("GitHub repeated a check run while paging its history")
+	err = e.GitHub.ReadListPages(ctx, token, path+"&filter=all", 100, 10,
+		githubapp.PollResponseLimit, reads.take, func(body []byte) (bool, error) {
+			total, runs, err := decodePublicationPage(body, head, appID)
+			if err != nil {
+				return false, err
 			}
-			seen[run.ID] = true
-			observed.ids = append(observed.ids, run.ID)
-			observed.highestID = max(observed.highestID, run.ID)
-			if run.ExternalID != "" {
-				observed.byExternalID[run.ExternalID] = run.ID
+			if total > 1000 || (expected != -1 && total != expected) {
+				return false, errors.New("GitHub's check history exceeds the bound or changed during observation")
 			}
-		}
-		if len(seen) == expected {
-			if observed.latest.id != 0 && !seen[observed.latest.id] {
-				return observed, errors.New("GitHub's latest response is absent from its check history")
+			expected = total
+			for _, run := range runs {
+				if seen[run.ID] {
+					return false, errors.New("GitHub repeated a check run while paging its history")
+				}
+				seen[run.ID] = true
+				observed.ids = append(observed.ids, run.ID)
+				observed.highestID = max(observed.highestID, run.ID)
+				if run.ExternalID != "" {
+					observed.byExternalID[run.ExternalID] = run.ID
+				}
 			}
-			return observed, nil
-		}
-		if len(runs) == 0 || len(seen) > expected {
-			return observed, errors.New("GitHub's check history is incomplete")
-		}
+			if len(seen) == expected {
+				return true, nil
+			}
+			if len(runs) == 0 || len(seen) > expected {
+				return false, errPublicationHistoryIncomplete
+			}
+			return false, nil
+		})
+	if err != nil {
+		return observed, err
 	}
-	return observed, errors.New("GitHub's check history exceeds the page bound")
+	if len(seen) != expected {
+		return observed, errPublicationHistoryIncomplete
+	}
+	if observed.latest.id != 0 && !seen[observed.latest.id] {
+		return observed, errors.New("GitHub's latest response is absent from its check history")
+	}
+	return observed, nil
 }
 
-func (e *Evaluator) publicationPage(ctx context.Context, token, path, head string, appID int64, reads *publicationReadBudget) (int, []publicationRun, error) {
-	body, err := e.readPublicationPage(ctx, token, path, reads)
-	if err != nil {
-		return 0, nil, err
-	}
+func decodePublicationPage(body []byte, head string, appID int64) (int, []publicationRun, error) {
 	var answer struct {
 		Total *int             `json:"total_count"`
 		Runs  []publicationRun `json:"check_runs"`

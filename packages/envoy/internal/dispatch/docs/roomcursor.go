@@ -80,6 +80,10 @@ type roomInstance struct {
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
+	// delivery is the store hold's state of this instance: what it has stored, the repairs and
+	// document messages that wait for the store, its failure and its sockets (send_hold.go).
+	// unstoredMu guards it, but for its commit position.
+	delivery roomDelivery
 }
 
 // roomLoad is one room load's record of the durable history behind the room it loads, kept from

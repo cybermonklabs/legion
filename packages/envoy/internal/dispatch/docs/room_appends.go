@@ -166,7 +166,13 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
+//
+// A room's batch (flush) first waits out store_delay_ms (awaitStoreDelay).
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
+	if flush != nil {
+		flush.service.awaitStoreDelay(ctx)
+	}
+	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
@@ -263,6 +269,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -344,6 +351,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("commit document update: %w", err)
 	}
 	last := plan.last
+	if flush != nil {
+		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
+	}
 	open, stored = false, int64(last)
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
@@ -499,9 +509,9 @@ func (f *roomAppendFigures) committed(size int) {
 
 // dropUpdate takes a failed room's update, which it does not store, off its record: the class
 // consumeUpdateClass finds for update, if any, leaves the queue and ends the append the record
-// counts for it (finishUpdateClass), the class leaves its instance's unstored updates, and its
-// credit lands. Left counted, the append would keep the record's count of appends above zero.
-// StoreUpdateStored calls it when the room has failed.
+// counts for it (finishUpdateClass), the class leaves its instance's unstored updates, which fails
+// that instance (failDelivery), and its credit lands. Left counted, the append would keep the
+// record's count of appends above zero. StoreUpdateStored calls it when the room has failed.
 func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	class, counted, found := a.service.consumeUpdateClass(room, update)
 	if found {
@@ -509,4 +519,21 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
+}
+
+// awaitStoreDelay waits out the delay the safe-delete switches give each batch of a room's edits
+// before it is stored (safedeletehooks.Switches.StoreDelay), or until ctx ends: a test measures
+// what a slow store costs the delivery of a room's edits with it. Production holds no switches and
+// waits for nothing.
+func (s *Service) awaitStoreDelay(ctx context.Context) {
+	delay := s.safeDeleteHooks.StoreDelay()
+	if delay <= 0 {
+		return
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }

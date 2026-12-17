@@ -177,7 +177,9 @@
 // the API resolves it, when it holds the person scope: read-only for a read-only token, and refused
 // for a token that carries a cut, a results token or an approve-only token. Any other upgrade uses
 // the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. During the connection
-// each heartbeat rechecks the credential that admitted it.
+// each heartbeat rechecks the credential that admitted it. A room of a document of a project that
+// the browser's person cannot see answers 404 as a room no document has, and an open socket closes
+// at its next heartbeat once that person can no longer see the project.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -423,7 +425,7 @@
 // GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point} checks whether a write reached the
 // pause.
 //
-// This GET waits up to the positive Go duration in wait, or liveWriteParkedWait by default. It
+// This GET waits up to the positive Go duration in wait, or pauseParkedWait by default. It
 // returns {"parked": true} if a write reached the pause, or {"parked": false} on timeout.
 //
 // GET and DELETE return 404 PAUSE_NOT_ARMED if the pause was not armed.
@@ -432,6 +434,20 @@
 //
 // This DELETE releases any waiting write and returns {"parked": bool} to say whether a write had
 // reached the pause.
+//
+// PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}, and its GET and DELETE, arm, await and
+// release a pause of the token step of the document's next socket on this process, as the
+// live-write pauses do for a write. The before-token point pauses before the step reads the
+// document's count of deletes again, and the after-token-read point once it has read it.
+//
+// PUT /api/v1/artifacts/_test/safe-delete sets every switch of the safe delete on this process,
+// which the document service holds too. A switch the body leaves out turns its check back on.
+//
+// POST /api/v1/artifacts/{id}/_test/delete-mark marks the document deleted ({"action": "mark"}),
+// adding one to its count of deletes, or clears the mark ({"action": "clear"}), in SQL, as the
+// delete and the restore of a written document write them.
+//
+// POST /api/v1/issues/{key}/_test/events appends an event of any type to the issue.
 //
 // POST /api/v1/live/_test/disconnect closes each open live socket with code 1012 (restart).
 //
@@ -471,6 +487,40 @@
 //
 // With NATS enabled, the process publishes queued messages to the stream and this hook returns 404
 // QUEUED_ON_BUS.
+//
+// POST /api/v1/github/_test/age changes only a durable GitHub timestamp, relative to PostgreSQL's
+// now(), and changes no process's hot cache.
+//
+// The body names kind and that kind's fields. visibility takes repository and age_ms and ages the
+// repository's visibility decision. proof takes repository, github_user_id and age_ms and ages
+// that reader's allowed proofs of the repository. denial takes repository and age_ms and ages the
+// repository's visibility decision if that decision named no visibility; with github_user_id it
+// ages that reader's denied proofs instead.
+//
+// token takes github_user_id and expires_in_ms, which can be negative, and sets the access token
+// expiry of that GitHub user's connected connections. pending_link takes person and age_ms and
+// ages that person's pending link flows. read_claim takes repository and ends the leases of its
+// read claims now.
+//
+// The hook returns 204, or 404 NOTHING_TO_AGE if no row matches. A member the hook does not
+// declare, or one of the wrong JSON type (github_user_id is a string, age_ms and expires_in_ms
+// are integers), returns 400 INVALID_JSON. Another kind, or a field its kind needs that is missing
+// or empty, returns 400 INVALID_BODY, as does a negative age_ms for any kind but token and
+// read_claim, and a github_user_id that is not a positive decimal for proof, for token, or for
+// denial when it names one. The hook ignores the value of a field its kind does not take.
+//
+// GET /api/v1/github/_test/authority reads durable GitHub authority without changing it and reads
+// no hot cache.
+//
+// The query names kind and repository. kind=visibility returns {"validated_at_ms": n}, the epoch
+// milliseconds of the repository's visibility decision. kind=proof also takes github_user_id and
+// returns the same field for that reader's newest allowed proof whose connection and token
+// generations are still the connection's. kind=generation returns {"generation": "<decimal>"},
+// "0" before any invalidation of the repository.
+//
+// A missing visibility or proof returns 404 NOT_FOUND. A missing repository, another kind, or for
+// a proof a github_user_id that is not a positive decimal returns 400 INVALID_QUERY. The answer
+// carries no ETag.
 //
 // # Event payloads and dashboard refresh
 //
@@ -554,6 +604,26 @@
 // seq. It sends no wake or NATS subject. The dashboard refreshes its priorities. On deletion it
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
+//
+// github_repository.invalidated carries repository_ids and every_repository. This release appends
+// none: its rollback target, legion-envoy-v37.0.0, knows no such type, so the delivery intake
+// withholds it (delivery's applyGitHubAuthority) and a page keeps its snippet copies until it
+// reloads. A release that appends it again does so as the system actor github-events, in the
+// transaction that applies a verified GitHub authority event naming repositories by numeric id or
+// naming every repository; a delivery applied before appends nothing, and an authorization
+// revocation appends no such event.
+//
+// repository_ids lists the numeric GitHub repository ids as decimal strings, the ids the snippet
+// route sends in X-Dispatch-Snippet-Repository-ID. With every_repository: true the event names
+// every repository and repository_ids is empty.
+//
+// The event has no issue or project owner. It has null issue_key, empty project and zero seq. It
+// sends no wake or NATS subject. The live socket's event feed carries it once the transaction
+// commits. The dashboard deletes the GitHub snippet answers it keeps for those repositories, and
+// every kept answer without lines, which names no repository. It withdraws those repositories'
+// drawn snippets and discards a read of them still in flight, whose answer it neither keeps nor
+// draws. It asks for none of them again on a body already open. The event grants no access and
+// changes no document node.
 //
 // references_changed lists targets that readers can refresh by name.
 //

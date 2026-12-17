@@ -48,7 +48,7 @@ func TestRestartReportTimesEverySessionsBacklogFromTheRestartExec(t *testing.T) 
 	}
 	// pct takes the lower nearest rank, so with two sessions every percentile below the max is the
 	// lower of the two.
-	if want := (stat{N: 2, P50: 4000, P90: 4000, P99: 4000, Max: 5500}); got.BacklogMsAfterRestart != want {
+	if want := (stat{N: 2, P50: 4000, P90: 4000, P95: 4000, P99: 4000, Max: 5500}); got.BacklogMsAfterRestart != want {
 		t.Errorf("backlog ms after the restart %+v, want %+v", got.BacklogMsAfterRestart, want)
 	}
 	if got.BacklogMsAfterFirstAnswerMax != 3500 {

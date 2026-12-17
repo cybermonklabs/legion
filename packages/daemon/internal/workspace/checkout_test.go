@@ -76,6 +76,55 @@ func pushTreeFiles(t *testing.T, remote, branch string, files map[string]string)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 }
 
+func TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles(t *testing.T) {
+	t.Parallel()
+	for _, defaultBranch := range []string{"main", "release/v7.1"} {
+		t.Run(defaultBranch, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunnerOnBranch(t, defaultBranch)
+			tree := map[string]string{
+				"alpha.txt":       "alpha content\n",
+				"nested/beta.txt": "beta content\n",
+			}
+			pushTreeFiles(t, run.remote, defaultBranch, tree)
+			cache := &fakeCache{body: cacheTar(t, cacheOf(t, run.remote))}
+			req := provisionRequest(t)
+			req.DefaultBranch = defaultBranch
+			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), cache.serve(t), testCacheToken, newTestClock(), 0, nil, req.Log)
+
+			working, err := Provision(testwait.Context(t), run, req)
+			if err != nil {
+				t.Fatalf("Provision: %v", err)
+			}
+			if snapshots := cloneSnapshots(t, working.Clone); snapshots != 0 {
+				t.Errorf("provisioning an empty clone recorded %d working-copy snapshots, want none", snapshots)
+			}
+			if patterns := strings.TrimSpace(runSetup(t, working.Clone, "jj", "sparse", "list", "--ignore-working-copy")); patterns != "" {
+				t.Errorf("the clone's sparse patterns are %q, want none", patterns)
+			}
+			want := strings.TrimSpace(runSetup(t, working.Clone, "git", "rev-parse", "refs/remotes/origin/"+defaultBranch))
+			if head := strings.TrimSpace(runSetup(t, working.Clone, "git", "rev-parse", "HEAD")); head != want {
+				t.Errorf("the clone's HEAD is %s, want origin's %s", head, want)
+			}
+			for _, dir := range []string{working.Clone, working.Dir} {
+				if parent := commitOf(t, dir, "@-"); parent != want {
+					t.Errorf("%s starts at %s, want origin's %s", dir, parent, want)
+				}
+			}
+			entries, err := os.ReadDir(working.Clone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if entry.Name() != ".git" && entry.Name() != ".jj" {
+					t.Errorf("the clone materialized %s outside its repository metadata", entry.Name())
+				}
+			}
+			requireWholeTree(t, working, tree)
+		})
+	}
+}
+
 func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

@@ -57,6 +57,9 @@ type routeShape struct {
 	// Response is a zero value of the Go type the success answer carries: nil for a route that
 	// answers no body, and nil with Opaque set for one whose bytes Dispatch does not model.
 	Response any
+	// Headers declares string-valued headers on the success response, by name and description.
+	// The description states when a conditional header is present.
+	Headers map[string]string
 	// Nullable is a route whose success answer is Response or the JSON literal `null`, which is
 	// a shape of the answer rather than a second answer: OpenAPI keys a response on its status,
 	// and both arms are the same status.
@@ -761,6 +764,13 @@ type publishFrameQuery struct {
 // and of GET /api/v2/_test/artifacts/{id}/live-write-pauses/{point}.
 type liveWritePauseQuery struct {
 	// Wait is how long to wait for a write to park, a positive Go duration such as "10s".
+	Wait string `query:"wait"`
+}
+
+// socketPauseQuery is the query of GET /api/v1/artifacts/{id}/_test/socket-pauses/{point} and of
+// GET /api/v2/_test/artifacts/{id}/socket-pauses/{point}.
+type socketPauseQuery struct {
+	// Wait is how long to wait for a token step to park, a positive Go duration such as "10s".
 	Wait string `query:"wait"`
 }
 

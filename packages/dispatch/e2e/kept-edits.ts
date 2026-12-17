@@ -1,7 +1,7 @@
 /**
  * What the rows of a document's saved edits share: the browser's store of them, read and written
- * raw, the removal of a document in SQL, the page's admission read held across that removal, and
- * the panel and the lines that show the rows a page keeps.
+ * raw, the removal of a document in SQL, the page's admission read held across that removal or
+ * another change, and the panel and the lines that show the rows a page keeps.
  *
  * The store is the one `packages/proof-editor/src/pending-edits.ts` keeps: IndexedDB database
  * `dispatch-pending-edits`, object store `edits` at version 1, keyed `[artifactId, clientId, seq]`.
@@ -148,6 +148,32 @@ export async function missingRows(
   return rows.map(rowName).filter((name) => !held.has(name));
 }
 
+/** How long `missingCount` waits for every one of its rows to go: longer than a page's admission,
+ *  its restore and its writes, so a deletion that lands late is counted. */
+const MISSING_WAIT_MS = 15_000;
+
+/**
+ * How many of `rows` the store of `page`'s origin no longer holds, read once all of them have gone
+ * or once MISSING_WAIT_MS has passed, whichever is first: a count that only reports, so it fails
+ * on neither, but a deletion landing late is counted rather than read as fewer rows.
+ */
+export async function missingCount(
+  page: Page,
+  id: string,
+  rows: readonly StoredEditRow[]
+): Promise<number> {
+  try {
+    await expect
+      .poll(async () => (await missingRows(page, id, rows)).length, {
+        timeout: MISSING_WAIT_MS,
+      })
+      .toBe(rows.length);
+  } catch {
+    // Not every row went within the wait: the count read below reports how many did.
+  }
+  return (await missingRows(page, id, rows)).length;
+}
+
 /** How long `rowsStay` reads the store: longer than a page's admission, its restore and its
  *  answer to a read the server refused, so a row the page deletes has gone by its end. */
 const ROWS_WATCH_MS = 3000;
@@ -251,18 +277,18 @@ export async function removeDocumentRow(id: string): Promise<void> {
 }
 
 /**
- * Opens the document `id` in `page` with `navigate` (a `goto` of its address or a reload) while
- * the document stands, and removes it (`removeDocumentRow`) while the page's admission read of it -
- * the first by-id text read, `GET /api/v1/artifacts/{id}/text`, which the page makes once its
- * address has found the document - is held in the browser; that read then goes on to the server
- * and meets the document gone. Answers the server's answer to that read. This is how a page meets
- * a removal at its admission: a removal between the page's read of the document's address and its
- * read of the text.
+ * Opens the document `id` in `page` with `navigate` (a `goto` of its address or a reload) before
+ * `meet` has run, and runs `meet` while the page's admission read of it - the first by-id text
+ * read, `GET /api/v1/artifacts/{id}/text`, which the page makes once its address has found the
+ * document - is held in the browser; that read then goes on to the server and meets what `meet`
+ * changed. Answers the server's answer to that read. This is how a page meets a change at its
+ * admission: one between the page's read of the document's address and its read of the text.
  */
-export async function admissionMeetsRemoval(
+export async function admissionMeets(
   page: Page,
   id: string,
-  navigate: () => Promise<unknown>
+  navigate: () => Promise<unknown>,
+  meet: () => Promise<unknown>
 ): Promise<Response> {
   const path = `/api/v1/artifacts/${id}/text`;
   const { held } = await holdFirstRequest(page, new RegExp(`${path}(\\?|$)`, "u"), {
@@ -273,9 +299,20 @@ export async function admissionMeetsRemoval(
   );
   await navigate();
   const route: Route = await held;
-  await removeDocumentRow(id);
+  await meet();
   await route.continue();
   return answered;
+}
+
+/** `admissionMeets` with the removal of the document (`removeDocumentRow`): how a page meets a
+ *  removal at its admission, the document standing while the page reads its address and gone when
+ *  the page reads its text. */
+export function admissionMeetsRemoval(
+  page: Page,
+  id: string,
+  navigate: () => Promise<unknown>
+): Promise<Response> {
+  return admissionMeets(page, id, navigate, () => removeDocumentRow(id));
 }
 
 /** The string `name` of a JSON body, or "" where the body holds none. */
