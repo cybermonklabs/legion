@@ -675,24 +675,30 @@ test("rewrite asks no unresponsive session and finishes at the model's speed", a
  *  card's draft stands for several reads between the rewrite's first words and its last. */
 const PIECE_MS = 400;
 
-/** The rewrite's opening words, which a draft shows long before its last. */
-const REWRITTEN_OPENING = "Run the flip audit first";
-
-/** What the card draws as the question, read once the page has settled on it. */
+/** What the card draws as the question, read once the page has settled on it. The card draws the
+ *  question's markdown, so its text is not the stored wording and only two drawn texts compare. */
 function questionText(hand: Hand): Promise<string> {
   return settledValue("the card's question", () => hand.question.innerText());
 }
 
-/** Waits until the card draws words of its own in place of `original`, the agent's wording, and
- *  answers them with whether the stand-in had sent its whole reply by then. */
-async function firstDraft(hand: Hand, original: string): Promise<[string, boolean]> {
-  let seen: [string, boolean] = [original, false];
+/** Waits until the card draws words that differ from `before`, what it drew as the press was
+ *  made, and answers them with the ask as Dispatch held it at that moment: a page that draws the
+ *  model's words while the run writes them is read with the run still rewriting, and one that
+ *  waits for the ask's own read with the run already over. */
+async function firstDraft(
+  hand: Hand,
+  askId: string,
+  before: string
+): Promise<{ drawn: string; question: string; state: string }> {
+  let seen = { drawn: before, question: "", state: "" };
   await expect
     .poll(
       async () => {
-        const text = await hand.question.innerText();
-        seen = [text, (await rewriteCalls())[0]?.answer !== undefined];
-        return text !== original && text !== "";
+        const drawn = await hand.question.innerText();
+        if (drawn === "" || drawn === before) return false;
+        const ask = await askNow(askId);
+        seen = { drawn, question: ask.question, state: ask.rewrite?.state ?? "none" };
+        return true;
       },
       { timeout: 20_000 }
     )
@@ -713,23 +719,17 @@ test("rewrite shows the model's words as it writes them, and the record keeps th
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
+    const before = await questionText(hand);
     await pressRewrite(page, hand, seeded.askId);
-    const [drawn, whole] = await firstDraft(hand, original);
-    // The words the model has written so far stand in place of the question, under Rewriting…,
-    // before the stand-in sent its last piece.
-    expect(whole, `the card drew ${JSON.stringify(drawn)} only once the whole reply was sent`).toBe(
-      false
-    );
-    expect(drawn).toContain(FIRST_LINE);
-    await expect(badgeOf(hand.frame)).toHaveText("Rewriting…");
-    // The draft is the card's alone: the ask still reads as the agent wrote it.
-    const running = await askNow(seeded.askId);
-    expect(running.question).toBe(original);
-    expect(running.rewrite).toMatchObject({ state: "rewriting" });
+    const first = await firstDraft(hand, seeded.askId, before);
+    // The words the model has written so far stand in place of the question while the run still
+    // runs, and the ask still reads as the agent wrote it.
+    expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
+    expect(first.question).toBe(original);
+    expect(first.drawn).toContain(FIRST_LINE);
 
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
-    expect(await questionText(hand)).toContain(REWRITTEN);
     expect((await askNow(seeded.askId)).question).toContain(REWRITTEN);
   } finally {
     await alice.close();
@@ -757,15 +757,16 @@ test("streamed rewrite that is refused goes back to the agent's wording", async 
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
+    const before = await questionText(hand);
     await pressRewrite(page, hand, seeded.askId);
-    const [drawn] = await firstDraft(hand, original);
-    expect(drawn).toContain(FIRST_LINE);
+    const first = await firstDraft(hand, seeded.askId, before);
+    expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
+    expect(first.drawn).toContain(FIRST_LINE);
     const badge = badgeOf(hand.frame);
     await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
     // None of the model's words stands: the card is back on the agent's wording, and so is the
     // ask.
-    await expect(hand.question).toContainText(original);
-    expect(await questionText(hand)).not.toContain(REWRITTEN_OPENING);
+    expect(await questionText(hand)).toBe(before);
     expect((await askNow(seeded.askId)).question).toBe(original);
   } finally {
     await alice.close();
@@ -778,7 +779,6 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
-  const original = (await askNow(seeded.askId)).question;
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
   const alice = await asUser(browser, "alice");
   try {
@@ -793,10 +793,11 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
       })
     );
     const hand = await openSurface(page, "reading pane", seeded);
+    const before = await questionText(hand);
     await pressRewrite(page, hand, seeded.askId);
     await expect(badgeOf(hand.frame)).toHaveText("Rewriting…");
     // With no stream the card shows the agent's wording until its own read carries the rewrite.
-    expect(await questionText(hand)).toBe(original);
+    expect(await questionText(hand)).toBe(before);
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
   } finally {
