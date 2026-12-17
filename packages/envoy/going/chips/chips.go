@@ -303,44 +303,26 @@ func hasMark(marks []pmdoc.Mark, name string) bool {
 	return false
 }
 
-// referenceSpan is a reference-shaped span of text, as the web's referenceSpans and the server's
-// text package find one: a dispatch:// reference or a web address, up to a space, an angle or
-// square bracket, a quote, a backtick or a pipe.
-var referenceSpan = regexp.MustCompile("(?:dispatch://|https?://(?:\\[[0-9A-Fa-f:.]+\\])?)[^\\t\\n\\f\\r \\p{Z}<>\"'`\\[\\]|]+")
-
 // shortenReferences is text with each dispatch:// reference in it that names an item written as
-// its short form, the punctuation that trails it kept.
+// its short form. The references are where the server's text package finds them
+// (text.DispatchSpans), so the punctuation that trails one stays as text around it.
 func shortenReferences(written string) string {
-	return referenceSpan.ReplaceAllStringFunc(written, func(span string) string {
-		if !strings.HasPrefix(span, "dispatch://") {
-			return span
-		}
-		reference := trimReference(span)
-		named, ok := ParseTarget(reference)
-		if !ok {
-			return span
-		}
-		return named.Short() + span[len(reference):]
-	})
-}
-
-// trimReference drops what trails a reference in prose, as the server's text package does:
-// sentence punctuation, the marks that close emphasis around it, and a closing parenthesis that
-// opens nowhere in it.
-func trimReference(raw string) string {
-	opened, closed := strings.Count(raw, "("), strings.Count(raw, ")")
-	end := len(raw)
-	for ; end > 0; end-- {
-		switch raw[end-1] {
-		case '.', ',', ';', ':', '!', '?', '*', '_', '~':
-		case ')':
-			if opened >= closed {
-				return raw[:end]
-			}
-			closed--
-		default:
-			return raw[:end]
-		}
+	spans := text.DispatchSpans(written)
+	if len(spans) == 0 {
+		return written
 	}
-	return ""
+	var out strings.Builder
+	out.Grow(len(written))
+	last := 0
+	for _, span := range spans {
+		named, ok := ParseTarget(written[span[0]:span[1]])
+		if !ok {
+			continue
+		}
+		out.WriteString(written[last:span[0]])
+		out.WriteString(named.Short())
+		last = span[1]
+	}
+	out.WriteString(written[last:])
+	return out.String()
 }
