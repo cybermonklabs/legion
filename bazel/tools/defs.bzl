@@ -47,12 +47,12 @@ TOOLS = {
         data = ["//:bun_install_inputs"],
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
+    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
-    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
-    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -65,7 +65,7 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The two nats-server releases a test starts by version, each in its own variable, since
+    # The nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
