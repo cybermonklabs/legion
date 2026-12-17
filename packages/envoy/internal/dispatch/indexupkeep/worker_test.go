@@ -1,13 +1,17 @@
 package indexupkeep
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -787,6 +791,68 @@ func TestTheNearLimitCancelsARunningRebuild(t *testing.T) {
 	if held := h.held("near"); held["reason"] != "freezing" {
 		t.Errorf("the record keeps %v as what held the cycle, want freezing", held)
 	}
+}
+
+// afterGiveWay is a slog handler that runs then, once, after it has written a give-way line: a test
+// holds there the pass that gave way, on that pass's own goroutine.
+type afterGiveWay struct {
+	slog.Handler
+	once *sync.Once
+	then func()
+}
+
+func (a afterGiveWay) Handle(ctx context.Context, r slog.Record) error {
+	err := a.Handler.Handle(ctx, r)
+	if r.Message == LineGaveWay {
+		a.once.Do(a.then)
+	}
+	return err
+}
+
+// TestAPassThatGaveWayStartsNothingMoreOnceItsRebuildHasEnded (cf-rebuild h): the pass that cancels
+// a running rebuild for freezing starts nothing more and drops no leftover, also where the
+// cancelled rebuild has ended and given UPKP back before the pass reaches its starts. The pass is
+// held at its give-way line until the rebuild's goroutine has ended, no backend holds UPKP and the
+// writer the rebuild waited behind has rolled back; it then logs no other start, no refusal and no
+// leftover drop, the rebuild's invalid _ccnew stays for the next pass, and the record keeps
+// freezing as what held the cycle.
+func TestAPassThatGaveWayStartsNothingMoreOnceItsRebuildHasEnded(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	tables := named(t, "public.ended")
+	h.upkeep = h.buildWith(Config{Tables: tables})
+	h.graphTable("ended", true, "a")
+	release := h.writer("ended")
+	defer release()
+	h.pass()
+	h.waiting(store.MaintenanceReindexApplication)
+	hold := afterGiveWay{Handler: slog.NewTextHandler(h.logs, nil), once: &sync.Once{}, then: func() {
+		h.idle(h.upkeep)
+		h.keyFree()
+		release()
+	}}
+	near, err := New(Options{Store: h.db, Gauge: dbgauge.Fixed{Path: h.gauge}, GaugeConfig: "fixed:" + h.gauge,
+		Config: Config{Tables: tables, NearLimit: 1}, Logger: slog.New(hold)})
+	if err != nil {
+		t.Fatalf("New = %v", err)
+	}
+	h.passOf(near)
+	if gave := h.lines(LineGaveWay); len(gave) != 1 {
+		t.Fatalf("the near-limit pass logged the give-ways %q, want one", gave)
+	}
+	if ended := h.linesWhere(LineRebuild, "index", "public.ended_a"); len(ended) != 1 || h.field(ended[0], "outcome") != string(OutcomeCancelled) {
+		t.Fatalf("the rebuild ended %q, want cancelled", ended)
+	}
+	if started, refused, dropped := h.lines(LineStarted), h.lines(LineRefused), h.lines(LineLeftoverDropped); len(started) != 1 || len(refused) != 0 || len(dropped) != 0 {
+		t.Errorf("after its give-way the pass left the starts %q, the refusals %q and the drops %q, want the cancelled rebuild's start alone", started, refused, dropped)
+	}
+	if left := h.invalidLeftovers("ended"); len(left) == 0 {
+		t.Errorf("the cancelled rebuild's invalid _ccnew is gone after the pass that gave way, want it left for the next pass")
+	}
+	if held := h.held("ended"); held["reason"] != "freezing" {
+		t.Errorf("the record keeps %v as what held the cycle, want freezing", held)
+	}
+	h.idle(near)
 }
 
 // TestTheNearLimitCancelsNoVacuum: with every relation past the near-limit age, a pass signals
