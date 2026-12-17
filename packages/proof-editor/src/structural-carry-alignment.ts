@@ -76,6 +76,15 @@ export interface LoggedPlace {
 }
 
 /**
+ * A placed logged character that explained nothing, by its item, and the rule that refused it:
+ * an equal character around its place, or its window's count.
+ */
+export interface Refusal {
+  readonly id: ItemId;
+  readonly rule: "around" | "count";
+}
+
+/**
  * The neighbour a logged character's place is read from where the neighbours alone place it: the
  * one before it, or, at the unit's start, the one after it. The log retires an entry whose
  * neighbour this names hands over past a character the transaction wrote again.
@@ -140,7 +149,9 @@ export interface UnitOrder {
  * on either side, and that character is deleted by its id (case 8). A character the update kept
  * explains nothing (case 7), and a copy that already lacks the logged character leaves nothing
  * over to explain. Answers each explained character with the logged one that explains it and
- * its index in `target`.
+ * its index in `target`, and puts in `refused`, where given, each placed logged character that
+ * explains nothing because a character around its place equals it, or because its window's
+ * candidates number otherwise than the logged characters sharing it.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
@@ -148,7 +159,8 @@ export function explainLogged<Logged extends LoggedPlace>(
   matches: Int32Array,
   replacer: number | undefined,
   logged: readonly Logged[],
-  order: UnitOrder
+  order: UnitOrder,
+  refused?: Refusal[]
 ): { readonly logged: Logged; readonly at: number; readonly range: ItemRange }[] {
   if (logged.length === 0 || replacer === undefined) return [];
   const count = unit.length;
@@ -189,7 +201,10 @@ export function explainLogged<Logged extends LoggedPlace>(
   for (const { character, gap, hi, lo } of placed) {
     const { content, marks } = character;
     const around = unit.slice(Math.max(lo, 0), hi + 1);
-    if (around.some((token) => token.key === content && token.marks === marks)) continue;
+    if (around.some((token) => token.key === content && token.marks === marks)) {
+      refused?.push({ id: character.id, rule: "around" });
+      continue;
+    }
     const from = before[gap] + 1;
     const to = after[gap];
     const id = `${from} ${to} ${content} ${marks}`;
@@ -205,7 +220,10 @@ export function explainLogged<Logged extends LoggedPlace>(
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
       if (token.key === content && token.marks === marks) candidates.push(at);
     }
-    if (candidates.length !== sharing.length) continue;
+    if (candidates.length !== sharing.length) {
+      for (const { id } of sharing) refused?.push({ id, rule: "count" });
+      continue;
+    }
     for (const [rank, at] of candidates.entries()) {
       const token = target[at];
       used[at] = 1;

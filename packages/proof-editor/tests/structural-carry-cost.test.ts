@@ -298,6 +298,7 @@ async function typedUpdates(room: Room, edit: number, draws: () => number): Prom
     logBlocks: 0,
     logScanned: 0,
     passed: 0,
+    refused: [],
     scanned: UPDATES_PER_EDIT,
     spared: [],
     walked: 0,
