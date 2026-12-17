@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -326,7 +327,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 			Role: claim.RoleArchitect, Reason: reason}, stall.at); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: the controller was told a root's architect has stalled",
 				"issue", stall.root.Key, "arm", string(stall.arm), "phase", stall.root.Phase,
 				"generation", stall.root.TreeRun(), "reason", reason)

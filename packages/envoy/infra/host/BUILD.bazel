@@ -38,6 +38,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "@com_github_pulumi_pulumi_command_sdk//go/command",

@@ -68,6 +68,7 @@ import {
   resetProxyRequests,
   type Source,
   seedSources,
+  snippetAnswers,
   snippetAnswersHandled,
   snippetRequests,
   snippetUpstreams,
@@ -1913,10 +1914,9 @@ test("signed privatization refuses public previews on both processes, and an ope
     await expectBoth(page.context(), untouched, version, "lines", "the warm untouched source");
   }
   const href = linkOf(changed);
-  // From the page's first navigation on: the events its live socket carries, its reads of the
-  // source and the answers it handled.
+  // From the page's first navigation on: the events its live socket carries and the answers it
+  // handled.
   const carried = liveEvents(page);
-  const asked = snippetRequests(page, changed.repo);
   await watchSnippetAnswers(page.context());
   const open = await drawLinks(page, project, [href]);
   const figure = open.scope.locator("figure[data-github-snippet]");
@@ -1956,18 +1956,23 @@ test("signed privatization refuses public previews on both processes, and an ope
   ).toBe(false);
 
   // A reload keeps nothing: the page reads the link again, Dispatch refuses the read (200 with
-  // a null snippet), and the link draws plain.
-  const readsBefore = asked.length;
-  const refusal = page.waitForResponse((response) =>
-    new URL(response.url()).pathname.endsWith(`/repositories/${changed.repo}/snippet`)
-  );
+  // a null snippet), and the link draws plain. The reloaded page's reads go through the test,
+  // which keeps each answer (`snippetAnswers`); the route is set once the reload has loaded,
+  // while the card is collapsed and has asked for no snippet, so it sees the reloaded page's reads
+  // alone.
   await page.reload();
+  const answers = await snippetAnswers(page, changed.repo);
   const reloaded = await expandedComment(page, open.comment);
-  const answer = await refusal;
-  expect(answer.status(), "the reloaded page's read of the link").toBe(200);
-  expect(await answer.json(), "the reloaded page's read of the link").toEqual({ snippet: null });
+  await expect
+    .poll(() => answers.length, "the reloaded page's reads of the link")
+    .toBeGreaterThan(0);
   await snippetAnswersHandled(page);
-  expect(asked.length, "the reloaded page's reads of the link").toBeGreaterThan(readsBefore);
+  for (const { body, status } of answers) {
+    expect({ body, status }, "the reloaded page's read of the link").toEqual({
+      body: { snippet: null },
+      status: 200,
+    });
+  }
   await expect(reloaded.locator("figure[data-github-snippet]")).toHaveCount(0);
   await expect(reloaded.locator(`a[href="${href}"]`)).toHaveCount(1);
 
