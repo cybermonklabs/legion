@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 745962d91b..8240013124 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -695,7 +695,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
+ 		b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
+ 	case s.taken:
+ 		b.recoverTake(s, d, read)
+-	case read.descends(handoverRow(h)):
++	case false && read.descends(handoverRow(h)):
+ 		b.log.Printf("the restart takes attempt %s: the restored transcript holds it or a turn it began", a.UUID)
+ 		s.outcome = recoveredTaken
+ 		// The take owes a settled line to a client answered undecided or owed before the

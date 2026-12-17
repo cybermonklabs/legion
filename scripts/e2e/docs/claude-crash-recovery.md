@@ -189,6 +189,10 @@ Each control removes the rule under test inside its row, after the row's claim p
 - `remove-background-response`, in `background-response`: the journal is restored without the response records after the hand-over.
   The restart hands the frame over once more with the same line, and the claim of `undecided` fails.
 
+- `transcript-never-takes`, in `unread-own`: a restart takes no attempt from a row of the restored transcript, so with the transcript as Claude Code left it the restart leaves the Send undecided, and the claim of a take from its row fails.
+
+- `fold-unread`, in `fold-attachment`: a restart's read counts no `queued_command` attachment as a row of the input it names, so the restart leaves the folded Send undecided, and the claim of a take from the attachment fails.
+
 - `replay-without-capture`, in `capture-off-managed` and `capture-off-provider`: a hand-over that names no capture bars nothing, so the restart hands the frame over and the claim of `undecided` fails.
 
 - `remove-abandoned-response`, in `abandoned-response-relaunch`: the journal's file and row lose the response records after the hand-over; the restart hands the frame over once more.
@@ -199,7 +203,7 @@ Each control removes the rule under test inside its row, after the row's claim p
 
 - `take-bars-replay`, in `durable-take-loss`: a take the journal holds bars every replay; the restart takes the Send with its turn incomplete and hands nothing over.
 
-- `failed-read-as-empty`, in `failed-read-replay` and `failed-read-pending`: a restart decides on a failed read as on the files it read before the failure, and hands the frame over while the read fails.
+- `failed-read-as-empty`, in `native-read-failure`, `failed-read-replay` and `failed-read-pending`: a restart decides on a failed read as on the files it read before the failure, and takes or hands the frame over while the read fails.
 
 - `failed-read-decides-take`, in `failed-read-take`: a restart whose read fails decides the journal's take, and the later restart bars the replay on that decision.
 
