@@ -736,11 +736,13 @@ func TestAWantedRebuildRestartsNoCycle(t *testing.T) {
 	h.record()
 	h.noOlderTransaction(h.want("rw_want"))
 	h.passAndSettle()
+	// The second want commits before the cycle's rebuild, so no wait of the test's falls inside the
+	// 2 s window that runs from that rebuild's end.
+	h.noOlderTransaction(h.want("rw_want"))
 	h.passAndSettle()
 	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.rw_want_a", "public.rw_due_a"}) {
 		t.Fatalf("the first two passes started %q, want the wanted rebuild and the cycle's first", got)
 	}
-	h.noOlderTransaction(h.want("rw_want"))
 	release := h.writer("rw_want")
 	defer release()
 	h.pass()
