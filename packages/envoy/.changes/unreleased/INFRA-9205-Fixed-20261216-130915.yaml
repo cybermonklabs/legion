@@ -12,7 +12,8 @@ body: |-
   reports a reconnect before its attempt takes the lock, so a request made during a reconnect's
   dial and handshake is still answered as lost at once. A report nats.go may have dropped, which
   it can only do while the listener the bus reads is full, leaves the status unsure, and a slow
-  read then reads down as before, until the next read with the lock answers.
+  read then reads down as before, until a read with the lock answers or a later report arrives
+  with none dropped next to it.
 
   Dispatch's intake reads its connection the same way at its stop: a slow read on a live link no
   longer cuts the drain of its subscription short with an ERROR line, nor withholds the stop's
