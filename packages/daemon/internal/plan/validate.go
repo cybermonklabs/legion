@@ -97,12 +97,10 @@ const recordForm = "is not of the form [a-z][a-z0-9-]* with at most 32 character
 // reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
 type cause int
 
-// The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
-// that no task needs, its tasks that merge, no task block); the others give one for each item.
+// The kinds, in the order the checks find them. Some give one reason in a plan at most (no task
+// block); the others give one for each item.
 const (
-	manySinks cause = iota
-	manyMerges
-	taskOwner
+	taskOwner cause = iota
 	taskPartOf
 	taskIssue
 	acceptanceNoKey
@@ -132,13 +130,13 @@ const (
 	longKey
 	joinKey
 	needsItself
+	waitsAttester
+	waitsCycle
 	causes // how many kinds there are
 )
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	taskIssue:              "tasks that bind another issue's workflow",
@@ -169,6 +167,8 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
+	waitsAttester:          "steps that attest a task that merges by itself while their task needs a task that waits for that merge",
+	waitsCycle:             "cycles of waits",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -244,7 +244,8 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses no plan
+// task; and, where the needs form no cycle, the waits that form one (waitReasons, R14). A type no
+// list holds, and a role with no type or no model, are taken. It refuses no plan
 // for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
 // is judged here although Supported refuses every public join in this release, so that no release
 // takes such a key. The other refusals of a plan no release carries out need an attribute or a
@@ -331,6 +332,9 @@ func Validate(p Plan, d Deployment) []Refusal {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
+	}
+	if len(sets) == 0 {
+		waitReasons(p, roles, &found)
 	}
 	return found.refusals()
 }
@@ -810,34 +814,26 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
-// Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
-// and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers and steps that read a pull request before their
-// implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro, and every public join of steps (Step.Together), with another reason for
-// a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
-// plan defines.
+// Supported refuses task owners, parts and bindings to another issue's workflow (Task.IssueRef),
+// invalid owner keys, repeated roles within a task, missing implementers and steps that read a
+// pull request before their implementer. It also refuses an implementation-type step after the
+// implementer, whose agent does that task's retro, and every public join of steps
+// (Step.Together), with another reason for a join that holds a role outside runsTogether. Types
+// come from RolesOf, including roles the plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
-// tasks start after their inputs pass their own steps, before attestation. A dependent task with
-// no implementation-type step may omit the implementer: Legion opens its pull request and its
-// owner does its retro. The one sink's work merges as the issue's.
+// tasks start after their inputs pass their own steps, before attestation, but where an input
+// merges by itself and the dependent does not attest it: that dependent starts once the input's
+// merge is on main (R7). A dependent task with no implementation-type step may omit the
+// implementer: Legion opens its pull request and its owner does its retro. Each task that merges
+// (Merging) merges by itself (R12), so a plan of several merges is taken; Validate refuses one
+// whose waits form a cycle.
 //
 // Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
 // order. A task with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
-	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
-		found.yet(manySinks, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
-		})
-	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
-		found.yet(manyMerges, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
-		})
-	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
