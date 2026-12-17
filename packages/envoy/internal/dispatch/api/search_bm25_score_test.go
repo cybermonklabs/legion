@@ -124,36 +124,27 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 		t.Fatalf("the fixture's text scores are %v and its index scores %v, want the text to rank %s first and the index %s",
 			text, index, far, near)
 	}
-	byScore := func(a, b scored) int {
-		if c := cmp.Compare(a.score, b.score); c != 0 {
-			return c
-		}
-		if c := b.written.Compare(a.written); c != 0 {
-			return c
-		}
-		return strings.Compare(a.item, b.item)
-	}
 	order := func(all []scored) []string {
-		slices.SortStableFunc(all, byScore)
+		slices.SortStableFunc(all, func(a, b scored) int {
+			if c := cmp.Compare(a.score, b.score); c != 0 {
+				return c
+			}
+			if c := b.written.Compare(a.written); c != 0 {
+				return c
+			}
+			return strings.Compare(a.item, b.item)
+		})
 		items := make([]string, len(all))
 		for at, row := range all {
 			items[at] = row.item
 		}
 		return items
 	}
-	// The wide read's score of each candidate: its text's for the first searchBM25RescoreDepth
-	// candidates of its kind in the scan's order, and the scan's for the rest.
-	wide := slices.Clone(index)
-	slices.SortStableFunc(wide, byScore)
-	place := map[string]int{}
-	for at, row := range wide {
-		kind, _, _ := strings.Cut(row.item, " ")
-		place[kind]++
-		if place[kind] <= searchBM25RescoreDepth {
-			wide[at].score, _ = scoreOf(text, row.item)
-		}
-	}
-	for path, want := range map[searchBM25Path][]string{searchBM25Wide: order(wide), searchBM25Narrow: order(text)} {
+	// Both candidates of each kind are inside the wide read's rescore depth, so the wide list too
+	// holds them in the texts' order; TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText
+	// holds a candidate past the depth.
+	texts := order(text)
+	for path, want := range map[searchBM25Path][]string{searchBM25Wide: texts, searchBM25Narrow: texts} {
 		body := bm25BodyList(bm25ReadAnswerOf(t, ctx, database, bm25ReadOn(parameters, path), path, parameters))
 		if len(want) != 4 || !slices.Equal(body, want) {
 			t.Errorf("on path %d the body list is %v, want the fixture's two issues and two documents in the order of that path's scores %v",
@@ -171,21 +162,25 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 // before short30 (30). The index scores an unspilled row on its exact length, and short30 is about
 // 115 tokens shorter than the other two, so the scan answers short30, long32, long31. The test holds
 // the fixture to both orders first, since a fixture whose two orders agree cannot tell one depth
-// from another. Read with a depth of 2, long32, inside the depth, takes its text score and the first
-// place, and long31, past the depth, keeps its scan's score and the last place, below short30, though
-// its text score is above short30's; read at searchBM25RescoreDepth, all three take their text
-// scores, in the texts' order.
+// from another. The comments are written short30, long31, long32, an order neither score gives, so
+// a read that took the first written for the first in the scan's order cannot pass. Read with a
+// depth of 2, long32, inside the depth, takes its text score and the first place, and long31, past
+// the depth, keeps its scan's score and the last place, below short30, though its text score is
+// above short30's; read at searchBM25RescoreDepth, all three take their text scores, in the texts'
+// order.
 //
 // Controls: with the wide read taking every candidate's score from its scan, as it did before the
 // rescore, both reads answer the scan's order and this test fails; with the read rescoring every
-// candidate whatever its depth, the read of depth 2 answers the texts' order and this test fails.
+// candidate whatever its depth, the read of depth 2 answers the texts' order and this test fails;
+// with the rescore numbering its rows by written_at, the read of depth 2 rescores short30 and long31
+// and this test fails.
 func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "RESCORE", "Rescore survey", "Readings of the old pump house.")
 	ctx := context.Background()
 	short30 := w.comment(t, strings.Repeat("lodestar ", 30)+bm25Padding(1022))
-	long32 := w.comment(t, strings.Repeat("lodestar ", 32)+bm25Padding(1135))
 	long31 := w.comment(t, strings.Repeat("lodestar ", 31)+bm25Padding(1136))
+	long32 := w.comment(t, strings.Repeat("lodestar ", 32)+bm25Padding(1135))
 	names := map[string]string{short30: "short30", long32: "long32", long31: "long31"}
 	drainSearchItems(t, ctx, w.database)
 
@@ -248,9 +243,9 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 }
 
-// bm25Padding is words distinct words, each a lexeme of its own, which lengthen a text without
-// a word any query of a test asks for. They are distinct because a tsvector keeps at most 256
-// positions of one lexeme, and a text's length counts those positions.
+// bm25Padding is words distinct lexemes, which lengthen a text without a word any query of a test
+// asks for. They are distinct because a tsvector keeps at most 256 positions of one lexeme, and a
+// text's length counts those positions.
 func bm25Padding(words int) string {
 	var pad strings.Builder
 	for i := range words {

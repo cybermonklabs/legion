@@ -4,13 +4,15 @@ body: |-
   30% of the search items or more, reads its keyword candidates faster: each kind reads the index
   over every kind, filtered to the kind, takes each candidate's score from that scan, and scores
   only the 20 candidates that scan answers first again from their text. On production on
-  2026-12-17, over 104 judged queries, this read took a median of 0.64 s instead of 2.44 s, and
-  answered the reference top 10 in 516 of 519 lists of one kind, where the read before, which
-  scored every candidate from its text, answered 454. The 20 are scored from their text because
-  pg_textsearch 1.5.1 can hold a wrong index score for a query of several words after a segment
-  merge; a candidate whose wrong score puts it past the 20 keeps that score, which made 2 of those
-  519 lists, and 1 of 104 merged lists, worse than the read before. After the planned repack of the
-  index the same reads run again, and their answer keeps the rescore or removes it. A search that
+  2026-12-17, over 26 of 104 judged queries, this read took 0.64 s instead of 2.44 s at the upper
+  median (the 14th of 26), and over all 104 it answered the reference top 10 in 516 of 519 lists of
+  one kind, where the read before, which scored every candidate from its text, answered 454. The 20
+  are scored from their text because pg_textsearch 1.5.1 can hold a wrong index score for a query
+  of several words after a segment merge. The rescore corrects such a score only in the first 20:
+  2 of those 519 lists, and 1 of 104 merged lists, are worse than the read before, one because a
+  comment between places 51 and 100 of its scan keeps its wrong score, and one because an issue past
+  place 100 is not read at all, as the scan reads 100 rows of a kind. After the planned repack of
+  the index the same reads run again, and their answer keeps the rescore or removes it. A search that
   also names an author, an issue status or a date window, or whose query writes a condition, a
   restricted member's search of every project, a search of smaller projects, and every search while
   the index over every kind is missing read each kind's own index as before. Each kind's candidates
