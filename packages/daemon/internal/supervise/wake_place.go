@@ -324,6 +324,44 @@ func (m *Machine) markMessage(ctx context.Context, marked MessageMarked) error {
 	return nil
 }
 
+// followStoredMark reads the store's message mark into the claim once a write of the claim that
+// carried a later turn start than the machine last followed (Machine.markTurnStart) has landed,
+// written being the claim that write carried. The store keeps the time of each message reported
+// later than the turn start it held (claims.message_reports_at), and that write made the earliest
+// of those later than the new turn start the mark: a message reported while the write was on its
+// way, its decision's own or one owed and made again (repair), whose report met an older mark the
+// store still saw standing. No MessageMarked brings that mark: the report's event may already
+// have been decided over the older turn start, or never reach a decision. A read that fails leaves
+// the claim's mark and the followed turn start as they are, so the next landed write reads again.
+// A retired claim reads none, since it takes no mark.
+func (m *Machine) followStoredMark(ctx context.Context, written Claim) {
+	if !written.LastTurnStart.After(m.markTurnStart) {
+		return
+	}
+	c := &m.claim
+	if c.State == StateRetired {
+		m.markTurnStart = written.LastTurnStart
+		return
+	}
+	reading, cancel := m.bounded(ctx)
+	stored, found, err := m.deps.Store.ReadClaim(reading, c.Token)
+	cancel()
+	if err != nil {
+		m.log.Warn("supervise: the claim's message mark could not be read after its turn start's write; the next write reads it again",
+			"turnStart", written.LastTurnStart, "error", err)
+		return
+	}
+	m.markTurnStart = written.LastTurnStart
+	if !found || stored.MessageMarkAt.Equal(c.MessageMarkAt) {
+		return
+	}
+	c.MessageMarkAt = stored.MessageMarkAt
+	if c.MessageMarked() {
+		m.moveWakeToFirst("supervise: a message reported while this claim's turn start was on its way marks it; its paced wake moves to the message queue",
+			c.MessageMarkAt)
+	}
+}
+
 // signOffMarked is the SignOffMarked row (markSignOff).
 func signOffMarked(m *Machine, _ context.Context, ev Event) error {
 	m.markSignOff(ev.(SignOffMarked))

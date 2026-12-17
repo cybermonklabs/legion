@@ -128,14 +128,26 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // a mark that does not stand, which moves no wake (the machine moves one only for a mark that
 // stands, Claim.MessageMarked).
 //
-// A retired claim takes no mark, and neither does a token of no claim. Nothing waits for a
-// retired claim and nothing is coming, and its token's next run is another run's: a mark left on
-// it would put that run's first wake in the message queue and call it late for a message Envoy
-// dropped long before (PutClaim clears the mark a claim holds as it retires).
+// A retired claim takes no mark, and neither does a token of no claim, nor a message reported at
+// or before the claim's last retirement (claims.retired_at), which a start may have brought back
+// since. Nothing waits for a retired claim and nothing is coming, and its token's next run is
+// another run's: a mark left on it, or one a report of the run that retired gave the run that
+// brought it back, would put that run's first wake in the message queue and call it late for a
+// message Envoy dropped long before (PutClaim clears the mark a claim holds as it retires).
 //
-// It is the only write of the column but that clear. A machine writes the whole claim it holds in
-// memory (PutClaim), so a mark written with the claim would be undone by the next write of a
-// machine that read the claim before the mark was made.
+// It keeps at with the claim (claims.message_reports_at) where at is later than the turn start
+// the store holds, whether or not at becomes the mark. The store's turn start is the machine's
+// last write of it, and the machine dates a turn start before that write lands, or owes the
+// write and makes it again later (supervise's repair). A message reported meanwhile, after the
+// turn began, meets a mark the turn has worked past that the store still sees standing, and that
+// mark is kept; once the turn start lands, PutClaim makes the earliest kept time later than it
+// the mark, so the message keeps its mark through the lag, and through the loss of the report's
+// event, since the store holds the time.
+//
+// It is the only write of the columns but PutClaim's, which only moves them to the turn start it
+// writes and clears them as the claim retires. A machine writes the whole claim it holds in memory
+// (PutClaim), so a mark written with the claim would be undone by the next write of a machine that
+// read the claim before the mark was made.
 //
 // It runs the update first, and where the update writes nothing, it reads the mark that stands in
 // a statement of its own. An update that meets the claim's row held by another transaction waits
@@ -150,9 +162,15 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // (PodRecords.MarkMessage).
 func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
-	err := tx.QueryRow(ctx, `update claims set message_mark_at = $2 where token = $1 and state <> $3 and (
+	err := tx.QueryRow(ctx, `update claims set message_mark_at = case when message_mark_at is null or
+				message_mark_at <= last_turn_start or
+				($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)) then $2 else message_mark_at end,
+			message_reports_at = case when $2 > coalesce(last_turn_start, '-infinity') and not $2 = any(message_reports_at)
+				then array_append(message_reports_at, $2::timestamptz) else message_reports_at end
+		where token = $1 and state <> $3 and $2 > coalesce(retired_at, '-infinity') and (
 			message_mark_at is null or message_mark_at <= last_turn_start or
-			($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)))
+			($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)) or
+			($2 > coalesce(last_turn_start, '-infinity') and not $2 = any(message_reports_at)))
 		returning message_mark_at`,
 		string(token), at, string(supervise.StateRetired)).Scan(&mark)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -813,13 +813,14 @@ func writeRows() []planRow {
 			})
 		}),
 		{
-			// The claim holds a standing mark earlier than the one asked for, so the update writes
-			// nothing and the mark that stands is read in a statement of its own.
+			// The claim holds a standing mark, and the message asked for is one its last turn read,
+			// so the update writes nothing and the mark that stands is read in a statement of its
+			// own.
 			keys:   []string{"internal/store MarkClaimMessageTx 1", "internal/store MarkClaimMessageTx 2"},
 			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
 			call: func(ctx context.Context, f *planFixture) error {
-				if _, err := f.st.pool.Exec(ctx, `update claims set message_mark_at = $2, last_turn_start = null where token = $1`,
-					string(planToken), at.Add(-time.Minute)); err != nil {
+				if _, err := f.st.pool.Exec(ctx, `update claims set message_mark_at = $2, last_turn_start = $3 where token = $1`,
+					string(planToken), at.Add(2*time.Minute), at.Add(time.Minute)); err != nil {
 					return err
 				}
 				f.meter.Reset()

@@ -1,0 +1,32 @@
+-- 20261217013922_claim_message_reports.up.sql — what a claim's message mark keeps so that no
+-- reported message loses it, and so that no report of a run that retired marks the run after it.
+--
+-- claims.message_reports_at is the time of each message a report marked the claim for that was
+-- later than the turn start the store held then (store.MarkClaimMessageTx), whether or not it
+-- became the mark (claims.message_mark_at). The machine dates a turn start before its write lands,
+-- or owes that write and makes it again later, so a message reported in between, after the turn
+-- began, meets a mark the turn has worked past that the store still sees standing, and that mark
+-- is kept. The write of the turn start (store.PutClaim) then makes the earliest kept time later
+-- than it the mark, and drops every kept time it has worked past; a retirement empties it. Every
+-- claim the migration finds keeps none.
+--
+-- claims.retired_at is the moment the claim's machine last retired it, on the machine's clock
+-- (supervise.Claim.RetiredAt), and null for a claim never retired since this migration. PutClaim
+-- only ever raises it, so it stays through the start that brings the claim back, and a report of
+-- a message at or before it marks nothing (MarkClaimMessageTx): that message is the run's that
+-- retired. Every claim the migration finds has none, so a claim this release has not seen retire
+-- takes a report of any time, as the release before took it.
+--
+-- The release before names its columns in every write and reads neither column, so its daemon
+-- runs over the migrated database. Its writes would leave both columns as they find them, and a
+-- roll forward would then read kept times and a retirement that release's turns and retirements
+-- never moved: a kept time a turn has since worked past would mark the claim again. So the way
+-- back drops both columns and deletes the row schema_version records for this migration, and the
+-- roll forward adds both again, empty. Run it with every daemon that shares the database stopped,
+-- before the release before starts.
+--
+-- alter table claims drop column if exists message_reports_at, drop column if exists retired_at;
+-- delete from schema_version where version = 20261217013922;
+
+alter table claims add column message_reports_at timestamptz[] not null default '{}',
+  add column retired_at timestamptz;

@@ -4163,8 +4163,9 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	// The fact's transaction names read committed rather than taking the database's default level:
 	// a fact's writes that wait on another transaction's write of their row read that row again once
 	// it commits, the claim's message mark of a listener's report among them
-	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. A
-	// join is unchanged by it: an open transaction that names no level is read committed already.
+	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. It
+	// joins the same open transactions as before: the store joins a transaction only to an open one
+	// of the same level, and reads one that names no level as read committed (store's join).
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The

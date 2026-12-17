@@ -2383,9 +2383,10 @@ func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 
 // A claim's message mark is written apart from the claim (MarkClaimMessage), so a machine's write
 // of the claim it holds in memory undoes no mark. Of the marks the role has taken no turn since,
-// the earliest is the one kept and the one every mark answers; a turn at or after the mark ends
-// it, and the next mark is a new one. A retired claim takes no mark, and a claim loses the one it
-// holds as it retires.
+// the earliest is the one kept and the one every mark answers. A turn ends the marks at or before
+// it, and the write of its start makes the earliest kept mark later than it the mark: a message
+// reported after the turn began still waits. A retired claim takes no mark, and a claim loses the
+// ones it holds as it retires.
 func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2422,11 +2423,19 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 		t.Fatal(err)
 	}
 	read(at, true)
+	// The turn at `at` read the message at `at`, and the messages reported at +1m and +1h came
+	// after it began, so they still wait and the earlier of them is the mark.
 	c.LastTurnStart = at
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	read(at, false)
+	read(at.Add(time.Minute), true)
+	c.LastTurnStart = at.Add(2 * time.Hour)
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(at.Add(time.Minute), false)
+	at = c.LastTurnStart
 	next := at.Add(time.Minute)
 	mark(next, next)
 	mark(at.Add(-time.Minute), next)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -441,4 +442,77 @@ func TestARestartKeepsTheDeathRelaunchInTheFirstQueue(t *testing.T) {
 	dead := r.seed(supervise.StateWorking)
 	r.observe(dead, false)
 	r.restart(older.Token, dead.Token)
+}
+
+// R1: a message whose report the store takes before the claim's write of a turn start lands keeps
+// its mark. The store judges the mark it holds against the turn start it holds, so a report of a
+// message that came after the turn began meets the claim's older mark standing there, keeps that
+// mark and answers it, though the turn has worked past it; the store keeps the report's time, and
+// the write of the turn start makes it the mark (store.PutClaim). Here the report's mark commits
+// with the store still on the older turn, its event waits behind the machine's feed, and the turn
+// starts before the event reaches the machine. Once the event is handled the claim must hold the
+// report's mark, standing, in the machine and in the store, and its next relaunch, a displaced
+// one, must take the message queue ahead of the wakes queued before it. Negative control: a turn
+// start's write that leaves the store's mark as it stands; the report's mark is lost in both, and
+// the relaunch runs last.
+func TestAMessageReportedBeforeItsTurnStartLandsKeepsItsMark(t *testing.T) {
+	t.Parallel()
+	r := newPriorityWakeRig(t)
+	release, held := make(chan struct{}), make(chan struct{})
+	var holding sync.Once
+	r.sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+		if _, ok := ev.(supervise.MessageMarked); ok {
+			holding.Do(func() { close(held) })
+			<-release
+		}
+	}
+	c := r.seed(supervise.StateIdle)
+	older := r.clock.Now().Add(-10 * time.Minute)
+	if _, err := r.pool.Exec(t.Context(), `update claims set message_mark_at = $2, last_turn_start = null where token = $1`,
+		string(c.Token), older); err != nil {
+		t.Fatal(err)
+	}
+
+	podRecords, err := r.st.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{}
+	w.outboxWake.Store(r.runner)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
+	reported := r.clock.Now().Add(time.Minute)
+	if _, err := intake.ApplyFact(t.Context(), r.pool, "listener", "report-before-turn-start", intake.ListenerWake{
+		Kind: intake.ListenerWakeRole, Role: string(c.Token), At: reported, Report: "report-before-turn-start",
+	}, engine); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the report's mark event to wait behind the machine's feed", held)
+
+	r.clock.advance(time.Second)
+	m, _ := r.sup.Machine(c.Token)
+	if err := m.Handle(t.Context(), supervise.StreamTurnStart{Claim: c.Token}); err != nil {
+		t.Fatal(err)
+	}
+	turn := r.clock.Now()
+	close(release)
+	fence := make(chan struct{})
+	r.sup.drained(c.Token, fence)
+	testwait.Receive(t, "supervision to drain the report's mark event", fence)
+
+	stored, found, err := r.st.ReadClaim(t.Context(), c.Token)
+	if err != nil || !found {
+		t.Fatalf("read claim %s = %t, %v", c.Token, found, err)
+	}
+	if !stored.LastTurnStart.Equal(turn) {
+		t.Fatalf("control: the store holds turn start %s, want the turn's %s", stored.LastTurnStart, turn)
+	}
+	for where, got := range map[string]supervise.Claim{"in the machine": m.Claim(), "in the store": stored} {
+		if !got.MessageMarkAt.Equal(reported) || !got.MessageMarked() {
+			t.Fatalf("%s, %s holds message mark %s, standing %t, after its turn at %s; want the reported %s, standing",
+				where, c.Token, got.MessageMarkAt, got.MessageMarked(), got.LastTurnStart, reported)
+		}
+	}
+	other := r.wave(3, pods.WakeChecks)
+	r.observe(c, true)
+	wantWakeOrder(t, r.run(4), append([]claim.Token{c.Token}, other...))
 }

@@ -394,6 +394,7 @@ var rebuildFields = map[string]string{
 	"unsaved":                built,
 	"owedWrite":              built,
 	"rowState":               built,
+	"markTurnStart":          built + ": the turn start of the row the build reads, whose mark the claim then holds",
 	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":            built,
 	"lostCause":              built,
