@@ -11,11 +11,15 @@
 -- store that has no joined_inputs yet (20261206214137_task_attestations adds it) holds no marker,
 -- and the migration changes nothing there.
 --
--- The way back, the paragraph below, run with the daemon stopped, deletes only this migration's
--- version row, so a roll forward drops again the markers the release before writes in between. The
--- markers this migration dropped are not written back: the release before takes such a task's head
--- for one no read has covered yet.
+-- The way back, the paragraph below, run with the daemon stopped, drops the key read:<task> from
+-- every task's joined inputs and deletes this migration's version row. This release writes that
+-- key beside a read's answer, a digest of the inputs the read compared; the release before reads
+-- every key of the joined inputs but head:<task> and attestation: keys as an input head, and would
+-- ask GitHub to compare the digest as a commit. Every other key stays. A roll forward drops again
+-- the markers the release before writes in between. The markers this migration dropped are not
+-- written back: the release before takes such a task's head for one no read has covered yet.
 --
+-- update plan_tasks set joined_inputs = joined_inputs - ('read:' || task) where joined_inputs ? ('read:' || task);
 -- delete from schema_version where version = 20261217002142;
 do $$ begin
   if exists (select 1 from information_schema.columns

@@ -15,12 +15,15 @@ import (
 // reads the head once more and keeps that read's answer alone. A done task's row, every other key
 // and the marker of another task stay.
 //
-// Its way back deletes only its version row, so a roll forward drops again the markers the release
-// before wrote in between; the markers it dropped are not written back.
+// Its way back drops the key read:<task>, the digest of a read's compared inputs this release
+// writes, which the release before would take for an input head, and deletes its version row, so a
+// roll forward drops again the markers the release before wrote in between; the markers it dropped
+// are not written back.
 //
 // The faults it catches are a migration that leaves head:<task> on a task that is not done, one
-// that drops another key, a done task's marker or the marker of another task, and a way back that
-// keeps its version row, under which a roll forward leaves the markers the release before wrote.
+// that drops another key, a done task's marker or the marker of another task, a way back that
+// leaves read:<task> or drops another key, and a way back that keeps its version row, under which a
+// roll forward leaves the markers the release before wrote.
 func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing.T) {
 	t.Parallel()
 	const version = 20261217002142
@@ -68,11 +71,22 @@ func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing
 		}
 	}
 
+	// This release's reads write read:<task> beside their answers, on tasks done and not.
+	exec(`update plan_tasks set joined_inputs = joined_inputs || jsonb_build_object('read:' || task, 'digest-' || task) where issue = 'LEGION-2'`)
 	wayBack, err := migrations.WayBack(version)
 	if err != nil {
 		t.Fatal(err)
 	}
 	exec(wayBack)
+	for id, want := range map[string]map[string]string{
+		"c": {"a": "head-a"},
+		"d": {"a": "head-a", "head:d": "head-d"},
+		"e": {"c": "head-c", "head:c": "head-c"},
+	} {
+		if got := inputsOf(id); !maps.Equal(got, want) {
+			t.Errorf("the joined inputs of task %s after the way back = %v, want %v", id, got, want)
+		}
+	}
 	exec(`update plan_tasks set joined_inputs = joined_inputs || jsonb_build_object('head:' || task, joined_head) where issue = 'LEGION-2'`)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)

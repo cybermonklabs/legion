@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   With task attestations, a task is done only at a head whose own ancestry read found every
-  input. A task's pass carries its join's inputs to the head it passed at, and the finishing check
+  input, save the task that merges once its own pull request merged. A task's pass carries its
+  join's inputs to the head it passed at, and the finishing check
   counted them there: a read that found an input missing at that head kept it, and a pull request
   merged at that head let the task finish with no read of that head. Each read's answer now
   replaces the carried inputs, a merged head is read too, and a head is read once for the inputs

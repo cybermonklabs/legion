@@ -2277,9 +2277,9 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	// A return into the phase it leaves, such as a task's one implementation step sent back to
-	// itself, is no move a hook can name (phase.IsMovePair): it counts the pass alone. Any other
-	// pair is counted as it stands, so a wrong phase shows where the outbox refuses its prompt.
+	// A return into the phase it leaves, where no hook can name that move (phase.IsMovePair), such as
+	// a task's one implementation step sent back to itself, counts the pass alone. Every other pair
+	// is counted as it stands.
 	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}

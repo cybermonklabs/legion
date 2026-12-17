@@ -21,11 +21,11 @@ An input's own pass does not attest its merge.
 A dependent tester or reviewer must attest the current input commit.
 If a joined test fails, only the inputs named by that failure return.
 The dependent task rejoins their fixes before its tester continues.
-A task is done only on an ancestry read of the head of its last own pass.
+A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
 A task whose own pull request merged into the issue's base is not sent back: it stands as merged and holds no task that needs it.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only such tasks is refused as a failure of main, and its step passes.
+A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead.
 A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
 
 ## A worker has declared a wait
