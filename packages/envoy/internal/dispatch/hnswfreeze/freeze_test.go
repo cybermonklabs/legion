@@ -357,24 +357,37 @@ func TestAPassFreezesATableWhoseToastIsPastTheThreshold(t *testing.T) {
 }
 
 // TestTheOldestRelationLineIsReadAfterThePassesLastVacuum: R5's oldest-relation line is read after
-// the pass's last VACUUM. With a threshold of 1 the pass vacuums every relation, so the relation
-// that was oldest before the pass is young after it; the database is aged first, so that relation
-// was far older than any after the pass (the control: a line read before the vacuums fails here).
-// The line comes after every run line and before the inventory; its reading time is not before the
-// last run line's; and pg_class, read after the pass, holds the relation it names as the oldest, at
-// no less than its logged age.
+// the pass's last VACUUM. With a threshold of 1 the pass vacuums every relation; the database is
+// aged first, so a line read before the vacuums gives an age no younger than the oldest age before
+// the pass (the control). A relation's age grows with each transaction ID any session of the server
+// takes, and the relation the pass vacuums first is its oldest at the end, so a line read after the
+// vacuums is younger than that only where the server's other sessions took fewer IDs during the
+// pass than the aging gave, and held no cutoff back. A pass after which pg_class's oldest age is
+// below the oldest age before it is one where the control tells the two reads apart; until a pass
+// shows that, the case ages the database again and runs another, and it reads the lines of that
+// pass alone. The line comes after every run line and before the inventory; its reading time is not
+// before the last run line's; and pg_class, read after the pass, holds the relation it names as the
+// oldest, at no less than its logged age.
 func TestTheOldestRelationLineIsReadAfterThePassesLastVacuum(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
-	ageXIDs(t, ctx, db, 20_000)
 	var before int64
-	if err := db.Pool.QueryRow(ctx, `select max(age) from (`+vacuumable+`) r`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	var output logtest.Buffer
-	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
-	w.Pass(ctx)
+	var output *logtest.Buffer
+	testwait.Until(t, "a pass after which pg_class's oldest age is below the oldest age before it", func() (string, bool) {
+		ageXIDs(t, ctx, db, 20_000)
+		if err := db.Pool.QueryRow(ctx, `select max(age) from (`+vacuumable+`) r`).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		output = &logtest.Buffer{}
+		w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(output, nil))}
+		w.Pass(ctx)
+		var after int64
+		if err := db.Pool.QueryRow(ctx, `select max(age) from (`+vacuumable+`) r`).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("the oldest age was %d before the last pass and %d after it", before, after), after < before
+	})
 	var lastRun, oldest string
 	for line := range strings.Lines(output.String()) {
 		switch logField(line, "msg") {
