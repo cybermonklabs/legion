@@ -276,7 +276,7 @@ def group_run_miss($tree; $before; $main):
     elif ($in["job"] // "") != "" then
       "was dispatched with job \($in["job"]), which runs one job alone"
     elif ($in["two-builds-previous"] // "") != "" then
-      "was dispatched with two-builds-previous \($in["two-builds-previous"]), which runs the two-build job alone"
+      "was dispatched with two-builds-previous \($in["two-builds-previous"]), which runs the release comparison alone"
     elif (($in["formal-models-deep"] // false) | tostring) != "false" then
       "was dispatched with formal-models-deep \($in["formal-models-deep"]), which runs formal-models alone"
     elif $base == "" then "was dispatched with no migration-base, the commit its group was built on"

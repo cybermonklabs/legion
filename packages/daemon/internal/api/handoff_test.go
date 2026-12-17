@@ -51,11 +51,11 @@ const pushedSHA = "b0de0000000000000000000000000000000000ee"
 // token, minted for which owner, reached GitHub.
 type handoffTokens struct{}
 
-func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	lease := appauth.Lease{Token: string(role) + "-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}
 	return lease, nil
 }
@@ -1575,10 +1575,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// A worker's task carries its issue's run, and a claim serving no run is refused before the
-	// workflow sees the completion, so the tree is at a run of its own.
-	for _, key := range []string{"LEGION-208", "LEGION-209"} {
-		setIssue(t, h, key, func(issue *record.Issue) { issue.Generation = 1 })
-	}
+	// workflow sees the completion, so the tree is at a run of its own (treeGeneration).
 	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", HandoffID: planner.writeHandoff("plan", 1), HandoffVersion: 1}
 	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")

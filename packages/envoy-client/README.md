@@ -164,6 +164,24 @@ stream's end only when it holds none, so a message stored for it before it regis
 A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame, and every later one, `nak`.
+The delivery tells the listener why each frame is refused, and measures each refusal episode. A
+host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
+`claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
+throw from `deliver` is `busy`. Each such `nak` goes just after `refused:<class>` on each of the
+frame's reply subjects: a host's own `nak`, each `nak` of `close`, and the `nak` of a throw that
+comes again; the client's give-up and a frame that arrives after `close` send none. An episode
+runs from the host's first refusal to the next frame the host places (it answers the frame `done`,
+or its `deliver` returns without a throw, which for an async host is its promise resolving;
+`release` places nothing), or to `close`. A give-up's `done`, and the `done` of a frame the host
+never got, neither add to an episode nor end it. Its end writes one line to the host's `log`, and
+publishes `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on each
+reply subject of the frame that ends it while the relay still awaits that frame: at the placement
+for `taken`, and before the `refused:` body of the first frame `close` answers for `closed`. A
+`close` that answers no frame publishes none. The times are whole milliseconds on the host's
+monotonic clock (`monotonic`, `performance.now` by default), each number saturates at ten digits,
+and the classes are listed once each, in that order. An owning relay that predates these bodies
+ignores them; an edge's relay socket that predates them answers `publish_not_granted`, which the
+socket client logs once and which leaves the socket open.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
@@ -422,13 +440,15 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 A CI leg whose part holds a test that inherits the variable builds
 `//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
 the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
-declares that bundle as data. The commands the TypeScript stack helpers start are `STACK_COMMANDS`
-in `test/envoy-stack.ts`: a helper asked for a command the list does not name fails at once, set
-or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory itself, for `natsd`,
-`fixturebuckets` and `listener`), and `//packages/envoy-client:stack_commands_bundle` fails when
-the bundle lacks a command the list names or holds one it does not. Without the variable, each
-stack builds its own binaries in its scratch directory, which can take longer under load than the
-guard allows.
+declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
+`LEGION_ENVOY_STACK_BIN` and never in that copy. The commands the TypeScript stack helpers start
+are `STACK_COMMANDS` in `test/envoy-stack.ts`: a helper asked for a command the list does not name
+fails at once, set or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory
+itself, for `natsd`, `fixturebuckets` and `listener`), and
+`//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
+names or holds one it does not. Without the variable, each stack builds its own binaries in its
+scratch directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
@@ -1097,7 +1117,8 @@ A final refusal is one of these:
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
   that answer for the key;
 - a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
-  check states its issue's results changed ran out, which records nothing. Dispatch keeps it for
+  check states its issue's results changed ran out, which records nothing, from a release whose
+  test handoff waits for its check states. Dispatch keeps it for
   the key on every route, as it keeps another 5xx only of a run that keeps its failure
   (`storedAnswer` in `request_keys.go`), so it is not asked again, and a repeat under the key,
   such as the poll after an attempt cut off for silence, is answered it again, replayed, rather
@@ -1682,9 +1703,9 @@ route", "nobody holds it" or "no reason". A listing of the present keeps `null`.
 
 Agents reach Dispatch through one command, `dispatch <command> [flags]`, which each host plugin
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
-through a `bin/dispatch` shim. The command line has one command per spec, and `proxy` and
-`login`, which no spec defines and `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`
-(both below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
+through a `bin/dispatch` shim. The command line has one command per spec, and `proxy`,
+`login` and `envoy-credential`, which no spec defines and `dispatch-command.ts` lists in
+`COMMANDS_OUTSIDE_THE_SPECS` (all below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
 command per spec, named by the spec's name without its `dispatch_` prefix and with hyphens for
 underscores (`issue-update`), except a command of more than one word, which `MULTI_WORD_COMMANDS`
 names: `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove` are `issue blocker add`
@@ -2599,9 +2620,19 @@ off with an error that says so, rather than writing with another credential besi
 `@legion/contracts` `src/dispatch-tools.ts` is the single source for the
 Dispatch specs behind the `dispatch` command: each one's name, description, field schemas
 and example. `dispatch-command.ts` derives one command and its flags from each spec, and no host
-adds aliases or descriptions of its own. No spec defines `dispatch proxy` or `dispatch login`,
-which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`: `dispatch-proxy-command.ts`
-holds the proxy's parser and help, and `dispatch-login-command.ts` holds the login's help.
+adds aliases or descriptions of its own. No spec defines `dispatch proxy`, `dispatch login` or
+`dispatch envoy-credential`, which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`:
+`dispatch-proxy-command.ts` holds the proxy's parser and help, `dispatch-login-command.ts` holds
+the login's help, and `dispatch-envoy-credential-command.ts` holds the credential command's
+parser and help.
+`dispatch envoy-credential --method <method> --url <url> [--session <id>]` prints the headers one
+request to the Envoy listener needs, one `Name: value` a line, for a shell command that calls the
+listener with curl and has no Envoy client of its own: the session's bearer, or its broker token
+with a DPoP proof bound to that method and URL, so each request asks again. It refuses a URL
+whose origin is not the listener the settings name, exits 3 where this machine has no credential
+at all (no bearer and no broker route), naming why on standard error, and 1 where it has one that
+could not be minted. Codex's `dispatch` tool refuses it: its answer would carry a live credential
+into the model's context.
 `dispatch issue-update` reads the issue first and sends `PATCH /api/v1/issues/{key}` as the
 session actor: `status` (a Legion lifecycle status), `title`, `labels` (`--label`, replacing the
 set), `labels_add` (`--labels-add`, repeated, adding to the labels the issue holds inside
@@ -2670,12 +2701,20 @@ day whose answer carries no `due_date` says the day was not saved and exits 1
 stores, no due date, and says nothing of it.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
-the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
-posted first as for every close, and with `--expected-sequence` beside any other status, which
-the status change route reads as the PATCH does. The schema refuses them beside any other field,
-and `--include-children` beside `--unlink-children`, before anything is sent (exit 2).
+the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, and with
+`--expected-sequence` beside any other status, which the status change route reads as the PATCH
+does. The schema refuses them beside any other field, and `--include-children` beside
+`--unlink-children`, before anything is sent (exit 2).
+A close with one of them first asks the route's dry run of the same status change
+(`DispatchClient.dryRunStatusChange`) and posts the reason only once that dry run passed, so a
+close the dry run refuses leaves no reason on the issue. The dry run's `409 PARENT_STATUS_CONFLICT`,
+which Dispatch answers whatever its setting, does not stop it. A close whose dry run passed, or
+answered that conflict, and which the call itself then refuses keeps the reason it posted, and the
+command's refusal says the reason landed.
 `--include-children` with `--status done` closes the open issues under the issue together with
-it, from any credential that may write the project. The answer names each issue
+it, from any credential that may write the project. A Dispatch from before that refuses it to a
+token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
+1 and posts no reason. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It
@@ -2685,7 +2724,7 @@ reason's message where there is one: in the order of the steps where the call ch
 where the call left its status as it was. A refusal names the issues the steps before it changed.
 A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
-PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the
+PATCH, since a PATCH would write the status without the option, and, for a close, posts no reason. The CLI's `--dry-run` prints the
 arguments and asks Dispatch nothing.
 `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>` and `dispatch issue blocker remove`,
 with `--blocked-by` repeated for up to 20 keys, change only the blocked-by links they name: each
