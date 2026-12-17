@@ -297,6 +297,13 @@ def EntriesBelow (s : State) : Prop :=
   (∀ r ∈ s.openRuns, 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role)) ∧
     ∀ o ∈ s.owed, o.entry ≤ max (highestEntry s.runs o.role) (roleEntry s.entries o.role)
 
+/-- An open run and a run of the generation's runs of the same task, role and positive entry are one run: of the same
+place, in the issue's generation (entries are raised fresh for each role's start, `enterReady`, `Step.lean:242`, and the
+loader reads both from the same run rows, `corerun/workflowcore/load.go:489-533`, `settle_inputs.go:32-93`). -/
+def RunsApart (s : State) : Prop :=
+  ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
+    r.place = u.place ∧ r.generation = s.generation
+
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
@@ -306,7 +313,7 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/events.go:126-160`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
