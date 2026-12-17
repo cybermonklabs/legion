@@ -12,6 +12,7 @@ import (
 )
 
 func TestTheCurlObserverSeesActualAnswersAndTransportFailures(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, output string
 		status, exit int
@@ -82,6 +83,7 @@ func TestTheCurlObserverSeesActualAnswersAndTransportFailures(t *testing.T) {
 }
 
 func TestTheCurlObserverIsNotCalledWhenALocalCheckRefusesTheRead(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"no deadline", "too little time", "expired", "cancelled", "missing curl", "token newline", "token carriage return"} {
 		t.Run(name, func(t *testing.T) {
 			bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
@@ -125,6 +127,7 @@ func TestTheCurlObserverIsNotCalledWhenALocalCheckRefusesTheRead(t *testing.T) {
 }
 
 func TestTheCurlObserverSeesAReadThatNeverStarts(t *testing.T) {
+	t.Parallel()
 	curl := filepath.Join(t.TempDir(), "curl")
 	if err := os.WriteFile(curl, []byte("not executable"), 0o600); err != nil {
 		t.Fatal(err)

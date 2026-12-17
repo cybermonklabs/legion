@@ -1920,19 +1920,26 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
 	}
-	// A todo echo of an issue the record shows running is the boot listing catching a status the
-	// daemon itself wrote and Dispatch had not shown yet. Its status is taken only while the
-	// issue's tree is not live: a running tree's member keeps the status the record says, because
-	// the tree is the thing that says the work is under way, and the row the member holds, or does
-	// not hold, says nothing about it: it keeps that row through every phase that keeps one, worked
-	// or not (record.KeepsSlot), holds none in accepting, retro or merging, and gives it back while
-	// it waits on another issue (releaseSlotsForWaits). Its priorities are Dispatch's alone, though,
-	// and the listing can be the one read that carries them: the first boot after Dispatch resolves
-	// priorities lists a member's inherited P0 at the member's own sequence, with no event of the
-	// member's (C1 of dispatch://INFRA-5636). So the echo writes the own and the resolved priority it
-	// shows, and nothing else of the record.
+	// A todo listed for an issue the record shows running, while the issue's tree is live, keeps the
+	// status the record says: the boot listing catching a status the daemon itself wrote and Dispatch
+	// had not shown yet, or a todo whose event the daemon lost, which the engine, run first above,
+	// took no move from. The tree is the thing that says the work is under way, and the row the
+	// member holds, or does not hold, says nothing about it: it keeps that row through every phase
+	// that keeps one, worked or not (record.KeepsSlot), holds none in accepting, retro or merging,
+	// and gives it back while it waits on another issue (releaseSlotsForWaits). A listing newer than
+	// the record carries everything else Dispatch shows, so the record takes it with the status kept:
+	// Dispatch's status, the sequence, the label, the parent and the priorities. Taking the sequence
+	// is what lets the daemon's issue reconcile find the record level with the listing, rather than
+	// reading the issue's log again at every pass. A listing at the record's own sequence takes the
+	// priorities alone, which the listing can be the one read to carry: the first boot after Dispatch
+	// resolves priorities lists a member's inherited P0 at the member's own sequence, with no event of
+	// the member's (C1 of dispatch://INFRA-5636).
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
+			if stored.Behind(summary.Seq) {
+				o.Status = stored.Status
+				return a.recordObservation(ctx, tx, *stored, o)
+			}
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {
 				return nil
 			}
