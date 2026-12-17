@@ -1,11 +1,18 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
 import {
+  BATCH_WINDOW_MS,
   markAskThreadsSeededByAnInFlightInbox,
   mergeEventPages,
   prependEventToLog,
@@ -35,7 +42,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { refreshQueries } from "../api/query-refresh";
+import { owesRefresh, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -2224,6 +2231,65 @@ test("references.published refreshes nothing and requests no reload", () => {
   } finally {
     hook.unmount();
     unsubscribe();
+    subscription.mockRestore();
+    client.clear();
+  }
+});
+
+// An answer composed before an event, whose fetch was out as the event came, can land inside the
+// feed's batch window, before the batch hands the event's refresh to the scheduler. A reader of
+// the debt the event heard (`owesRefresh` with `heard`) counts it superseded as it lands, as the
+// Inbox's early decision does; the refetch still goes at the batch, and none before it.
+test("an answer that lands inside the batch window after an event it was composed before is owed its refresh as it lands, and the refetch still waits for the batch", async () => {
+  const client = new QueryClient();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  const key = ["block-readiness", "artifact-3", "ship_it", 1, 1];
+  const held = Promise.withResolvers<string>();
+  const reads: number[] = [];
+  const observer = new QueryObserver(client, {
+    queryFn: () => {
+      reads.push(Date.now());
+      return reads.length === 1 ? held.promise : Promise.resolve("read after the event");
+    },
+    queryKey: key,
+  });
+  const unobserve = observer.subscribe(() => {});
+  const owedAsItLanded: boolean[] = [];
+  const unsubscribe = client.getQueryCache().subscribe((change) => {
+    if (
+      change.type === "updated" &&
+      change.action.type === "success" &&
+      change.query.queryHash === hashKey(key)
+    ) {
+      queueMicrotask(() => owedAsItLanded.push(owesRefresh(client, change.query, true)));
+    }
+  });
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    await waitFor(() => expect(reads).toHaveLength(1));
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const incoming = eventsByType["artifact.version"];
+    const heardAt = Date.now();
+    act(() => onEvent(String(incoming.id), incoming));
+    await act(async () => held.resolve("composed before the event"));
+    expect(owedAsItLanded).toEqual([true]);
+    expect(reads).toHaveLength(1);
+    await waitFor(() => expect(reads).toHaveLength(2), { timeout: 3_000 });
+    expect(reads[1] - heardAt).toBeGreaterThanOrEqual(BATCH_WINDOW_MS);
+  } finally {
+    hook.unmount();
+    unsubscribe();
+    unobserve();
     subscription.mockRestore();
     client.clear();
   }
