@@ -3,10 +3,10 @@ package supervise
 // Every role of an issue works one jj workspace, so an adoption writes the adopting role's App as
 // the author of the working copy's commit, and only the role whose phase the issue is in may do
 // that. The daemon adopts only for a task of a phase (adopts), drops a task of a
-// phase the issue has left (phaseHolds), and drops an ask an older daemon queued as a task when a
+// phase the issue has left (stepStands), and drops an ask an older daemon queued as a task when a
 // restored claim brings one back (sendPending, updateRoundOf).
 //
-// Each drop is held alone: a phaseHolds that held back no task of another phase than the issue's
+// Each drop is held alone: a stepStands that held back no task of another phase than the issue's
 // would turn the planner's phase-task row red, and a sendPending that did not drop a restored
 // `update:` task would turn the `update:` row red. The planner, not the reviewer, carries the rows:
 // a reviewer's task adopts nothing whatever its phase (adopts), so no drop is between it and an
@@ -93,7 +93,7 @@ func TestATaskOfARoleOffItsPhaseLeavesTheWorkingCopysAuthor(t *testing.T) {
 			h.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 				return appOf(role), nil
 			}
-			h.deps.PhaseHolds = func(_ context.Context, c Claim, d Delivery) (bool, error) {
+			h.deps.StepStands = func(_ context.Context, c Claim, d Delivery) (bool, error) {
 				return c.Issue == queuedClaim().Issue && d.Phase == phase.Implementing, nil
 			}
 			h.restart()

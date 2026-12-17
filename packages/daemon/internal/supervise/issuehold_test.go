@@ -27,18 +27,14 @@ var testerBot = runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion
 
 // claimsInTurn answers Deps.IssueInTurn over the machines of the claims given, as the daemon
 // answers it over every machine it supervises (internal/daemon's claimInTurn): a claim of the
-// issue other than except whose published view holds another claim's phase task back
-// (ClaimView.InTurn). It reads each machine's view at the moment it is asked, so the answer moves
-// with whatever those machines decided.
-func claimsInTurn(claims ...*harness) func(string, claim.Token) (claim.Token, bool) {
-	return func(issue string, except claim.Token) (claim.Token, bool) {
+// adoption's issue other than the adopting one whose published view holds the adoption
+// (Machine.AdoptionTurn, ClaimView.TurnIn). It reads each machine's view at the moment it is
+// asked, so the answer moves with whatever those machines decided.
+func claimsInTurn(claims ...*harness) func(AdoptionCopy) (claim.Token, bool) {
+	return func(adoption AdoptionCopy) (claim.Token, bool) {
 		for _, h := range claims {
-			view := h.m.View()
-			if view.Token == except || view.Issue != issue {
-				continue
-			}
-			if view.InTurn() {
-				return view.Token, true
+			if token, held := h.m.AdoptionTurn(adoption); held {
+				return token, true
 			}
 		}
 		return "", false
@@ -48,7 +44,7 @@ func claimsInTurn(claims ...*harness) func(string, claim.Token) (claim.Token, bo
 // readyTester is the tester of the implementer's issue, ready, with the dependencies set changes,
 // whose machine reads who is in a turn through inTurn. Its deliveries adopt the working copy as
 // testerBot, so its phase tasks are the tasks sendPending's hold reads.
-func readyTester(t *testing.T, inTurn func(string, claim.Token) (claim.Token, bool), set ...func(*Deps)) *harness {
+func readyTester(t *testing.T, inTurn func(AdoptionCopy) (claim.Token, bool), set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return testerBot, nil }
@@ -114,7 +110,7 @@ func (h *harness) refusedLoop(sequence uint64) {
 //
 // The rows of an ended turn hold that a claim whose stream turn ended names nothing to the hold,
 // which a machine that kept such a claim published working or sending, or a rule of who is in a
-// turn (ClaimView.InTurn, which the daemon's claimInTurn reads) that named it, would break. The
+// turn (ClaimView.TurnIn, which the daemon's claimInTurn reads) that named it, would break. The
 // row of the plugin's report holds that the report ends no hold.
 func TestATurnEndedByAProviderRefusalHoldsNoOtherClaimsPhaseTask(t *testing.T) {
 	for _, tc := range []struct {
@@ -259,8 +255,8 @@ type holdRig struct {
 func newHoldRig(t *testing.T, set ...func(*Deps)) *holdRig {
 	t.Helper()
 	r := &holdRig{implementing: true, calls: &holdCalls{}}
-	r.harness = readyTester(t, func(issue string, except claim.Token) (claim.Token, bool) {
-		if issue != testerClaim().Issue || except != testerToken || !r.implementing {
+	r.harness = readyTester(t, func(adoption AdoptionCopy) (claim.Token, bool) {
+		if adoption.Issue != testerClaim().Issue || adoption.Claim != testerToken || !r.implementing {
 			return "", false
 		}
 		return testToken, true
@@ -389,7 +385,7 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 			// The issue's run moves on: the held task, of run 5, is dropped at the next sweep, and
 			// the task of run 6 is held in its place.
 			run := uint64(5)
-			r.m.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+			r.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 				return d.Generation == run, nil
 			}
 			r.deliver()
@@ -440,7 +436,7 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 			// issueBackgroundWork) but tells the architect nothing at issueHoldTold.
 			r.implementing = false
 			since := r.clock.Now()
-			r.m.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+			r.m.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 				return AdoptionBackgroundHold{Holder: testToken, HolderGeneration: 1, Kinds: []string{"async-job"}, Since: since}, nil
 			}
 			held := func(why string) {
@@ -471,12 +467,14 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 	}
 }
 
-// The view's rule (ClaimView.InTurn) is the one the daemon runs over every claim of an issue
-// (internal/daemon's claimInTurn): an architect's turn holds no other claim's phase task, since an
-// architect supervises the phase while its worker runs, but a prompt of it on its way to a turn
-// does, since the adoption that prompt goes behind may be rewriting the shared working copy; every
-// other role's turn, or prompt on its way to one, holds it.
-func TestTheViewsInTurnIsTheRuleTheDaemonRuns(t *testing.T) {
+// The view's rule (ClaimView.TurnIn) is the one the daemon runs over every claim of an issue
+// (internal/daemon's claimInTurn, through Machine.AdoptionTurn): an architect's turn holds no other
+// claim's phase task, since an architect supervises the phase while its worker runs, but a prompt
+// of it on its way to a turn does, since the adoption that prompt goes behind may be rewriting the
+// working copy; every other role's turn, or prompt on its way to one, holds it. Each row's view
+// names no working copy the claim works in, so the claim may be in any copy of its issue, the one
+// the held task adopts among them.
+func TestTheViewsTurnInIsTheRuleTheDaemonRuns(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		role    claim.Role
@@ -492,9 +490,10 @@ func TestTheViewsInTurnIsTheRuleTheDaemonRuns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := ClaimView{Claim: Claim{Role: tc.role, State: tc.state}, SendInFlight: tc.sending}
-			if got := view.InTurn(); got != tc.want {
-				t.Fatalf("a %s claim in state %s with a send in flight %t: InTurn() = %t, want %t, as internal/daemon's claimInTurn decides",
-					tc.role, tc.state, tc.sending, got, tc.want)
+			const branch = "legion/LEGION-208"
+			if got := view.TurnIn(branch); got != tc.want {
+				t.Fatalf("a %s claim in state %s with a send in flight %t: TurnIn(%s) = %t, want %t, as internal/daemon's claimInTurn decides",
+					tc.role, tc.state, tc.sending, branch, got, tc.want)
 			}
 		})
 	}

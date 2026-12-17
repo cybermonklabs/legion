@@ -42,6 +42,7 @@ const unknownOutcome runtime.Outcome = "a word no release of the daemon has mint
 // answers is live, and a live worker is not stopped for prompt failures. The agent's silence
 // (OutcomeNoTurnStarted) and the launch and death outcomes are charged.
 func TestChargesDecidesEveryOutcome(t *testing.T) {
+	t.Parallel()
 	want := map[runtime.Outcome]bool{
 		runtime.OutcomeUnrecognised:               true,
 		runtime.OutcomeAgentBusy:                  false,
@@ -80,6 +81,7 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 // would make a crash-looping process immortal. The zero value is one, and so is a word no member
 // holds.
 func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
+	t.Parallel()
 	if slices.Contains(runtime.Outcomes(), unknownOutcome) {
 		t.Fatalf("%q is a member of Outcomes, want a value outside the set", unknownOutcome)
 	}
@@ -104,6 +106,7 @@ func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
 // refused under any outcome is the far side's answer, which is charged nothing whatever the
 // policy says of that outcome, and leaves the task waiting unread.
 func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
@@ -139,6 +142,7 @@ func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 // Charges says the outcome charges. The state guard is the function's own and is held open here —
 // a ready claim holding a task — so what varies is the outcome alone.
 func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.conn.FailPrompt(errBoom)
@@ -165,6 +169,7 @@ func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 // outcome charges, for both sites that count it (relaunchAfterFailure and launchTries, through
 // chargeLaunch).
 func TestTheLaunchBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
@@ -191,6 +196,7 @@ func TestTheLaunchBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 // path is driven past the prompt failure limit, so a path that charged it would retire the
 // process; the claim keeps it.
 func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testing.T) {
+	t.Parallel()
 	for _, path := range []struct {
 		name string
 		// answer has the agent answer the pending prompt that it is in a turn of its own, by

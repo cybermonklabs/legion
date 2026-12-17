@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A step whose agent''s process died and came back can count the calls of the launch that died: before a fact''s transaction, its reads of agent calls wait at most 5 seconds for final call counts being kept. A wait that runs out logs `workflow: a fact goes on before a launch''s final totals were kept, so a step it ends may not know that launch''s calls yet`.'
+time: 2026-12-14T11:57:12.438807924Z
+custom:
+    Issue: pr9496

@@ -42,10 +42,12 @@ type UnansweredRelay struct {
 	// answered and the relay handed the client, both under mu; pingsAtDrop is pings when the last
 	// drop was made. The server answers PINGs in order, so on a link where every PING passed on got
 	// its PONG, the PONG that takes pongs past pingsAtDrop answers the first PING sent after the
-	// dropped request: the flush behind it (FlushedSinceDrop). Both counts run across every link
-	// and nothing resets them, so a PING a Drop cut off before its PONG came back leaves pongs one
-	// behind on every later link: after a later drop, the PONG that takes pongs past pingsAtDrop
-	// answers a later PING. The answer comes late then, never early.
+	// dropped request (FlushedSinceDrop). That PING is the flush behind the request only when the
+	// client sends no periodic PING (nats.go's PingInterval) between the request and its flush;
+	// otherwise it can be that keepalive, and the flush may still be pending. Both counts run across
+	// every link and nothing resets them, so a PING a Drop cut off before its PONG came back leaves
+	// pongs one behind on every later link: after a later drop, the PONG that takes pongs past
+	// pingsAtDrop answers a later PING. The answer comes late then, never early.
 	pings, pongs, pingsAtDrop int
 	// release, when not nil, holds the next send of the subject until it is closed (HoldNext),
 	// under mu.
@@ -175,8 +177,10 @@ func (r *UnansweredRelay) write(server net.Conn, line string, payload []byte) er
 
 // FlushedSinceDrop reports whether pongs has passed pingsAtDrop: whether the server has answered,
 // and the relay handed the client, the first PING the client sent after the request the relay
-// last dropped, on a link where every PING passed on got its PONG. A flush behind that request
-// then has its answer in the client's socket, ahead of anything the relay does after. After a
+// last dropped, on a link where every PING passed on got its PONG. When the client sent no
+// periodic PING (nats.go's PingInterval) between that request and its flush, that PING is the
+// flush's, and the flush then has its answer in the client's socket, ahead of anything the relay
+// does after; a keepalive in between makes it true while the flush may still be pending. After a
 // Drop that cut a PING off before its PONG, it answers true only at a later PING, never sooner;
 // before any drop, pingsAtDrop is 0 and it answers true at the first PONG.
 func (r *UnansweredRelay) FlushedSinceDrop() bool {

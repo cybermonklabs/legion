@@ -1076,7 +1076,7 @@ func (r *adoptionProof) seedIssues(issues []record.Issue) {
 		for _, issue := range issues {
 			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Tree, issue.Project = liveRepo, "main", liveRepo, issue.Key, r.cfg.Project
 			issue.Generation, issue.Status, issue.DispatchStatus, issue.Rank, issue.LastDispatchSeq, issue.HandedOver = 1, "in_progress", "in_progress", "U", 1, true
-			if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}

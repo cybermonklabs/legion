@@ -57,14 +57,14 @@ func (h *harness) wantLeftEdits(commits []string, by, when string) {
 }
 
 // phaseOwnerOf is an adopting harness whose issue holds every phase task of run and of any later
-// run (Deps.PhaseHolds), so a test that raises run has the next send drop a task of an earlier one.
+// run (Deps.StepStands), so a test that raises run has the next send drop a task of an earlier one.
 func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
-	h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+	h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 		return d.Generation >= *run, nil
 	}
 	h.restart()

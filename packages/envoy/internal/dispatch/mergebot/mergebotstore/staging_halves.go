@@ -1,0 +1,198 @@
+package mergebotstore
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+const pendingHalvesQuery = `select s.id,h.ordinality::int,h.members,s.members,s.ended_at
+ from merge_bot_stagings s
+ cross join lateral jsonb_array_elements(case when jsonb_typeof(s.halves)='array' then s.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
+ where s.repo=$1 and s.ended_at is not null and s.verdict='splits'
+ and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end
+ and not h.ordinality::int=any(s.consumed_halves)
+ and ($2::timestamptz is null or (s.ended_at,s.id,h.ordinality)>($2::timestamptz,$3::uuid,$4::bigint))
+ order by s.ended_at,s.id,h.ordinality limit $5`
+
+type pendingHalf struct {
+	id         uuid.UUID
+	ordinal    int
+	numbers    []int
+	candidates []mergebot.Member
+	at         time.Time
+}
+
+func (s *Store) NextHalf(ctx context.Context, repo string, inspect mergebot.StagingPullReader) (mergebot.Staging, []int, bool, error) {
+	return s.nextHalfPage(ctx, repo, inspect, mergebot.StagingTransitionsPerStep, false)
+}
+
+func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.StagingPullReader, remaining int, wrapped bool) (mergebot.Staging, []int, bool, error) {
+	if remaining <= 0 {
+		return mergebot.Staging{}, nil, false, mergebot.ErrStagingHalfSelectionBudget
+	}
+	group, found, err := s.LastGroup(ctx, repo)
+	if err != nil || !found {
+		return mergebot.Staging{}, nil, false, err
+	}
+	cursor, err := s.readHalfCursor(ctx, repo)
+	if err != nil {
+		return mergebot.Staging{}, nil, false, err
+	}
+	initial := cursor
+	load := func() ([]pendingHalf, error) {
+		rows, err := s.pool.Query(ctx, pendingHalvesQuery, repo, cursor.at, cursor.id, cursor.ordinal, remaining+1)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingHalf, error) {
+			var p pendingHalf
+			var members []memberRow
+			if err := row.Scan(&p.id, &p.ordinal, &p.numbers, &members, &p.at); err != nil {
+				return p, err
+			}
+			p.candidates = mergebot.StagingHalfMembers(membersOf(members), p.numbers)
+			return p, nil
+		})
+	}
+	pending, err := load()
+	if err != nil {
+		return mergebot.Staging{}, nil, false, err
+	}
+	if len(pending) == 0 && cursor.at != nil && !wrapped {
+		if err := s.saveHalfCursor(ctx, repo, initial, halfCursor{}); err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		cursor = halfCursor{}
+		initial = cursor
+		wrapped = true
+		pending, err = load()
+		if err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+	}
+	progress := false
+	for i, p := range pending {
+		if i >= remaining {
+			break
+		}
+		next := halfCursor{at: &p.at, id: &p.id, ordinal: &p.ordinal}
+		facts := make([]mergebot.StagingPullFact, 0, len(p.candidates))
+		for _, member := range p.candidates {
+			var fact mergebot.StagingPullFact
+			var readErr error
+			if inspect != nil {
+				fact, readErr = inspect(ctx, member.Number)
+			} else {
+				fact, readErr = s.RecordedStagingPull(ctx, repo, member.Number)
+			}
+			if readErr != nil {
+				facts = nil
+				break
+			}
+			facts = append(facts, fact)
+		}
+		if mergebot.StagingHalfObsolete(p.candidates, facts) {
+			changed, err := s.RetireStagingHalf(ctx, repo, p.id, p.numbers, facts)
+			if err != nil {
+				return mergebot.Staging{}, nil, false, err
+			}
+			progress = progress || changed
+			cursor = next
+			continue
+		}
+		selected, err := mergebot.ReadStagingSelection(ctx, s, repo, p.candidates, group)
+		if err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		if !selected.Matched {
+			cursor = next
+			continue
+		}
+		if len(selected.Members) == 0 {
+			if selected.CoolingDown {
+				cursor = next
+				continue
+			}
+			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers)
+			if err != nil {
+				return mergebot.Staging{}, nil, false, err
+			}
+			progress = progress || changed
+			cursor = next
+			continue
+		}
+		current, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.id=$2`, repo, p.id)
+		if err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		if !found || slices.Contains(current.staging.ConsumedHalves, p.ordinal) {
+			cursor = next
+			continue
+		}
+		if err := s.saveHalfCursor(ctx, repo, initial, next); err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		return current.staging, p.numbers, true, nil
+	}
+	if err := s.saveHalfCursor(ctx, repo, initial, cursor); err != nil {
+		return mergebot.Staging{}, nil, false, err
+	}
+	if len(pending) > remaining && progress {
+		return mergebot.Staging{}, nil, false, mergebot.ErrStagingHalfSelectionBudget
+	}
+	if len(pending) > 0 && len(pending) <= remaining && initial.at != nil && !wrapped {
+		if err := s.saveHalfCursor(ctx, repo, cursor, halfCursor{}); err != nil {
+			return mergebot.Staging{}, nil, false, err
+		}
+		return s.nextHalfPage(ctx, repo, inspect, remaining-len(pending), true)
+	}
+	return mergebot.Staging{}, nil, false, nil
+}
+
+// ConsumeStagingHalf retires an impossible matching half even when no fallback
+// staging can start. The immutable half and unconsumed state are checked in SQL.
+func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `with chosen as (
+ select h.ordinality::int as n from merge_bot_stagings parent
+ cross join lateral jsonb_array_elements(case when jsonb_typeof(parent.halves)='array' then parent.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
+ where parent.repo=$1 and parent.id=$2 and parent.verdict='splits' and parent.ended_at is not null and h.members=$3::jsonb)
+ update merge_bot_stagings s set consumed_halves=array_append(s.consumed_halves,chosen.n) from chosen
+ where s.repo=$1 and s.id=$2 and s.verdict='splits' and not chosen.n=any(s.consumed_halves)`, repo, id, half)
+	return tag.RowsAffected() == 1, err
+}
+
+// Starting a child and consuming its source commit together, so another pod
+// cannot start the same half after this child's result ends.
+func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging) (bool, error) {
+	var halves [][]int
+	var consumed []int
+	var members []memberRow
+	err := tx.QueryRow(ctx, `select halves,consumed_halves,members from merge_bot_stagings where repo=$1 and id=$2 and verdict='splits' and ended_at is not null for update`, staging.Repo, staging.HalfOf).Scan(&halves, &consumed, &members)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, m := range staging.Members {
+		if !slices.ContainsFunc(members, func(source memberRow) bool { return source.Number == m.Number && source.Head == m.Head }) {
+			return false, errors.New("staging heads do not match their source split")
+		}
+	}
+	for i, half := range halves {
+		if !slices.ContainsFunc(staging.Members, func(m mergebot.Member) bool { return !slices.Contains(half, m.Number) }) {
+			if slices.Contains(consumed, i+1) {
+				return false, nil
+			}
+			tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, staging.Repo, staging.HalfOf, i+1)
+			return tag.RowsAffected() == 1, err
+		}
+	}
+	return false, errors.New("staging members do not belong to a source half")
+}

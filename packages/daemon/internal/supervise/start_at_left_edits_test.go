@@ -524,8 +524,12 @@ func TestATaskThatOwesItsStartAndAdoptsNothingIsHeldAndItsLongHoldIsToldOnce(t *
 	before := h.holdLines()
 	h.must(RequestDeliver{Claim: testerToken, Task: heldTesterTask, Phase: phase.Testing, Generation: 5, StartAt: nextChangeAt})
 	h.m.mu.Lock()
-	adopts := h.m.adopts(*h.m.claim.Pending)
+	commits, err := h.m.roleCommits(h.ctx)
+	adopts := h.m.adopts(*h.m.claim.Pending, commits)
 	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("whether the tester commits in its phase: %v", err)
+	}
 	if adopts {
 		t.Fatal("control: the tester's task adopts the working copy, want one that only owes its start, or this row proves nothing")
 	}
