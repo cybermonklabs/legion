@@ -335,8 +335,6 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 			return restoration{}, err
 		}
 		if refusal := form.refusal(specform.ActRestore); refusal != nil {
-			// The resolution is stored on the ask, where each of its readers reads it, so its words
-			// name nothing a reader of the ask's project may not read (heldToAskReaders).
 			told, err := refusal.heldToAskReaders(ctx, tx, ask.ID)
 			if err != nil {
 				return restoration{}, err

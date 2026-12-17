@@ -1,21 +1,5 @@
 package api
 
-// sight.go is the gate every route of the table stands behind for what its caller sees: each route
-// states a sight class (routeDecl.Sight, a routeRow's Sight), register refuses a table holding a
-// route that states none or one its facts contradict (sightClassRefusals), and the mount wraps
-// every route in the class it states (holdToSight). The rule of who sees a project and a
-// conversation is the access package's, written once in SQL (access.ProjectClause and the clauses
-// over thread rows); this file decides which of those rules a route meets before its handler runs.
-//
-// The viewer, what the request's caller sees (access.Resolve), is resolved once a request and
-// carried on its context (viewerFrom), so the prefix layer, the gate and the handlers behind it
-// (actingViewer, viewerOf) read one viewer.
-//
-// Main's own arm of every clause holds here too (access.SessionClause's R9): an open viewer of a
-// deployment that holds no private project sees every row, so the gate reads no row for it, and a
-// deployment that holds no private project and no restricted member answers every request as it
-// did before the gate.
-
 import (
 	"context"
 	"errors"
@@ -209,9 +193,6 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
 	}
-	if seen == nil {
-		seen = []string{}
-	}
 	return seen, nil
 }
 
@@ -278,12 +259,8 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if root != nil && hidden[*root] {
 		root = nil
 	}
-	if list.Terms != nil {
-		list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
-	}
-	if list.Unread != nil {
-		list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
-	}
+	list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
+	list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
 	findings = slices.Clone(findings)
 	for index, finding := range findings {
 		if hidden[finding.Issue] {
@@ -421,7 +398,8 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// referenceSeen is the test a references read holds a row's project to: every project for a
+// referenceSeen is the test a references read, and a write's dependency targets
+// (foreignDependencyTargets), hold a row's project to: every project for a
 // request that carries no viewer or a viewer that sees every row, and otherwise the projects it
 // sees and no row of none, since a row of no project (a conversation's file, a session) is held
 // by a rule the read does not bind.
@@ -615,8 +593,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				// A row the caller does not see and a row nobody holds, under any spelling of
-				// its value the database does not read as a row the caller sees, get one answer.
 				writeError(w, r, notFound, noun+" not found")
 				return
 			}
@@ -704,21 +680,15 @@ type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer 
 // access package's clause of that kind of row. Each is a name of its own so the module's static
 // guards read its text (literalText), as they read every statement a keyed path sends.
 var (
-	// An issue, by its project (IssueProjectClause).
 	sightIssueStatement = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	// A project (ProjectClause), its key trimmed as the Legion routes trim the key they read
 	// (legionProject), so no spelling a handler reads as a project the caller sees is refused, and
 	// none reads a hidden one.
-	sightProjectStatement = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
-	// A document or a conversation's file (DocumentClause).
+	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	// An ask by its issue or its document, or by the conversation of the file it is on
-	// (ItemOwnerClause).
-	sightAskStatement = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
-	// A comment, as an ask is.
-	sightCommentStatement = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
-	// A message on an issue by its project, and a direct message by its parties (MessageClause).
-	sightMessageStatement = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
+	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	// The session whose conversation the path writes into, by the rule that reads that
 	// conversation's files (access.PartyClause over the session, as DocumentClause binds it:
 	// SessionClause and the content rule, SessionContentClause), since an upload answers the file

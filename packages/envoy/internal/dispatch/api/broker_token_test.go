@@ -2057,9 +2057,11 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 // TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
 // its session's tie to the person it acts for (session_owners), in one statement. The session's
 // next request sends none: the process remembers the person it tied the session to. A token that
-// names a service and no person ties its session to nobody and sends no tie statement.
+// names a service and no person ties its session to nobody and sends no tie statement, and so does
+// a results token, whose session every run of its workflow shares.
 //
-// Control: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie.
+// Controls: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie; drop
+// the results token's skip from recordSessionToken, and it holds the workflow's session too.
 func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	t.Parallel()
 	statements := &statementCounter{}
@@ -2070,20 +2072,28 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	machineAnswer := serviceOnlyToken(caller.jkt)
 	machineAnswer.Session = machineSession
 	rig.broker.Says(machine, machineAnswer)
-	// whoami makes one request under token and answers how many statements it sent, and how many
+	const results = "a-token-of-a-results-entry"
+	resultsAnswer := resultsOnlyToken(caller.jkt, resultsTokenProject)
+	rig.broker.Says(results, resultsAnswer)
+	// get makes one GET of path under token and answers how many statements it sent, and how many
 	// of them wrote a tie of session.
-	whoami := func(token, session string) (sent, tied int) {
+	get := func(path, token, session string) (sent, tied int) {
 		t.Helper()
 		mark := statements.mark()
-		if response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); response.Code != http.StatusOK {
-			t.Fatalf("whoami under %s: status=%d body=%s", token, response.Code, response.Body.String())
+		if response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil)); response.Code != http.StatusOK {
+			t.Fatalf("GET %s under %s: status=%d body=%s", path, token, response.Code, response.Body.String())
 		}
 		return statements.mark() - mark, statements.count(mark, "insert into session_owners", session)
 	}
 
-	firstSent, firstTied := whoami(acting, brokerTestSession)
-	if _, machineTied := whoami(machine, machineSession); machineTied != 0 {
+	firstSent, firstTied := get("/api/v1/whoami", acting, brokerTestSession)
+	if _, machineTied := get("/api/v1/whoami", machine, machineSession); machineTied != 0 {
 		t.Errorf("the request of a token that names no person sent %d tie statements, want none", machineTied)
+	}
+	// A results token is served on its results list and the caller-introspection routes alone, so
+	// it reads the OpenAPI document.
+	if _, resultsTied := get("/api/v2/openapi", results, resultsAnswer.Session); resultsTied != 0 {
+		t.Errorf("the request of a results token sent %d tie statements, want none", resultsTied)
 	}
 	rows, err := rig.database.Pool.Query(context.Background(), `select session_id || ' ' || login from session_owners order by 1`)
 	if err != nil {
@@ -2094,12 +2104,12 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 		t.Fatalf("read session_owners: %v", err)
 	}
 	if want := []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(ties, want) {
-		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's to nobody", ties, want)
+		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's and the workflow's to nobody", ties, want)
 	}
 	if firstTied != 1 {
 		t.Errorf("the session's first request sent %d tie statements, want 1", firstTied)
 	}
-	laterSent, laterTied := whoami(acting, brokerTestSession)
+	laterSent, laterTied := get("/api/v1/whoami", acting, brokerTestSession)
 	t.Logf("whoami under a broker token that names a person: %d statements on the session's first request, %d on its next", firstSent, laterSent)
 	if laterTied != 0 {
 		t.Errorf("the session's next request sent %d tie statements, want none: the process remembers the tie", laterTied)

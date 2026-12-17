@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "tmux",
@@ -99,18 +99,20 @@ go_test(
         "workspace_dir_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/daemon:legion_go_srcs",  # keep
+        ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
+        "//packages/daemon/cmd/legion:legion_test_nocurl",  # keep
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
+    # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
+    # Bazel builds them, with the host go in the checkout (testcheckout).
+    env = {
+        "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nocurl)",
+        "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
+    },  # keep
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -135,12 +137,26 @@ go_test(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+    ],
+)
+
+# The stand-in OMP of the real-tmux tests (standins), as `omp`.
+# keep
+go_binary(
+    name = "omp_standin",
+    srcs = ["testdata/omp-standin.go"],
+    basename = "omp",
+    race = "off",
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/shimwire",
     ],
 )
 

@@ -70,14 +70,15 @@
 #             Actions, the no-base fact. A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
-#             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
-#             and points origin/main at it, as the text-checks job did for the tests that read
-#             history (tools/moves/registry's TestRegistryMoves reads origin/main and the merge
-#             base): edited-migrations-base.sh --hold fetches base.txt's commit, fails unless it is
-#             an ancestor of HEAD, and connects a shallow HEAD to it, and refs/remotes/origin/main
-#             is set to it. The leg chooses no base of its own, since main can move after the
-#             targets job chose one. An entry with no label is a validated empty
-#             part: it writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
+#             on the attempt that ran it. Then, in every leg, it checks that the leg's own
+#             checkout holds that base as an ancestor of the commit the leg tests, and points
+#             origin/main at it for the tests that read history (tools/moves/registry's
+#             TestRegistryMoves reads origin/main and the merge base): a shallow checkout, a base
+#             the checkout does not hold and a base that is no ancestor of HEAD each fail the leg
+#             by name, since the leg's step "Fetch HEAD's and main's history, without their
+#             files" put that history there before any of this. An entry with no label is a
+#             validated empty part: it writes leg/empty-part, the manifest's SHA-256, and the leg
+#             runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
 #   prepare   Prepares the part's tests, before any test runs: first, where the part holds
@@ -124,15 +125,10 @@
 #             those bytes in each test that inherits it; no other leg lays it out. A failed build
 #             fails the leg by name, and so does a repository whose row names no sha256. It is
 #             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images; where a target
-#             of the part, or the inner test
-#             of a wrapper it holds, links the daemon API's contract order (x_defs
-#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
-#             //packages/daemon:worker_image, whose wrapper sets the build's
-#             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
-#             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
-#             reads (origin/main stays the change base);
-#             and, for the targets that link the order, the stamp daemon-go's merge-order unit gave
+#             subcommand exports as it exports leg/images;
+#             and, where a target of the part, or the inner test of a wrapper it holds, links the
+#             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
+#             query), the stamp daemon-go's merge-order unit gave
 #             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
@@ -388,17 +384,36 @@ frozen_rc() {
   [ "$actual" = "$recorded" ] || fail "$rc changed since the service step froze it: its SHA-256 was $recorded and is $actual"
 }
 
-# point_origin_main: the checkout holds the change base, and origin/main names it. A run with no
-# base leaves origin/main as it is.
+# point_origin_main: the checkout holds the change base base.txt names, as an ancestor of the
+# commit this leg tests, and origin/main names it. The leg's step "Fetch HEAD's and main's
+# history, without their files" put HEAD's whole history in the checkout, so this reads git and
+# fetches nothing: a shallow checkout, a base the checkout does not hold, and a base that is no
+# ancestor of HEAD each fail the leg by name rather than being fetched past, since each of them
+# means this leg tests another history than the one targets measured. The reads run with
+# GIT_NO_LAZY_FETCH=1: the history step makes the checkout a partial clone of origin, where git
+# would otherwise fetch a commit it lacks the moment a read names it. A run with no base leaves
+# origin/main as it is.
 point_origin_main() {
   if [ -z "${LEGION_BASE_SHA:-}" ]; then
     echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"
     return 0
   fi
-  "$script_dir/edited-migrations-base.sh" --hold "$LEGION_BASE_SHA" > /dev/null ||
-    fail "edited-migrations-base.sh --hold $LEGION_BASE_SHA failed, so the checkout does not hold the change base the targets job's base.txt names (its reason is above)"
+  local shallow status
+  shallow=$(git rev-parse --is-shallow-repository) ||
+    fail "git could not read whether this checkout is shallow, so whether it holds the change base $LEGION_BASE_SHA is unknown"
+  [ "$shallow" = false ] ||
+    fail "this checkout is shallow (git rev-parse --is-shallow-repository printed \"$shallow\"), so its history ends at a cut and the change base $LEGION_BASE_SHA cannot be read in it: the leg's step \"Fetch HEAD's and main's history, without their files\" runs .github/scripts/fetch-main-history.sh before this one"
+  GIT_NO_LAZY_FETCH=1 git cat-file -e "$LEGION_BASE_SHA^{commit}" 2> /dev/null ||
+    fail "the checkout holds no commit $LEGION_BASE_SHA, the change base the targets job's base.txt names"
+  status=0
+  GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$LEGION_BASE_SHA" "$GITHUB_SHA" || status=$?
+  case "$status" in
+    0) ;;
+    1) fail "the change base $LEGION_BASE_SHA, which the targets job's base.txt names, is no ancestor of $GITHUB_SHA, the commit this leg tests" ;;
+    *) fail "git could not read whether the change base $LEGION_BASE_SHA is an ancestor of $GITHUB_SHA (git merge-base --is-ancestor exited $status)" ;;
+  esac
   git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
-  echo "ci-leg: $job leg $leg: origin/main is the change base $LEGION_BASE_SHA"
+  echo "ci-leg: $job leg $leg: the checkout holds the change base $LEGION_BASE_SHA under HEAD $GITHUB_SHA, and origin/main is that base"
 }
 
 cmd_validate() {
@@ -469,21 +484,16 @@ cmd_prepare() {
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
-  # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
-  # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
-  # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
-  # it; and the worker image's target, whose wrapper runs it for the build's LEGION_CONTRACT_ORDER
-  # (packages/daemon/worker-image.sh). One fetch serves them all, before any test runs.
-  local stamped readers
+  # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
+  # a shallow clone and reads main's first-parent line from origin/main: those that link the
+  # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
+  # or the inner test a wrapper holds in its data. The worker image's target reads that history
+  # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
+  # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
+  # both read in the checkout before any of this, so nothing is fetched here.
+  local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
-  readers=$stamped
-  if holds //packages/daemon:worker_image; then
-    readers=$(printf '%s\n' "$stamped" //packages/daemon:worker_image | sed '/^$/d')
-  fi
-  if [ -n "$readers" ]; then
-    fetch_history "$readers"
-  fi
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
@@ -547,27 +557,13 @@ go_tests() {
     | .name' <<<"$rules"
 }
 
-# fetch_history <targets, one a line>: the whole history of HEAD, without its files, for the
-# targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone and
-# reads main's first-parent line from origin/main. The fetch is the one daemon-go's merge-order unit
-# and the worker image's build job ran; HEAD's history holds the change base, and origin/main stays
-# the base validate pointed it at. A checkout that is not shallow fetches nothing.
-fetch_history() {
-  local readers=$1
-  echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history for scripts/daemon-contract-order.sh, for:"
-  sed 's/^/  /' <<<"$readers"
-  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-    timeout -k 5 180 git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" ||
-      fail "fetching the history of $GITHUB_SHA failed, so scripts/daemon-contract-order.sh cannot read the contract order for $(paste -sd ' ' - <<<"$readers")"
-  fi
-}
-
 # stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
 # as daemon-go's merge-order unit stamped its run (--stamp
 # --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
 # leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
 # the frozen runtime.bazelrc, so the ordinary and the daily runs take them and no other leg does.
-# The status command runs scripts/daemon-contract-order.sh over the history fetch_history fetched.
+# The status command runs scripts/daemon-contract-order.sh over HEAD's history, which the leg's
+# step "Fetch HEAD's and main's history, without their files" fetched.
 stamp_leg() {
   local stamped=$1
   echo "ci-leg: $job leg $leg: stamping the leg's test runs with the contract order, for:"
