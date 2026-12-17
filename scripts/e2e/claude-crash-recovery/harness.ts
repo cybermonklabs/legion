@@ -1535,8 +1535,13 @@ export const SEAM_ROWS: Record<string, readonly [string, string]> = {
   ],
   "durable-take-unread": [
     "arm_pipe",
-    "durable-take-loss's cut with every read of the transcript failing until the frame's bound has " +
-      `marked it undecided; ${HELD_READER}`,
+    "durable-take-loss's cut with every read of the transcript failing until 5 s after the frame's " +
+      `bound has marked it undecided; ${HELD_READER}`,
+  ],
+  "durable-take-unread-agent": [
+    "arm_pipe",
+    "durable-take-unread's cut on an agent's message, which no owed mark keeps once undecided; " +
+      HELD_READER,
   ],
   "durable-take-stalled": [
     "arm_pipe",

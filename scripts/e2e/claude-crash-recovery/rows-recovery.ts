@@ -50,6 +50,7 @@ import {
   setup,
   sha,
   shellQuote,
+  sleep,
   splitlines,
   TAKE_UNRECORDED,
   TimeoutError,
@@ -1228,11 +1229,19 @@ export function lostTake(c: Case, durable: Buffer, line: Buffer, released: numbe
 }
 
 /**
- * How durableTakeRowCut keeps the transcript's reads from deciding the frame while its step is
- * open: every read fails (`unread`: a directory where a project's transcript file would be), or
- * the first read stalls in its open and the reads behind it wait (`stalled`: a FIFO there).
+ * How takeFromRow keeps the transcript's reads from deciding the frame while its step is open:
+ * every read fails (`unread`: a directory where a project's transcript file would be), or the
+ * first read stalls in its open and the reads behind it wait (`stalled`: a FIFO there).
  */
 export type ReadFault = "unread" | "stalled";
+
+// The seconds every read keeps failing after the undecided mark: past the read the frame's last
+// read before its bound left armed rereadDelay (1 s) ahead, so the read that takes the frame is
+// one the bridge starts on a clock of its own.
+const UNREAD_PAST_MARK = 5;
+
+// decideOwed's line as it reads the transcript for a Send an owed mark keeps (rereadOwed).
+const OWED_REREAD = "the native transcript is read again for a Send an owed mark keeps";
 
 /**
  * Puts fault in place, as a project's transcript file the bridge's reads open after the real
@@ -1271,29 +1280,34 @@ async function blockReads(c: Case, fault: ReadFault): Promise<() => void> {
   };
 }
 
+/** What takeFromRow answers: the live delivery's connection, its exact line, the model answers
+ * released before the hand-over, the undecided marks and takes of the frame, and the bridge's log
+ * from the end of the reads' fault on. */
+interface RowTake {
+  wire: Wire;
+  line: Buffer;
+  released: number;
+  marks: [number, Rec][];
+  takes: [number, Rec][];
+  afterFault: string;
+}
+
 /**
- * The cut of a durable take with whole-context loss. The held stdout reader stands for a
- * hand-over record that waits for its sync (bridge.go's recording): while one waits, the loop acts
- * on none of Claude Code's lines, yet frame bounds and transcript reads still run, and the records
- * they queue become durable once that sync ends. A journal that cannot record cannot stand for
- * it: there neither the undecided mark nor the take could become durable while the lines wait.
- * The capture's first model request after the hand-over starts a read for the frame's row while
- * its step is open (seekRow), and that read takes it from the own row Claude Code wrote with that
- * request; the held model response stands for a model that has not answered by then. Claude Code
- * writes a frame's echo only after the model's response, which the capture records first, so no
- * take from an echo can come before every response record.
+ * Hands the frame over in the running generation with the bridge's reader held, and waits for
+ * the take of it from the own row Claude Code writes with its model request, whose answer the
+ * provider holds. The held stdout reader stands for a hand-over record that waits for its sync
+ * (bridge.go's recording): while one waits, the loop acts on none of Claude Code's lines, yet
+ * frame bounds and transcript reads still run, and the records they queue become durable once
+ * that sync ends. The capture's first model request after the hand-over starts a read for the
+ * frame's row while its step is open (seekRow), and that read takes it.
  *
  * With fault, no read decides the frame while its step is open, so with no state of it read its
- * bound marks it undecided after 30 s; once its undecided mark is durable the fault ends, and the
- * bridge's next read takes it from that row: for `unread` the re-read the bridge keeps up for an
- * undecided frame, for `stalled` the stalled read itself and the ones queued behind it.
+ * bound marks it undecided after 30 s. A `stalled` fault ends once that mark is durable, and the
+ * stalled read, or the one queued behind it, takes the frame. An `unread` fault goes on failing
+ * every read UNREAD_PAST_MARK s more, with nothing taking the frame, and then ends with no later
+ * frame or other act, so only a read the bridge starts on its own clock can take it.
  */
-export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null): Promise<TakeCut> {
-  await c.prepare();
-  c.frame.blocks = [
-    { type: "text", text: c.token },
-    { type: "text", text: SECOND_BLOCK },
-  ];
+export async function takeFromRow(c: Case, fault: ReadFault | null): Promise<RowTake> {
   c.responseGate = new Gate();
   const released = c.responses.length;
   await c.control("arm_pipe");
@@ -1306,10 +1320,8 @@ export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null)
     () => c.requests.some((r) => r.generation === c.gen && userTexts(r.body).includes(c.token)),
     "native model request carrying the delivery"
   );
-  let marks: [number, Rec][] = [];
-  let takes: [number, Rec][];
   if (unblock === null) {
-    takes = await waitFor(
+    const takes = await waitFor(
       () => c.committed("take", undefined, { uuid: c.uuid }),
       "durable take from the own row",
       30
@@ -1318,61 +1330,102 @@ export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null)
       takes.length === 1 && takes[0][1].evidence === "row",
       `the read did not take the frame once from its own row: ${dumps(takes)}`
     );
-  } else {
-    marks = await waitFor(
-      () => c.committed("undecided", undefined, { uuid: c.uuid }),
-      "durable undecided mark at the frame bound",
+    return { wire, line, released, marks: [], takes, afterFault: "" };
+  }
+  const marks = await waitFor(
+    () => c.committed("undecided", undefined, { uuid: c.uuid }),
+    "durable undecided mark at the frame bound",
+    60
+  );
+  setup(
+    c.committed("take", undefined, { uuid: c.uuid }).length === 0,
+    "the frame was taken while its reads were blocked"
+  );
+  setup(
+    fault === "stalled" || c.stderr().includes("the read of the native transcript failed"),
+    "no read of the transcript failed while the frame's step was open"
+  );
+  if (fault === "unread") {
+    await sleep(UNREAD_PAST_MARK);
+    require(c.committed("take", undefined, { uuid: c.uuid }).length ===
+      0, `the bridge took the undecided frame while every read of the transcript failed: ${dumps(c.committed("take", undefined, { uuid: c.uuid }))}`);
+  }
+  const atUnblock = c.stderr().length;
+  unblock();
+  // A read after the fault ends decides the frame by itself: a missing take is the bridge's.
+  let takes: [number, Rec][];
+  try {
+    takes = await waitFor(
+      () => c.committed("take", undefined, { uuid: c.uuid }),
+      "durable take from the own row once the reads recover",
       60
     );
-    setup(
-      c.committed("take", undefined, { uuid: c.uuid }).length === 0,
-      "the frame was taken while its reads were blocked"
-    );
-    setup(
-      fault === "stalled" || c.stderr().includes("the read of the native transcript failed"),
-      "no read of the transcript failed while the frame's step was open"
-    );
-    unblock();
-    // A read after the fault ends decides the frame by itself: a missing take is the bridge's.
-    try {
-      takes = await waitFor(
-        () => c.committed("take", undefined, { uuid: c.uuid }),
-        "durable take from the own row once the reads recover",
-        60
-      );
-    } catch (error) {
-      if (!(error instanceof TimeoutError)) throw error;
-      throw new AssertionError({
-        message:
-          "no read took the undecided frame from its own row within 60 s of the end of its reads' fault",
-      });
-    }
-    require(takes.length === 1 &&
-      takes[0][1].evidence === "row" &&
-      takes[0][1].seq >
-        marks[0][1]
-          .seq, `the reads after the bound did not take the undecided frame once from its own row: ${dumps([marks, takes])}`);
+  } catch (error) {
+    if (!(error instanceof TimeoutError)) throw error;
+    throw new AssertionError({
+      message:
+        "no read took the undecided frame from its own row within 60 s of the end of its reads' fault",
+    });
   }
-  const answer = await c.answer(wire);
+  require(takes.length === 1 &&
+    takes[0][1].evidence === "row" &&
+    takes[0][1].seq >
+      marks[0][1]
+        .seq, `the reads after the bound did not take the undecided frame once from its own row: ${dumps([marks, takes])}`);
+  return { wire, line, released, marks, takes, afterFault: c.stderr().slice(atUnblock) };
+}
+
+/**
+ * durable-take-unread's claim on its cut: once the reads recover, the read that takes the
+ * undecided Send is the one decideOwed starts for the owed mark its pass bound wrote
+ * (recordUntold), on rereadOwed's clock: decideOwed's line comes after the fault's end and before
+ * the take.
+ */
+function takenByOwedReread(c: Case, cut: RowTake): void {
+  const lines = splitlines(cut.afterFault);
+  const reread = lines.findIndex((l) => l.includes(OWED_REREAD));
+  const take = lines.findIndex((l) => l.includes(`Envoy delivery ${c.frame.id} is taken`));
+  require(reread >= 0 &&
+    reread <
+      take, `the undecided Send was not taken by the owed mark's re-read once reads recovered: ${dumps(lines)}`);
+}
+
+/**
+ * The cut of a durable take with whole-context loss: the Send, of two blocks, handed over and
+ * taken from its row (takeFromRow), then the kill. Claude Code writes a frame's echo only after
+ * the model's response, which the capture records first, so no take from an echo can come before
+ * every response record. With the `unread` fault the take must be the owed mark's re-read
+ * (takenByOwedReread).
+ */
+export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null): Promise<TakeCut> {
+  await c.prepare();
+  c.frame.blocks = [
+    { type: "text", text: c.token },
+    { type: "text", text: SECOND_BLOCK },
+  ];
+  const cut = await takeFromRow(c, fault);
+  if (fault === "unread") takenByOwedReread(c, cut);
+  const answer = await c.answer(cut.wire);
   setup(
     answer.code === "undecided" || taken(answer),
     `live delivery got neither an undecided nor a take answer: ${repr(answer)}`
   );
-  setup(c.responses.length === released, "a model response was released after the handover");
+  setup(c.responses.length === cut.released, "a model response was released after the handover");
   const durable = await c.crash(true);
   c.fact({
     live_answer: answer,
     read_fault: fault,
-    undecided_mark: marks.length > 0 ? marks[0][1] : null,
+    undecided_mark: cut.marks.length > 0 ? cut.marks[0][1] : null,
     take_log: splitlines(c.stderr(c.gen)).filter(
       (l) =>
         l.includes("is undecided") ||
         l.includes("is taken") ||
         l.includes("while its step is open") ||
+        l.includes("is read again") ||
         l.includes("the read of the native transcript failed")
     ),
   });
-  return lostTake(c, durable, line, released);
+  return lostTake(c, durable, cut.line, cut.released);
 }
 
 /**
@@ -1498,6 +1551,87 @@ export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): 
       "with its turn incomplete"
     ), `the control did not take the attempt: ${repr(controlRestart)}`);
   require(c.appendedHandovers().length === 0 && !c.own(), "the control delivered the frame");
+  if (fault !== "unread") return;
+  await c.crash(true);
+
+  // The cut's claim again, on a new Send in a generation of the control binary.
+  await c.start(undefined, "untold-owed-no-reread");
+  c.newAttempt();
+  await refuted(
+    c,
+    "untold-owed-no-reread",
+    "the owed mark of a Send its pass bound told nothing keeps no re-read of the transcript",
+    "a marked Send undecided with every read failing is taken from its row by the owed mark's re-read once reads recover",
+    async () => takenByOwedReread(c, await takeFromRow(c, "unread")),
+    () => ({
+      undecided: c.committed("undecided", undefined, { uuid: c.uuid }).map(([, r]) => r),
+      takes: c.committed("take", undefined, { uuid: c.uuid }).map(([, r]) => r),
+      reads: splitlines(c.stderr()).filter(
+        (l) => l.includes("is read again") || l.includes("is taken")
+      ),
+    })
+  );
+}
+
+/**
+ * An agent's message handed over with every read failing until UNREAD_PAST_MARK s after its
+ * bound (takeFromRow): no owed mark keeps it, since its pass bound tells no person anything
+ * (tellUntold), so only a read the bridge keeps for an undecided frame takes it. Claims: it is
+ * undecided at its bound, nothing takes it while reads fail, a read on the bridge's own clock
+ * takes it from its row once they recover, the take is answered once, and it is written once.
+ */
+async function agentTakenOnItsClock(c: Case): Promise<Rec> {
+  const cut = await takeFromRow(c, "unread");
+  const answer = await c.answer(cut.wire);
+  require(answer.ok === true, `the agent's message its row took was answered ${repr(answer)}`);
+  const takeLines = splitlines(c.stderr()).filter((l) =>
+    l.includes(`Envoy delivery ${c.frame.id} is taken`)
+  );
+  require(takeLines.length ===
+    1, `the bridge took the agent's message ${takeLines.length} times, not once`);
+  const refusals = nonTakes(c, records(c.journal));
+  require(refusals.length ===
+    0, `the bridge refused the agent's message it took: ${dumps(refusals)}`);
+  const handovers = c.appendedHandovers().length;
+  require(handovers ===
+    1, `the bridge handed the agent's message over ${handovers} times, not once`);
+  const rows = c.ownRows().length;
+  require(rows === 1, `the transcript holds ${rows} rows of the agent's message, not 1`);
+  return {
+    answer,
+    undecided_mark: cut.marks[0][1],
+    take: cut.takes[0][1],
+    reads_after_fault: splitlines(cut.afterFault),
+  };
+}
+
+/**
+ * durable-take-unread-agent: durable-take-unread's cut on an agent's message, the line with no
+ * mark the plugin writes for a card (agentTakenOnItsClock), then the same claim on another agent's
+ * message in a generation of the build with no re-read for an undecided frame.
+ */
+export async function durableTakeUnreadAgent(c: Case): Promise<void> {
+  await c.prepare();
+  c.newAttempt(false);
+  c.fact({ agent_message: await agentTakenOnItsClock(c) });
+  await c.crash(true);
+
+  await c.start(undefined, "no-undecided-reread");
+  c.newAttempt(false);
+  await refuted(
+    c,
+    "no-undecided-reread",
+    "the bridge keeps no re-read of the transcript for an undecided frame",
+    "an agent's message undecided with every read failing is taken from its row by a read on the bridge's own clock once reads recover",
+    () => agentTakenOnItsClock(c),
+    () => ({
+      undecided: c.committed("undecided", undefined, { uuid: c.uuid }).map(([, r]) => r),
+      takes: c.committed("take", undefined, { uuid: c.uuid }).map(([, r]) => r),
+      reads: splitlines(c.stderr()).filter(
+        (l) => l.includes("is read again") || l.includes("the read of the native transcript failed")
+      ),
+    })
+  );
 }
 
 /**
