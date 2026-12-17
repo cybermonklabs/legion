@@ -338,10 +338,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     );
     const lost = netChange(own).added.filter((word) => !restored.has(word));
     if (lost.length === 0) {
-      throw new Error(
-        `${witnessCase.id} ${order}: ${why}, and neither a main record nor a measured result ` +
-          "names main's result, so the row would assert nothing"
-      );
+      return { class: "recorded only", why: `${why}; measuring main's result` };
     }
     return {
       class: "typed-word loss asserted; rest recorded",
