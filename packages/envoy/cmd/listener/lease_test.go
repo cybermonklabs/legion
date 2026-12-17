@@ -5,6 +5,7 @@ import (
 	"io"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,6 +273,121 @@ func TestALeaseTakeWhoseReadBackLagsHoldsTheLease(t *testing.T) {
 			}
 			if record, _ := readLease(t, kv); record.Holder != "pod-a" || record.Released {
 				t.Fatalf("record = %+v, want pod-a's unreleased record", record.leaseFields)
+			}
+		})
+	}
+}
+
+// failingRenewalKV is the listener state bucket whose writes, once fail is set, each run on stall
+// and then fail as a request no answer came to does: a renewal that hangs and times out.
+type failingRenewalKV struct {
+	natsgo.KeyValue
+	fail  atomic.Bool
+	stall func()
+}
+
+func (k *failingRenewalKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	if k.fail.Load() {
+		k.stall()
+		return 0, natsgo.ErrTimeout
+	}
+	return k.KeyValue.Update(key, value, last)
+}
+
+// A renewal that fails once the holder's validity has run out during it is followed by the next
+// round at once, which signals the lapse, so the receive loop ends the term then rather than a
+// renewal interval later; once the lapse is signalled the rounds come every renewal interval, not
+// in a loop. Before, the round after such a failure waited a whole renewal interval.
+func TestALeaseRenewalThatFailsPastItsValiditySignalsTheLapseAtOnce(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	clock := newFakeLeaseClock()
+	failing := &failingRenewalKV{KeyValue: kv.Legacy(), stall: func() { clock.advance(leaseTTL) }}
+	a := testLease(bus.NewKeyValue(failing, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+	a.step()
+	drainChanges(a)
+
+	failing.fail.Store(true)
+	clock.advance(leaseRenewEvery)
+	if wait := a.step(); wait != 0 {
+		t.Fatalf("the round after a renewal that failed past the validity waits %s, want 0: the lapse is signalled at the next round", wait)
+	}
+	if wait := a.step(); wait != leaseRenewEvery || !drainChanges(a) || a.Holding() {
+		t.Fatalf("the next round waits %s, holding %v; want the lapse signalled, no hold, and the renewal interval after it", wait, a.Holding())
+	}
+	if wait := a.step(); wait != leaseRenewEvery {
+		t.Fatalf("a round after the lapse was signalled waits %s, want the renewal interval %s", wait, leaseRenewEvery)
+	}
+}
+
+// heldReleaseKV is the listener state bucket whose next write, once armed, waits for letGo after
+// closing started: a release write the test holds in flight.
+type heldReleaseKV struct {
+	natsgo.KeyValue
+	armed   atomic.Bool
+	started chan struct{}
+	letGo   chan struct{}
+}
+
+func (k *heldReleaseKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	if k.armed.CompareAndSwap(true, false) {
+		close(k.started)
+		<-k.letGo
+	}
+	return k.KeyValue.Update(key, value, last)
+}
+
+// A release signals the change before its write goes out, as it ends the hold before it: the
+// receive loop ends the term while the write is in flight, so the relays the term runs stop then,
+// not once a slow write returns. Both releases do it: the graceful stop's (Release) and the one a
+// receive connection down for the bound makes (releaseReceiveLost). Before, each signalled after
+// the write.
+func TestALeaseReleaseSignalsTheChangeBeforeItsWrite(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		graceful bool
+	}{
+		{name: "a graceful stop", graceful: true},
+		{name: "a receive connection down for the bound"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			clock := newFakeLeaseClock()
+			held := &heldReleaseKV{KeyValue: kv.Legacy(), started: make(chan struct{}), letGo: make(chan struct{})}
+			a := testLease(bus.NewKeyValue(held, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+			a.step()
+			drainChanges(a)
+			released := make(chan struct{})
+			if row.graceful {
+				held.armed.Store(true)
+				go func() { defer close(released); _ = a.Release(context.Background()) }()
+			} else {
+				// The round that first reads the connection down renews; the next, at the bound,
+				// releases, and that release's write is the one held.
+				a.SetReceiveSignal(func() bool { return false })
+				a.step()
+				clock.advance(leaseReceiveLost)
+				held.armed.Store(true)
+				go func() { defer close(released); a.step() }()
+			}
+			awaitLease(t, "the release's write to be in flight", 5*time.Second, func() bool {
+				select {
+				case <-held.started:
+					return true
+				default:
+					return false
+				}
+			})
+			signalled := drainChanges(a)
+			close(held.letGo)
+			<-released
+			if !signalled || a.Holding() {
+				t.Fatalf("with the release's write in flight the lease signalled %v, holding %v; want the change signalled and no hold", signalled, a.Holding())
+			}
+			if record, _ := readLease(t, kv); !record.Released {
+				t.Fatalf("record = %+v, want it released once the write went out", record.leaseFields)
 			}
 		})
 	}

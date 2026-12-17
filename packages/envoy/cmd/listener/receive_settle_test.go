@@ -287,6 +287,38 @@ func TestASettleHoldEndsAtItsCap(t *testing.T) {
 	rig.awaitRecord(t, "settled", func(record leaseRecord) bool { return record.Holder == "pod-b" && !record.Unsettled })
 }
 
+// A settle hold ends at its cap even when a read of the durable it makes does not answer: each
+// read runs under a context that ends at the cap, so a server that stops answering mid-hold cannot
+// stretch the hold past it. The whole server is frozen here once the hold has begun, and the lease
+// keeps production timing, whose 4 s validity outlasts the 2 s cap, so the term is still the
+// lease's when the hold ends. Before, the read in flight at the cap ran on for its own wait.
+func TestASettleHoldWhoseDurableReadHangsEndsAtItsCap(t *testing.T) {
+	// Not parallel: the hold's end is timed against its cap.
+	server, uri := testnats.Start(t)
+	const machineID = "box-cap-hung-read"
+	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+	client := bindAsADeadHolder(t, uri, machineID)
+	publishToTheDeadHolder(t, client, machineID, "older")
+
+	timing := testReceiveTiming()
+	timing.settleCap = 2 * time.Second
+	handle, _ := recordingHandler()
+	rig := startReceiverRig(t, uri, machineID, "pod-b", handle, timing, productionLeaseConfig())
+	rig.logRecord(t, settleHoldLine, 15*time.Second)
+	thaw := server.Freeze(t)
+	t.Cleanup(thaw)
+
+	end := rig.settleHoldEnd(t, timing.settleCap+2*time.Second)
+	thaw()
+	held, ok := end["held_ms"].(float64)
+	if !ok {
+		t.Fatalf("the settle hold's end recorded no held_ms: %v", end)
+	}
+	if ran := time.Duration(held) * time.Millisecond; ran > timing.settleCap+750*time.Millisecond || end["outcome"] != "cap" {
+		t.Fatalf("the settle hold ended %v after %s, want at its %s cap while its read hung", end, ran, timing.settleCap)
+	}
+}
+
 // A settle hold lasts at most as long as the previous holder can still have messages outstanding,
 // counted from the subscribe: one ack wait and a second, after a take-over over an expired record
 // or from a released one that says it must settle. A message NAKed for a retry a minute later stays

@@ -287,7 +287,9 @@ func (t *receiveTerm) handle(r *durableReceiver) {
 // holder handed back once the hand-back delay does, after newer messages pushed to this pod, and
 // the stream-order sort puts it back before them. The batch is gathered before each read, so
 // every message it counts was still outstanding at the read. A read that fails keeps the hold.
-// The hold ends at its cap regardless, and its end clears the lease term's unsettled.
+// The hold ends at its cap regardless, and its end clears the lease term's unsettled. Each read runs
+// under a context that ends at the cap too, so a read the server does not answer cannot stretch the
+// hold past it.
 //
 // It reports false when the term closed first.
 func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {
@@ -295,7 +297,7 @@ func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {
 	t.holding = true
 	t.mu.Unlock()
 	start := time.Now()
-	ctx, cancel := context.WithCancel(t.handling)
+	ctx, cancel := context.WithTimeout(t.handling, hold)
 	defer cancel()
 	go func() {
 		select {

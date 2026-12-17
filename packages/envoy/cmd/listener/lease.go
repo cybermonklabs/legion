@@ -395,9 +395,10 @@ func (l *lease) Release(ctx context.Context) error {
 
 // letGo ends this process's hold and, when it held the record, marks the record released at its
 // revision, keeping service_since and stale_binding as they stand and writing unsettled as the
-// term stands, or set when the term had lapsed (Release). It returns the released record's
-// revision, or zero when it wrote none: it did not hold the record, another pod had already taken
-// it (no error), or the write failed (its error).
+// term stands, or set when the term had lapsed (Release). The change is signalled once the hold has
+// ended and before the write goes out, so the receive loop ends the term while a slow write is in
+// flight. It returns the released record's revision, or zero when it wrote none: it did not hold
+// the record, another pod had already taken it (no error), or the write failed (its error).
 func (l *lease) letGo() (uint64, error) {
 	l.mu.Lock()
 	held, rev := l.held, l.rev
@@ -407,7 +408,7 @@ func (l *lease) letGo() (uint64, error) {
 	if !held {
 		return 0, nil
 	}
-	defer l.signal()
+	l.signal()
 	return l.writeRelease(record, rev)
 }
 
@@ -544,8 +545,9 @@ func (l *lease) standDown(rev uint64) time.Duration {
 // A release the bucket does not take is noted (noteFailure) and this pod stands down all the
 // same, with no renewal: a standby takes the record it leaves unreleased as an expired one once
 // that has lain unchanged for the ttl, and settles. In every case the change is signalled, as
-// letGo signals it, and the receive loop ends the term as it ends any lost lease, dropping the
-// subscription on the dead connection with no hand-back possible on it (durableReceiver.endLost).
+// letGo signals it, before the write goes out, and the receive loop ends the term as it ends any
+// lost lease, dropping the subscription on the dead connection with no hand-back possible on it
+// (durableReceiver.endLost).
 func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 	l.mu.Lock()
 	rev := l.rev
@@ -553,7 +555,7 @@ func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 	record.StaleBinding = true
 	l.held, l.validUntil = false, time.Time{}
 	l.mu.Unlock()
-	defer l.signal()
+	l.signal()
 	next, err := l.writeRelease(record, rev)
 	if err != nil {
 		l.noteFailure("release after the receive connection went down", err)
@@ -571,7 +573,8 @@ func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 // process's own record (Resumed), which the receive loop tells from a take-over over another
 // pod's expired record. A wrong revision means another pod took the record, and this
 // process steps down; any other failure is retried every renewEvery, sooner when the validity ends
-// first, so its end is signalled.
+// first, so its end is signalled, and at once when the validity ran out during the failed call and
+// its end is not signalled yet: the next round signals it.
 func (l *lease) renew() time.Duration {
 	start := l.now()
 	l.mu.Lock()
@@ -612,9 +615,9 @@ func (l *lease) renew() time.Duration {
 	if err != nil {
 		l.noteFailure("renew", err)
 		l.mu.Lock()
-		wait := min(l.cfg.renewEvery, l.validUntil.Sub(l.now()))
+		wait := max(min(l.cfg.renewEvery, l.validUntil.Sub(l.now())), 0)
 		l.mu.Unlock()
-		if wait <= 0 {
+		if wait == 0 && l.lapseSignalled {
 			wait = l.cfg.renewEvery
 		}
 		return wait
