@@ -19,7 +19,15 @@ import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient } from "../../api/client";
 import { agentMessageReadOrder } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Artifact, AskRead, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
+import type {
+  Artifact,
+  AskRead,
+  Comment,
+  InboxRow,
+  IssueDetails,
+  Message,
+  MyReplyRow,
+} from "../../api/types";
 import type { ElementPaint } from "../../lib/browser-timing-draws";
 import * as timings from "../../lib/browser-timings";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
@@ -650,6 +658,52 @@ test("a pressed decision block's Reply row sends its document's issue and readin
     );
     expect(decision.issueReads()).toBe(1);
     expect(decision.reads.readiness).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+test("a pressed decision question sends its document's issue and readiness reads before the selection commits, and the column reads each once", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const asked = issueAsk({
+    block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+    block_id: "ship_it",
+    id: "pressed-decision-ask",
+    issue: { assignee: "alice", key: "CORE-7", title: "Ship it" },
+    issue_key: "CORE-7",
+  });
+  serve(replyRow("unrelated"), [asked]);
+  // Each read records whether the selection had yet to commit, and so the column to mount, as it
+  // went out.
+  const issueReads: boolean[] = [];
+  (api.getIssue as Mock<typeof api.getIssue>).mockImplementation(async (key) => {
+    if (key === "CORE-7") issueReads.push(!selectedIds().includes(asked.id));
+    return { closed_at: null } as unknown as IssueDetails;
+  });
+  const readinessReads: (readonly [string, string, boolean])[] = [];
+  const held = [
+    spyOn(api, "blockReadiness").mockImplementation((artifact, block) => {
+      readinessReads.push([artifact, block, !selectedIds().includes(asked.id)]);
+      return new Promise(() => {});
+    }),
+    spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+  ];
+  restores.push(...held.map((mock) => () => mock.mockRestore()));
+  timedVisit();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(asked.id));
+    expect(issueReads).toEqual([]);
+    expect(readinessReads).toEqual([]);
+    press(shortRow(asked.id));
+    await waitFor(() => expect(selectedIds()).toEqual([asked.id]));
+    await screen.findByRole("status", { name: "Opening the document" });
+    expect(issueReads).toEqual([true]);
+    expect(readinessReads).toEqual([["artifact-7", "ship_it", true]]);
   } finally {
     unmount();
     client.clear();
