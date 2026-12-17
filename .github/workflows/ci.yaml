@@ -411,7 +411,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -490,10 +490,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # go-envoy-race, last: the race builds that the forced-order tests make with the host go's
-      # `go test -race` in these legs, and the connection sizing program pg-connection-ceiling.sh
-      # runs with `go run`, which ci-caches.yaml's envoy-race fill builds on each push to main.
-      # Without it each compiled its race build from nothing, beside the leg's other actions. The
-      # same chmod comes first, for the modules the earlier entries left read-only.
+      # `go test -race` in these legs, which ci-caches.yaml's envoy-race fill builds on each push to
+      # main. Without it each compiled its race build from nothing, beside the leg's other actions.
+      # The same chmod comes first, for the modules the earlier entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.empty != 'true'
@@ -595,10 +594,6 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - &postgres-ceiling
-        name: Check the service allows the tests' Dispatch processes
-        if: steps.restores.outputs.empty != 'true'
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"
@@ -882,7 +877,6 @@ jobs:
       - *setup-bazel
       - *docker-canary
       - *postgres-settings
-      - *postgres-ceiling
       - *validate
       - *prepare
       - *service

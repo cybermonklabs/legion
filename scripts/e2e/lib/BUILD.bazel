@@ -192,3 +192,10 @@ exports_files(
         "//packages/dispatch:__pkg__",
     ],
 )
+
+# The server options internal/dispatch/testlimits' connection test reads.
+# keep
+exports_files(
+    ["daemon-go-job-run.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/testlimits:__pkg__"],
+)
