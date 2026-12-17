@@ -272,10 +272,14 @@ change() {
 # TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
+# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. Under deploy_run
+# it also refuses a push made with no key file there, as GitHub refuses ssh -i on a missing key; a
+# push to this local path reads no key otherwise.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
+[ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN"
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -293,7 +297,7 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
     GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
@@ -1825,8 +1829,8 @@ forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMM
   GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
 push_pin legion-envoy-v9.9.9
-check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0" \
-  "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|false|$pin_head")"
+check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
+  "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
 # After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
 # of the earlier release's job recreates no branch.
 git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
@@ -1845,6 +1849,23 @@ out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUT
 rc=$?
 set -e
 check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
+# A config that shows signatures (log.showSignature) puts a signed release's verification lines in
+# git log's output; pin-commit still prints the commit it prints without it. The release commit
+# here carries a signature header, and a stand-in gpg reports it good.
+signed=$(printf 'tree %s\nparent %s\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ\n -----END PGP SIGNATURE-----\n\na signed release\n' \
+  "$(git -C "$pp/a" rev-parse "$release^{tree}")" "$release" | git -C "$pp/a" hash-object -t commit -w --stdin)
+git -C "$pp/a" tag legion-envoy-v9.9.12 "$signed"
+printf '#!/bin/sh\necho "gpg: Good signature from a stand-in" >&2\necho "[GNUPG:] GOODSIG 0 stand-in"\n' > "$work/gpg-stand-in"
+chmod +x "$work/gpg-stand-in"
+pin_commit legion-envoy-v9.9.12
+plain_rc=$rc plain=$out
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=true \
+  GIT_CONFIG_KEY_1=gpg.program GIT_CONFIG_VALUE_1="$work/gpg-stand-in" "$release_push" pin-commit legion-envoy-v9.9.12 2>&1)
+rc=$?
+set -e
+check "pin-commit with log.showSignature on a signed release: prints the commit it prints without" \
+  "$(is "$plain_rc|$rc|$out" "0|0|$plain")"
 git -C "$pp/a" tag other-v1.0.0 "$release"
 push_pin other-v1.0.0
 check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \

@@ -1015,7 +1015,7 @@ pin_commit_for() {
   tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
   # Gone before any push, so nothing of this command is on disk while it pushes.
   rm -rf -- "$scratch"
-  date=$(git log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
+  date=$(git -c log.showSignature=false log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
   # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
   # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
   pin_commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
@@ -1030,7 +1030,9 @@ pin_commit_for() {
 genuine_pin() {
   local head=$1 held=$2 candidate expected
   while IFS= read -r candidate; do
-    expected=$( (pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
+    # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
+    # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
+    expected=$( (exit_removes=(); pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
     [ "$expected" = "$head" ] && return 0
   done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
   return 1
