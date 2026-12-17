@@ -10,6 +10,7 @@
  *  what the job runs.
  */
 import { describe, expect, test } from "bun:test";
+import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
 
 import { recordedOrigin } from "../stub/origin";
 import {
@@ -355,5 +356,44 @@ describe("a read of several records", () => {
       log: { ...recording.log, entries: [...first.log.entries, ...recording.log.entries] },
     };
     expect(readsBatchedAnotherWay(both, "GET", `${from}${address(summary, ask)}`)).toBeUndefined();
+  });
+
+  test("passes over a recorded read whose body the recording did not keep", () => {
+    const unread = recorded({ url: address("/api/v1/issues/CORE-2/summary") });
+    const [entry] = unread.log.entries;
+    if (entry === undefined) throw new Error("a recording of one request holds one entry");
+    entry.response.content = { mimeType: "application/json", size: -1 };
+    const kept = {
+      log: { ...recording.log, entries: [...unread.log.entries, ...recording.log.entries] },
+    };
+    expect(readsBatchedAnotherWay(kept, "GET", `${from}${address(ask, summary)}`)).toBeUndefined();
+    expect(readsBatchedAnotherWay(kept, "GET", `${from}${address(summary)}`)?.status).toBe(200);
+  });
+
+  test("leaves more reads than the server takes in one request to the HAR router", () => {
+    // The server refuses more than REFERENCE_TARGETS_MAX reads; two recorded batches that hold one
+    // more between them do not make a page of it.
+    const one = (index: number) => `/api/v1/issues/CORE-${index}/summary`;
+    const batch = (reads: string[]) =>
+      recorded({
+        body: JSON.stringify({
+          items: reads.map((read) => ({ body: {}, read, status: 200 })),
+          limit: REFERENCE_TARGETS_MAX,
+          offset: 0,
+          total: reads.length,
+        }),
+        url: address(...reads),
+      }).log.entries;
+    const reads = Array.from({ length: REFERENCE_TARGETS_MAX + 1 }, (_, index) => one(index));
+    const held = {
+      log: {
+        ...recording.log,
+        entries: [...batch(reads.slice(0, -1)), ...batch(reads.slice(-1))],
+      },
+    };
+    expect(readsBatchedAnotherWay(held, "GET", `${from}${address(...reads)}`)).toBeUndefined();
+    expect(
+      readsBatchedAnotherWay(held, "GET", `${from}${address(...reads.slice(1))}`)?.status
+    ).toBe(200);
   });
 });

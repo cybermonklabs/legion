@@ -24,6 +24,8 @@
  *  status is.
  */
 
+import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+
 import { recordedOrigin } from "./origin";
 
 /** As much of a HAR as this module reads. Playwright writes more, and what it writes is kept
@@ -376,6 +378,9 @@ export function readsBatchedAnotherWay(
   if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
   const reads = asked.searchParams.getAll("read");
   if (reads.length === 0 || new Set(reads).size !== reads.length) return undefined;
+  // The server refuses more reads than this with `400 CAP_EXCEEDED`; a regrouped answer must not
+  // turn that refusal into a page.
+  if (reads.length > REFERENCE_TARGETS_MAX) return undefined;
   const answered = new Map<string, Set<string>>();
   let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
   for (const entry of har.log.entries) {
@@ -412,19 +417,25 @@ export function readsBatchedAnotherWay(
 }
 
 /** The page a recorded read of several records answered, when it holds a member for each of its
- *  reads and each read once: a page that pages, or a read named twice that the server answered
- *  occurrence by occurrence, stands for no other batch. */
+ *  reads and each read once: a page that pages, a read named twice that the server answered
+ *  occurrence by occurrence, or a body the recording did not keep, stands for no other batch. */
 function wholeReadsPage(
   entry: HarEntry,
   reads: readonly string[]
 ): { readonly items: readonly Record<string, unknown>[]; readonly limit: unknown } | undefined {
   if (entry.response.status !== 200 || new Set(reads).size !== reads.length) return undefined;
   const { content } = entry.response;
+  if (content.text === undefined || content.text === "") return undefined;
   const text =
     content.encoding === "base64"
-      ? Buffer.from(content.text ?? "", "base64").toString("utf8")
-      : (content.text ?? "");
-  const answer: unknown = JSON.parse(text);
+      ? Buffer.from(content.text, "base64").toString("utf8")
+      : content.text;
+  let answer: unknown;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
   if (answer === null || typeof answer !== "object" || !("items" in answer)) return undefined;
   if (!Array.isArray(answer.items) || answer.items.length !== reads.length) return undefined;
   const items = answer.items.filter(
