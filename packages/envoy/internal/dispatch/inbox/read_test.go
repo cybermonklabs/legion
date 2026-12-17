@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -229,18 +230,214 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	}
 }
 
+// TestReadClosedIssueAsk: an open ask on a closed issue is no ask row and in no ask count, and
+// its thread is a thread row for the reader, who wrote in it.
 func TestReadClosedIssueAsk(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	closing := issueKey(t, s.handler, "Closing")
-	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+closing+"/asks", map[string]any{
+	ask := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+closing+"/asks", map[string]any{
 		"question": "Still?", "asked_of": alice, "actor": sessionActor,
-	}, ""))
+	}, "")))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+closing+"/comments", map[string]any{"body": "Thinking.", "ask_id": ask}, alice))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+closing+"/comments", map[string]any{"body": "Any news?", "ask_id": ask}, bob))
 	exec(t, s.db, `update issues set closed_at = now() where key = $1`, closing)
 	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
 	if len(page.Asks) != 2 || page.Counts.AsksWaiting != 2 {
 		t.Fatalf("an open ask on a closed issue: %d ask rows, %d waiting; want 2 and 2", len(page.Asks), page.Counts.AsksWaiting)
 	}
+	if !holdsThread(page, ask) {
+		t.Fatalf("the closed issue's ask %s is no thread row of the reader who wrote in it: %+v", ask, page.Threads)
+	}
+}
+
+// TestReadKeepsAnsweredOutAndRepliedIn: an ask the reader answered leaves their asks, their ask
+// count and their Inbox's threads (R19); a thread of an ask waiting on someone else, which the
+// reader replied in and somebody wrote in after, is one of their thread rows (R4).
+func TestReadKeepsAnsweredOutAndRepliedIn(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	if response := send(t, s.handler, http.MethodPost, "/api/v1/asks/"+s.mine[0]+"/answer", map[string]any{"text": "Left.", "expected_edited_at": nil}, alice); response.Code != http.StatusOK {
+		t.Fatalf("answer: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{"body": "Bob knows.", "ask_id": s.others[0]}, alice))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{"body": "I do.", "ask_id": s.others[0]}, bob))
+	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	if len(page.Asks) != 1 || page.Asks[0].ID != s.mine[1] || page.Counts.AsksWaiting != 1 {
+		t.Fatalf("after an answer: asks %+v, %d waiting; want %s alone", page.Asks, page.Counts.AsksWaiting, s.mine[1])
+	}
+	if holdsThread(page, s.mine[0]) {
+		t.Fatalf("the reader's own answer left the ask's thread %s in their Inbox", s.mine[0])
+	}
+	if !holdsThread(page, s.others[0]) {
+		t.Fatalf("the thread of ask %s, which the reader replied in, is no thread row: %+v", s.others[0], page.Threads)
+	}
+}
+
+// TestReadFollowsAHandOn: an ask the reader hands on to bob leaves the reader's asks and is
+// bob's.
+func TestReadFollowsAHandOn(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	if response := send(t, s.handler, http.MethodPut, "/api/v1/asks/"+s.mine[0]+"/asked-of", map[string]any{"asked_of": bob}, alice); response.Code != http.StatusOK {
+		t.Fatalf("hand on: status=%d body=%s", response.Code, response.Body.String())
+	}
+	mine := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	if len(mine.Asks) != 1 || mine.Asks[0].ID != s.mine[1] || mine.Counts.AsksWaiting != 1 {
+		t.Fatalf("the reader's asks after a hand-on: %+v, %d waiting; want %s alone", mine.Asks, mine.Counts.AsksWaiting, s.mine[1])
+	}
+	bobs := read(t, s.db.Pool, request(bob, inbox.WaitingOnMe, inbox.StateInbox))
+	if len(bobs.Asks) != 2 || bobs.Counts.AsksWaiting != 2 {
+		t.Fatalf("bob's asks after a hand-on: %+v, %d waiting; want 2", bobs.Asks, bobs.Counts.AsksWaiting)
+	}
+}
+
+// TestReadPriorityRank: each ask row carries the highest-ranked live priority its issue advances,
+// its own or inherited from a parent, and none where it advances none.
+func TestReadPriorityRank(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	for _, priority := range []string{"first", "second"} {
+		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+	}
+	issue := func(title string, fields map[string]any) string {
+		fields["project"], fields["title"] = "CORE", title
+		key, _ := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", fields, alice))["key"].(string)
+		return key
+	}
+	both := issue("Both", map[string]any{"advances": []string{"second", "first"}})
+	second := issue("Second", map[string]any{"advances": []string{"second"}})
+	inherited := issue("Inherited", map[string]any{"parent": both})
+	want := map[string]string{}
+	for key, rank := range map[string]string{both: "first", second: "second", inherited: "first", s.issue: ""} {
+		if key != s.issue {
+			want[idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+				"question": "Ranked?", "asked_of": alice, "actor": sessionActor,
+			}, "")))] = rank
+		}
+	}
+	want[s.mine[0]], want[s.mine[1]] = "", ""
+	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	if len(page.Asks) != len(want) {
+		t.Fatalf("%d ask rows, want %d", len(page.Asks), len(want))
+	}
+	for _, row := range page.Asks {
+		id, err := inbox.TextForTest(row.Row, -3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if id != nil {
+			got = *id
+		}
+		if got != want[row.ID] {
+			t.Fatalf("ask %s carries the priority %q, want %q", row.ID, got, want[row.ID])
+		}
+	}
+}
+
+// TestReadApprovalGate: an approval request on a gated issue is an ask row of type approval, and
+// the statement reads its issue's gate: the issue's documents and the open request on them.
+func TestReadApprovalGate(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	issue := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "Gated", "spec": "The spec.\n", "assignee": alice,
+	}, alice))
+	key, _ := issue["key"].(string)
+	document, _ := issue["primary_artifact_id"].(string)
+	requested := send(t, s.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{"actor": sessionActor}, "")
+	if requested.Code != http.StatusCreated {
+		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
+	}
+	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	approval := ""
+	for _, entry := range page.Entries {
+		if entry.Kind == inbox.KindAsk && entry.Type == inbox.TypeApproval {
+			approval = page.Asks[entry.Index].ID
+		}
+	}
+	if approval == "" {
+		t.Fatalf("no ask entry of type approval: %+v", page.Entries)
+	}
+	if !keyedBy(t, page.Gates.Versions, 0, key) || !keyedBy(t, page.Gates.Versions, 2, document) {
+		t.Fatalf("the gate's documents name no row of issue %s and document %s", key, document)
+	}
+	if !keyedBy(t, page.Gates.Requests, 0, approval) {
+		t.Fatalf("the gate's open requests hold no row of the approval request %s", approval)
+	}
+}
+
+// TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
+// no agent conversation, and names what it leaves out.
+func TestReadAtACut(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	var at time.Time
+	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if response := send(t, s.handler, http.MethodPost, "/api/v1/asks/"+s.mine[0]+"/answer", map[string]any{"text": "Later.", "expected_edited_at": nil}, alice); response.Code != http.StatusOK {
+		t.Fatalf("answer: status=%d body=%s", response.Code, response.Body.String())
+	}
+	later := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/asks", map[string]any{
+		"question": "After the cut?", "asked_of": alice, "actor": sessionActor,
+	}, "")))
+	ctx := asof.WithCut(t.Context(), asof.CutAt(at))
+	page, err := inbox.Read(ctx, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	if err != nil {
+		t.Fatalf("read at the cut: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, row := range page.Asks {
+		ids[row.ID] = true
+	}
+	if len(page.Asks) != 2 || !ids[s.mine[0]] || !ids[s.mine[1]] || ids[later] || page.Counts.AsksWaiting != 2 {
+		t.Fatalf("at the cut: asks %v, %d waiting; want %s and %s", ids, page.Counts.AsksWaiting, s.mine[0], s.mine[1])
+	}
+	if len(page.Threads) != 0 || len(page.Agents) != 0 || page.Counts.ThreadsUnread != 0 {
+		t.Fatalf("at the cut: %d threads, %d agents, %d unread; want none", len(page.Threads), len(page.Agents), page.Counts.ThreadsUnread)
+	}
+	if strings.Join(page.Absent, ",") != strings.Join(inbox.AbsentAtACut, ",") || !page.AsOf.Equal(asof.CutAt(at).Time()) {
+		t.Fatalf("at the cut: absent %v as of %s; want %v as of the cut", page.Absent, page.AsOf, inbox.AbsentAtACut)
+	}
+	present := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	if len(present.Asks) != 2 || present.Absent != nil {
+		t.Fatalf("at the present: %d asks, absent %v; want 2 and none", len(present.Asks), present.Absent)
+	}
+}
+
+func idOf(body map[string]any) string {
+	if ask, nested := body["ask"].(map[string]any); nested {
+		body = ask
+	}
+	id, _ := body["id"].(string)
+	return id
+}
+
+func holdsThread(page inbox.Page, id string) bool {
+	for _, row := range page.Threads {
+		if row.ThreadID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// keyedBy says whether one of records holds want in its field at.
+func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
+	t.Helper()
+	for _, record := range records {
+		got, err := inbox.TextForTest(record, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != nil && *got == want {
+			return true
+		}
+	}
+	return false
 }
 
 // serveDispatch is Dispatch's API on db, as a deployment registers it, for alice, bob and the
