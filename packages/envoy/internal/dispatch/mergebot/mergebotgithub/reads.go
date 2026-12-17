@@ -28,7 +28,10 @@ const FailedTargetsLimit = 32 << 20
 
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
-	client   *githubapp.Client
+	client *githubapp.Client
+	// pusher is the App client whose Contents: write token pushes the staging commits (and a tree
+	// check's merge group head), so GitHub names its App as those push runs' actor; nil is client.
+	pusher   *githubapp.Client
 	clock    clock.Clock
 	attempts *completedAttempts
 	staging  bool
@@ -48,6 +51,13 @@ func New(client *githubapp.Client) Reads {
 // ordinary queue reader's interpretation. Fetching and parsing stay shared.
 func (r Reads) ForStaging(log *slog.Logger) Reads {
 	r.staging, r.log = true, log
+	return r
+}
+
+// WithStagingPusher is the reads whose push runs are the ones pusher's App started: the client
+// whose Contents: write token pushes the staging commits, which need not be client.
+func (r Reads) WithStagingPusher(pusher *githubapp.Client) Reads {
+	r.pusher = pusher
 	return r
 }
 
@@ -420,16 +430,21 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	return r.client.CommitTree(ctx, token, owner, name, sha)
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the bot's App started, each as
-// its first attempt: a staging's push run (mergebot.StagingRunEvent), or a tree check's. A run
-// another account's push started at the same commit is none of the bot's, whatever its branch.
-// The caller picks the run of its own branch.
+// EventRuns lists ci.yaml's runs of event at the exact commit that the App pushing the bot's
+// commits started (WithStagingPusher; the reads' own client where none is named), each as its first
+// attempt: a staging's push run (mergebot.StagingRunEvent), or a tree check's. A run another
+// account's push started at the same commit is none of the bot's, whatever its branch. The caller
+// picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	_, slug, err := r.client.AppIdentity(ctx)
+	pusher := r.pusher
+	if pusher == nil {
+		pusher = r.client
+	}
+	_, slug, err := pusher.AppIdentity(ctx)
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}

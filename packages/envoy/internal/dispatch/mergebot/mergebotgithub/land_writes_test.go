@@ -91,6 +91,28 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	}
 }
 
+// The staging commits are pushed with the token of the client WithStagingPusher names, so the push
+// runs are that App's: where it is not the reads' own client, a run of the pushing App is kept,
+// and a run of the reads' own App or of any other account is not.
+func TestEventRunsKeepsThePushingAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
+	main := landClientForApp(t, "legion-envoy", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" {
+			t.Errorf("read %s", r.URL)
+		}
+		_, _ = fmt.Fprintf(w, `{"total_count":3,"workflow_runs":[`+
+			`{"id":701,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"legion-envoy[bot]"}},`+
+			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"legion-implementer[bot]"}},`+
+			`{"id":703,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head)
+	})
+	pusher := landClientForApp(t, "legion-implementer", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the pushing App's client read %s; it answers only who it is", r.URL)
+	})
+	runs, err := mergebotgithub.New(main).WithStagingPusher(pusher).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	if err != nil || len(runs) != 1 || runs[0].ID != 702 {
+		t.Fatalf("runs=%+v err=%v; want run 702 alone, the pushing App's", runs, err)
+	}
+}
+
 func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
