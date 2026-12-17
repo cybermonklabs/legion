@@ -35,12 +35,9 @@ import (
 // Every new process records rebuilt, while held or refused tries add no launch row.
 // Relaunches on the same catalog keep one step run. Old launch rows and Claude Code transcripts
 // retain their historical profile, and a legacy Claude Code transcript is never resumed.
-//
-// Each subtest walks its own rig (newProfileRig), so they run at once (subtestsAtOnce).
 func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	t.Parallel()
-	run, wait := subtestsAtOnce(t)
-	run("a launch with no setting", func(t *testing.T) {
+	t.Run("a launch with no setting", func(t *testing.T) {
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.wantProfileAnswers("the planner's launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
@@ -48,7 +45,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 1})
 	})
-	run("a relaunch keeps its session and run", func(t *testing.T) {
+	t.Run("a relaunch keeps its session and run", func(t *testing.T) {
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restart()
@@ -61,7 +58,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 	})
 	for _, refused := range []int{0, 1} {
-		run(fmt.Sprintf("%d refused tries before a held launch", refused), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d refused tries before a held launch", refused), func(t *testing.T) {
 			r := newProfileRig(t, nil)
 			planner, first := r.plannerTakes()
 			release := r.holdResumes(refused)
@@ -83,7 +80,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 			r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 		})
 	}
-	run("a legacy Claude Code transcript starts a fresh rebuilt session", func(t *testing.T) {
+	t.Run("a legacy Claude Code transcript starts a fresh rebuilt session", func(t *testing.T) {
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
@@ -107,7 +104,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	// splitAtProfile), which waits for no write of the ended launch's final totals. Here that write
 	// is held until the split has ended planning attempt 1 not knowing its calls. Once it lands, the
 	// daemon counts it into that record (supervision.countLateFinal).
-	run("a profile split counts the ended launch's final totals kept after it", func(t *testing.T) {
+	t.Run("a profile split counts the ended launch's final totals kept after it", func(t *testing.T) {
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		kept := make(chan struct{})
@@ -140,7 +137,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitSteps("planning attempt 1 counting the ended launch's final totals", split(answerList(answerOf(stepRecordsModel, 1))))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
-	run("a Claude Code migration survives a crash before its locator write", func(t *testing.T) {
+	t.Run("a Claude Code migration survives a crash before its locator write", func(t *testing.T) {
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
@@ -184,7 +181,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(started.Generation, "rebuilt"), launchAt(next.Generation, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
-	run("an unknown final preserves a rebuilt Claude Code transcript", func(t *testing.T) {
+	t.Run("an unknown final preserves a rebuilt Claude Code transcript", func(t *testing.T) {
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		session := planner.session
@@ -213,7 +210,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(started.Generation, ""), launchAt(relaunch, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
-	run("a process dies before registration or ready", func(t *testing.T) {
+	t.Run("a process dies before registration or ready", func(t *testing.T) {
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		planner.exit(true)
@@ -227,7 +224,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", unknown: true})
 	})
-	run("a launch's final totals before its locator write", func(t *testing.T) {
+	t.Run("a launch's final totals before its locator write", func(t *testing.T) {
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		release := r.holdResumes(0)
@@ -244,7 +241,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 	})
-	run("a stored launch from before profile recording stays unknown", func(t *testing.T) {
+	t.Run("a stored launch from before profile recording stays unknown", func(t *testing.T) {
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restartWith(func() { r.asTheReleaseBefore(planner.token, first) })
@@ -257,7 +254,6 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.wantLaunchRows(planner.token, launchAt(first, ""), launchAt(relaunch, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
-	wait()
 }
 
 // newProfileRig walks one issue on the whole daemon, with every launch on the current catalog.
