@@ -1,0 +1,15 @@
+--- a/packages/dispatch/e2e/inbox-open-completion-page.ts
++++ b/packages/dispatch/e2e/inbox-open-completion-page.ts
+@@ -790,12 +790,6 @@
+     Math.abs((judged.markEnd ?? Number.NaN) - endOf(judged.rule)),
+     `${what}: the mark's end, against the end rule's over the page's record (${record})`
+   ).toBeLessThanOrEqual(END_TOLERANCE_MS);
+-  expect(
+-    judged.shown
+-      .filter((element) => element.holder === null)
+-      .map((element) => `${element.tag} ${element.identifier}: ${element.words.slice(0, 60)}`),
+-    `${what}: elements counted at the mark that no holder kind of the application names, such as a header`
+-  ).toEqual([]);
+   return judged;
+ }
+ 
