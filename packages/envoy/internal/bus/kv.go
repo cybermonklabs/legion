@@ -1046,14 +1046,14 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // names the client a retry waits for (Reconnected). A connection already down when the send is
 // due, nats.go connecting or reconnecting it (connecting), has no request of this call's in flight
 // to lose, so the request follows nothing then and answers what nats.go answers it, its refusal of
-// a send while it reconnects among them, as a bus JetStream context's request does
-// (watchedRequest): RequestOnConnection's loop sends that one again once the connection is back
-// (sentNothingWhileDown). A watch whose life ended with that drop would otherwise race nats.go's
-// refusal and could answer a request nothing sent as lost in flight. A request whose connection
-// is up when the send is due follows the watch taken before the send hook, so a reconnect or a
-// close since then is the loss. Watch acquisition and the read of the connection's status still
-// read nats.go's connection lock within ctx, so this is not a guarantee of immediate return while
-// a reconnect handshake holds that lock.
+// a send while it reconnects among them: RequestOnConnection's loop sends that one again once the
+// connection is back (sentNothingWhileDown). A watch whose life ended with that drop would
+// otherwise race nats.go's refusal and could answer a request nothing sent as lost in flight, as a
+// bus JetStream context's request made while the connection is down can (watchedRequest). A
+// request whose connection is up when the send is due follows the watch taken before the send
+// hook, so a reconnect or a close since then is the loss. Watch acquisition and the read of the
+// connection's status still read nats.go's connection lock within ctx, so this is not a guarantee
+// of immediate return while a reconnect handshake holds that lock.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {

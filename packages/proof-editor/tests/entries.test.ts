@@ -48,6 +48,7 @@ const REQUIRED_ENTRIES = [
   "./sync-wire",
   "./testing",
   "./transport",
+  "./textarea-history",
   "./pending-store",
   "./indexed-db",
 ];
