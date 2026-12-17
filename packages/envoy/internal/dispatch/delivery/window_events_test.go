@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,18 +23,20 @@ import (
 // The intake journals each GitHub event of a window repository in merge_window_events (source
 // github) as route takes its envelope, with GitHub's own time and identity where the payload
 // carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
-// draft change, queue entry and exit, label change and change of base branch at
-// pull_request.updated_at; an approval at its review's submitted_at under its review id; a
-// dismissal under its review id at the time Dispatch recorded it, since the payload carries no time
-// of the dismissal; a push to the default branch as number 0 under its sha at the time recorded,
-// since the payload carries no time of the push; and a checks settlement's run of a required check
-// at the open pull request's current head under its run id at the run's completed_at, which the
+// draft change, label change and change of base branch at pull_request.updated_at; a queue entry
+// and exit at the createdAt of the pull request's newest timeline event of that move, read from
+// GitHub as the envelope arrives, and none where that read fails; an approval at its review's
+// submitted_at under its review id; a dismissal under its review id at the time Dispatch recorded
+// it, since the payload carries no time of the dismissal; a push to the default branch as number 0
+// under its sha at the payload's pushed_at; and a checks settlement's run of a required check at
+// the open pull request's current head under its run id at the run's completed_at, which the
 // listener's CI record holds, or at the time recorded where the bucket holds no record of the head.
 // An edit that keeps the base, a review that asks for changes, a push of another branch, a run of
 // a check the repository does not require, a run with no conclusion, the bot's and the window's
 // own check by either name, a run at an older head and a run of a closed pull request write none.
 // Each event delivered again writes no second row, and the same event of a repository outside the
-// window writes none. It fails at the intake before the journal, which writes no row at all.
+// window writes none. It fails at the intake before the journal, which writes no row at all, and
+// where a queue move's row takes pull_request.updated_at or the time recorded.
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -44,7 +47,35 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 	natsClient := intakeTestClient(t)
 	listener := openJournalCIStore(t, ctx)
-	in := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
+	// GitHub resolves no other pull request.
+	timelines := map[float64][][2]string{
+		7: {{"AddedToMergeQueueEvent", "2026-01-01T00:05:00Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:06:00Z"}, {"AddedToMergeQueueEvent", "2026-01-01T00:07:30Z"}},
+		8: {{"AddedToMergeQueueEvent", "2026-01-01T00:07:45Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:08:30Z"}},
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return
+		}
+		typename := map[any]string{"ADDED_TO_MERGE_QUEUE_EVENT": "AddedToMergeQueueEvent", "REMOVED_FROM_MERGE_QUEUE_EVENT": "RemovedFromMergeQueueEvent"}[variables["type"]]
+		timeline, held := timelines[variables["number"].(float64)]
+		if !held || typename == "" || variables["owner"] != "acme" || variables["repo"] != "widgets" {
+			mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}},
+				"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}}})
+			return
+		}
+		nodes := []any{}
+		for i := len(timeline) - 1; i >= 0; i-- {
+			if timeline[i][0] == typename {
+				nodes = append(nodes, map[string]any{"__typename": typename, "createdAt": timeline[i][1]})
+				break
+			}
+		}
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{"nodes": nodes}}}}})
+	})
+	in := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	in.windowRepos = []string{"acme/widgets"}
 	route := func(t *testing.T, fields map[string]any) {
@@ -99,9 +130,10 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		{name: "ready for review", event: pr(6, "ready_for_review", "head-6", "main", "open", "2026-01-01T00:06:00Z"),
 			want: []string{"acme/widgets #6 ready_for_review head=head-6 github: at=2026-01-01T00:06:00Z"}},
 		{name: "a queue entry", event: pr(7, "enqueued", "head-7", "main", "open", "2026-01-01T00:07:00Z"),
-			want: []string{"acme/widgets #7 added_to_merge_queue head=head-7 github: at=2026-01-01T00:07:00Z"}},
+			want: []string{"acme/widgets #7 added_to_merge_queue head=head-7 github: at=2026-01-01T00:07:30Z"}},
 		{name: "a queue exit", event: pr(8, "dequeued", "head-8", "main", "open", "2026-01-01T00:08:00Z"),
-			want: []string{"acme/widgets #8 removed_from_merge_queue head=head-8 github: at=2026-01-01T00:08:00Z"}},
+			want: []string{"acme/widgets #8 removed_from_merge_queue head=head-8 github: at=2026-01-01T00:08:30Z"}},
+		{name: "a queue entry whose timeline GitHub does not answer", event: pr(24, "enqueued", "head-24", "main", "open", "2026-01-01T00:55:00Z")},
 		{name: "a label added", event: pr(9, "labeled", "head-9", "main", "open", "2026-01-01T00:09:00Z"),
 			want: []string{"acme/widgets #9 labeled head=head-9 github: at=2026-01-01T00:09:00Z"}},
 		{name: "a label removed", event: pr(10, "unlabeled", "head-10", "main", "open", "2026-01-01T00:10:00Z"),

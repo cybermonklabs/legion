@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,6 +45,17 @@ var windowPullRequestKinds = map[string]string{
 	"unlabeled":          "unlabeled",
 }
 
+// windowQueueEvents is, by the journal's kind of a queue move, the GitHub timeline item type whose
+// event is that move and the GraphQL type GitHub names it by.
+var windowQueueEvents = map[string][2]string{
+	"added_to_merge_queue":     {"ADDED_TO_MERGE_QUEUE_EVENT", "AddedToMergeQueueEvent"},
+	"removed_from_merge_queue": {"REMOVED_FROM_MERGE_QUEUE_EVENT", "RemovedFromMergeQueueEvent"},
+}
+
+// windowQueueEventQuery reads a pull request's newest timeline event of one type, the merge bot's
+// queue timeline read (mergebotgithub.Reads.EntryRemoval) cut to its last event of that type.
+const windowQueueEventQuery = `query($owner:String!,$repo:String!,$number:Int!,$type:PullRequestTimelineItemsItemType!){repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(last:1,itemTypes:[$type]){nodes{__typename ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt}}}}}}`
+
 // windowEvent is one row of the journal: its pull request (0 for a push to the default branch),
 // head, kind and source_id, and GitHub's time of the event, nil where the payload carries none.
 type windowEvent struct {
@@ -57,7 +69,8 @@ type windowEvent struct {
 // repository as repos names it:
 //
 //   - a pull_request action windowPullRequestKinds names, at the payload's head and
-//     pull_request.updated_at, the head as source_id of a push (opened or synchronize);
+//     pull_request.updated_at, the head as source_id of a push (opened or synchronize); a queue
+//     entry or exit instead at GitHub's time of the move, which github reads (windowQueueEventAt);
 //   - base_ref_changed, at the same head and time, where the payload's base differs from
 //     formerBase, the base the window's facts held before this envelope's (windowFormerBase);
 //   - an approving review (approved) at its submitted_at, and a dismissal (review_dismissed), each
@@ -69,7 +82,7 @@ type windowEvent struct {
 //     the window's facts hold (check_run, windowCheckRunEvents).
 //
 // A row the journal holds is not written again (writeWindowEvent).
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
+func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
@@ -81,7 +94,7 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, ci CIRecords, rep
 	)
 	switch p["kind"] {
 	case "pr":
-		journal, err = windowPullRequestEvents(e, formerBase)
+		journal, err = windowPullRequestEvents(ctx, github, e, formerBase)
 	case "review":
 		journal, err = windowReviewEvents(e)
 	case "checks":
@@ -133,8 +146,11 @@ func windowFormerBase(ctx context.Context, pool *store.Pool, repos []string, p m
 	return base, err
 }
 
-// windowPullRequestEvents is the journal's rows of a pr envelope.
-func windowPullRequestEvents(e windowEnvelope, formerBase string) ([]windowEvent, error) {
+// windowPullRequestEvents is the journal's rows of a pr envelope. A queue move's payload carries
+// no time of the move, so its row takes the createdAt of the pull request's newest timeline event of
+// that move, read from github as the envelope arrives. Where that read fails no row is written,
+// and the error is answered: no other clock passes as GitHub's.
+func windowPullRequestEvents(ctx context.Context, github *githubapp.Client, e windowEnvelope, formerBase string) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
 		return nil, err
@@ -146,12 +162,68 @@ func windowPullRequestEvents(e windowEnvelope, formerBase string) ([]windowEvent
 		if kind == "push" {
 			event.id = head
 		}
-		journal = append(journal, event)
+		if move, queue := windowQueueEvents[kind]; queue {
+			moved, readErr := windowQueueEventAt(ctx, github, e.repo, number, move[0], move[1])
+			event.at, err = &moved, readErr
+		}
+		if err == nil {
+			journal = append(journal, event)
+		}
 	}
 	if base := e.p["base_ref"]; base != "" && formerBase != "" && base != formerBase {
 		journal = append(journal, windowEvent{number: number, head: head, kind: "base_ref_changed", at: at})
 	}
-	return journal, nil
+	return journal, err
+}
+
+// windowQueueEventAt is the createdAt of pull request number's newest timeline event of itemType,
+// which GitHub names typename, read through github's installation token for repo. An answer that
+// names no such event is an error.
+func windowQueueEventAt(ctx context.Context, github *githubapp.Client, repo string, number int, itemType, typename string) (time.Time, error) {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return time.Time{}, err
+	}
+	token, err := github.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: %w", repo, number, typename, err)
+	}
+	body, status, header, err := github.GraphQL(ctx, token, windowQueueEventQuery, map[string]any{"owner": owner, "repo": name, "number": number, "type": itemType})
+	if err == nil {
+		err = githubapp.CheckResponse(status, header, body)
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: %w", repo, number, typename, err)
+	}
+	var answer struct {
+		Data *struct {
+			Repository *struct {
+				PullRequest *struct {
+					Timeline *struct {
+						Nodes []struct {
+							Type      string    `json:"__typename"`
+							CreatedAt time.Time `json:"createdAt"`
+						} `json:"nodes"`
+					} `json:"timelineItems"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []windowGraphQLError `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: %w", repo, number, typename, err)
+	}
+	if len(answer.Errors) > 0 {
+		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: %w", repo, number, typename, windowGraphQLRefusal(answer.Errors[0]))
+	}
+	if answer.Data == nil || answer.Data.Repository == nil || answer.Data.Repository.PullRequest == nil || answer.Data.Repository.PullRequest.Timeline == nil {
+		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: GitHub answered no timeline", repo, number, typename)
+	}
+	nodes := answer.Data.Repository.PullRequest.Timeline.Nodes
+	if len(nodes) != 1 || nodes[0].Type != typename || nodes[0].CreatedAt.IsZero() {
+		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: GitHub's timeline holds no such event", repo, number, typename)
+	}
+	return nodes[0].CreatedAt.UTC(), nil
 }
 
 // windowReviewEvents is the journal's row of a review envelope: an approving review submitted, or

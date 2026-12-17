@@ -232,8 +232,9 @@ func (in *Intake) Run(ctx context.Context) {
 // so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
 // facts within five minutes. After the facts, so a pass the journal's row wakes reads them, the
 // envelope's GitHub events are journalled (RecordWindowEvents), with the base branch the facts
-// held before the envelope's (windowFormerBase); a journal write that fails is logged the same
-// way, and nothing writes its rows again.
+// held before the envelope's (windowFormerBase) and, for a queue move, GitHub's time of it read
+// through the intake's App client; a journal write or read that fails is logged the same way, and
+// nothing writes its rows again.
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
@@ -306,7 +307,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
-		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, busCIRecords{client: in.nats}, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
+		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, busCIRecords{client: in.nats}, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
 			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
 		}
 	}
