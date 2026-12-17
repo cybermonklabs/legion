@@ -118,6 +118,18 @@ func TestGithubGroupsLiveEntersOnlyAfterRequiredChecksSucceed(t *testing.T) {
 	}
 }
 
+// A pull request whose head, as GitHub reads it back, is not the commit the run created is
+// refused before any check is posted or any entry made: the run measures only its own commits.
+func TestGithubGroupsLiveRefusesAPullRequestWhoseHeadIsNotTheRunsCommit(t *testing.T) {
+	fastGroupsBounds(t, 30*time.Second)
+	s := newGroupsStandIn(t, false)
+	s.foreignHead = 1
+	code, out, _ := runGroupsAgainst(t, s)
+	if code != 3 || len(s.posted) != 0 || len(s.enqueued) != 0 || !strings.Contains(out, "#1's head someone-elses-commit is not the commit head-1 the run created") {
+		t.Fatalf("exit %d posted=%d enqueued=%v, want UNKNOWN naming #1 and no check or entry: %s", code, len(s.posted), s.enqueued, out)
+	}
+}
+
 // The live path times each entry by its AddedToMergeQueueEvent and each pull request by its merge:
 // a merge 6 minutes after the last entry fails, live and on replay.
 func TestGithubGroupsLiveFailsAMergeLongAfterTheLastEntry(t *testing.T) {

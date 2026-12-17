@@ -271,10 +271,12 @@ func (j *handoverJudge) rulesetStep(s handoverStep, at string) {
 }
 
 // sizesChange holds a write that keeps the required checks: the cutover raises the queue's sizes
-// one at a time, entries to build first, while ci-ok is not required.
+// one at a time, entries to build first, while ci-ok is not required and no rollback is open.
 func (j *handoverJudge) sizesChange(s handoverStep, at string) {
 	buildRaised, mergeRaised := s.Build > j.build, s.Merge > j.merge
 	switch {
+	case j.rollback && (buildRaised || mergeRaised):
+		j.fail("the queue's sizes rose at %s during the rollback", at)
 	case !buildRaised && !mergeRaised:
 		if s.Build < j.build || s.Merge < j.merge {
 			j.fail("the queue's sizes went down at %s outside a return of ci-ok", at)
@@ -367,6 +369,9 @@ func (j *handoverJudge) rollbackStep(at string) {
 	if j.cutovers == j.returns {
 		j.fail("a rollback began at %s with no cutover before it", at)
 	}
+	if j.rollback {
+		j.fail("a second rollback began at %s while one was open", at)
+	}
 	j.rollback, j.pending, j.removed = true, 0, 0
 	j.rollbacks = append(j.rollbacks, [2]int{j.build, j.merge})
 	j.known = map[int]string{}
@@ -389,7 +394,10 @@ func (j *handoverJudge) enterStep(s handoverStep, p handoverPull) {
 			j.fail("the cutover pull request #%d entered outside the bot's route", s.Number)
 		}
 	}
-	if s.By == "bot" && (j.rollback || j.revertPhase) {
+	// No role takes a queue step during the rollback: any entry fails, whoever made it.
+	if j.rollback {
+		j.fail("#%d entered during the rollback", s.Number)
+	} else if s.By == "bot" && j.revertPhase {
 		j.fail("the bot entered #%d after the rollback began", s.Number)
 	}
 	if p.Part == "revert" {

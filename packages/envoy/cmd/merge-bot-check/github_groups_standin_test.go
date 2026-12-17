@@ -43,6 +43,9 @@ type groupsStandIn struct {
 	failEnqueueAt  int  // simulate a refused enqueue after earlier entries succeeded
 	// mergeDelay is the time from the final group's merge-bot success to the merge.
 	mergeDelay time.Duration
+	// foreignHead is a pull request GitHub answers with a head other than the commit the run
+	// created for it, 0 for none.
+	foreignHead int
 
 	opened, snapshots int
 	enqueued, refused []int
@@ -139,7 +142,11 @@ func (s *groupsStandIn) handler() http.HandlerFunc {
 			if !s.mergeTime.IsZero() {
 				merged = &s.mergeTime
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": n, "node_id": fmt.Sprintf("PR_%d", n), "head": map[string]string{"sha": fmt.Sprintf("head-%d", n)}, "created_at": time.Now().UTC(), "merged_at": merged})
+			head := fmt.Sprintf("head-%d", n)
+			if n == s.foreignHead {
+				head = "someone-elses-commit"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": n, "node_id": fmt.Sprintf("PR_%d", n), "head": map[string]string{"sha": head}, "created_at": time.Now().UTC(), "merged_at": merged})
 		case path == "/check-runs":
 			var body struct {
 				Head       string    `json:"head_sha"`

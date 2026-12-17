@@ -12,7 +12,8 @@ import (
 // default branch, the queue read and opening a pull request.
 
 // openScratchPull commits entries (git tree entries) on base and its tree baseTree, pushes the
-// commit to branch, and opens a pull request of it against main, answered as GitHub reads it.
+// commit to branch, and opens a pull request of it against main, answered as GitHub reads it. It
+// refuses a pull request whose head is not that commit, so a run measures only its own commits.
 func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, branch, title, body string, entries []any) (pullRequest, error) {
 	var tree, commit struct {
 		SHA string `json:"sha"`
@@ -32,7 +33,14 @@ func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, b
 	if err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": body}, &opened); err != nil {
 		return pullRequest{}, err
 	}
-	return c.pullRequest(ctx, repo, opened.Number)
+	pr, err := c.pullRequest(ctx, repo, opened.Number)
+	if err != nil {
+		return pullRequest{}, err
+	}
+	if pr.Head != commit.SHA {
+		return pullRequest{}, fmt.Errorf("#%d's head %s is not the commit %s the run created", pr.Number, pr.Head, commit.SHA)
+	}
+	return pr, nil
 }
 
 // mainHead answers main's head commit and its tree.

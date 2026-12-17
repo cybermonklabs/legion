@@ -177,8 +177,9 @@ The run, in order:
    50, the second both to 50. The cutover pull request, which removes ci.yaml's `merge_group`
    trigger and moves the merge-group `pr-title` into a workflow of its own, enters through the bot
    and must merge with `pr-title` and `merge-bot` passed on its merge group.
-4. Rollback: the bot enters nothing new and removes its three entries from the tail, one per queue
-   read, then goes to stage mode on an empty queue.
+4. Rollback: the bot removes its three entries from the tail, one per queue read, then goes to
+   stage mode on an empty queue. While a rollback is open, any entry (by any writer), any rise of a
+   queue size and a second rollback step each fail.
 5. It requires `ci-ok` and `pr-title` again with the queue back at 5 and 10. The revert is the only
    entry: it leaves once unmerged, enters again, and must merge with `ci-ok` and `pr-title` passed
    on its merge group.

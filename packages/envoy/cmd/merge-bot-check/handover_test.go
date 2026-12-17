@@ -282,8 +282,12 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 		{name: "rollback outside land mode", fault: `with the bot in "stage" mode, not land`, plant: func(h handoverSteps) {
 			h.insert(h.find(0, 0, kind("rollback")), handoverStep{Kind: "role", Role: "stage"})
 		}},
-		{name: "bot entry after the rollback began", fault: "the bot entered #7 after the rollback began", plant: func(h handoverSteps) {
+		{name: "bot entry during the rollback", fault: "#7 entered during the rollback", plant: func(h handoverSteps) {
 			h.move(h.find(0, 0, kind("rollback")), h.find(0, 0, act("enter", h.part("drain", 0))))
+		}},
+		{name: "bot entry after ci-ok is back", fault: "the bot entered #99 after the rollback began", plant: func(h handoverSteps) {
+			h.r.PullRequests = append(h.r.PullRequests, handoverPull{Number: 99, Part: "bot", Head: "head-99"})
+			h.insert(h.find(1, 0, ciOkBack)+1, handoverStep{Kind: "enter", Number: 99, By: "bot"})
 		}},
 		{name: "removal of an entry the queue did not hold", fault: "#2 was removed while its last queue read did not hold it", plant: func(h handoverSteps) {
 			h.r.Steps[h.find(h.find(0, 0, kind("rollback")), 0, kind("remove"))].Number = h.part("bot", 0)
@@ -300,6 +304,16 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 		}},
 		{name: "rollback with no cutover", fault: "with no cutover before it", plant: func(h handoverSteps) {
 			h.insert(h.find(0, 0, cutoverChange), handoverStep{Kind: "rollback"})
+		}},
+		{name: "another writer's entry during the rollback", fault: "#99 entered during the rollback", plant: func(h handoverSteps) {
+			h.r.PullRequests = append(h.r.PullRequests, handoverPull{Number: 99, Part: "ahead", Head: "head-99"})
+			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "enter", Number: 99, By: "other"})
+		}},
+		{name: "a size rise during the rollback", fault: "during the rollback", plant: func(h handoverSteps) {
+			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "ruleset", Required: requiredAfterCutover, Build: raisedSize, Merge: raisedSize})
+		}},
+		{name: "a second rollback while one is open", fault: "a second rollback began", plant: func(h handoverSteps) {
+			h.insert(h.find(0, 0, kind("rollback"))+1, handoverStep{Kind: "rollback"})
 		}},
 		// The return of ci-ok and the revert.
 		{name: "ci-ok back before the rollback", fault: "with no rollback begun", plant: func(h handoverSteps) {
