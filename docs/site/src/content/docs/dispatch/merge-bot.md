@@ -413,7 +413,9 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks the exact required-check set in the repository ruleset, each check pinned
-  to the App that posts it, and that `ci.yaml` on `main` has no `merge_group` trigger.
+  to the App that posts it, an explicit empty bypass list, the ruleset's merge queue on `main`,
+  that no `workflows` rule or classic branch protection requires a check on `main`, and that
+  `ci.yaml` on `main`, bound to its git blob hash, has no `merge_group` trigger.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `github-groups` changes a separately named scratch repository to test merge-group behavior.
   It refuses the production repository. Never use this check as a read-only production query.

@@ -35,15 +35,25 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `Legion verification` from App 5341240 once it is required. Another ruleset,
   any enforcement but `active`, any other required check (`ci-ok` among them), a
   check pinned to another App and a check that names no App fail; a record with
-  no enforcement, no rules or no required checks gives UNKNOWN. It holds the
-  rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`, every
-  active ruleset at any level) to the same set, and fails a required check
-  there from any ruleset but 12331919. It also reads `.github/workflows/ci.yaml`
-  on `main`, aliases resolved, and fails while its `on:` key names
-  `merge_group`, or when a record holds another file or ref. A file it cannot
-  read whole gives UNKNOWN: not one YAML document, a repeated or merge (`<<`)
-  key, no `on:` key, or an event that is not a non-empty string or is a block
-  scalar.
+  no enforcement, no rules or no required checks gives UNKNOWN. The ruleset
+  must explicitly list no bypass actor, as `writer` requires: any actor fails,
+  and missing or null `bypass_actors` gives UNKNOWN. It holds the rules GitHub
+  applies to `main` (`GET /repos/{repo}/rules/branches/main`, every active
+  ruleset at any level) to the same set, and fails a required check there from
+  any ruleset but 12331919, a `workflows` rule from any ruleset, or no
+  `merge_queue` rule from ruleset 12331919. It reads `main`'s classic branch
+  protection (`GET /repos/{repo}/branches/main/protection`) and fails any
+  required status check there. A 404 `Branch not protected` or a protection
+  with `enabled: false` is no protection; any other answer but 200, a 404
+  `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors` and
+  classic protection only to a token that may read them, so the cutover's
+  reading needs one; the GitHub App token reads neither today. It also reads
+  `.github/workflows/ci.yaml` on `main`, aliases resolved, and fails while its
+  `on:` key names `merge_group`, or when a record holds another file or ref, or
+  text whose git blob hash is not its `sha`. A live read whose text and `sha`
+  differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
+  document, a repeated or merge (`<<`) key, no `on:` key, or an event that is
+  not a non-empty string or is a block scalar.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset must explicitly list no bypass actor. Missing

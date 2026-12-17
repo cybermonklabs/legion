@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -39,6 +42,11 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 		rules = []branchRule{}
 	}
 	r.MainRules = &rules
+	protection, err := readMainProtection(ctx, c, o.repo)
+	if err != nil {
+		return err
+	}
+	r.MainProtection = &protection
 	var file struct {
 		Path     string `json:"path"`
 		SHA      string `json:"sha"`
@@ -56,7 +64,34 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 		return fmt.Errorf("%s on main is not valid base64", ciWorkflowPath)
 	}
 	r.CIWorkflow = workflowFile{Path: file.Path, Ref: "main", SHA: file.SHA, Text: string(text)}
+	if blob := gitBlobSHA(r.CIWorkflow.Text); blob != file.SHA {
+		return fmt.Errorf("GitHub sent %s on main whose git blob hash is %s, not its sha %s", ciWorkflowPath, blob, file.SHA)
+	}
 	return nil
+}
+
+// readMainProtection records GitHub's answer for main's classic branch protection. An answer
+// outside 2xx is a fact for the check, not a failed read: GitHub answers 404 both for a branch
+// with no protection ("Branch not protected") and for a token it hides the protection from.
+func readMainProtection(ctx context.Context, c *apiClient, repo string) (branchProtection, error) {
+	var protection branchProtection
+	var answer *statusError
+	switch err := c.get(ctx, "/repos/"+repo+"/branches/main/protection", &protection); {
+	case errors.As(err, &answer):
+		return branchProtection{HTTPStatus: answer.status, Message: answer.message}, nil
+	case err != nil:
+		return branchProtection{}, err
+	}
+	protection.HTTPStatus = http.StatusOK
+	return protection, nil
+}
+
+// gitBlobSHA is the name git gives text as a blob, which GitHub sends as a file's sha.
+func gitBlobSHA(text string) string {
+	h := sha1.New()
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(text))
+	_, _ = io.WriteString(h, text)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func requiredContexts(rules ruleset) ([]string, error) {
@@ -99,28 +134,20 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 	}
 	checkCutoverSet(&out, "ruleset", rulesetChecks)
-	if r.MainRules == nil {
-		out.unread("the record holds no rules for main")
-	} else {
-		var mainChecks []requiredCheck
-		for _, rule := range *r.MainRules {
-			if rule.Type != "required_status_checks" {
-				continue
-			}
-			if rule.RulesetID != cutoverRulesetID {
-				out.fail("main has required checks from ruleset %d, not only from ruleset %d", rule.RulesetID, cutoverRulesetID)
-			}
-			mainChecks = append(mainChecks, rule.Parameters.RequiredChecks...)
-		}
-		checkCutoverSet(&out, "main", mainChecks)
-	}
+	checkNoBypassActors(&out, r.Ruleset)
+	checkMainRules(&out, r.MainRules)
+	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
+	blob := gitBlobSHA(r.CIWorkflow.Text)
 	switch {
 	case strings.TrimSpace(r.CIWorkflow.Text) == "":
 		out.unread("%s: the record holds no text", ciWorkflowPath)
 		return out
 	case r.CIWorkflow.Path != ciWorkflowPath || r.CIWorkflow.Ref != "main":
 		out.fail("the record holds %s at %s, not %s at main", r.CIWorkflow.Path, r.CIWorkflow.Ref, ciWorkflowPath)
+		return out
+	case blob != r.CIWorkflow.SHA:
+		out.fail("the record's %s text has git blob hash %s, not its sha %s", ciWorkflowPath, blob, r.CIWorkflow.SHA)
 		return out
 	}
 	triggers, err := workflowTriggers(r.CIWorkflow.Text)
@@ -133,6 +160,59 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.fail("%s still has a merge_group trigger, so each merge group runs the full suite", ciWorkflowPath)
 	}
 	return out
+}
+
+// checkMainRules holds the rules GitHub applies to main to the cutover's: required checks only
+// from ruleset 12331919, its merge queue, and no workflows rule.
+func checkMainRules(out *result, rules *[]branchRule) {
+	if rules == nil {
+		out.unread("the record holds no rules for main")
+		return
+	}
+	var checks []requiredCheck
+	queued := false
+	for _, rule := range *rules {
+		switch rule.Type {
+		case "required_status_checks":
+			if rule.RulesetID != cutoverRulesetID {
+				out.fail("main has required checks from ruleset %d, not only from ruleset %d", rule.RulesetID, cutoverRulesetID)
+			}
+			checks = append(checks, rule.Parameters.RequiredChecks...)
+		case "merge_queue":
+			queued = queued || rule.RulesetID == cutoverRulesetID
+		case "workflows":
+			out.fail("main has a workflows rule from ruleset %d, which requires workflow runs outside the cutover's required checks", rule.RulesetID)
+		}
+	}
+	checkCutoverSet(out, "main", checks)
+	if !queued {
+		out.fail("main has no merge_queue rule from ruleset %d, so a pull request whose merge-bot check passed can merge onto a main that has moved", cutoverRulesetID)
+	}
+}
+
+// checkMainProtection requires that main's classic branch protection, if any, requires no status
+// check: the cutover requires its checks through ruleset 12331919 only.
+func checkMainProtection(out *result, protection *branchProtection) {
+	switch {
+	case protection == nil:
+		out.unread("the record holds no classic branch protection for main")
+		return
+	case protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected":
+		return
+	case protection.HTTPStatus != http.StatusOK:
+		out.unread("main's classic branch protection is unreadable: HTTP %d %q", protection.HTTPStatus, protection.Message)
+		return
+	case protection.Enabled != nil && !*protection.Enabled, protection.RequiredStatusChecks == nil:
+		return
+	}
+	names := slices.Clone(protection.RequiredStatusChecks.Contexts)
+	for _, check := range protection.RequiredStatusChecks.Checks {
+		names = append(names, check.Context)
+	}
+	slices.Sort(names)
+	if names = slices.Compact(names); len(names) > 0 {
+		out.fail("main's classic branch protection requires status checks %s, beside ruleset %d", strings.Join(names, ", "), cutoverRulesetID)
+	}
 }
 
 func checkCutoverSet(out *result, source string, checks []requiredCheck) {

@@ -55,11 +55,7 @@ func checkWriter(r *writerRecord, _ options) result {
 	if r.Ruleset.ID == 0 || len(r.Ruleset.Rules) == 0 {
 		out.unread("ruleset enumerated no rules")
 	}
-	if r.Ruleset.BypassActors == nil {
-		out.unread("ruleset bypass_actors is unreadable")
-	} else if len(r.Ruleset.BypassActors) > 0 {
-		out.fail("ruleset has %d bypass actors", len(r.Ruleset.BypassActors))
-	}
+	checkNoBypassActors(&out, r.Ruleset)
 	used := make([]bool, len(r.Journal))
 	events := slices.Clone(r.Events)
 	slices.SortStableFunc(events, func(a, b queueEvent) int { return a.At.Compare(b.At) })
@@ -122,6 +118,16 @@ func checkWriter(r *writerRecord, _ options) result {
 		out.unread("queue timeline enumerated no events on %s", r.Day)
 	}
 	return out
+}
+
+// checkNoBypassActors requires an explicit empty bypass list. A token that cannot read the list
+// gets null or no field from GitHub, so either is unread, not empty.
+func checkNoBypassActors(out *result, rules ruleset) {
+	if rules.BypassActors == nil {
+		out.unread("ruleset bypass_actors is unreadable")
+	} else if len(rules.BypassActors) > 0 {
+		out.fail("ruleset has %d bypass actors", len(rules.BypassActors))
+	}
 }
 
 // The queue's commit is not a pull-request head. Only recorded queue reads bind

@@ -68,10 +68,26 @@ type branchRule struct {
 }
 
 type requiredSetRecord struct {
-	Repo       string        `json:"repo"`
-	Ruleset    ruleset       `json:"ruleset"`
-	MainRules  *[]branchRule `json:"main_rules"`
-	CIWorkflow workflowFile  `json:"ci_workflow"`
+	Repo           string            `json:"repo"`
+	Ruleset        ruleset           `json:"ruleset"`
+	MainRules      *[]branchRule     `json:"main_rules"`
+	MainProtection *branchProtection `json:"main_protection"`
+	CIWorkflow     workflowFile      `json:"ci_workflow"`
+}
+
+// branchProtection is GitHub's answer to GET /repos/{repo}/branches/main/protection: its HTTP
+// status, the message of an answer outside 2xx, and the status checks a protection requires.
+type branchProtection struct {
+	HTTPStatus           int    `json:"http_status"`
+	Message              string `json:"message,omitempty"`
+	Enabled              *bool  `json:"enabled,omitempty"`
+	RequiredStatusChecks *struct {
+		Contexts []string `json:"contexts"`
+		Checks   []struct {
+			Context string `json:"context"`
+			AppID   *int64 `json:"app_id"`
+		} `json:"checks"`
+	} `json:"required_status_checks,omitempty"`
 }
 
 type workflowFile struct {
