@@ -23,9 +23,9 @@ import (
 // delivered no more (leftMergeForwardAt). The move into merging then asks the merger, with no
 // second withdrawal, and the merger waits for no landing. An implementer that pushes a merge after
 // that pushes a new head, which the merger's ask follows as any landing does: the merger is told
-// the old head and the new one. The control is an ask of the implementer made after implementing,
-// in reviewing, which the implementer keeps into merging: the merger is held, the implementer is
-// told nothing more, and its ask is still delivered.
+// the old head and the new one. An ask of the implementer made in reviewing ends the same way at
+// the move into merging: past the task's review the merge of the base is the merger's (L25,
+// withdrawPastReview), so the implementer is told once and the merger is asked, not held.
 func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -93,16 +93,16 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 		}
 	})
 
-	t.Run("control: an ask made in reviewing, kept into merging", func(t *testing.T) {
+	t.Run("an ask made in reviewing, withdrawn at the move into merging", func(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Retro, "retro", askedInReviewing())
 		confirmsConflict(t, pool, requiresCI)
 		retroCompletes(t, pool)
-		want := []record.MergeForwardMessage{heldIn(claim.RoleMerger, phase.Merging, record.ConflictCheckNotGreen)}
+		want := []record.MergeForwardMessage{withdrawnIn(phase.Merging, record.ConflictCheckNotGreen), mergerAsked()}
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-			t.Errorf("after the move into merging the merge-forward messages are %+v, want the merger's one hold %+v", got, want)
+			t.Errorf("after the move into merging the merge-forward messages are %+v, want %+v: the implementer told once, the merger asked", got, want)
 		}
-		if why := left(t, pool, claim.RoleImplementer); why != "" {
-			t.Errorf("the implementer's ask is undelivered (%s), want it delivered: the merge is still the implementer's", why)
+		if why := left(t, pool, claim.RoleImplementer); why == "" {
+			t.Errorf("in merging the implementer's ask of %s is still delivered, want it ended: the merge is the merger's", conflictHead)
 		}
 	})
 }

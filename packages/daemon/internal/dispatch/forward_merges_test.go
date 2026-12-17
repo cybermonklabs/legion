@@ -74,36 +74,48 @@ func TestForwardMergesUsesCallLocalTimeoutAndDecodesAnswers(t *testing.T) {
 		}
 	})
 
-	t.Run("decodes valid, contradictory, not-read and rejects malformed or 404 answers", func(t *testing.T) {
+	t.Run("decodes both carry rules, not-read and rejects malformed or 404 answers", func(t *testing.T) {
 		for _, tc := range []struct {
-			name      string
-			status    int
-			reply     string
-			want      ForwardMergeAnswer
-			wantClean bool
-			wantErr   bool
-			want404   bool
+			name        string
+			status      int
+			reply       string
+			want        ForwardMergeAnswer
+			wantCarries bool
+			wantErr     bool
+			want404     bool
 		}{
 			{
-				name:      "clean",
-				status:    http.StatusOK,
-				reply:     `{"read":true,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":true,"conflict_merges":[]}`,
-				want:      ForwardMergeAnswer{Read: true, Base: baseSHA, From: fromSHA, To: toSHA, ForwardMergeOnly: true, ConflictMerges: []string{}},
-				wantClean: true,
+				name:        "a clean merge of the base",
+				status:      http.StatusOK,
+				reply:       `{"read":true,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":true,"base_merges_only":true,"conflict_merges":[]}`,
+				want:        ForwardMergeAnswer{Read: true, Base: baseSHA, From: fromSHA, To: toSHA, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}},
+				wantCarries: true,
 			},
 			{
-				name:      "contradictory true flag with named conflicts is not clean",
-				status:    http.StatusOK,
-				reply:     `{"read":true,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":true,"conflict_merges":["` + conflict + `"]}`,
-				want:      ForwardMergeAnswer{Read: true, Base: baseSHA, From: fromSHA, To: toSHA, ForwardMergeOnly: true, ConflictMerges: []string{conflict}},
-				wantClean: false,
+				name:        "a merge of the base that resolved a conflict",
+				status:      http.StatusOK,
+				reply:       `{"read":true,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":false,"base_merges_only":true,"conflict_merges":["` + conflict + `"]}`,
+				want:        ForwardMergeAnswer{Read: true, Base: baseSHA, From: fromSHA, To: toSHA, BaseMergesOnly: true, ConflictMerges: []string{conflict}},
+				wantCarries: true,
 			},
 			{
-				name:      "not read with reason",
-				status:    http.StatusOK,
-				reply:     `{"read":false,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":false,"conflict_merges":null,"reason":"worker timed out"}`,
-				want:      ForwardMergeAnswer{Read: false, Base: baseSHA, From: fromSHA, To: toSHA, Reason: "worker timed out"},
-				wantClean: false,
+				name:        "a Dispatch whose answer predates base_merges_only, on a clean merge",
+				status:      http.StatusOK,
+				reply:       `{"read":true,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":true,"conflict_merges":[]}`,
+				want:        ForwardMergeAnswer{Read: true, Base: baseSHA, From: fromSHA, To: toSHA, ForwardMergeOnly: true, ConflictMerges: []string{}},
+				wantCarries: true,
+			},
+			{
+				name:   "an ordinary commit among the merges",
+				status: http.StatusOK,
+				reply:  `{"read":true,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":false,"base_merges_only":false,"conflict_merges":[]}`,
+				want:   ForwardMergeAnswer{Read: true, Base: baseSHA, From: fromSHA, To: toSHA, ConflictMerges: []string{}},
+			},
+			{
+				name:   "not read with reason",
+				status: http.StatusOK,
+				reply:  `{"read":false,"base":"` + baseSHA + `","from":"` + fromSHA + `","to":"` + toSHA + `","forward_merge_only":false,"base_merges_only":false,"conflict_merges":null,"reason":"worker timed out"}`,
+				want:   ForwardMergeAnswer{Read: false, Base: baseSHA, From: fromSHA, To: toSHA, Reason: "worker timed out"},
 			},
 			{
 				name:    "malformed read omitting inventory",
@@ -145,8 +157,8 @@ func TestForwardMergesUsesCallLocalTimeoutAndDecodesAnswers(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || !reflect.DeepEqual(got, tc.want) || got.Clean() != tc.wantClean {
-					t.Fatalf("ForwardMerges = %+v (clean=%t), %v; want %+v (clean=%t)", got, got.Clean(), err, tc.want, tc.wantClean)
+				if err != nil || !reflect.DeepEqual(got, tc.want) || got.Carries() != tc.wantCarries {
+					t.Fatalf("ForwardMerges = %+v (carries=%t), %v; want %+v (carries=%t)", got, got.Carries(), err, tc.want, tc.wantCarries)
 				}
 			})
 		}

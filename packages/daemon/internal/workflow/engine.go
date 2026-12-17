@@ -101,6 +101,9 @@ type Config struct {
 	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
 	// (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
+	// OneAppForBothRoles is github_apps.one_app_for_both_roles: every role pushes as one App, so no
+	// push is recorded as the review App's (record.ClassifiedPush.ByReviewApp).
+	OneAppForBothRoles bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories

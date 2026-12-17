@@ -46,8 +46,10 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // (gateResultsOf).
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
-// or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
-// base, the judged head of its own base branch in repo. An absent end commit proves no head.
+// or at an earlier head whose suffix the conflict worker proves, at base, the judged head of its
+// own base branch in repo, to add only merges of base: base_merges_only also takes resolutions
+// whose non-conflicted files equal the re-merge's tree; forward_merge_only proves clean merges.
+// An absent end commit proves no head.
 // No plan or no acceptance:owner step requires none; a default plan can require it.
 // Failing contains only before_merge block ids. After-merge checks are never required; their
 // branches name parts.
@@ -137,7 +139,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
 			return true, false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
 		}
-		if !answer.ForwardMergeOnly {
+		if !answer.ForwardMergeOnly && !answer.BaseMergesOnly {
 			return true, false, nil
 		}
 	}

@@ -117,10 +117,11 @@ type Config struct {
 	// read (DaemonKeyFiles); nothing else reads it, and a deployment that keeps its database URL
 	// in LEGION_POSTGRES_DSN and its App keys behind a command or the secret store leaves it
 	// empty.
-	ConfigFile   string
-	StateDir     string
-	Runtime      Runtime
-	AdmissionCap int
+	ConfigFile           string
+	StateDir             string
+	Runtime              Runtime
+	AdmissionCap         int
+	BlockerMergeEndsWait bool
 	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
 	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
 	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
@@ -627,6 +628,7 @@ type fileConfig struct {
 	ReviewRoundCap           *int
 	Controller               *string
 	ControllerP0             *bool
+	BlockerMergeEndsWait     *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
@@ -1795,6 +1797,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
+	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}

@@ -194,6 +194,50 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 		}
 	})
 
+	t.Run("the worker's base_merges_only reaches the answer beside forward_merge_only", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name             string
+			forwardMergeOnly bool
+			baseMergesOnly   bool
+			conflicts        []string
+		}{
+			{name: "a clean merge of the base", forwardMergeOnly: true, baseMergesOnly: true, conflicts: []string{}},
+			{name: "a merge of the base that resolved a conflict", baseMergesOnly: true, conflicts: []string{conflictCommit}},
+			{name: "an ordinary commit", conflicts: []string{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{baseSHA: baseSHA, mintedToken: mintedToken})
+				worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var req conflicts.ForwardMergeRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Errorf("decode worker request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+						Pair: req.Pairs[0], ForwardMergeOnly: tc.forwardMergeOnly, BaseMergesOnly: tc.baseMergesOnly, ConflictMerges: tc.conflicts,
+					}}})
+				}))
+				testcleanup.Add(t, worker.Close)
+
+				handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, nil), true)
+				response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", approvedFrom, newTo), nil, "agent-token")
+				if response.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+				}
+				var got map[string]any
+				if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode the answer %s: %v", response.Body.String(), err)
+				}
+				if got["read"] != true || got["forward_merge_only"] != tc.forwardMergeOnly || got["base_merges_only"] != tc.baseMergesOnly {
+					t.Fatalf("answer = %s, want read=true forward_merge_only=%t base_merges_only=%t", response.Body.String(), tc.forwardMergeOnly, tc.baseMergesOnly)
+				}
+			})
+		}
+	})
+
 	t.Run("valid false and contradictory flag with conflicts preserve worker verdict", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {

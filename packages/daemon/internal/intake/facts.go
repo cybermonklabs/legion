@@ -64,11 +64,14 @@ type DispatchIssue struct {
 	Key          string
 	Seq          int64
 	RankRevision *int64
-	Type         string
-	Status       string
-	Title        string
-	Parent       string
-	Rank         string
+	// At is when Dispatch made the event the fact was decoded from, zero for a fact from a read of
+	// the issue: the mirror times a reopen from done by it (record.Store.TrackBlockerStatus).
+	At     time.Time
+	Type   string
+	Status string
+	Title  string
+	Parent string
+	Rank   string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's
@@ -277,6 +280,8 @@ type DispatchIssue struct {
 	// of a handler runs as for any event: the copy's own fences refuse the older reading, and the
 	// workflow's set-back retirement and pending-basis cue and admission's rank observation run.
 	OutdatedBy int64
+	// WindowReads is the read of this issue, a blocker leaving done, that decides its cuts.
+	WindowReads []record.BlockerWindowRead
 }
 
 // PullRequestLink is one pull request an issue links in Dispatch by its URL: its repository, as
@@ -1130,6 +1135,19 @@ type DispatchResultChanged struct {
 	Check    string
 	Verdict  string
 	Commit   string `json:",omitempty"`
+	// Attribution is the move of an issue.pull_request_attribution_changed, nil for every other
+	// event: the mirror keeps the pull requests Dispatch attributes to each issue from it
+	// (record.Store.TrackBlockerAttribution).
+	Attribution *PullRequestAttribution `json:",omitempty"`
+}
+
+// PullRequestAttribution is one pull request reaching Key (Reached) or leaving it, as an
+// issue.pull_request_attribution_changed names it. A zero Number is a move whose pull request the
+// payload did not name, which makes the issue's attributed pull requests unknown.
+type PullRequestAttribution struct {
+	Repo    string
+	Number  int
+	Reached bool
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
@@ -1238,6 +1256,14 @@ type ControllerTick struct {
 	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
 	// leaves.
 	Observed []IssueStatus
+	// Merges is what the turn read of whether each issue a blocked_by link waits on has merged its
+	// work (record.BlockerMerge), read before the fact as Observed is. The mirror handler writes
+	// them after Observed, and none is written where the turn read none.
+	Merges []record.BlockerMerge
+	// Tracks is what the turn read of the history and the attributed pull requests of each blocker
+	// the daemon records whose track was unknown (record.BlockerTrack), written as Merges are.
+	Tracks      []record.BlockerTrack
+	WindowReads []record.BlockerWindowRead
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
@@ -1435,6 +1461,9 @@ type PullRequestSynchronized struct {
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
+	// Edited says the fact is GitHub's `edited` action, a change of the title, the body or the base,
+	// not a move of the head: the workflow takes its base alone (pullRequestSynchronized).
+	Edited bool
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1968,6 +1997,10 @@ type PullRequestLinkReadDone struct {
 	// StreamAt is the notification stream's position read just before the read of GitHub began,
 	// the point at which the read records its pull request (kept.go).
 	StreamAt StreamPoint
+	// DefaultBranch is the default branch of BaseRepo, the repository the pull request merges
+	// into, as the read of the link read it (record.Store.PutRepositoryDefaultBranch), "" where it
+	// read none.
+	DefaultBranch string
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }

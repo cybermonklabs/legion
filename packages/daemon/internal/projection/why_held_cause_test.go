@@ -369,7 +369,7 @@ func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
 	blockedWhy(t, store,
 		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		[]string{"LEGION-900"},
-		api.WhyView{State: api.WhyBlocked, Reason: "It waits on LEGION-900, which is not done."})
+		api.WhyView{State: api.WhyBlocked, Reason: "It waits on LEGION-900, which has not finished."})
 }
 
 // A child whose own blocked_by link holds it under an issue above it in its tree reads the

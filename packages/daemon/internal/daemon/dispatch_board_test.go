@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -57,11 +58,14 @@ const liveRepo = "acme/widgets"
 // It also stores the Dispatch events a test gives it, by issue and id, and answers the daemon's
 // read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does.
 // Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
-// the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing),
-// can hold document reads, status writes and delivery-rank reads (holdDocument, holdWrites,
-// holdRankReads), and can refuse an issue's next unmarked status write once 409 ISSUE_CHANGED,
-// moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused). Anything else
-// is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
+// the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing)
+// and the forward-merge read of a pair a test shows in a repository (answerForwardMerge,
+// answerForwardMergeOn), can hold document reads, status writes, delivery-rank reads and
+// forward-merge reads (holdDocument, holdWrites, holdRankReads, holdForwardMerges), and can refuse
+// an issue's next unmarked status write once 409 ISSUE_CHANGED, moving and recording nothing of it
+// (refuseNextStatusWrite, statusWriteRefused).
+// Anything else is a call a live proof does not expect, and fails the test as workflowConfig's
+// stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -162,6 +166,18 @@ type liveDispatch struct {
 	results map[string]dispatch.IssueResults
 	// replyHolds pauses one actual status response after the board has retained its write.
 	replyHolds map[string]*liveStatusReplyHold
+	// pullRequests is the pull requests Dispatch attributes to an issue (attributePullRequest), by
+	// its key, in the order a test attributed them: every row read of the issue carries them, and
+	// [] for an issue a test attributed none to, as Dispatch answers for an issue with none.
+	pullRequests map[string][]map[string]any
+	// forwardMerges is the answer of each forward-merge read a test shows (answerForwardMerge,
+	// answerForwardMergeOn), by its repository, base, from and to (forwardMergeOf);
+	// forwardMergeReads is each such read the board answered, oldest first, as forwardMergeKey
+	// names it; and heldForwardMerges, while it is set, holds every such read (holdForwardMerges).
+	// A read of a pair no test showed in its repository is a call a proof does not expect.
+	forwardMerges     map[string]dispatch.ForwardMergeAnswer
+	forwardMergeReads []string
+	heldForwardMerges chan struct{}
 }
 
 // refuseNextStatusWrite arms the board to refuse the next status write of key (PATCH
@@ -393,14 +409,23 @@ func (b *liveDispatch) listing() {
 // daemon that move in the log alone (serveEvents). Each event of key's log comes after the one
 // before it. Every read then reports key's log run to seq, as Dispatch reports an issue at its
 // newest event, whether or not the stream still carries that event.
-func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
-	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
+func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) liveDispatchEvent {
+	return b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
 
 // retainIssueUpdate retains an issue.updated as retainStatusChange does, with the fields changed
 // by the update in its payload. No fields means a same-status write; "title" is an ordinary edit.
 // Neither grants the status-change authority a real move's "status" proves.
-func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) {
+func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) liveDispatchEvent {
+	return b.retainIssueEvent(key, "issue.updated", seq, status, parent, daemon, changed...)
+}
+
+// retainIssueCreated retains key's issue.created, sequence 1 of its log, at status, as a person makes it.
+func (b *liveDispatch) retainIssueCreated(key, status string) liveDispatchEvent {
+	return b.retainIssueEvent(key, "issue.created", 1, status, "", false)
+}
+
+func (b *liveDispatch) retainIssueEvent(key, kind string, seq int64, status, parent string, daemon bool, changed ...string) liveDispatchEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	issue, held := b.issues[key]
@@ -413,14 +438,12 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
-	payload := map[string]any{
-		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
-		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
-	}
+	payload := b.issueFields(key)
+	payload["last_seq"], payload["external_links"] = seq, []any{}
 	if len(changed) > 0 {
 		payload["changed"] = changed
 	}
-	b.keepEvent(key, seq, "issue.updated", actor, payload)
+	return b.keepEvent(key, seq, kind, actor, payload)
 }
 
 // handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
@@ -660,6 +683,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
+	// Dispatch's read of whether every commit a head adds over the approved one merges the base
+	// forward (dispatch.Client's ForwardMerges), for a pair a test shows in the repository read
+	// (answerForwardMerge, answerForwardMergeOn).
+	case req.Method == http.MethodGet && b.showsForwardMerge(req):
+		b.serveForwardMerge(req, w)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -765,7 +793,9 @@ func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.Respons
 }
 
 // showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
-// the code the read's route answers with, for an issue it does not hold.
+// the code the read's route answers with, for an issue it does not hold. The read carries the pull
+// requests Dispatch attributes to the issue (attributePullRequest), [] for an issue a test
+// attributed none to, as Dispatch's row read carries them and a listing does not.
 func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -775,6 +805,7 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 		return
 	}
 	body := b.issueBody(key)
+	body["pull_requests"] = append([]map[string]any{}, b.pullRequests[key]...)
 	// The issue's detail lists the issue's direct children, as its read of the children does
 	// (include=children), which a listing does not carry. This board places no child under an
 	// issue for the close's read.
@@ -782,6 +813,20 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
 	}
+}
+
+// attributePullRequest has the board name repo's pull request number, in state, among the pull
+// requests Dispatch attributes to key, after those attributed before it, which its row reads then
+// carry (dispatch.Issue.PullRequests). It is what the turn's read of a blocker's track takes the
+// pull requests Dispatch attributes to the issue from (readTrack).
+func (b *liveDispatch) attributePullRequest(key, repo string, number int, state string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pullRequests == nil {
+		b.pullRequests = map[string][]map[string]any{}
+	}
+	b.pullRequests[key] = append(b.pullRequests[key], map[string]any{"repo": repo, "number": number, "state": state,
+		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)})
 }
 
 // takeCloseWait answers the upload of key's close-wait.md (dispatch.Client's
@@ -916,15 +961,8 @@ func (b *liveDispatch) showVerificationVersion(document string, number int, req 
 // The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
-	var parent any
-	if issue.parent != "" {
-		parent = issue.parent
-	}
-	rank, _ := issue.boardRank()
-	body := map[string]any{
-		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
-		"labels": liveDispatchLabels(issue.handed), "last_seq": b.lastSeq(key), "resolved_repo": liveRepo,
-	}
+	body := b.issueFields(key)
+	body["last_seq"] = b.lastSeq(key)
 	if b.retainedWrites[key] {
 		body["external_links"] = []any{}
 	}
@@ -1008,6 +1046,20 @@ func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, jso
 	b.putEvent(key, id, raw)
 	b.fed[key] = seq
 	return seq
+}
+
+// issueFields is what a read of key and an event of it both carry of the issue; the caller holds the lock.
+func (b *liveDispatch) issueFields(key string) map[string]any {
+	issue := b.issues[key]
+	var parent any
+	if issue.parent != "" {
+		parent = issue.parent
+	}
+	rank, _ := issue.boardRank()
+	return map[string]any{
+		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
+		"labels": liveDispatchLabels(issue.handed), "resolved_repo": liveRepo,
+	}
 }
 
 // boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
@@ -1725,6 +1777,86 @@ func (b *liveDispatch) holdRankReads() (release func()) {
 	return b.holdSlot(&b.heldRank)
 }
 
+// holdForwardMerges holds every forward-merge read from now until the returned release runs, so a
+// test can read what the daemon does while the read is on its way.
+func (b *liveDispatch) holdForwardMerges() (release func()) {
+	return b.holdSlot(&b.heldForwardMerges)
+}
+
+// answerForwardMerge makes the board answer Dispatch's forward-merge read of base, from and to in
+// liveRepo with answer from then on.
+func (b *liveDispatch) answerForwardMerge(base, from, to string, answer dispatch.ForwardMergeAnswer) {
+	b.answerForwardMergeOn(liveRepo, base, from, to, answer)
+}
+
+// answerForwardMergeOn makes the board answer Dispatch's forward-merge read of base, from and to in
+// repo with answer from then on.
+func (b *liveDispatch) answerForwardMergeOn(repo, base, from, to string, answer dispatch.ForwardMergeAnswer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.forwardMerges == nil {
+		b.forwardMerges = map[string]dispatch.ForwardMergeAnswer{}
+	}
+	b.forwardMerges[forwardMergeOf(repo, base, from, to)] = answer
+}
+
+// forwardMergeKey is a forward-merge read as the board keeps each read it answered.
+func forwardMergeKey(base, from, to string) string {
+	return base + " " + from + ".." + to
+}
+
+// forwardMergeOf is a forward-merge read of repo as the board keys the answer a test showed.
+func forwardMergeOf(repo, base, from, to string) string {
+	return repo + " " + forwardMergeKey(base, from, to)
+}
+
+// forwardMergeRepo is the repository req reads a forward merge in (GET
+// /api/v2/repositories/{owner}/{name}/forward-merge), and false where req is no such read.
+func forwardMergeRepo(req *http.Request) (string, bool) {
+	repo, ok := strings.CutPrefix(req.URL.Path, "/api/v2/repositories/")
+	if !ok {
+		return "", false
+	}
+	repo, ok = strings.CutSuffix(repo, "/forward-merge")
+	return repo, ok && strings.Count(repo, "/") == 1
+}
+
+// showsForwardMerge says whether req reads a pair a test showed an answer of in the repository it
+// names (answerForwardMergeOn).
+func (b *liveDispatch) showsForwardMerge(req *http.Request) bool {
+	repo, ok := forwardMergeRepo(req)
+	if !ok {
+		return false
+	}
+	query := req.URL.Query()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, shown := b.forwardMerges[forwardMergeOf(repo, query.Get("base"), query.Get("from"), query.Get("to"))]
+	return shown
+}
+
+// serveForwardMerge answers req with the answer a test showed for its pair, and keeps the read.
+func (b *liveDispatch) serveForwardMerge(req *http.Request, w http.ResponseWriter) {
+	repo, _ := forwardMergeRepo(req)
+	query := req.URL.Query()
+	key := forwardMergeKey(query.Get("base"), query.Get("from"), query.Get("to"))
+	b.mu.Lock()
+	answer := b.forwardMerges[forwardMergeOf(repo, query.Get("base"), query.Get("from"), query.Get("to"))]
+	b.forwardMergeReads = append(b.forwardMergeReads, key)
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the forward-merge answer of %s in %s: %v", key, repo, err)
+	}
+}
+
+// forwardMergesRead is every forward-merge read the board answered, oldest first, each as
+// forwardMergeKey names it.
+func (b *liveDispatch) forwardMergesRead() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.forwardMergeReads)
+}
+
 // holdSlot sets *slot to a new hold that waitHeld waits on, until the returned release runs, which
 // the test's end runs too.
 func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
@@ -1745,8 +1877,9 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
-// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes,
+// delivery-rank reads and forward-merge reads. It returns false if the daemon hangs up first,
+// answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -1768,6 +1901,9 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
+	}
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/forward-merge") {
+		hold = b.heldForwardMerges
 	}
 	b.mu.Unlock()
 	if hold == nil {
@@ -1871,5 +2007,27 @@ func TestTheBoardRefusesAnIDOfAnotherIssue(t *testing.T) {
 	}
 	if after := held(); after != before {
 		t.Errorf("the refused writes changed what the board holds from\n%s\nto\n%s", before, after)
+	}
+}
+
+// Each issue event the board retains decodes as Dispatch's own, a root's and a child's alike.
+func TestEachIssueEventTheBoardRetainsDecodesAsDispatchsOwn(t *testing.T) {
+	t.Parallel()
+	b := newLiveDispatch(t, "SR1")
+	root, child := "SR1-1", "SR1-2"
+	b.place(root, "todo", "", true)
+	b.place(child, "todo", root, false)
+	for _, tc := range []struct {
+		key, parent string
+		event       liveDispatchEvent
+	}{
+		{root, "", b.retainIssueCreated(root, "todo")},
+		{root, "", b.retainStatusChange(root, 2, "in_progress", "", false)},
+		{child, root, b.retainIssueUpdate(child, 1, "testing", root, true, "title")},
+	} {
+		fact, _, err := intake.DecodeDispatchEvent("SR1", tc.key, tc.event.raw)
+		if issue, ok := fact.(intake.DispatchIssue); err != nil || !ok || issue.Parent != tc.parent {
+			t.Errorf("the retained event %d of %s decodes to %#v (%v), want an issue under parent %q", tc.event.seq, tc.key, fact, err, tc.parent)
+		}
 	}
 }

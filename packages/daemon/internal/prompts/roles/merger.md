@@ -23,7 +23,11 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 
 1. **REQUIRED: read the pull request** as `skill://legion-pr-state` says: its state, head, merge state, queue state, stack and the base's rules.
    - Merged: go to step 8.
-   - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.
+   - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says, with two rules that hold over its rows:
+     - Never take the entry out or enter its head again to change its place, for a pull request of a higher rank either: an entry entered again goes to the back.
+     - An entry `UNMERGEABLE` with no merge group whose head merges cleanly with the base's tip is held only by an entry ahead. Leave it in the queue. Publish to the architect's topic that it stays `UNMERGEABLE` with no merge group: name its pull request or head, and the base commit its head merges cleanly with. Do not dequeue, enqueue, push or call `request_backward_move`, before or after the entries ahead leave.
+
+     While the entry stands, end the turn with a `WAITING` line.
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
@@ -32,9 +36,9 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Deployment route: where the deployment's instructions name another merge route for this repository and base branch, submit the head through it instead, bound to that exact head, with no direct merge or native enqueue there. A submission is no merge: end each turn with a `WAITING` line naming the route and the head until GitHub reports it merged.
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
-   - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
+   - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or, at a head where the daemon says the approval stands, ask the reviewer for a review the repository requires. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
 4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
-5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give `task(agent="fresh-reader")` the merge's remerge diff and its diff from the first parent. Push as the skill says. Ask the reviewer to approve the new head only where a repository rule requires a fresh approval after a push, and only once the daemon's message names that head: the reviewer judges only the head that Legion recorded for it. Return to step 1.
+5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give `task(agent="fresh-reader")` the merge's remerge diff and its diff from the first parent. Push as the skill says. Ask the reviewer to approve the new head only where a repository rule requires a fresh approval after a push, and only once the daemon says the approval stands at that head: that approval meets GitHub's rule and lifts no hold of the daemon's. Return to step 1.
 6. **REQUIRED: read a failure's log at the failing commit, and the same check on the base.** Decide a merge group's failure as the reference of step 1 says. For a check of the head:
    - It fails on the base too: tell the architect and wait. Once the fix lands on the base, merge the fixed base forward so the pull request carries the fix.
    - It failed outside the repository: give the job the one more run that "In an issue's pod" describes. If it fails again, send both logs to the architect.

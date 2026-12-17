@@ -15,6 +15,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -76,6 +78,9 @@ func replayNamedSubtests(t *testing.T) {
 		if got, want := r.kept(), []string{"synchronize", "checks", "review"}; !slices.Equal(got, want) {
 			t.Fatalf("kept facts of #%d = %v, want %v", r.number, got, want)
 		}
+		// The live synchronize pushes the rig's own commit live onto moved, not a merge of main.
+		b.board.answerForwardMergeOn(r.repo, "main", r.moved, r.live, dispatch.ForwardMergeAnswer{Read: true, Base: liveBaseSHAOf(r.repo),
+			From: r.moved, To: r.live, ConflictMerges: []string{}})
 		liveID := r.eventID("live")
 		live := r.hold("before", replayIsEvent(liveID))
 		r.publishKind("live", "")
@@ -114,6 +119,12 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
+		}
+		pr, approved := r.approval()
+		if read := classify.ForwardReadOf(pr, approved); approved != r.moved || read == nil || read.Answer == nil || !read.Answer.Read ||
+			!classify.ApprovalSetAside(pr, approved) {
+			t.Fatalf("the approval of %s at %s with forward read %+v stands=%t, want the approval of moved set aside by Dispatch's read of moved..live: the live synchronize merges nothing of main",
+				r.named(approved), r.named(pr.HeadSHA), pr.ForwardRead, classify.ApprovalStands(pr, approved))
 		}
 	})
 

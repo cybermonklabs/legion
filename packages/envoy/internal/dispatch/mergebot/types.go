@@ -108,8 +108,9 @@ const (
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
-	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
-	// at that head or an earlier head with a proved clean-base-merge-only suffix.
+	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step at that
+	// head or at an earlier head whose suffix is proved to add only merges of the base, clean or
+	// resolving a conflict.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"

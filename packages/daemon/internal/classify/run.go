@@ -128,7 +128,7 @@ func replayRun(pr record.PullRequest) record.PullRequest {
 func applyStep(pr record.PullRequest, step record.RunStep, names []record.Named, since time.Time) (record.PullRequest, bool, []record.Named) {
 	switch {
 	case step.Head != "":
-		return advance(pr, Arrival{Before: step.Before, Sender: step.Sender, At: step.SyncedAt, Since: since}, step.Head, names)
+		return advance(pr, Arrival{Before: step.Before, Sender: step.Sender, ByReviewApp: step.ByReviewApp, At: step.SyncedAt, Since: since}, step.Head, names)
 	case step.Settlement != nil:
 		pr, _ = settle(pr, candidateOf(*step.Settlement))
 	case step.Reopened:

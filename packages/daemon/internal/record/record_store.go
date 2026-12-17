@@ -198,8 +198,37 @@ type Store interface {
 	// (blockers.Load), whatever the number of rows the project's mirror holds. No keys read
 	// nothing. It names no project: a key is read whatever project it is in, since an issue may
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
-	// counts as unfinished for ever.
+	// counts as unfinished for ever. Each row carries the issue's stored merge read
+	// (DispatchIssueRow.Merge) and the blockers a start of the issue accepted
+	// (DispatchIssueRow.Accepted), which the same judgement reads.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	// DispatchIssueRowsOf is DispatchIssuesOf's rows with no merge read and no acceptance, read by
+	// the same key set and with none of the queries that build those: what a judgement reads with
+	// blocker_merge_ends_wait off (blockers.WithMergeRule).
+	DispatchIssueRowsOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	// PutBlockerMerge writes merge as its issue's merge read, in place of the one stored, where it
+	// was read after the stored one and says something else; an older read changes nothing.
+	PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge BlockerMerge) error
+	// AcceptBlockers records that dependent, at generation, has started while each of blockers had
+	// merged its work, so a later pull request or reopen of those blockers takes no slot from that
+	// generation of it (DispatchIssueRow.Accepted). No blockers writes nothing.
+	AcceptBlockers(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, blockers []string) error
+	// PutBlockerCut keeps the first cut; ResolveBlockerCut deletes one, accepting it where merged.
+	PutBlockerCut(ctx context.Context, tx pgx.Tx, cut BlockerCut) error
+	ResolveBlockerCut(ctx context.Context, tx pgx.Tx, cut BlockerCut, merged bool) error
+	BlockerCutsOn(ctx context.Context, tx pgx.Tx, blockers []string) ([]BlockerCut, error)
+	// PutRepositoryDefaultBranch keeps branch as the default branch of repo, as a read of a linked
+	// pull request found it, for the judgement of a recorded blocker's merge in that repository.
+	PutRepositoryDefaultBranch(ctx context.Context, tx pgx.Tx, repo, branch string) error
+	// PutBlockerTrack, TrackBlockerStatus and TrackBlockerAttribution keep what the daemon knows of
+	// an issue's reopens from done and of the pull requests Dispatch attributes to it (BlockerTrack):
+	// from a read of the issue and its event log, from each issue event, and from each attribution
+	// event.
+	PutBlockerTrack(ctx context.Context, tx pgx.Tx, track BlockerTrack) error
+	TrackBlockerStatus(ctx context.Context, tx pgx.Tx, issue string, seq int64, status string, at time.Time) error
+	TrackBlockerAttribution(ctx context.Context, tx pgx.Tx, issue string, seq int64, repo string, number int, reached bool) error
+	// PruneBlockerFacts removes obsolete observations and prior-generation acceptances.
+	PruneBlockerFacts(ctx context.Context, tx pgx.Tx, project string) error
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

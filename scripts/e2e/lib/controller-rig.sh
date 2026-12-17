@@ -44,3 +44,26 @@ controller_rig_scratch_copy() {
   mkdir -p "$dir" &&
     tar -C "$root" --exclude=./.git --exclude=./.jj --exclude=node_modules -cf - "${@:-.}" | tar -C "$dir" -xf -
 }
+
+# controller_rig_control_driver CONTROL COPY DRIVER EVIDENCE LOG: builds DRIVER, the daemon
+# package's `-tags e2e` test binary, from COPY, a scratch copy of the checkout's Go workspace
+# (go.work, go.work.sum and every module go.work uses, at the paths they have here, so the build
+# takes this checkout's dependency versions) with CONTROL's mutation laid over it
+# (scripts/e2e/scratch-world/mutate.mjs). It writes the mutation's diff of packages/daemon/internal
+# to EVIDENCE/mutation.diff and appends the mutation's and the build's output to LOG. A step that
+# fails, a mutation that changed nothing among them, returns 1 once `say` has said which.
+controller_rig_control_driver() {
+  local control=$1 copy=$2 driver=$3 evidence=$4 log=$5 workspace status=0
+  local -a paths
+  workspace=$(go -C "$root" work edit -json "$root/go.work") || { say "could not read the Go workspace"; return 1; }
+  mapfile -d '' -t paths < <(jq -j '.Use[].DiskPath + "\u0000"' <<<"$workspace")
+  [ "${#paths[@]}" -gt 0 ] || { say "the Go workspace names no module"; return 1; }
+  controller_rig_scratch_copy "$copy" go.work go.work.sum "${paths[@]}" || { say "could not make the scratch copy"; return 1; }
+  bun "$root/scripts/e2e/scratch-world/mutate.mjs" "$copy" "$control" >>"$log" 2>&1 ||
+    { say "the $control mutation did not apply; see $log"; return 1; }
+  diff -ru "$root/packages/daemon/internal" "$copy/packages/daemon/internal" >"$evidence/mutation.diff" || status=$?
+  [ "$status" -eq 1 ] || { say "the scratch copy differs from the checkout in no line of packages/daemon/internal (diff exited $status)"; return 1; }
+  say "the scratch copy carries the $control mutation ($(grep -c '^[-+][^-+]' "$evidence/mutation.diff") changed lines; $evidence/mutation.diff)"
+  go -C "$copy/packages/daemon" test -c -tags e2e -vet=off -o "$driver" ./internal/daemon >>"$log" 2>&1 ||
+    { say "the $control control's driver did not build from the scratch copy; see $log"; return 1; }
+}

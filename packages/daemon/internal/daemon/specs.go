@@ -195,17 +195,18 @@ type specs struct {
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
-	// review role's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
-	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
-	// used for both preparation and the review role's reads.
-	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	// review role's launch reads, base and head, where it lacks them, fetching them from reviewed,
+	// the repository of the pull request under review (outbox.ensureReviewObjects, through the
+	// workflow); nil for a daemon with no workflow. reviewGit is the compiled Git used for both
+	// preparation and the review role's reads.
+	prepareReview func(ctx context.Context, issue string, repo, reviewed ghrepo.Repository, git, base, head string) error
 	reviewGit     string
-	// reviewCommits binds the head selected for a review claim's run and the forge's base tip to
-	// one launch (workflowRuntime.recordedReviewPR), including its preliminary-review and no-run
-	// cases; "" for a claim that reviews no head. raised is when the launch was raised
-	// (supervise.Claim.OwedStartSince), which bounds that launch's wait for a new assignment
-	// (readReviewBase).
-	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	// reviewCommits binds the head selected for a review claim's run, the forge's base tip and the
+	// repository of the pull request they are of to one launch (workflowRuntime.recordedReviewPR),
+	// including its preliminary-review and no-run cases; "" for a claim that reviews no head.
+	// raised is when the launch was raised (supervise.Claim.OwedStartSince), which bounds that
+	// launch's wait for a new assignment (readReviewBase).
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (reviewed ghrepo.Repository, head, base string, err error)
 	// roleFile is the role a launch composes of repo's role file for role,
 	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
 	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
@@ -414,7 +415,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
-		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
+		spec.ReviewRepository, spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
@@ -516,7 +517,7 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+		if err := s.prepareReview(ctx, c.Issue, spec.Repository, spec.ReviewRepository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
@@ -539,18 +540,31 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // no head at its own step before its task's implementer step, where its claim runs no run, and for
 // an issue with no record. Its own step after that implementer step reviews the pull request that
 // the implementer opened (followsItsImplementer), so it is refused a launch with none, as the
-// built-in reviewer is in every state. Where the pull request so read is not open, the built-in
-// reviewer reviews the one its tree's architect assigned it instead (assignedReviewPR), and
-// assigned says so. Its reads are of one snapshot of the record, at repeatable read. Both
-// reviewHead and reviewCommits read it, so the head that fences delivery is the head the launch
-// reviews.
+// built-in reviewer is in every state. Where neither the built-in reviewer's run nor its issue
+// records a pull request, it reviews the one the review round of its task judges, a pull request
+// the issue links, on whatever branch (workflow's Engine.ReviewedPullRequest). Where the pull
+// request so read is not open, the built-in reviewer reviews the one its tree's architect assigned
+// it instead (assignedReviewPR), and assigned says so. Its reads are of one snapshot of the
+// record, at repeatable read. Both reviewHead and reviewCommits read it, so the head that fences
+// delivery is the head the launch reviews.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
 		pr, reviews, assigned = nil, false, false
-		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews ||
-			(pr != nil && pr.State == record.PullRequestOpen) {
+		read, err := w.runReviewPR(ctx, tx, issue, role, token)
+		if err != nil {
 			return err
+		}
+		pr, reviews = read.pr, read.reviews
+		if role != claim.RoleReviewer || !reviews {
+			return nil
+		}
+		if pr == nil && read.held != nil {
+			if pr, err = w.engine.ReviewedPullRequest(ctx, tx, *read.held, read.run, read.ran); err != nil {
+				return err
+			}
+		}
+		if pr != nil && pr.State == record.PullRequestOpen {
+			return nil
 		}
 		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
 		return err
@@ -561,52 +575,65 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 	return pr, reviews, assigned, nil
 }
 
+// runRead is runReviewPR's answer: the pull request of the claim's run, or of the issue's merge
+// where the claim ran no run (ran), and whether the claim reviews a head, with the issue and the
+// run it read them from, so the linked fallback (workflow's Engine.ReviewedPullRequest) reads
+// neither again.
+type runRead struct {
+	pr      *record.PullRequest
+	reviews bool
+	held    *record.Issue
+	run     record.Run
+	ran     bool
+}
+
 // runReviewPR is recordedReviewPR's read of the pull request of the claim's run, in tx.
-func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
+func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (runRead, error) {
 	held, err := w.records.Issue(ctx, tx, issue)
 	if err != nil {
-		return nil, false, err
+		return runRead{}, err
 	}
-	var run record.Run
-	ran := false
+	read := runRead{held: held}
 	if held != nil {
-		if run, ran, err = w.records.RunOfClaim(ctx, tx, issue, held.Generation, token); err != nil {
-			return nil, false, err
+		if read.run, read.ran, err = w.records.RunOfClaim(ctx, tx, issue, held.Generation, token); err != nil {
+			return runRead{}, err
 		}
 	}
-	if !ran {
+	if !read.ran {
 		if held != nil {
-			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue); err != nil {
-				return nil, false, err
+			if read.pr, err = w.records.MergePullRequestRow(ctx, tx, issue); err != nil {
+				return runRead{}, err
 			}
 		}
-		return pr, pr != nil || !claim.IsDeploymentRole(role), nil
+		read.reviews = read.pr != nil || !claim.IsDeploymentRole(role)
+		return read, nil
 	}
+	run := read.run
 	if run.Role != role {
-		return nil, false, nil
+		return runRead{held: held, run: run, ran: true}, nil
 	}
-	if pr, err = w.records.PullRequestRowOfRun(ctx, tx, run.Ref); err != nil {
-		return nil, false, err
+	if read.pr, err = w.records.PullRequestRowOfRun(ctx, tx, run.Ref); err != nil {
+		return runRead{}, err
 	}
 	// A custom review before implementation can finish before any pull request exists. Once
 	// its task advances, its idle launch can follow that task's subsequently opened pull request.
 	// Later review runs retain their own binding, including an ended run that named none.
-	if pr == nil && run.Mark == record.RunEnded && claim.IsDeploymentRole(role) && run.Ref.Kind() == record.PlaceStep {
+	if read.pr == nil && run.Mark == record.RunEnded && claim.IsDeploymentRole(role) && run.Ref.Kind() == record.PlaceStep {
 		before, err := w.precedesItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Task().String(), run.Ref.Position())
 		if err != nil {
-			return nil, false, err
+			return runRead{}, err
 		}
 		if before {
-			if pr, err = w.records.PullRequestRowOfTask(ctx, tx, run.Ref.Task()); err != nil {
-				return nil, false, err
+			if read.pr, err = w.records.PullRequestRowOfTask(ctx, tx, run.Ref.Task()); err != nil {
+				return runRead{}, err
 			}
 		}
 	}
-	reviews = pr != nil || !claim.IsDeploymentRole(role)
-	if !reviews && run.Ref.Kind() == record.PlaceStep {
-		reviews, err = w.followsItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
+	read.reviews = read.pr != nil || !claim.IsDeploymentRole(role)
+	if !read.reviews && run.Ref.Kind() == record.PlaceStep {
+		read.reviews, err = w.followsItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
 	}
-	return pr, reviews, err
+	return read, err
 }
 
 // assignedReviewPR is the pull request the built-in reviewer of issue reviews where the one its
@@ -677,21 +704,25 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 	return pr.HeadSHA, nil
 }
 
-// reviewCommits is the head selected by recordedReviewPR and the base tip GitHub answers for it
-// (readReviewBase), for a launch raised at raised (supervise.Claim.OwedStartSince), the zero time
-// where the claim records none. It answers "" and "" for a run of another role, and for a custom
-// review role with no recorded pull request except at its own step after its task's implementer
-// step. Every other missing pull request is refused.
-func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error) {
+// reviewCommits is the head selected by recordedReviewPR, the base tip GitHub answers for it
+// (readReviewBase) and the repository of that pull request, which holds both, for a launch raised
+// at raised (supervise.Claim.OwedStartSince), the zero time where the claim records none. It
+// answers "" and "" for a run of another role, and for a custom review role with no recorded pull
+// request except at its own step after its task's implementer step. Every other missing pull
+// request is refused.
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (reviewed ghrepo.Repository, head, base string, err error) {
 	pr, reviews, assigned, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || !reviews {
-		return "", "", err
+		return ghrepo.Repository{}, "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
+		return ghrepo.Repository{}, "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
+	}
+	if reviewed, err = ghrepo.Parse("the reviewed pull request's repository", pr.Repo); err != nil {
+		return ghrepo.Repository{}, "", "", err
 	}
 	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
-	return pr.HeadSHA, base, err
+	return reviewed, pr.HeadSHA, base, err
 }
 
 // firstMessageKeepEnds is when the keep of the first message that gave c its claim ends

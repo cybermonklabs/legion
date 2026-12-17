@@ -212,7 +212,7 @@ func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest
 		text += findingsClause(topic)
 	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
+		text += fmt.Sprintf(" Head %s is a merge of %s forward.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
 	return text, nil
@@ -380,7 +380,7 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		if err != nil {
 			return "", err
 		}
-		pull, links, err := e.pullRequestText(ctx, tx, s, read.row)
+		pull, links, err := e.pullRequestText(ctx, tx, s, rows, read.row)
 		if err != nil {
 			return "", err
 		}

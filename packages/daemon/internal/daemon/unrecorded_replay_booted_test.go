@@ -951,6 +951,29 @@ func (r *replayRow) record() replayRecord {
 	return rec
 }
 
+// approval is the row's pull request as the engine holds it whole (record.Store.PullRequestByNumber),
+// which the rules of an approval read, and the head its reviewer's decision approves, "" for none.
+func (r *replayRow) approval() (record.PullRequest, string) {
+	t := r.t()
+	t.Helper()
+	var pr *record.PullRequest
+	var approved string
+	if err := store.Transact(context.Background(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if pr, err = record.NewStore().PullRequestByNumber(ctx, tx, r.repo, r.number); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select coalesce((select decision->>'head' from phases where issue = $1 and role = 'reviewer' and decision->>'state' = 'approved'), '')`,
+			r.key).Scan(&approved)
+	}); err != nil {
+		t.Fatalf("read #%d of %s and %s's approval: %v", r.number, r.repo, r.key, err)
+	}
+	if pr == nil {
+		t.Fatalf("#%d of %s is not recorded", r.number, r.repo)
+	}
+	return *pr, approved
+}
+
 // kept is the kind of each fact kept for the row's pull request, in stream order.
 func (r *replayRow) kept() []string {
 	t := r.t()

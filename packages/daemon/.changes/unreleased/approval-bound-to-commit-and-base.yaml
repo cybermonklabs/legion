@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Pull-request approvals record their reviewed commit, base branch, GitHub review ID and, for a person's review, the person's login, on the reviewer's phase row alone.
+  A base change, a dismissal, a later request for changes and the approver's own commit end the approval: the review App's push or synchronize for the App's approval, the approving person's own push for a person's.
+  The merger is told no approval stands at the head. An end that changed the work (a request for changes, the approver's own commit, commits beyond a merge of the base, a rebase) returns the task to the step of its type that judges it, from its merge too, so the tester and the reviewer run again at the new head before the merge. An end that did not (a base change, a dismissal) leaves the task where it stands: the ended approval holds the merge, and the owner is told the round is stuck, once for each head and cause. A review given at the merge outside a run of the review step decides nothing, except a request for changes or a dismissal, which end the approval. The merger's texts at a merged-forward head say to merge it only after the daemon says the approval stands there.
+  The review list also ends an approval whose dismissal webhook did not arrive. A dismissal of another review leaves it unchanged; an approval an earlier release stored with no review ID is ended by the approver's dismissed review of the head it approved.
+  A changed head waits for the forward-merge comparison, also from an approval that ended, so a later merge of the base after an end moves no work back; a pending comparison tells the merger not to merge, and a passing comparison preserves the approval of the original commit. A comparison Dispatch could not read ends nothing: the approval reads pending, the read is queued again after a wait that grows from a minute to half an hour, and the owner is told once after the third such answer.
+  GitHub's `edited` event, a change of the title, the body or the base, no longer moves the recorded head.
+time: 2026-12-17T05:25:51Z
+custom:
+    Issue: INFRA-3570

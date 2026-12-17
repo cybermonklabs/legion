@@ -95,7 +95,7 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 	// A deciding review the pull request's record had not seen when this read looked it up: its
 	// webhook was lost, or is still on its way, and whichever copy comes second records nothing. A
 	// review an earlier read applied is not applied again.
-	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(deciding.ID, 10), clock(deciding.SubmittedAt))
+	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(deciding.ID, 10), clock(deciding.SubmittedAt), deciding.State)
 	fresh, err := w.unapplied(ctx, eventID)
 	if err != nil {
 		return 0, ctx.Err() == nil, ctx.Err() != nil
@@ -111,18 +111,7 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 	return deciding.ID, false, false
 }
 
-// reviewToApply is the review of reviews, GitHub's list of pr's, that the workflow would hold as
-// the pull request's newest deciding review had every webhook arrived, judged by the workflow's
-// own rule rather than by a second one beside it: of the reviews that decide
-// (intake.PullRequestReview.Decides) and are newer (intake.PullRequestReview.Order) than the
-// newest the pull request's record holds (record.PullRequest.ReviewSeen), the newest the
-// workflow refuses nothing in (workflow.Engine.RefusesRound). That one judgement answers both
-// halves: who wrote the review - a review-App review read against the session recorded on the
-// reviewer's claim (workflow.Engine.ReviewerSession, read once per pull request that has a
-// candidate), anyone else's against the write access GitHub gives the account as a webhook's
-// review reads it (intake.ResolveAuthorCanWrite with reviewerCanWrite) - and the head the
-// review says it read, and it says of a refusal whether it stands at every head
-// (workflow.RefusedAtEveryHead), which is what this read remembers one by.
+// reviewToApply chooses the newest admissible decision or the recorded approval's dismissal.
 //
 // GitHub lists reviews in the order they were created, and a draft keeps its place when it is
 // submitted later, so the list's order decides nothing. Its body is the review's whole body,
@@ -166,9 +155,27 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 // read of the issue asks again.
 func (w *workflowRuntime) reviewToApply(ctx context.Context, github githubrest.Client, pr record.PullRequest, reviews []githubReview) (intake.PullRequestReview, bool, error) {
 	var candidates []intake.PullRequestReview
+	var dismissal intake.PullRequestReview
+	var approval *record.ReviewDecision
+	approvalRead := false
 	for _, listed := range reviews {
 		review := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: listed.ID, SubmittedAt: listed.SubmittedAt,
 			State: strings.ToLower(listed.State), CommitID: listed.CommitID, Author: listed.User.Login, Body: listed.Body, ReadFromList: true}
+		if review.State == "dismissed" && review.ID != 0 {
+			if !approvalRead {
+				if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					approval, err = w.engine.ApprovalOf(ctx, tx, pr)
+					return err
+				}); err != nil {
+					return intake.PullRequestReview{}, false, fmt.Errorf("read the approval of %s#%d: %w", pr.Repo, pr.Number, err)
+				}
+				approvalRead = true
+			}
+			if approval != nil && approval.State == "approved" && approval.EndedReason == "" && approval.ReviewID == review.ID {
+				dismissal = review
+			}
+		}
 		if !review.Decides() {
 			continue
 		}
@@ -224,7 +231,7 @@ func (w *workflowRuntime) reviewToApply(ctx context.Context, github githubrest.C
 			w.refuseReview(review.ID)
 		}
 	}
-	return intake.PullRequestReview{}, false, nil
+	return dismissal, dismissal.ID != 0, nil
 }
 
 // reviewRefused is whether this process has already judged the review GitHub lists under id and

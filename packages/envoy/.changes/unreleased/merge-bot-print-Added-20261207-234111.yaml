@@ -17,9 +17,7 @@ body: |-
   results keep a cause unknown. Success, neutral and skipped are passed work; ci-ok
   aggregate-failure and fail-fast cancellation retain their own rules.
   An issue-linked candidate also needs each acceptance:owner step of its newest plan
-  to have passed with a full accepted head. That acceptance must stand at the current
-  head or have a clean-base-merge-only suffix proved by the conflict worker; an own
-  commit needs another pass. Default plans can require acceptance, while no plan or
+  to have passed with a full accepted head. Default plans can require acceptance, while no plan or
   no such step adds no hold.
   Before-merge checks remain a separate readiness fact. Missing or unreadable acceptance
   evidence fails closed, with a fixed acceptance refusal or unread-results reason.
