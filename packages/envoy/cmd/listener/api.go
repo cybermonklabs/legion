@@ -906,9 +906,10 @@ func boundScaledTo(bound, budget time.Duration) time.Duration {
 // in a build whose budget is shorter (shortBudgetListenerBinary), whose clients keep the bus's own
 // waits. listenerDialOptions hands them to every bus client the listener connects (after
 // natsStart.options' storeRequestWaitBuild wait, so they win in the alone rigs). They reach the
-// waits bus.WithRequestWait names, and neither a JetStream context a package opens on the client's
-// connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a deadline
-// the bus arms from bus.RequestTimeout itself.
+// waits bus.WithRequestWait names, the default of each jetstream handle the bus opens on the
+// client's connection among them (bus.WithJetStreamDefaultTimeout), and neither a JetStream
+// context a package opens on that connection with a MaxWait of its own (store.Open,
+// session.OpenSessionRegistry) nor a deadline the bus arms from bus.RequestTimeout itself.
 func listenerRequestWaitOptions() []bus.ConnectOption {
 	if listenerSendRequestBudget <= sendRequestBudget {
 		return nil
@@ -1620,22 +1621,24 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-// publisherLanes are the two lanes of notifications.> that one publisher alone writes, each with
+// publisherLanes are the three lanes of notifications.> that one publisher alone writes, each with
 // the source that publisher alone writes under and the publisher the route's refusals name. The
 // Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-// deciding review from an event on GitHub's lane; Envoy's clients show an envelope of source
+// deciding review from an event on GitHub's lane; a reader of the CI lane (contracts.CITopicPrefix)
+// takes each workflow_job there as GitHub's body; Envoy's clients show an envelope of source
 // dispatch as Dispatch's delivery and one of source github as GitHub's event
 // (packages/envoy-client's delivery.ts and dispatch-subscribe.ts). The publish deny of every
-// other user's grant refuses a direct publish on either lane (packages/envoy/natsgrant,
-// dispatchLane and githubLane), and no grant reads an envelope's source. No grant can refuse a
-// caller of this route on the two listeners whose own user holds a lane: the listener beside
-// envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher writes
-// its lane straight to NATS, so no caller of this route needs either lane, nor either source but
-// Dispatch, for its delivery of a post and for a role publish that asks for a keep time
+// other user's grant refuses a direct publish on each lane (packages/envoy/natsgrant,
+// dispatchLane, githubLane and ciLane), and no grant reads an envelope's source. No grant can
+// refuse a caller of this route on the two listeners whose own user holds a lane: the listener
+// beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher
+// writes its lane straight to NATS, so no caller of this route needs any of the lanes, nor either
+// source but Dispatch, for its delivery of a post and for a role publish that asks for a keep time
 // (refuseDispatchPost, parseKeepFor, publisherSourceRefusal).
 var publisherLanes = []struct{ prefix, source, publisher string }{
 	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
 	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
+	{contracts.CITopicPrefix, "github", "the listener that receives GitHub's webhook"},
 }
 
 // publisherSourceRefusal is why a message under source, a source one publisher alone writes under
@@ -1652,8 +1655,8 @@ func publisherSourceRefusal(source string) string {
 }
 
 // publishHandler rejects a body under a source one publisher alone writes (publisherSourceRefusal),
-// on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane and
-// GitHub's lane (publisherLanes), every Legion wake subject (bus.IsLegionWakeSubject) and the
+// on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane,
+// GitHub's lane and the CI lane (publisherLanes), every Legion wake subject (bus.IsLegionWakeSubject) and the
 // listener's own lanes, the kept, resume and takeover ones, and sends the envelope. A role topic
 // is forwarded to its holder, answered once confirmed or when publishDeliveryWindow from the
 // request's arrival has passed
@@ -1796,10 +1799,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "cannot publish to agent topics; use /v1/messages/send for direct agent messages")
 			return
 		}
-		// Dispatch's lane and GitHub's lane are refused by name, as the agent topics are: the Legion
-		// daemon acts on an event there as its publisher's own, and on the listener beside
-		// envoy-dispatch and on the webhook listener no grant refuses a caller of this route the
-		// lane (publisherLanes).
+		// Dispatch's lane, GitHub's lane and the CI lane are refused by name, as the agent topics
+		// are: a reader of each takes an event there as its publisher's own, and on the listener
+		// beside envoy-dispatch and on the webhook listener no grant refuses a caller of this route
+		// the lane (publisherLanes).
 		for _, lane := range publisherLanes {
 			if strings.HasPrefix(request.Topic, lane.prefix) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
