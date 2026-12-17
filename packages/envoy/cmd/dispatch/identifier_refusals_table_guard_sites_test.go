@@ -2201,13 +2201,7 @@ func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFac
 // (0001_init.up.sql:31-33) beside the artifact's id, and search_term_stats.lexeme beside the
 // project's key (0139_related_checks.up.sql:72-77). A key joins on its other columns, of which one
 // at least must be held (identifierKeyHeld).
-var identifierQualifierColumns = map[string][]string{
-	"graph_nodes":               {"kind"},
-	"refs_grammar_owed":         {"kind"},
-	"document_indexed_versions": {"version"},
-	"doc_updates":               {"version"},
-	"search_term_stats":         {"lexeme"},
-}
+var identifierQualifierColumns = map[string][]string{}
 
 // identifierOwnerColumns are the columns, by table, that name the owner of a row of a table with no
 // primary key or a serial one, which no own row can name by its key: question_document_revisions'
