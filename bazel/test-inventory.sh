@@ -29,8 +29,6 @@
 # Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
 # - is in the data of at least one test that is not ci-inner, which runs it;
-# - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
-#   goes on the wrapper;
 # - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
 #   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
 #   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
@@ -50,7 +48,8 @@
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
 # - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
 #   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
-#   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
+#   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
+#   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
 #   them);
 # - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
@@ -224,6 +223,9 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 
 try:
@@ -326,10 +328,12 @@ def f1(name):
         problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
-# A Bun test target runs the runner of bazel/bun/defs.bzl; it installs unless tagged bun-no-install.
-bun = [name for name in tests if graph.listed(name, "srcs", re.escape(BUN_RUNNER))]
+# A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
+# runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
+bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
 if not bun:
-    problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+    problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                    f"{BUN_RUNNER}, so no Bun test target exists")
 else:
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
@@ -408,9 +412,6 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
     (if ($wrappers | length) > 0 then empty else
        "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
      end),
-    (if tagged("daily-compare") then
-       "\($inner.name) is tagged ci-inner and daily-compare: the daily comparison pairs only the tests it selects, so the tag goes on the test that wraps it\(if ($wrappers | length) > 0 then " (" + ([$wrappers[].name] | join(", ")) + ")" else "" end), never on its inner"
-     else empty end),
     ($wrappers[] as $wrapper
      | ($attrs | split(","))[] as $attr
      | ($inner.attrs[$attr] // {set: false, values: []}) as $i
