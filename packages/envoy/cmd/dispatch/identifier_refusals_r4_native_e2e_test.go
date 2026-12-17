@@ -3594,6 +3594,12 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			},
 		})
 	if r4NativeHoldsLoneCR(holderID) {
+		for i, line := range strings.Split(hLogs, "\n") {
+			if strings.Contains(line, leftTok) || strings.Contains(line, rightTok) {
+				masked := strings.NewReplacer(leftTok, "<L>", rightTok, "<R>").Replace(line)
+				t.Logf("diag-leak: case=%s line[%d]=%s", t.Name(), i, strconv.Quote(masked))
+			}
+		}
 		r4NativeAssertNoLeakOnH(t, "r4/target-read/moved-role-send", hAns.body, hAns.header, strings.Split(hLogs, "\n"),
 			[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}}, nil)
 	}
