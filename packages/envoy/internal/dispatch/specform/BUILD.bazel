@@ -1,4 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
+
+# The test that builds this package's tests again with coverage counters, with the declared Go SDK
+# in the checkout (counted_work_test.go's countedBinary): specform_counted_test.
+# keep
+COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
 
 go_library(
     name = "specform",
@@ -47,15 +53,50 @@ go_test(
         "visible_test.go",
         "work_test.go",
     ],
+    # The counted row is specform_counted_test's.
+    args = [
+        "-test.skip",
+        anchored(COUNTED),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":specform"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# The counted row: it builds this package's tests again with coverage counters (go list, go test
+# -c), with the declared Go SDK and module proxy, in the tree of its declared files (source_tree,
+# testcheckout): the counted packages' sources (counted_go_srcs), this package's test files and
+# testdata, and the workspace and module files (the go tool's //:go_work). A file it does not
+# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+# keep
+go_test_part(
+    name = "specform_counted_test",
+    of = "specform_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
+    ],
+    data = glob([
+        "*_test.go",
+        "testdata/**",
+    ]) + [":counted_go_srcs"],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    deps = [":specform"] + [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testwait",
