@@ -226,6 +226,7 @@ go_test(
         "recovery_test.go",
         "refusal_subject_choice_test.go",
         "refusal_subject_test.go",
+        "refused_message_end_test.go",
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",

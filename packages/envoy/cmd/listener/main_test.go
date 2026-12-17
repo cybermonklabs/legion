@@ -3865,6 +3865,7 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		sessions:          sessions,
 		machineID:         "test-machine",
 		ledger:            testDeliveryLedger(t, client.Conn, "test-machine", "boot-test"),
+		refusals:          testRefusalLedger(t, client.Conn, "test-machine"),
 		logger:            logging.NewWithWriter("test", logs),
 		messagesReceived:  met.NewCounter("test_messages_received", "test"),
 		messagesDelivered: met.NewCounter("test_messages_delivered", "test"),
@@ -3873,15 +3874,19 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		roleKeptExpired:   met.NewCounter("test_role_kept_expired", "test"),
 		// The walk's other counts, and its dead letters stored as main.go stores them, on the
 		// sender's agent subject of this test's own stream.
-		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
-		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
-		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
-		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
-		roleKeptSweepPasses:   met.NewCounter("test_role_kept_sweep_passes", "test"),
-		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
-		publishDeadLetter:     client.PublishStoredAs,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
+		roleDeadLetters:               met.NewCounter("test_role_dead_letters", "test"),
+		relayUndeliverable:            met.NewCounter("test_relay_undeliverable", "test"),
+		relayRefusalEventsUnshared:    met.NewCounter("test_relay_refusal_events_unshared", "test"),
+		relayRefusalEventsUnpublished: met.NewCounter("test_relay_refusal_events_unpublished", "test"),
+		publishRefusedMessageEnd:      client.PublishStoredAs,
+		roleKeptExpiryNotices:         met.NewCounter("test_role_kept_expiry_notices", "test"),
+		roleKeptUndecodable:           met.NewCounter("test_role_kept_undecodable", "test"),
+		roleKeptSweepWalked:           met.NewCounter("test_role_kept_sweep_walked", "test"),
+		roleKeptSweepPasses:           met.NewCounter("test_role_kept_sweep_passes", "test"),
+		roleKeptSweepHoldAge:          met.NewGauge("test_role_kept_sweep_hold_age", "test"),
+		publishDeadLetter:             client.PublishStoredAs,
+		publishExpiryNotice:           client.PublishKeptCopyExpiry,
+		keepPublish:                   client.PublishStoredAckKeptFor,
 		// The handler refuses a config without its set of held-back agent messages, its kept-lane
 		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
 		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so
@@ -3934,6 +3939,14 @@ func testDeliveryLedger(t testing.TB, conn *natsgo.Conn, machineID, boot string)
 		Boot:          boot,
 		TakeoverAfter: 5*time.Second + ledgerTakeoverMargin,
 	})
+}
+
+// testRefusalLedger opens machineID's refusal ledger on conn as main does (refusalLedgerOn): the
+// machine's shared one, or, where the connection's grant refuses the refusals bucket, as a rig
+// that connects under a narrowed grant does, the pod's own, in process.
+func testRefusalLedger(t testing.TB, conn *natsgo.Conn, machineID string) dedupe.Refusals {
+	t.Helper()
+	return refusalLedgerOn(t.Context(), conn, 1, machineID, func(string) {}, logging.New("test"))
 }
 
 // uncancelled is the durable's handler as a plain NATS one, for a test that drives it with no

@@ -774,7 +774,7 @@ func TestARoleFrameWhoseTakeOverIsReachedAfterTheTermEndedCopiesAndAcksNothing(t
 	msg.SessionAcker = acker
 
 	endTerm()
-	taken := rig.relays.takeOverFrame(ctx, run.sessionID, msg)
+	taken, ended := rig.relays.takeOverFrame(ctx, run.sessionID, msg)
 	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 0 {
 		t.Fatalf("the role's kept lane holds %d copies of a role message the relay judged after its term ended, want none: the judgement acted once the next holder may hold the session's consumer", copies)
 	}
@@ -786,6 +786,9 @@ func TestARoleFrameWhoseTakeOverIsReachedAfterTheTermEndedCopiesAndAcksNothing(t
 	}
 	if !taken {
 		t.Fatal("the relay left a role message it judged after its term ended to be sent to the session, which holds no claim on its role")
+	}
+	if ended {
+		t.Fatal("the relay reports it ended a role message it left unanswered at the consumer, which hands it to the session's next relay")
 	}
 	if _, ackPending := consumerCounts(t, rig, run.sessionID); ackPending != 1 {
 		t.Fatalf("%d of the consumer's messages await an ack, want the role message the relay left unanswered", ackPending)

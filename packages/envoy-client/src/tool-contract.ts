@@ -76,7 +76,8 @@ export const PUBLISHED_DELIVERY =
   "the listener that receives GitHub's webhook publishes on GitHub's lane; " +
   "notifications.legion.wake and each project's notifications.legion.<project>.wake, since only " +
   "the listener reports a Legion pod wake; and a topic " +
-  "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
+  "under notifications.envoy.kept., notifications.envoy.resume., notifications.envoy.takeover. " +
+  "or notifications.envoy.refused_message_end., " +
   `since those lanes are the listener's own. ${storedDelivery(
     "Every other topic the stream captures is stored",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))

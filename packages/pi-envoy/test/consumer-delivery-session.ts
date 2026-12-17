@@ -147,12 +147,17 @@ export async function bootConsumer(
      *  message an event carried in part (`wholeCarriedBody`). A row whose host moves inside
      *  that read answers it from an async callback, as Dispatch's own answer takes time. */
     readonly dispatch?: (url: URL) => Response | undefined | Promise<Response | undefined>;
+    /** Answers the `count`th reply the session posts to Dispatch (from 1), instead of the `{}`
+     *  of a reply Dispatch took: a row refuses a reply with an answer of its own. Every reply
+     *  is listed in `dispatchReplies` whatever it was answered. */
+    readonly reply?: (url: URL, count: number) => Response | undefined;
     /** The session the host has open, read at each call: a row moves the host by changing what
      *  it answers, with no session event fired for the move. */
     readonly hostSessionID?: () => string;
     /** The host refuses every card this answers true for, as a host that cannot take one
-     *  does: the frame fails, and its third delivery is given up on, which is when the
-     *  session is told what it was never shown (`@legion/envoy-client/consumer-delivery`). */
+     *  does: the frame is refused, and the relay client holds it, and every frame after it,
+     *  and gives it to the host again until the bound, past which the session is told what it
+     *  was never shown (`@legion/envoy-client/consumer-delivery`). */
     readonly refuseCard?: (message: SentCard) => boolean;
     /** Answers `POST /v1/interests/unsubscribe` (`{}` without it); a throw is no answer. */
     readonly unsubscribe?: () => Response;
@@ -190,7 +195,7 @@ export async function bootConsumer(
     const url = new URL(input.toString());
     if (url.pathname.endsWith("/reply")) {
       dispatchReplies.push(url.pathname);
-      return response({});
+      return options.reply?.(url, dispatchReplies.length) ?? response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {

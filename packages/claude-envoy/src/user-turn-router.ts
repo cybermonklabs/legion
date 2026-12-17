@@ -50,7 +50,11 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
-import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import type {
+  ChannelNotification,
+  ChannelNotificationOutcome,
+  ChannelQueued,
+} from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
@@ -319,9 +323,13 @@ export interface UserTurnRouterOptions {
   ) => Promise<void>
   /**
    * Where a person's own message goes in a Legion pane: the bridge's inbox, which makes it a user
-   * turn (`./legion-inbox`). Undefined in a terminal session, where it goes to the mod.
+   * turn (`./legion-inbox`), and which calls `queued` once its line is in the bridge's queue.
+   * Undefined in a terminal session, where it goes to the mod.
    */
-  readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
+  readonly inbox?: (
+    input: ChannelNotification,
+    queued?: ChannelQueued,
+  ) => Promise<ChannelNotificationOutcome>
   /** Refreshes the live view's settings frame, so the header already shows a pick's new value
    *  when the reply naming it arrives. */
   readonly refreshSettings: () => void
@@ -339,11 +347,14 @@ type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
 /** Wait for a Stop to settle before handing off an already accepted person message. */
 type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
 
+/** A plain handoff hands the host write `queued` (`ChannelQueued`) where its host queues lines. */
 export type PreparedUserTurn =
   | { readonly acceptedKind: "command"; readonly handoff: () => void }
   | {
       readonly acceptedKind?: "plain"
-      readonly handoff: () => void | Promise<void> | Promise<PersonWriteOutcome>
+      readonly handoff: (
+        queued?: ChannelQueued,
+      ) => void | Promise<void> | Promise<PersonWriteOutcome>
     }
 
 export interface UserTurnRouter {
@@ -493,6 +504,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     startHandoff: () => void,
     acceptingSessionId: string,
     guardWrite: GuardPersonWrite | undefined,
+    queued: ChannelQueued | undefined,
   ): Promise<PersonWriteOutcome> => {
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -538,12 +550,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (row !== undefined) record(row, turn.messageId)
       } else {
-        const outcome = await options.inbox({
-          content: turn.body,
-          eventId: turn.messageId,
-          messageId: turn.messageId,
-          ...(blocks.length > 1 ? { blocks } : {}),
-        })
+        const outcome = await options.inbox(
+          {
+            content: turn.body,
+            eventId: turn.messageId,
+            messageId: turn.messageId,
+            ...(blocks.length > 1 ? { blocks } : {}),
+          },
+          queued,
+        )
         if (outcome !== "taken") {
           forgetRow(expected)
           return outcome
@@ -787,7 +802,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       return {
         acceptedKind: "plain",
-        handoff: () =>
+        handoff: (queued) =>
           inject(
             delivery,
             turn,
@@ -795,6 +810,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             startHandoff,
             acceptingSessionId,
             guardWrite,
+            queued,
           ),
       }
     },

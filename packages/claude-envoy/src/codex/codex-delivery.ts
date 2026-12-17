@@ -21,17 +21,20 @@ import {
  *   mid-turn at the same point, its next request, or after the turn.
  *
  * Whether a turn runs is what the session's transcript last said (`turnStarted`, `turnEnded`,
- * from `./codex-transcript`). A write resolves once the line is in the session - Codex stored
- * it in its queue, or the hook took it into the turn - and rejects when `codex queue` failed, so
- * the Envoy frame it carries is not answered and the listener sends it again.
+ * from `./codex-transcript`). A write calls `queued` once its line is in the session's own
+ * ordered queue - `codex queue` returned, or the line is in the inbox, whose lines the hook and
+ * the turn's end take in order - and resolves once the line is in the session - Codex stored it
+ * in its queue, or the hook took it into the turn. It rejects when `codex queue` failed, so the
+ * Envoy frame it carries is not answered: one never queued is given to the session again, and one
+ * that was goes back to the stream.
  *
- * Every write settles, because the session's frames are written one behind another and one that
- * never settled would hold back every later one: a write's waiter is in place before its line can
- * be seen, so whatever takes the line, a sweep or the hook, finds the write to settle; a line the
- * hook did not take is queued at the turn's end, and, while no turn runs, by a sweep every
- * `pollMs`; a sweep looks at the inbox of every session a line still waits in, so a `/new` that
- * moves the session to another id while a line waits for the old one queues it for the new one;
- * and a sweep that fails is logged and tried again rather than ending the ones after it.
+ * Every write settles, because the Envoy frame a write carries is answered only when it settles,
+ * and one that never settled would never be answered: a write's waiter is in place before its
+ * line can be seen, so whatever takes the line, a sweep or the hook, finds the write to settle; a
+ * line the hook did not take is queued at the turn's end, and, while no turn runs, by a sweep
+ * every `pollMs`; a sweep looks at the inbox of every session a line still waits in, so a `/new`
+ * that moves the session to another id while a line waits for the old one queues it for the new
+ * one; and a sweep that fails is logged and tried again rather than ending the ones after it.
  */
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
@@ -49,7 +52,7 @@ export interface CodexDeliveryOptions {
 }
 
 export interface CodexDelivery {
-  deliver(item: CodexInboxItem): Promise<void>
+  deliver(item: CodexInboxItem, queued?: () => void): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
   /** The session ended (`SessionEnd`, which Codex runs when it unloads the thread,
@@ -144,7 +147,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   }
 
   return {
-    async deliver(item) {
+    async deliver(item, queued) {
       requireOpen()
       // Reserve the read's place synchronously, before it can replay an end that asks for a
       // sweep. Older sweeps finish first; sweeps requested by the read run after classification
@@ -164,6 +167,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       }
       if (!running) {
         await options.queue(item)
+        queued?.()
         return
       }
       const directory = options.inboxDirectory(options.sessionId())
@@ -190,6 +194,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         waiting.delete(name)
         throw error
       }
+      queued?.()
       // The turn may have ended while the line was being written, after its sweep ran. A session
       // that ended meanwhile gets the line once it runs again, as the poll waits for that too.
       if (!running && !ended) void sweep()

@@ -1,11 +1,14 @@
 // The extension's consumer-delivery rows on the relay itself: the relay subject the session opens
 // before it registers, each frame's answers and their order, the resume point and the follows the
 // session file carries, the session's only subscriptions and its connection probe, a reconnect's
-// new epoch, a gap, and a relayed subscription removal. The rows on the outage report are in
-// `consumer-delivery-outage.test.ts`, and the rows on the card a frame becomes are in
-// `consumer-delivery-cards.test.ts`. Each of the three files has the `describe` "consumer
-// delivery". They are apart from `envoy.test.ts` and from each other so that each file holds the
-// rows of one subject and stays under 1,000 lines.
+// new epoch, a gap, a relayed subscription removal, and the class each refusal of a frame reaches
+// the relay client with. The rows on the outage report are in
+// `consumer-delivery-outage.test.ts`, the rows on the card a frame becomes are in
+// `consumer-delivery-cards.test.ts`, and the rows on strict order (a refused frame holding the
+// frames after it, the bound, work after placement) are in `consumer-delivery-order.test.ts`.
+// Each of the four files has the `describe` "consumer delivery". They are apart from
+// `envoy.test.ts` and from each other so that each file holds the rows of one subject and stays
+// under 1,000 lines.
 // They boot one session (`../test/consumer-delivery-session`) on one harness
 // (`../test/extension-harness`).
 //
@@ -37,6 +40,7 @@ import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { until } from "@legion/test-fixtures/wait";
 import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
@@ -58,6 +62,7 @@ import {
   rowSessionShutdown,
   sessionContext,
   settle,
+  targetedDispatchEnvelope,
   useExtensionHarness,
 } from "../test/extension-harness";
 import {
@@ -612,6 +617,190 @@ describe("consumer delivery", () => {
       // The base was never released, not even for the registration to add it back: the resume
       // released the person's unfollow alone.
       expect(registry.releases.slice(releasesBefore).flat()).toEqual([unfollowed]);
+    })
+  );
+
+  // Each refusal reaches the consumer with its class, which the summary of its episode names on
+  // the reply subject of the frame that ends it (`@legion/envoy-client/consumer-delivery`): the
+  // frame the host takes ends it `taken`, and the relay's close ends it `closed`. A refused frame
+  // is held, with every frame after it, and goes to the host again a second on. Each frame is
+  // held from its relay to its answer, so these rows relay on the test's clock (`onPassClock`),
+  // as this file's header says, which also holds the times the summary reads.
+  test(
+    "a frame relayed while the host is on another session is refused as switch, holds the frame after it, and is taken when the host is back",
+    inRow(async () => {
+      let live = SESSION;
+      const session = await bootConsumer("consumer-refusal-switch", { hostSessionID: () => live });
+      await onPassClock(async (clock) => {
+        // The host is on another conversation, with no handler fired for the move.
+        live = "ses_refusal_elsewhere";
+        const refused = session.relay(1, peer("refused-moved"));
+        await clock.hold("the moved frame's refusal", () =>
+          session.replies(refused).includes("refused:switch")
+        );
+        live = SESSION;
+        const next = session.relay(2, peer("after-moved"));
+        await clock.turns(50, "the next frame, held behind the refused one");
+        expect(session.replies(next)).toEqual(["received"]);
+        await clock.advance(1_000);
+        await clock.hold("the next frame's done", () => session.replies(next).includes("done"));
+
+        expect(session.replies(refused)).toEqual([
+          "received",
+          "refused:switch",
+          "refusal:taken:1000:0:1:switch",
+          "done",
+        ]);
+        expect(session.replies(next)).toEqual(["received", "done"]);
+      });
+    })
+  );
+
+  test(
+    "a frame still held when the host switches to another session is closed as switch, its summary just before its nak",
+    inRow(async () => {
+      const session = await bootConsumer("consumer-refusal-close-switch", { turn: "streaming" });
+      let held = "";
+      await onPassClock(async (clock) => {
+        held = session.relay(1, peer("held-at-switch"));
+        await clock.hold(
+          "the held frame's card",
+          () => session.cards("evt-held-at-switch").length > 0
+        );
+      });
+      await session.fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        {
+          ...sessionContext("ses_refusal_switched"),
+          hasPendingMessages: () => false,
+          isIdle: () => true,
+        }
+      );
+      await until(
+        "the held frame's nak",
+        rowProbe(() => session.replies(held).includes("nak"))
+      );
+
+      expect(session.replies(held)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:switch",
+        "refused:switch",
+        "nak",
+      ]);
+    })
+  );
+
+  test(
+    "a frame still held when the session stops is closed as shutdown, its summary just before its nak",
+    inRow(async () => {
+      const session = await bootConsumer("consumer-refusal-close-shutdown", { turn: "streaming" });
+      let held = "";
+      await onPassClock(async (clock) => {
+        held = session.relay(1, peer("held-at-stop"));
+        await clock.hold(
+          "the held frame's card",
+          () => session.cards("evt-held-at-stop").length > 0
+        );
+      });
+      await session.stop();
+
+      expect(session.replies(held)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:shutdown",
+        "refused:shutdown",
+        "nak",
+      ]);
+    })
+  );
+
+  // A Legion controller holds a person's Dispatch request back while its start turn is due
+  // (`checkControllerRequest`): the relay client gives it to the host again after startup.
+  test(
+    "a person's request a controller holds back for its start turn is refused as startup_deferral, and taken once the start turn is sent",
+    inRow(async () => {
+      const message = "11111111-1111-4111-8111-111111111111";
+      const session = await bootConsumer("consumer-refusal-startup", {
+        dispatch: (url) =>
+          url.pathname.endsWith(`/messages/${message}`)
+            ? response({
+                message: {
+                  id: message,
+                  body: "Delivery aside refusal-startup",
+                  author: { kind: "user", id: "alice" },
+                  deleted_at: null,
+                  deliveries: [{ session_id: SESSION, attempt: 1, delivery: "aside" }],
+                },
+                replies: [],
+              })
+            : undefined,
+      });
+      const plugin = envoyPluginInterface();
+      plugin.roleClaim.controllerProcess = true;
+      plugin.startupTurn = { session: SESSION, sentAt: undefined };
+      await onPassClock(async (clock) => {
+        // The read of the stored request first reads the session's envoy.json files from disk.
+        const deferred = session.relay(1, targetedDispatchEnvelope("aside", "refusal-startup"));
+        await clock.wait("the deferred request's refusal", () =>
+          session.replies(deferred).includes("refused:startup_deferral")
+        );
+        plugin.startupTurn = undefined;
+        const next = session.relay(2, peer("after-startup"));
+        await clock.advance(1_000);
+        await clock.wait("the next frame's done", () => session.replies(next).includes("done"));
+
+        expect(session.replies(deferred)).toEqual([
+          "received",
+          "refused:startup_deferral",
+          "refusal:taken:1000:0:1:startup_deferral",
+          "done",
+        ]);
+        expect(session.replies(next)).toEqual(["received", "done"]);
+      });
+    })
+  );
+
+  // A late BTW's card is for the session the frame names; with the host gone from it inside the
+  // read of its body, the card is handed to nobody and its delivery claim is released.
+  test(
+    "a frame whose delivery claim the host released is refused as claim_release, and taken on its next hand-off",
+    inRow(async () => {
+      let live = SESSION;
+      let reads = 0;
+      const session = await bootConsumer("consumer-refusal-claim", {
+        hostSessionID: () => live,
+        dispatch: (url) => {
+          if (!url.pathname.includes("/messages/")) return undefined;
+          // The host moves inside the first read alone.
+          reads += 1;
+          if (reads === 1) live = "ses_refusal_claim_elsewhere";
+          return response({
+            message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+            replies: [],
+          });
+        },
+      });
+      await onPassClock(async (clock) => {
+        const released = session.relay(
+          1,
+          targetedDispatchEnvelope("btw", "refusal-claim", { bodyTruncated: true }),
+          { delivered: 2 }
+        );
+        await clock.wait("the released frame's refusal", () =>
+          session.replies(released).includes("refused:claim_release")
+        );
+        live = SESSION;
+        const next = session.relay(2, peer("after-claim"));
+        await clock.advance(1_000);
+        await clock.wait("the next frame's done", () => session.replies(next).includes("done"));
+
+        expect(session.replies(released)).toEqual([
+          "received",
+          "refused:claim_release",
+          "refusal:taken:1000:0:1:claim_release",
+          "done",
+        ]);
+        expect(session.replies(next)).toEqual(["received", "done"]);
+      });
     })
   );
 });

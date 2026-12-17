@@ -1,0 +1,69 @@
+kind: Added
+body: |-
+  A session's client may now answer a frame `undeliverable`, then `done`, when its host
+  refused the frame's message for longer than the client waits. The relay ends the
+  frame at the `undeliverable` and passes over the `done` after it. When the message
+  was sent to the session, on its agent subject or forwarded to it for a role, and names
+  the session that sent it, the relay stores one dead letter from Envoy on the sender's
+  agent subject. The letter names the recipient, the message's event id and the message,
+  says when the stream stored it and why Envoy did not deliver it (the session refused
+  it for longer than Envoy waits, or, where the relay heard no refusal, it reached the
+  session after a later message), and tells the sender to send it again as a new
+  message. Its message id and dedupe key are
+  `envoy.undeliverable.<recipient session>.<stream id>.<sequence>`, so the stream keeps
+  one letter for each message, whatever number of copies, runs or pods send it. The relay
+  acks the message once the letter is stored, or at once for a message on a followed
+  topic, a message that names no sending session (a GitHub event, a daemon notice, a
+  dead letter) and a message from Envoy. A publish that fails for a reason that can pass
+  is tried again after 1 s, doubling to 30 s, with the message's ack wait kept alive,
+  while the relay's run holds the session, and each try starts only while the pod
+  serves its receive term; a run that ends first, or a pod past its term, leaves the
+  message unacked for the session's next relay, whose copy the client answers
+  undeliverable again. A publish refused for good is logged at ERROR and the message is acked. The
+  relay publishes off its reply callback, so a slow publish holds up no other session's
+  receipts. It writes one line, `session relay marked a message undeliverable`, and
+  counts `envoy_relay_undeliverable_total{result}`: `stored`, `refused`,
+  `not_addressed` or `left`.
+  A relay socket forwards `undeliverable`.
+  The refusal measurement follows the client that holds a refused frame: a
+  `refused:<class>` with no nak after it now counts as a refusal of its message, so
+  `session relay saw a refused frame end` is written for a message with a nak or a
+  class, with a new `refusals` field counting the classes heard beside `naks`. The
+  undeliverable mark's final result ends the message's line with end `undeliverable`, and a refusal
+  summary may end `undeliverable` too:
+  `refusal:undeliverable:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`.
+  A refused message's end on a pod (a done after refusals, an undeliverable at its
+  final result, an end the relay makes itself) emits one structured event,
+  `refused_message_end`: `session_id`, `stream_id`, `stream_seq`; `dispatch_delivery`
+  (`resource` `message` or `comment`, `id`, `attempt`) for a Dispatch delivery alone;
+  `classes`; `first_refusal_at` and `last_refusal_at`, wall-clock milliseconds, when a
+  refusal was heard; and `end`. The listener writes it as one log record and publishes
+  it as a stored message on `notifications.envoy.refused_message_end.<session token>`, a
+  new lane of the listener's own (stream configuration generation 6) that no consumer
+  filter takes and no session may register or publish to, under the message id
+  `envoy.refused_message_end.<session>.<stream id>.<sequence>`. A publish that fails is
+  logged at WARN and counted on `envoy_relay_refusal_events_unpublished_total{cause}`
+  (`denied`, `failed`). The event is emitted once for each message across the
+  machine's pods: each refusal heard is written, at most one write of a message in
+  flight, to the message's record in a new bucket, `envoy_refusals`, under
+  `refusal.<durable>.<hash>.<session>`, kept for the stream's 72 h duplicate window, so
+  a message refused at a pod's stop and taken by the session's next process hours later
+  ends with its history; an end merges what its pod heard and flips the record's
+  `emitted` with one conditional write, so only the pod whose write flips it emits,
+  with every pod's history. A session leaving a pod (term end, move, stop) and an
+  eviction past the per-session cap emit no event; the per-message line keeps its
+  loss-reason ends. A done, or an end the relay makes itself, of a message the pod
+  holds no entry of reads the record when the message comes again or its frame heard a
+  refusal. When the record cannot be read or written, the pod logs
+  `delivery ledger unavailable` at WARN and emits from what it heard itself, its frame's
+  classes and summary included. A listener whose NATS grant lacks `envoy_refusals` logs
+  `refusals bucket refused by the NATS grant` at ERROR and keeps its records in its own
+  process. Each event either emits is counted on
+  `envoy_relay_refusal_events_unshared_total`, since another pod may emit the same
+  message's end. The listener grant (`natsgrant.Refusals`) holds the bucket's stream
+  info, create and update and the machine's own records; the edge grant holds none of
+  them, and publishes the new lane. A Dispatch delivery's attempt is read as the frame
+  contract reads an integer.
+time: 2026-12-17T00:23:47Z
+custom:
+    Issue: INFRA-9217

@@ -45,16 +45,17 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
 	// The listener's own lanes: kept role messages, their cursors and the expiry notices of the
-	// copies Dispatch's outbox kept there (KeptExpiredSubject), resume floors, and the roles a
-	// session took from another.
+	// copies Dispatch's outbox kept there (KeptExpiredSubject), resume floors, the roles a
+	// session took from another, and each refused message's end (RefusedMessageEndSubject).
 	KeptTopicPrefix + ">": {
 		KeptRoleSubjectPrefix + ">",
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
 	},
-	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
-	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
+	SessionResumeSubjectPrefix + ">":     {SessionResumeSubjectPrefix + ">"},
+	TakeoverSubjectPrefix + ">":          {TakeoverSubjectPrefix + ">"},
+	RefusedMessageEndSubjectPrefix + ">": {RefusedMessageEndSubjectPrefix + ">"},
 	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},

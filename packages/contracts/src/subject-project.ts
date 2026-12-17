@@ -152,6 +152,9 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
       project: rest.length === 4 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
     }),
   },
+  // A refused message's end, named by the token of the session it was relayed to: a session and
+  // no project, as the resume lane reads.
+  { family: "notifications.envoy.refused_message_end.>", read: none },
 ];
 
 /** The families `subjectProject` has a row for, each as the pattern naming all of it. */

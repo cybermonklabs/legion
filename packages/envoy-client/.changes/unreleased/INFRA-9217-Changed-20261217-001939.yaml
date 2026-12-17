@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  The relay client delivers a session's frames in strict stream order, also when the session's host
+  refuses one. While the host refuses frame N (its `deliver` throws, or it answers `nak` before it
+  placed N), the client gives it no later frame, sends `refused:<class>` and no `nak`, and hands N to
+  the host again after 1, 2, 4, 8 and 16 s, each wait cut to the time left to
+  `RELAY_REFUSAL_BOUND_MS` (30 s for now) from N's first refusal, so N's last hand-off is at the
+  bound. A refusal there makes N undeliverable: its key and the host's answer to its sender go into
+  the snapshot (`ConsumerDeliverySnapshot.undeliverable` and `owed`, each left out while empty, the
+  keys kept to the latest 1,024 and the answers to 64), the relay gets `refusal:undeliverable:...`,
+  `undeliverable` and `done`, the host gets N+1, and then, off the queue, the session is shown the
+  notice and the host's new optional `undeliverable(frame)` answers the sender, asked again on the
+  relay's steps and after a restart until it answers `done`. A frame below one the host placed is
+  undeliverable too, except a GitHub event or a gap-marked frame. `release` now means the host
+  placed the frame, and a host releases a frame only once it placed it. This replaces the give-up
+  after a frame's third failure. Each delivery event goes through one place, which hands it to the
+  new optional `record` option (`DeliveryEvent`); `dispatchRefusedForGood` says whether Dispatch
+  refused a request for good. `close` hands each frame the host was never given back to the new
+  optional host `returned(frame, refusal)` before its `nak`, so a host can still refuse a live side
+  question on Dispatch. Hosts pass the new `after` option only in tests.
+time: 2026-12-17T00:19:39Z
+custom:
+  Issue: INFRA-9217

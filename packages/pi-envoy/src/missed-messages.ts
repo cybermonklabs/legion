@@ -42,14 +42,15 @@ export const REPLAY_NOTICE_ENTRY = "envoy-replay-notice";
 
 /**
  * Transcript entry holding a session's consumer delivery snapshot (`ConsumerDeliverySnapshot`: the
- * resume point, and when each followed topic was first followed) beside the session id it is for,
- * written whenever it changed after a frame was written or the followed topics changed; a session
- * restores the newest resume point and the newest follows map its entries hold. The follows map
- * goes with an entry only when it changed, so a frame costs an entry of a resume point alone, not
- * one of every topic the session follows. A restart restores it before it registers, so its first
- * registration names where the session was up to and frames stored before a follow stay dropped.
- * A fork's transcript copies its parent's, whose consumer is not the fork's, so only an entry for
- * the session restoring it counts.
+ * resume point, when each followed topic was first followed, the frames made undeliverable, and
+ * the answers to their senders still owed) beside the session id it is for, written whenever it
+ * changed; a session restores the newest resume point, and the newest follows map, undeliverable
+ * list and owed answers its entries hold. Those three go with an entry only when they changed, so
+ * a frame costs an entry of a resume point alone, not one of every topic the session follows. A
+ * restart restores it before it registers, so its first registration names where the session was
+ * up to, frames stored before a follow stay dropped, a frame made undeliverable is never handed to
+ * the host, and an answer its sender was owed is posted. A fork's transcript copies its parent's,
+ * whose consumer is not the fork's, so only an entry for the session restoring it counts.
  */
 export const CONSUMER_STATE_ENTRY = "envoy-consumer-state";
 
@@ -213,9 +214,10 @@ export function heldReplayNotices(entries: readonly unknown[]): HeldReplayNotice
 }
 
 /** What a session's entries record for `sessionID` to restore its consumer delivery with
- *  (`CONSUMER_STATE_ENTRY`): the newest resume point they hold, and the newest follows map, which
- *  an entry carries only when it changed. An entry that does not parse, or is another session's,
- *  is passed over; a session with no entry of its own restores nothing. */
+ *  (`CONSUMER_STATE_ENTRY`): the newest resume point they hold, and the newest follows map,
+ *  undeliverable list and owed answers, which an entry carries only when they changed. An entry
+ *  that does not parse, or is another session's, is passed over; a session with no entry of its
+ *  own restores nothing. */
 export function consumerSnapshot(
   entries: readonly unknown[],
   sessionID: string
@@ -224,6 +226,8 @@ export function consumerSnapshot(
   let found = false;
   let resume: ConsumerDeliverySnapshot["resume"];
   let follows: ConsumerDeliverySnapshot["follows"] | undefined;
+  let undeliverable: ConsumerDeliverySnapshot["undeliverable"];
+  let owed: ConsumerDeliverySnapshot["owed"];
   for (let index = states.length - 1; index >= 0; index -= 1) {
     const state = states[index];
     if (typeof state !== "object" || state === null) continue;
@@ -233,8 +237,24 @@ export function consumerSnapshot(
     found = true;
     if (resume === undefined) resume = parsed.data.resume;
     if (follows === undefined && "follows" in state) follows = parsed.data.follows;
-    if (resume !== undefined && follows !== undefined) break;
+    if (undeliverable === undefined && "undeliverable" in state) {
+      undeliverable = parsed.data.undeliverable ?? [];
+    }
+    if (owed === undefined && "owed" in state) owed = parsed.data.owed ?? [];
+    if (
+      resume !== undefined &&
+      follows !== undefined &&
+      undeliverable !== undefined &&
+      owed !== undefined
+    ) {
+      break;
+    }
   }
   if (!found) return undefined;
-  return { ...(resume === undefined ? {} : { resume }), follows: follows ?? {} };
+  return {
+    ...(resume === undefined ? {} : { resume }),
+    follows: follows ?? {},
+    ...(undeliverable === undefined || undeliverable.length === 0 ? {} : { undeliverable }),
+    ...(owed === undefined || owed.length === 0 ? {} : { owed }),
+  };
 }

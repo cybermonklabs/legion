@@ -163,6 +163,12 @@ type listenerDeliveryHandlerConfig struct {
 	// shared one, so a pod that takes delivery over neither forwards again what the pod before it
 	// delivered nor reports a refusal or a wake it already reported.
 	ledger dedupe.Ledger
+	// refusals is the refusal ledger the session relays keep each refused message's history in,
+	// so the pod a session moves to ends the message with what the pod before it heard, and one
+	// pod alone emits its refused_message_end event (sessionRelays.endMessage): the machine's
+	// shared one (dedupe.KVRefusals) beside ledger's records, or this process's own until it joins
+	// its machine's lease, as ledger is (dedupe.JoiningRefusals, newRefusalLedger).
+	refusals dedupe.Refusals
 	// ledgerReconnected waits, for at most ledgerReconnectWait and while ctx lasts, until the
 	// ledger's own NATS connection is connected, and reports whether it is; nil on an edge
 	// listener, which dials no lease connection and keeps its ledger in process (ledgerConnected).
@@ -202,6 +208,22 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
+	// relayUndeliverable counts the messages a session's client answered undeliverable
+	// (envoy_relay_undeliverable_total, sessionRelays.markUndeliverable), under the label result:
+	// stored for one whose dead letter the stream took, refused for one whose dead letter it
+	// refused for good, not_addressed for one owed none, left for one whose relay run ended
+	// before its dead letter was stored. Nil counts nothing.
+	relayUndeliverable *metrics.Counter
+	// relayRefusalEventsUnshared counts the refused_message_end events a relay emitted from what it
+	// heard itself because the refusal ledger could not be read or written
+	// (envoy_relay_refusal_events_unshared_total, sessionRelays.endMessage): the one case two pods
+	// can each emit one message's end. Nil counts nothing.
+	relayRefusalEventsUnshared *metrics.Counter
+	// relayRefusalEventsUnpublished counts the refused_message_end events whose publish to the
+	// stream failed (envoy_relay_refusal_events_unpublished_total, publishRefusedMessageEnd), under
+	// the label cause: denied for a publish the NATS grant refuses, failed for any other. Nil counts
+	// nothing.
+	relayRefusalEventsUnpublished *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
@@ -258,6 +280,10 @@ type listenerDeliveryHandlerConfig struct {
 	// while a test that must fail a dead letter's publish alone, with the cursor's writes going
 	// through, replaces it on its copy.
 	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+	// publishRefusedMessageEnd stores item, a refused_message_end event, on subject under msgID
+	// (sessionRelays.publishRefusedMessageEnd): main and the delivery harness hand the client's
+	// PublishStoredAs. Nil, as a relay set a row builds itself, publishes none.
+	publishRefusedMessageEnd func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on its role's
 	// expiry subject under the copy's own message id, and returns the stream's refusal or

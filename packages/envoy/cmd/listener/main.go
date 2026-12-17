@@ -2671,6 +2671,9 @@ func main() {
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, dispatch_outbox, or dispatch_keep_for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
+	relayUndeliverable := met.NewCounter("envoy_relay_undeliverable_total", "Messages a session's client answered undeliverable, by result: stored, the dead letter to the sending session stored; refused, that dead letter refused for good; not_addressed, no session addressed the message to the recipient, so no dead letter is owed; left, the relay run ended before the dead letter was stored, so the message stays for the session's next relay")
+	relayRefusalEventsUnshared := met.NewCounter("envoy_relay_refusal_events_unshared_total", "refused_message_end events a session relay emitted from what it heard itself because the machine's refusal ledger could not be read or written; each is one another pod may emit too")
+	relayRefusalEventsUnpublished := met.NewCounter("envoy_relay_refusal_events_unpublished_total", "refused_message_end events whose publish to the stream failed, by cause: denied, the NATS grant refused the publish; failed, any other failure; the event's log record stands")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
@@ -3169,6 +3172,10 @@ func main() {
 	client.AddDrainHook(known.EndWatch)
 
 	ledger := newDeliveryLedger(deliveryLease, cfg.MachineID, deliveryHandlingLimit)
+	// The refusal history the relays share (refusalLedgerOn) is opened on the lease's connection,
+	// in a bucket of its own aged to the stream's duplicate window (refusalsMaxAge); a grant that
+	// refuses it leaves the pod its own ledger, whose events count as unshared.
+	refusals := newRefusalLedger(starting, deliveryLease, leaseConn, cfg.NATSReplicas, cfg.MachineID, client.KeepBucket, logger)
 
 	// The one wait a message on the agent subject of a session with no record takes before this
 	// listener reports the session's wake (unplaceable_delivery.go). Zero is a value an operator
@@ -3208,6 +3215,7 @@ func main() {
 		known:                 known,
 		machineID:             cfg.MachineID,
 		ledger:                ledger,
+		refusals:              refusals,
 		ledgerReconnected:     ledgerConnected(leaseConn),
 		logger:                logger,
 		messagesReceived:      messagesReceived,
@@ -3222,10 +3230,16 @@ func main() {
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishStoredAs,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
+		// Each refused_message_end event is stored on the refused-message end lane, which the
+		// recorder reads (publishRefusedMessageEnd).
+		publishRefusedMessageEnd: client.PublishStoredAs,
+		publishExpiryNotice:      client.PublishKeptCopyExpiry,
+		keepPublish:              client.PublishStoredAckKeptFor,
 
-		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
+		roleKeptExpiredUnaccounted:    roleKeptExpiredUnaccounted,
+		relayUndeliverable:            relayUndeliverable,
+		relayRefusalEventsUnshared:    relayRefusalEventsUnshared,
+		relayRefusalEventsUnpublished: relayRefusalEventsUnpublished,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
@@ -3685,6 +3699,7 @@ func main() {
 			podLease.Store(joined)
 			client.KeepBucket(bus.ListenerStateBucket)
 			ledger.(*dedupe.Joining).Join(leaseLedger(joined, cfg.MachineID, deliveryHandlingLimit))
+			refusals.(*dedupe.JoiningRefusals).Join(refusalLedgerOn(ctx, leaseConn, cfg.NATSReplicas, cfg.MachineID, client.KeepBucket, logger))
 			joined.SetReceiveSignal(receiver.receiveUp)
 			joined.Contend(ctx)
 			joined.Start(context.Background())

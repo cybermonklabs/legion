@@ -1593,13 +1593,19 @@ function startCodexThreadRuntime(
         ...(dialled.reportOutagesTo === undefined
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
+        // The inbox takes the session's next line before the hook took this one, in order
+        // (`./codex-delivery`), so a slow take holds no later line.
         notifier: {
-          notification: ({ content, eventId, take }) =>
-            deliver({
-              content,
-              ...(eventId === undefined ? {} : { eventId }),
-              ...(take === undefined ? {} : { take }),
-            }),
+          queuesAhead: true,
+          notification: ({ content, eventId, take }, queued) =>
+            deliver(
+              {
+                content,
+                ...(eventId === undefined ? {} : { eventId }),
+                ...(take === undefined ? {} : { take }),
+              },
+              queued,
+            ),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,

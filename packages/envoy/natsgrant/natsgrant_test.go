@@ -67,14 +67,14 @@ func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) 
 }
 
 // withStateBuckets is want with the listener state bucket's subjects for machineID
-// (natsgrant.ListenerState) and the last-seen bucket's (natsgrant.LastSeen) where listenerGrant
-// puts them, just before the interest bucket's purge. The fixture was written before those
-// buckets joined the grant, and is never regenerated.
+// (natsgrant.ListenerState), the refusals bucket's (natsgrant.Refusals) and the last-seen
+// bucket's (natsgrant.LastSeen) where listenerGrant puts them, just before the interest bucket's
+// purge. The fixture was written before those buckets joined the grant, and is never regenerated.
 func withStateBuckets(t *testing.T, want set, machineID string) set {
 	t.Helper()
 	at := slices.Index(want.Publish, interestPurge)
 	require.NotEqual(t, -1, at, "the fixture's publish list holds no %s", interestPurge)
-	want.Publish = slices.Concat(want.Publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), want.Publish[at:])
+	want.Publish = slices.Concat(want.Publish[:at], natsgrant.ListenerState(machineID), natsgrant.Refusals(machineID), natsgrant.LastSeen(), want.Publish[at:])
 	return want
 }
 
@@ -948,12 +948,12 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 		require.Equal(t, "notifications.envoy.relayreply."+id, natsgrant.EdgeRelayReplyPrefix(id), "EdgeRelayReplyPrefix(%q)", id)
 		for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
 			listener, edge := natsgrant.Listener(id), edge(t, id, projects...)
-			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
+			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.Refusals(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
 				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, and the listener state, refusals and last-seen buckets' calls", id)
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
@@ -961,7 +961,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")
 			}
-			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>")
+			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.refused_message_end.>")
 			for _, project := range projects {
 				own = append(own, "notifications.envoy.exceptions.notifications.role."+project+".>")
 			}
@@ -1060,6 +1060,8 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.role.INFRA.x",
 		"notifications.envoy.exceptions.notifications.team.deploy-squad",
 		"notifications.envoy.relayreply",
+		"notifications.envoy.refused_message_end",
+		"notifications.envoy.refused_message_endx.ses_a",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
@@ -1086,6 +1088,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.resume.ses_a",
 		"notifications.envoy.exceptions.notifications.agent.ses_a",
 		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
+		"notifications.envoy.refused_message_end.ses_a",
 	} {
 		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 	}
@@ -1132,6 +1135,45 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 			} {
 				require.False(t, admits(grant.Publish, subject), "%s(%q) publishes %s", name, id, subject)
 			}
+		}
+	}
+}
+
+// A machine's refusal records are in a bucket of their own, and every set built on listenerGrant
+// holds these rights on it: its stream's info, create and update, and a direct get and a write of
+// the machine's own records, `refusal.<u>.*.*` (Refusals), and of no other machine's. Edge holds
+// none of them: an edge listener keeps its refusals in its own process.
+func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testing.T) {
+	for _, id := range []string{"m", "example-hub", "host.example.internal"} {
+		require.Len(t, natsgrant.Refusals(id), 5, "Refusals(%q)", id)
+		own := bus.RefusalPrefix(bus.ListenerDurable(id)) + "0123456789abcdef0123456789abcdef.ses_a"
+		other := bus.RefusalPrefix(bus.ListenerDurable("other")) + "0123456789abcdef0123456789abcdef.ses_a"
+		calls := []string{
+			"$JS.API.STREAM.INFO.KV_envoy_refusals",
+			"$JS.API.STREAM.CREATE.KV_envoy_refusals",
+			"$JS.API.STREAM.UPDATE.KV_envoy_refusals",
+			"$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals." + own,
+			"$KV.envoy_refusals." + own,
+		}
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+		} {
+			for _, subject := range calls {
+				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
+			}
+			for _, subject := range []string{
+				"$KV.envoy_refusals." + other,
+				"$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals." + other,
+				"$JS.API.STREAM.MSG.GET.KV_envoy_refusals",
+				"$JS.API.CONSUMER.CREATE.KV_envoy_refusals.watch",
+				"$KV.envoy_listener." + own,
+			} {
+				require.False(t, admits(grant.Publish, subject), "%s(%q) publishes %s", name, id, subject)
+			}
+		}
+		edgeGrant := edge(t, id, "PRIV")
+		for _, subject := range calls {
+			require.False(t, admits(edgeGrant.Publish, subject), "Edge(%q) publishes %s", id, subject)
 		}
 	}
 }

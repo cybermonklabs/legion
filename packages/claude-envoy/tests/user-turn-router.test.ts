@@ -1571,6 +1571,42 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
   }
 })
 
+// The bridge's inbox is the pane's own ordered queue: the person's message is placed once its line
+// is there, so the handoff hands the inbox the signal that says so, and the inbox's answer, which
+// comes once Claude Code took the line, is the take.
+test("in a Legion pane the person's message hands the bridge's inbox the queued signal of its handoff", async () => {
+  const take = Promise.withResolvers<"taken">()
+  const signals: (() => void)[] = []
+  const mod = fakeMod({})
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("queued words"),
+    inbox: async (_line, queued) => {
+      if (queued !== undefined) signals.push(queued)
+      return await take.promise
+    },
+  })
+  try {
+    const write = await session.router.prepare(
+      frame(personSends("queued words")),
+      () => undefined,
+      () => undefined,
+    )
+    let queued = 0
+    const handed = write?.handoff(() => {
+      queued += 1
+    })
+    await waitFor(async () => signals.length === 1, "the inbox write")
+    signals[0]?.()
+    expect(queued).toBe(1)
+    take.resolve("taken")
+    expect(await handed).toBe("taken")
+  } finally {
+    take.resolve("taken")
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
 // A person's message that embeds a picture reaches the session as its text and the picture
 // beside it, and the row written back for it holds the text alone - measured live on a Legion
 // pane (Claude Code 2.1.310), with the picture's markdown gone from it, the picture having become

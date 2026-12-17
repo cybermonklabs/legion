@@ -121,7 +121,14 @@ describe("consumer delivery", () => {
           expect(warnings).toContain(
             "envoy: a card was not shown here; the session it names is closed"
           );
-          expect(session.replies(inbox)).toEqual(["received", "nak"]);
+          // The switch closed the relay before the claim went back: the close naks the frame,
+          // its refusal summary and its class just before.
+          expect(session.replies(inbox)).toEqual([
+            "received",
+            "refusal:closed:0:0:1:switch",
+            "refused:switch",
+            "nak",
+          ]);
         });
       } finally {
         stopSink();
@@ -129,16 +136,16 @@ describe("consumer delivery", () => {
     })
   );
 
-  // The notice naming a frame the session was never shown is that session's: the ledger hands
+  // The notice naming a frame the session was never given is that session's: the ledger hands
   // the host the session the frame was relayed to (`DeliveryLedgerHost.showFailureNotice`), and
-  // the host shows it there and nowhere else. The host moves while the notice is in flight -
-  // the one window where the session the notice names and the conversation the host has open
-  // part company, the ledger having bound the give-up to that session before it called - and the
-  // notice is still held to the session it names: it is handed to nobody, the conversation the
-  // host moved to is shown nothing of the frame, and the frame goes back to the stream for
-  // whoever takes ses_delivery next.
+  // the host shows it there and nowhere else. The frame is refused until the bound, answered
+  // undeliverable, and only then, off the queue, the notice goes. The host moves while the notice
+  // is in flight - the one window where the session the notice names and the conversation the
+  // host has open part company, the ledger having bound the notice to that session before it
+  // called - and the notice is still held to the session it names: it is handed to nobody, and
+  // the conversation the host moved to is shown nothing of the frame.
   test(
-    "holds a give-up's notice to the session its frame was relayed to, showing the conversation the host moved to nothing of it",
+    "holds an undeliverable frame's notice to the session its frame was relayed to, showing the conversation the host moved to nothing of it",
     inRow(async () => {
       const ownRow = rowCheck();
       const moved = "ses_moved_notice";
@@ -148,7 +155,7 @@ describe("consumer delivery", () => {
       });
       try {
         const session = await bootConsumer("consumer-notice-addressed", {
-          // Every card of this row's frames is refused, so each of their deliveries fails; the
+          // Every card of this row's frames is refused, so each hand-off of them fails; the
           // notice naming a frame is no card of it, and is taken. The host's own messages - the
           // card wake's among them - are left alone, since refusing those tests nothing here and
           // throws where nothing is waiting to catch it.
@@ -156,28 +163,54 @@ describe("consumer delivery", () => {
             String(message.details?.event_id ?? "").startsWith("evt-notice-") &&
             !message.content.includes("message not shown"),
         });
-        // Each delivery is held from its relay to its answer, so the frames are relayed on the
+        // Each frame is held from its relay to its answer, so the frames are relayed on the
         // test's clock (`onPassClock`), as the header of `consumer-delivery.test.ts` says. Beside
         // what it lists, the notice the ledger tells and the host's move inside it run in process,
         // and each bound they run under ends only once the clock moves.
         await onPassClock(async (clock) => {
-          // One frame's three deliveries: the third is given up on, and what comes back is what
-          // the session answered the listener on that delivery's inbox.
-          const givenUp = async (seq: number, label: string): Promise<string[]> => {
-            let inbox = "";
-            for (const delivered of [1, 2, 3]) {
-              inbox = session.relay(seq, peer(label), { delivered });
+          // One frame refused at 0, 1, 3, 7, 15 and 30 s, the last wait cut to the 15 s left to
+          // the bound, where its refusal makes it undeliverable: what comes back is what the
+          // session answered the listener on its inbox.
+          const refusedPastBound = async (seq: number, label: string): Promise<string[]> => {
+            const inbox = session.relay(seq, peer(label));
+            for (const [wait, refusals] of [
+              [0, 1],
+              [1_000, 2],
+              [2_000, 3],
+              [4_000, 4],
+              [8_000, 5],
+              [15_000, 6],
+            ] as const) {
+              await clock.advance(wait);
               await clock.hold(
-                `the answer to delivery ${delivered} of ${label}`,
-                () => session.replies(inbox).length > 1
+                `refusal ${refusals} of ${label}`,
+                () =>
+                  session.replies(inbox).filter((word) => word === "refused:busy").length ===
+                  refusals
               );
             }
+            await clock.hold(`the answer to ${label}`, () =>
+              session.replies(inbox).includes("done")
+            );
             return session.replies(inbox);
           };
+          const pastBound = [
+            "received",
+            ...Array.from({ length: 5 }, () => "refused:busy"),
+            // The frame is held past the 20 s heartbeat, which goes on while it waits.
+            "progress",
+            "refused:busy",
+            "refusal:undeliverable:30000:30000:6:busy",
+            "undeliverable",
+            "done",
+          ];
 
-          // The host stays on the session the frame was relayed to: the notice is carded there,
-          // and the frame is settled on it.
-          expect(await givenUp(9, "notice-shown")).toEqual(["received", "done"]);
+          // The host stays on the session the frame was relayed to: the notice is carded there.
+          expect(await refusedPastBound(9, "notice-shown")).toEqual(pastBound);
+          await clock.hold(
+            "the notice of notice-shown",
+            () => session.cards("evt-notice-shown").length > 0
+          );
           const shown = session.cards("evt-notice-shown");
           expect(shown).toHaveLength(1);
           expect(shown[0]?.content).toContain("notice: message not shown");
@@ -190,7 +223,20 @@ describe("consumer delivery", () => {
               { ...sessionContext(moved), hasPendingMessages: () => false, isIdle: () => true }
             );
           };
-          expect(await givenUp(10, "notice-moved")).toEqual(["received", "nak"]);
+          // The frame was answered before its notice went, so the switch's close finds it settled.
+          expect(await refusedPastBound(10, "notice-moved")).toEqual(pastBound);
+          const notShown = () =>
+            warnings
+              .filter(
+                (entry) =>
+                  entry.message ===
+                  "envoy: a card was not shown here; the session it names is closed"
+              )
+              .map((entry) => entry.context);
+          await clock.hold(
+            "the notice of notice-moved, shown nowhere",
+            () => notShown().length > 0
+          );
 
           // The conversation the host moved to was shown nothing of that frame: no card of it,
           // and no notice naming it.
@@ -202,15 +248,9 @@ describe("consumer delivery", () => {
           ).toEqual([]);
           // Which is because the notice was addressed to the session the frame was relayed to,
           // with another conversation open here: the one card not shown is that notice.
-          expect(
-            warnings
-              .filter(
-                (entry) =>
-                  entry.message ===
-                  "envoy: a card was not shown here; the session it names is closed"
-              )
-              .map((entry) => entry.context)
-          ).toEqual([{ addressed: SESSION, eventID: "evt-notice-moved", open: moved }]);
+          expect(notShown()).toEqual([
+            { addressed: SESSION, eventID: "evt-notice-moved", open: moved },
+          ]);
           // The first frame's notice is still there, so the row above reads a session that is
           // shown notices, not one that is shown nothing at all.
           expect(session.cards("evt-notice-shown")).toHaveLength(1);

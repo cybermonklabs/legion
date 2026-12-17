@@ -775,6 +775,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		machineID:           "test-machine",
 		clock:               held,
 		ledger:              testDeliveryLedger(b, client.Conn, "test-machine", "boot-bench"),
+		refusals:            testRefusalLedger(b, client.Conn, "test-machine"),
 		logger:              logger,
 		messagesReceived:    met.NewCounter("bench_messages_received", "bench"),
 		messagesDelivered:   met.NewCounter("bench_messages_delivered", "bench"),

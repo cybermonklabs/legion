@@ -113,6 +113,46 @@ test("a person's message names its Dispatch message on its line", async () => {
   ])
 })
 
+// The bridge reads its inbox socket's lines in order and keeps them in its own queue until Claude
+// Code takes each: a line written to the socket is queued there, and the bridge's answer, which
+// comes once Claude Code took the line, is the take.
+test("calls queued once the line is written to the socket, before the bridge's answer", async () => {
+  const delivery = Promise.withResolvers<Socket>()
+  const { socketPath, lines } = await inbox((_line, socket) => {
+    delivery.resolve(socket)
+    return undefined
+  })
+  let queued = 0
+  let answered = false
+  const pending = createInboxNotifier(socketPath).notification(
+    notification("waiting for Claude Code", "evt-queued"),
+    () => {
+      queued += 1
+    },
+  )
+  void pending.then(() => {
+    answered = true
+  })
+  const socket = await delivery.promise
+  await waitFor(async () => queued === 1, "the queued signal")
+  expect(lines.map(({ id }) => id)).toEqual(["evt-queued"])
+  expect(answered).toBe(false)
+  send(socket, { id: "evt-queued", ok: true })
+  expect(await pending).toBe("taken")
+  expect(queued).toBe(1)
+})
+
+test("calls no queued for a line no bridge could read", async () => {
+  const dir = scratch()
+  let queued = 0
+  await expect(
+    createInboxNotifier(join(dir, "absent.sock")).notification(notification("x", "evt-5"), () => {
+      queued += 1
+    }),
+  ).rejects.toThrow("the Legion inbox")
+  expect(queued).toBe(0)
+})
+
 test("a stop goes on a connection of its own and resolves with the bridge's outcome", async () => {
   const delivery = Promise.withResolvers<Socket>()
   const stopped = Promise.withResolvers<Socket>()

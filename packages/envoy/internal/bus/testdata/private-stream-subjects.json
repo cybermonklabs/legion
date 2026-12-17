@@ -275,5 +275,20 @@
     "sessionID": "ses_a",
     "topic": "notifications.envoy.takeover.reviewer.ses_b.attempt1",
     "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.refused_message_end.ses_a",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.refused_message_end.ses_b",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.refused_message_end.>",
+    "want": true
   }
 ]

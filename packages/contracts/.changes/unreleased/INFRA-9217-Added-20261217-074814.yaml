@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `subjectProject` reads the listener's new refused-message end lane,
+  `notifications.envoy.refused_message_end.<session token>`, as no project's, as it reads the
+  resume lane, and `subjectProjectFamilies` lists it.
+time: 2026-12-17T07:48:14Z
+custom:
+  Issue: INFRA-9217

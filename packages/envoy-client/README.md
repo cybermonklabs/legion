@@ -145,25 +145,73 @@ before it registers, passes `registration()` as the registration's `delivery` fi
 registration's answer to `answered`. It hands `receive` each relay message. The delivery
 decodes the frame's `Envoy-*` headers (`decodeRelayFrame`), answers `received` on the frame's
 reply subject before any host work, and hands the host the frames one at a time in stream order
-(`ConsumerDeliveryHost.deliver`): the next waits until `deliver` returns or the host calls
-`release`, `done` or `nak`. The host calls `done` once it wrote the frame, or skipped or refused
-it, and `nak` when the session cannot take it; `progress` goes out every 20 s until then. A frame
-whose `deliver` throws is answered `nak`, and from its third delivery the delivery ledger's
-`liveFailed` shows its failure notice instead; the frame is answered `done` when that notice
-reached somebody and `nak` when it did not, so a give-up nobody was told of waits on the stream
-for whoever takes the session next. A frame the ledger holds, one on
-a subject no followed topic matches, and one stored before its topic was followed (`setFollowed`)
-are answered `done` and never handed over. A frame delivered
+(`ConsumerDeliveryHost.deliver`): a frame that arrives below one that waits goes before it, and
+the next frame waits until the host places this one (its `deliver` returns without a throw, or it
+calls `release` or `done`) or it is settled. A host releases a frame only once it placed it. The
+host calls `done` once it wrote the frame, or skipped or refused it, and `nak` when the session
+cannot take it; `progress` goes out every 20 s until then, also while a frame waits. A `deliver`
+that throws, or a `nak`, before the placement is a refusal: the delivery sends no `nak`, holds the
+frame and every frame after it, and hands the frame to the host again after 1, 2, 4, 8 and 16 s
+(`relayRetryDelay`, the listener's own steps), each wait cut to the time left to
+`RELAY_REFUSAL_BOUND_MS` from the frame's first refusal, so the server never sends it again after
+the frames behind it and the frame's last hand-off is at the bound (30 s, which production's
+measured refusal times set before the hold ships). A refusal at or past the bound makes the frame
+undeliverable: its stream key, and the host's answer to its sender, go into the snapshot first,
+then the frame is answered `undeliverable` and `done` on each of its reply subjects (a relay that
+predates the word acks it on that `done`), the host gets the next frame, and only then, off the
+queue, the delivery ledger's `liveFailed` shows the session its notice (logged if it does not end
+within `UNDELIVERABLE_STEP_LIMIT_MS`) and the host's optional `undeliverable(frame)` answers the
+sender (a Dispatch delivery's attempt gets an error reply; a frame that is no Dispatch delivery has
+no sender to answer, so it is owed nothing and its bytes stay out of the snapshot). The host answers
+`done` once the answer went or was refused for good, and `again` otherwise; the delivery asks again
+on the relay's steps while the relay is open, and a process that restores the snapshot asks again, so
+the answer is owed until it goes (the latest `OWED_ANSWERS_KEPT`, 64, are kept, and one dropped
+is logged). No frame waits for either. A copy of such a frame, also in a process that restored
+the snapshot, is answered `undeliverable` and `done` and never handed over; the snapshot keeps the
+latest `UNDELIVERABLE_KEYS_KEPT` keys (1,024, the session consumer's limit of unacked frames, so a
+copy of an older one cannot come back). A frame below one the host placed in its stream is
+undeliverable too, unless it is a GitHub event or carries a gap mark, which an edge listener holds
+back on purpose; a copy of a frame the host placed and answered is answered so without a notice.
+A `nak` or a throw after the placement sends the frame back to the stream. A frame the ledger
+holds, one on a subject no followed topic matches, and one stored before its topic was followed
+(`setFollowed`) are answered `done` and never handed over. Each delivery event - a refusal
+episode's end, a frame made undeliverable, the answer to a late copy of a frame the session took -
+goes through one place, which writes its log line and sends its reply bodies, and then hands it
+to the optional `record` option (`DeliveryEvent`), which no host sets yet. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
-the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it
-and the follow times across a restart, and the `persist` option is offered a snapshot whenever it
-changed, so a host writes only changes. A session with no resume point of its own has its first
-consumer created at the first message the stream holds on its own agent subject, and at the
-stream's end only when it holds none, so a message stored for it before it registered reaches it.
-A registration answer that reports a gap
+the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it,
+the follow times, the undeliverable keys and the owed answers across a restart (a snapshot with
+none of either carries no list, as one of an earlier build does), and the `persist` option is
+offered a snapshot whenever it changed, so a host writes only changes. A session with no resume
+point of its own has its first consumer created at the first message the stream holds on its own
+agent subject, and at the stream's end only when it holds none, so a message stored for it before it
+registered reaches it. A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
-answers every unsettled frame, and every later one, `nak`.
+answers every unsettled frame (the one the host holds, one it refused, and each behind them), and
+every later one, `nak`, and starts no hand-off the host has not started. Just before it naks a
+frame the host was never handed (it waited behind another), it hands that frame back to the
+host's optional `returned(frame, refusal)`, with the frame's own `late`, so the host can answer a
+sender who would otherwise get nothing (a live side question); a throw is logged.
+The delivery tells the listener why each frame is refused, and measures each refusal episode. A
+host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
+`claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
+throw from `deliver` is `busy`. `refused:<class>` goes on each of the frame's reply subjects at
+each refusal, just before each `nak` of `close`, and just before a host's `nak` after its
+placement; a frame that arrives after `close` sends none. An episode runs from the host's first
+refusal to the next frame the host places (it answers the frame `done`, releases it, or its
+`deliver` returns without a throw, which for an async host is its promise resolving), to the
+frame it refused past the bound, or to `close`. The `done` of a frame the host never got neither
+adds to an episode nor ends it. Its end writes one line to the host's `log`, and publishes
+`refusal:<taken|undeliverable|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on
+each reply subject of the frame that ends it while the relay still awaits that frame: at the
+placement for `taken`, before `undeliverable` for `undeliverable`, and before the `refused:` body
+of the first frame `close` answers for `closed`. A `close` that answers no frame publishes none.
+The times are whole milliseconds on the host's
+monotonic clock (`monotonic`, `performance.now` by default), each number saturates at ten digits,
+and the classes are listed once each, in that order. An owning relay that predates these bodies
+ignores them; an edge's relay socket that predates them answers `publish_not_granted`, which the
+socket client logs once and which leaves the socket open.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
@@ -209,13 +257,13 @@ A resume releases such a topic by `releasedOnResume(entry, state, followedNow)` 
 it from the listener's entry.
 An older client ignores the added `unfollowed` field.
 `restore(snapshot)` loads what a host persisted, dropping expired ledger entries and keeping the
-state at any age. A write carries the state only when it changed. A frame the host fails to show is answered `nak` and sent again, and
-on its third delivery the host shows a notice naming it instead (`showFailureNotice`); a host whose
+state at any age. A write carries the state only when it changed. A host whose
 delivery path failed a frame outside the relay calls `liveFailed(sessionID, envelope, error)`,
-which shows that notice at once, to the session the frame was addressed to and to no other: a
+which shows the notice naming it at once (`showFailureNotice`), to the session the frame was
+addressed to and to no other: a
 frame that failed because the host moved on names a session that is closed here now, and nothing
-is shown or recorded for it then. It answers whether the frame was reported, so the relay settles
-a give-up nobody was told of with `nak` rather than acking a message that then exists nowhere; a
+is shown or recorded for it then. It answers whether the frame was reported, which the relay
+client logs for an undeliverable frame when it reached nobody; a
 notice shown to the session it names is reported even where the host moved before it resolved,
 and only its record waits for a host that is still on that session. `failureNoticeFields` words
 that card, and

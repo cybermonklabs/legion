@@ -690,34 +690,27 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       expect(relay.released).toEqual([])
       await sendFrame.release()
       await cardFrame.release()
+      // The session's inbox takes the card's line once the Send's is in it, before the hook took
+      // either, so both wait for the first tool call, whose hook hands them to the model together.
       const sendName = await waitingItem(setup.session, send.id)
-      firstReply.resolve(tool("echo first-real-tool", "reference-first"))
-      const sendRequest = await until("PostToolUse Send in the next real provider payload", () =>
-        requests
-          .slice(resumed.from + 1)
-          .find((request) =>
-            providerTexts(request).some(
-              (text) =>
-                text.includes(send.body) &&
-                text.includes("Messages delivered to this session while it worked"),
-            ),
-          ),
-      )
       const cardName = await waitingItem(setup.session, card.id)
-      secondReply.resolve(tool("echo second-real-tool", "reference-second"))
-      const cardRequest = await until(
-        "PostToolUse issue card in the next real provider payload",
+      firstReply.resolve(tool("echo first-real-tool", "reference-first"))
+      const sendRequest = await until(
+        "PostToolUse Send and issue card in the next real provider payload",
         () =>
           requests
-            .slice(resumed.from + 2)
+            .slice(resumed.from + 1)
             .find((request) =>
               providerTexts(request).some(
                 (text) =>
+                  text.includes(send.body) &&
                   text.includes(card.body) &&
                   text.includes("Messages delivered to this session while it worked"),
               ),
             ),
       )
+      secondReply.resolve(tool("echo second-real-tool", "reference-second"))
+      const cardRequest = sendRequest
       await resumed.end()
       const inbox = codexInboxDirectory(pluginData, setup.session)
       expect(await takenBy(inbox, sendName)).toBe("hook")

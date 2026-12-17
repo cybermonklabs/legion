@@ -170,6 +170,9 @@ func init() {
 			}
 			return RoleProject(rest[0]), ""
 		}},
+		// A refused message's end (bus.RefusedMessageEndSubject), named by the token of the session
+		// it was relayed to, which names a session and no project, as the resume lane does.
+		{family: "notifications.envoy.refused_message_end.>", read: noProject},
 	}
 }
 

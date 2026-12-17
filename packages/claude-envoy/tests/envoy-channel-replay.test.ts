@@ -155,7 +155,11 @@ async function stateOf(directory: string, sessionID: string): Promise<ReplayStat
   ) as ReplayStateFile
 }
 
-test("a frame the channel never takes is named in one notice on its third delivery, and never shown after a restart", async () => {
+// Every card naming the frame fails, so the client gives it to the session again 1, 2, 4, 8 and
+// 15 s apart, the last wait cut to the time left to the 30 s bound: the sixth refusal, at the
+// bound, makes it undeliverable. The session is told of it once, the relay is answered, and the
+// snapshot keeps the frame's key, so a later process answers a copy of it unshown.
+test("a frame the channel never takes is named in one notice once refused past the bound, and never shown after a restart", async () => {
   const directory = scratchState()
   const frame = peerMessage(SESSION, "refused")
   let attempts = 0
@@ -174,34 +178,25 @@ test("a frame the channel never takes is named in one notice on its third delive
     }),
   )
   try {
-    for (const delivered of [1, 2]) {
-      const reply = `_INBOX.try-${delivered}`
-      nats.emitRelay(SESSION, { subject: DIRECT, seq: 9, raw: frame.raw, reply, delivered })
-      await waitFor(async () => nats.repliesOn(reply).includes("nak"), `the ${delivered}. nak`)
-      expect(notices(sink.shown, frame.eventId)).toHaveLength(0)
-    }
-    nats.emitRelay(SESSION, {
-      subject: DIRECT,
-      seq: 9,
-      raw: frame.raw,
-      reply: "_INBOX.try-3",
-      delivered: 3,
-    })
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 9, raw: frame.raw, reply: "_INBOX.try" })
     await waitFor(
       async () => notices(sink.shown, frame.eventId).length === 1,
       "the failure notice",
       () => `attempts ${attempts}`,
+      40_000,
     )
-    // Given up on: the listener is told so, rather than sending it forever. The answer follows
-    // the notice rather than racing it: the frame is settled on whether the notice reached
-    // anybody (`failed`, packages/envoy-client/src/consumer-delivery.ts), so `done` is sent in
-    // the turn after the notice was shown, and the wait above ends on the notice itself.
-    await waitFor(
-      async () => nats.repliesOn("_INBOX.try-3").includes("done"),
-      "the answer the notice settles",
-    )
-    expect(nats.repliesOn("_INBOX.try-3")).toEqual(["received", "done"])
-    expect(attempts).toBe(3)
+    await waitFor(async () => nats.repliesOn("_INBOX.try").includes("done"), "the frame's answer")
+    expect(nats.repliesOn("_INBOX.try")).toEqual([
+      "received",
+      ...Array.from({ length: 5 }, () => "refused:busy"),
+      // The frame is held past the 20 s heartbeat, which goes on while it waits.
+      "progress",
+      "refused:busy",
+      expect.stringMatching(/^refusal:undeliverable:\d+:\d+:6:busy$/),
+      "undeliverable",
+      "done",
+    ])
+    expect(attempts).toBe(6)
     expect(notices(sink.shown, frame.eventId)[0]?.content).toContain("envoy_inbox")
     expect(cards(sink.shown, frame.eventId)).toHaveLength(0)
   } finally {
@@ -217,15 +212,17 @@ test("a frame the channel never takes is named in one notice on its third delive
     }),
   )
   try {
-    // The notice recorded the frame, so the relay's next copy of it is passed over in silence.
+    // The restored snapshot names the frame, so the relay's next copy of it is answered
+    // undeliverable, and nothing is shown or told again.
     laterNats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 9,
       raw: frame.raw,
       reply: "_INBOX.after",
-      delivered: 4,
+      delivered: 2,
     })
     await waitFor(async () => laterNats.repliesOn("_INBOX.after").includes("done"), "done")
+    expect(laterNats.repliesOn("_INBOX.after")).toEqual(["received", "undeliverable", "done"])
     expect(notices(sink.shown, frame.eventId)).toHaveLength(1)
     expect(cards(sink.shown, frame.eventId)).toHaveLength(0)
   } finally {
@@ -620,7 +617,7 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
 // it waits moves the id under it: that wait is the window where the session the notice names and
 // the conversation open here part company. So the id is compared when the notice's turn comes
 // (`ChannelDeliveryPath.notice`), and the new conversation is shown nothing of the old id's
-// frame, which goes back to the stream for whoever takes ses_old next (dispatch://INFRA-771).
+// frame (dispatch://INFRA-771).
 //
 // The row holds that window open with nothing but the channel itself: an earlier write still in
 // the queue when the notice joins it, held until the `/clear` has landed. A comparison made when
@@ -633,27 +630,30 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
   const registry = registryClient()
   const old = peerMessage("ses_old", "moved-notice")
   const blocker = peerMessage("ses_old", "blocker")
+  const after = peerMessage("ses_new", "after-move")
   const held = Promise.withResolvers<void>()
   const holding = Promise.withResolvers<void>()
-  let session: Awaited<ReturnType<typeof startChannelSession>> | undefined
+  let session: ChannelSession | undefined
   let refusedOfOld = 0
   const shown: Shown[] = []
   const notifier = {
     notification: async (notification: ChannelNotification) => {
       const entry = { eventId: notification.eventId, content: notification.content }
-      if (entry.content.includes(NOTICE)) {
+      if (entry.content.includes(NOTICE) || entry.eventId === after.eventId) {
         shown.push(entry)
         return
       }
-      // The earlier write: queued from inside the old frame's third failed card, so it stands
-      // in the queue ahead of the notice the give-up queues next, and it is not done until the
-      // row lets it go.
+      // The earlier write: queued from inside the old frame's sixth and last failed card, at the
+      // bound, so it stands in the queue ahead of the notice the frame's undeliverable answer
+      // queues next, and it is not done until the row lets it go. Queued at an earlier failed
+      // card, it would hold the frame's next hand-off behind it, and no undeliverable end would
+      // come.
       if (entry.eventId === blocker.eventId) {
         holding.resolve()
         await held.promise
         throw new Error("the session refused the write")
       }
-      if (entry.eventId === old.eventId && ++refusedOfOld === 3) {
+      if (entry.eventId === old.eventId && ++refusedOfOld === 6) {
         session?.delivery
           .enqueue({ subject: legacyAgentSubject("ses_old"), raw: blocker.raw }, openDelivery)
           .catch(() => undefined)
@@ -674,29 +674,23 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     }),
   )
   try {
-    const deliver = (sessionID: string, frame: { raw: string }, seq: number, delivered: number) => {
-      const reply = `_INBOX.${seq}-${delivered}`
-      nats.emitRelay(sessionID, {
-        subject: legacyAgentSubject(sessionID),
-        seq,
-        raw: frame.raw,
-        reply,
-        delivered,
-      })
-      return reply
-    }
-    for (const delivered of [1, 2]) {
-      const reply = deliver("ses_old", old, 11, delivered)
-      await waitFor(async () => nats.repliesOn(reply).length > 1, `delivery ${delivered}'s answer`)
-    }
-    // The third delivery is given up on. The give-up's log line is written in the same run of
-    // the code that calls the ledger, which calls the host's show, which queues the notice, so
-    // once it is read the notice stands in the queue behind the held write.
-    deliver("ses_old", old, 11, 3)
+    nats.emitRelay("ses_old", {
+      subject: legacyAgentSubject("ses_old"),
+      seq: 11,
+      raw: old.raw,
+      reply: "_INBOX.11",
+    })
+    // The client gives the frame to the session 1, 2, 4, 8 and 15 s apart, the last wait cut to
+    // the time left to the bound, and its sixth refusal, at 30 s, makes it undeliverable. That log
+    // line is written in the same run of the code that calls the ledger, which calls the host's
+    // show, which queues the notice, so once it is read the notice stands in the queue behind the
+    // held write.
     await holding.promise
     await waitFor(
-      async () => logged("frame 11 failed and does not come again"),
-      "the give-up of the old id's frame",
+      async () => logged("frame 11 was refused for"),
+      "the old id's frame made undeliverable",
+      undefined,
+      40_000,
     )
 
     await writeSessionHandoff(handoff, "ses_new")
@@ -706,17 +700,25 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     )
     held.resolve()
 
-    // The new id's own give-up is carded in the conversation this process serves now. The queue
-    // is one line, so once that notice is shown the old id's notice has had its turn.
-    const after = peerMessage("ses_new", "after-move")
-    for (const delivered of [1, 2, 3]) {
-      const reply = deliver("ses_new", after, 12, delivered)
-      await waitFor(
-        async () => nats.repliesOn(reply).length > 1,
-        `the new id's delivery ${delivered}`,
-      )
-    }
-    expect(notices(shown, after.eventId)).toHaveLength(1)
+    // The new id's own card is written in the conversation this process serves now. The queue is
+    // one line, so once that card is shown the old id's notice has had its turn.
+    nats.emitRelay("ses_new", {
+      subject: legacyAgentSubject("ses_new"),
+      seq: 12,
+      raw: after.raw,
+      reply: "_INBOX.12",
+    })
+    await waitFor(async () => nats.repliesOn("_INBOX.12").includes("done"), "the new id's card")
+    expect(cards(shown, after.eventId)).toHaveLength(1)
+    expect(nats.repliesOn("_INBOX.11")).toEqual([
+      "received",
+      ...Array.from({ length: 5 }, () => "refused:busy"),
+      "progress",
+      "refused:busy",
+      expect.stringMatching(/^refusal:undeliverable:\d+:\d+:6:busy$/),
+      "undeliverable",
+      "done",
+    ])
 
     expect(notices(shown, old.eventId)).toHaveLength(0)
   } finally {
