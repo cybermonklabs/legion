@@ -154,6 +154,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -268,6 +269,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -340,6 +342,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -473,6 +476,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -550,6 +554,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -649,6 +654,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -719,6 +725,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -807,6 +814,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -908,6 +916,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -990,6 +999,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -1198,6 +1208,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -1377,6 +1388,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -1538,6 +1550,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -1664,6 +1677,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -1763,6 +1777,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -1932,6 +1947,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -2005,6 +2021,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -2105,6 +2122,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
@@ -2180,6 +2198,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$

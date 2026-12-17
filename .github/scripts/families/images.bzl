@@ -4,11 +4,16 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# The harnesses of the checks that read YAML with PyYAML run under the declared pyyaml tool, which
+# puts it on PYTHONPATH (bazel/tools/defs.bzl), so no host python3-yaml reaches a cached result.
+_PYYAML = ["pyyaml"]
 
 def images_targets():
     """Declares the targets."""
     # Job test-arm64: the Bun pin check.
-    harness_test(
+    tool_harness_test(
         name = "check_bun_version_test",
         src = "check-bun-version.test.sh",
         data = [
@@ -16,11 +21,12 @@ def images_targets():
             "ci_images.py",
             "test-lib.sh",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the Playwright version check. A case runs the check over this repository's own
     # lock, browser image and image list.
-    harness_test(
+    tool_harness_test(
         name = "check_playwright_version_test",
         src = "check-playwright-version.test.sh",
         data = [
@@ -31,6 +37,7 @@ def images_targets():
             "//:.github/docker/browser.Dockerfile",
             "//:bun.lock",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the frozen Bun workspace manifest check.
@@ -75,7 +82,7 @@ def images_targets():
 
     # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
     # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
-    harness_test(
+    tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
         data = [
@@ -86,10 +93,12 @@ def images_targets():
             "//bazel:tree-aggregates.sh",
             "//bazel/go:defs.bzl",
         ],
+        tools = _PYYAML,
     )
 
-    # Job test-arm64: the image build input check.
-    harness_test(
+    # Job test-arm64: the image build input check. Its cases run each fixture's Bun builds with the
+    # declared Bun.
+    tool_harness_test(
         name = "check_image_build_inputs_test",
         src = "check-image-build-inputs.test.sh",
         data = [
@@ -98,6 +107,10 @@ def images_targets():
             "test-lib.sh",
             "workflow_paths.py",
         ],
+        tools = [
+            "bun",
+            "pyyaml",
+        ],
     )
 
     # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
@@ -105,7 +118,7 @@ def images_targets():
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
     # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow.
-    harness_test(
+    tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
         data = [
@@ -119,6 +132,7 @@ def images_targets():
             "//:github_pgvector_textsearch",
             "//:github_tar_build",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
@@ -165,7 +179,7 @@ def images_targets():
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
     # trees.
-    harness_test(
+    tool_harness_test(
         name = "check_ci_tools_test",
         src = "check-ci-tools.test.sh",
         data = [
@@ -175,6 +189,7 @@ def images_targets():
             "test-lib.sh",
             "//.github/actions/install-model-tools:install.sh",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the tool fallback rig.
@@ -190,13 +205,14 @@ def images_targets():
 
     # Job test-arm64: the action pin check, and its rule that every buildx step skips the builder's
     # teardown.
-    harness_test(
+    tool_harness_test(
         name = "check_action_pins_test",
         src = "check-action-pins.test.sh",
         data = [
             "check-action-pins.sh",
             "test-lib.sh",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change.

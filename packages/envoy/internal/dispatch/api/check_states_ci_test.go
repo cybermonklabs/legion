@@ -1475,7 +1475,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		after := rig.stored.mark()
-		rig.served.checkStatesSchedule.sweep = 10 * time.Minute
 		passed := make(chan struct{})
 		waits := 0
 		rig.served.checkStatesHooks.waiting = func(time.Time, bool) {
