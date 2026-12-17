@@ -48,7 +48,9 @@ EVIDENCE = ('take', 'output', 'failed_write', 'observed_row')
 TAKE_UNRECORDED = 'take_unrecorded'
 # The syscalls a traced generation's strace records, of the paths it names alone (-P): the opens,
 # writes and reads of the session's transcript and of whatever its path points at while the rig
-# fails Claude Code's appends to it (lose_writes).
+# fails Claude Code's appends to it (lose_writes). A generation traced 'stdio' also records them on
+# descriptors 0 and 1 (--trace-fds, which strace joins to -P as either-or): Claude Code's reads of
+# the lines the bridge writes it and its stdout lines, with the time of each.
 TRACED_CALLS = 'openat,open,creat,write,writev,pwrite64,pwritev,pwritev2,read,readv,pread64,preadv,preadv2'
 WRITE_CALLS = ('write', 'writev', 'pwrite64', 'pwritev', 'pwritev2')
 READ_CALLS = ('read', 'readv', 'pread64', 'preadv', 'preadv2')
@@ -426,17 +428,18 @@ class Provider(http.server.BaseHTTPRequestHandler):
         try:
             stalled = c.stall and main and body.get('stream') and c.stall[0] in last and not tool_result
             if stalled:
-                # The answer's headers and its message_start event reach Claude Code, then the rest
-                # waits: the capture has recorded a model answer after the hand-over, and Claude
-                # Code has shown no line of it.
-                first = answer[:answer.index(b'\n\n') + 2]
+                # The answer's headers and its first events (c.stall[2], message_start alone where
+                # unset) reach Claude Code, then the rest waits: the capture has recorded a model
+                # answer after the hand-over.
+                count = c.stall[2] if len(c.stall) > 2 else 1
+                first = b''.join(chunk + b'\n\n' for chunk in answer.split(b'\n\n')[:count])
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.send_header('Content-Length', str(len(answer)))
                 self.end_headers()
                 self.wfile.write(first)
                 self.wfile.flush()
-                c.event('provider_stalled', number=number)
+                c.event('provider_stalled', number=number, events=count)
                 c.stall[1].wait(120)
                 self.wfile.write(answer[len(first):])
                 self.wfile.flush()
@@ -772,7 +775,8 @@ class Case:
             # A batch Claude Code writes can pass 64 KiB (its api-request-shape row holds the system
             # prompt), and the rows after that row are the failed write's witness of the turn.
             command = [str(self.args.strace), '-f', '-qq', '-yy', '-ttt', '-s', '4194304', '--seccomp-bpf', '-o', str(self.trace_file),
-                       '-e', 'trace=' + TRACED_CALLS, '-e', 'signal=none'] + [a for p in paths for a in ('-P', str(p))] + ['--'] + command
+                       '-e', 'trace=' + TRACED_CALLS, '-e', 'signal=none'] + [a for p in paths for a in ('-P', str(p))] + \
+                (['--trace-fds=0,1'] if trace == 'stdio' else []) + ['--'] + command
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
         self.p = subprocess.Popen(command, env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
@@ -4569,18 +4573,81 @@ def taken_claim(c, expected, tools):
     require(text == expected and 'It recorded no tool use.' not in text, f'the report reads {text!r}, want {expected!r}')
 
 
-def taken_incomplete_cut(c, control=None):
+def send_timing(c, input_uuid, words):
+    """When, by wall time, Claude Code read the line of input input_uuid from stdin, showed each
+    stdout line naming it (its echo, a command_lifecycle state, another) and wrote each transcript
+    row naming it, as a generation traced 'stdio' records them; beside them the first model request
+    whose user texts hold words, the provider's events of that answer, and the journal's hand-over
+    and take of the input and the capture's response and output records after that hand-over."""
+    marks = []
+    for call in strace_calls(c.trace_file):
+        args = call['args']
+        if input_uuid not in args:
+            continue
+        # Beside descriptors 0 and 1, strace records only the paths start names with -P: the
+        # transcript and what lose_writes points it at.
+        fd = args.split('<', 1)[0]
+        mark = dict(time=call['time'], tid=call['tid'], call=call['name'], result=call['result'][:60])
+        if call['name'] in READ_CALLS and fd == '0':
+            marks.append(dict(mark, what='stdin read'))
+        elif call['name'] in WRITE_CALLS and fd != '0':
+            for line in args.replace('\\"', '"').split('\\n'):
+                if input_uuid not in line:
+                    continue
+                kind = 'transcript write' if fd != '1' else 'stdout echo' if '"isReplay":true' in line else \
+                    'stdout lifecycle' if 'command_lifecycle' in line else 'stdout other'
+                state = re.search(r'"state":"(\w+)"', line)
+                marks.append(dict(mark, what=kind + (' ' + state.group(1) if state and fd == '1' else ''), line=line[:200]))
+    numbers = sorted(r['number'] for r in c.requests if r['generation'] == c.gen and any(words in t for t in user_texts(r['body'])))
+    request = None
+    for event in records(c.d / 'timeline.jsonl'):
+        if numbers and event.get('number') == numbers[0] and event.get('generation') == c.gen and event.get('event', '').startswith('provider_'):
+            marks.append(dict(time=event['wall_ns'] / 1e9, what=event['event'] + f" {numbers[0]}"))
+            if event['event'] == 'provider_request':
+                request = event['wall_ns'] / 1e9
+    rows = records(c.journal)
+    handover = next((r for r in rows if r.get('kind') == 'handover' and r.get('uuid') == input_uuid), None)
+    for r in rows:
+        if handover and (r.get('uuid') == input_uuid or r['seq'] > handover['seq'] and r.get('kind') in ('response', 'output')):
+            marks.append(dict(time=instant(r['at']), what=f"journal {r['kind']} seq {r['seq']}", request=r.get('request'),
+                              evidence=r.get('evidence'), final=r.get('final'), auxiliary=r.get('auxiliary')))
+    marks.sort(key=lambda m: m['time'])
+    for mark in marks:
+        mark['from_request'] = round(mark['time'] - request, 6) if request else None
+    return dict(input=input_uuid, request=request, marks=marks)
+
+
+def taken_incomplete_cut(c, control=None, events=1):
     """A person's Send Claude Code takes, whose first model answer reaches Claude Code as far as its
-    message_start, which the capture records, before the kill: no line of the answer, no output.
-    The restart, from a transcript restored without the Send, takes it with its turn incomplete."""
+    first events (message_start alone by default), which the capture records, before the kill: no
+    output of the turn. The restart, from a transcript restored without the Send, takes it with its
+    turn incomplete. In a generation traced 'stdio' the fact send_timing says when Claude Code read,
+    echoed and wrote the Send against its model request and the journal's take; where no take comes
+    while the answer stalls, the answer goes on, so send_timing shows when it then comes."""
     c.new_attempt()
-    c.stall = (c.token, threading.Event())
+    c.stall = (c.token, threading.Event(), events)
     wire = c.send()
     wait_for(lambda: any(e.get('event') == 'provider_stalled' for e in records(c.d / 'timeline.jsonl')[-80:]), "the answer's stall", 60)
     handover = max(r['seq'] for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid)
     wait_for(lambda: any(r.get('kind') == 'response' and not r.get('auxiliary') and r['seq'] > handover for r in records(c.journal)),
              "the capture's record of the answer", 30)
-    wait_for(lambda: any(r.get('kind') == 'take' and r.get('uuid') == c.uuid for r in records(c.journal)), "the Send's take record", 30)
+    taken = lambda: any(r.get('kind') == 'take' and r.get('uuid') == c.uuid for r in records(c.journal))
+    held = True
+    try:
+        wait_for(taken, "the Send's take record", 30)
+    except TimeoutError:
+        held = False
+        c.stall[1].set()
+        try:
+            wait_for(taken, "the Send's take record once its answer went on", 30)
+        except TimeoutError:
+            pass
+    if c.traced:
+        prime = next(r['uuid'] for r in records(c.journal) if r.get('kind') == 'handover' and r.get('id') == 'prime')
+        c.fact(send_timing=send_timing(c, c.uuid, c.token), prime_timing=send_timing(c, prime, 'CRASH_FIXTURE_BASELINE'))
+    setup(held, f"the journal held no take of the Send in 30 s while its answer stalled after {events} event(s)")
+    outputs = [r for r in records(c.journal) if r.get('kind') == 'output' and r['seq'] > handover]
+    setup(not outputs, f'the journal holds output of the turn before the kill: {outputs}')
     try:
         answer = c.answer(wire, 5)
     except (socket.timeout, OSError):
@@ -4594,17 +4661,18 @@ def taken_incomplete_cut(c, control=None):
     taken_claim(c, STOPPED_TURN_TEXT, [])
 
 
-def taken_incomplete(c):
+def taken_incomplete(c, events=1):
     """taken-incomplete: a take the journal holds, a model answer the capture forwarded after the
     hand-over and no output of the turn: the restart replays nothing and takes the Send with its
     turn incomplete, and Dispatch reads that the session stopped before the turn finished, that it
     may have started tools Legion could not record, and that the restarted history lacks the Send.
-    Control turn-ended-always: a report that says the turn reached its own result."""
-    c.prepare()
-    taken_incomplete_cut(c)
+    events is how many events of the answer reach Claude Code before it stalls. Control
+    turn-ended-always: a report that says the turn reached its own result."""
+    c.prepare(trace='stdio')
+    taken_incomplete_cut(c, events=events)
     refuted(c, 'turn-ended-always', 'a report of a take with its turn incomplete says the turn ended only where the journal holds '
             "the turn's own result", 'Taken by the session; the session stopped before this turn finished',
-            lambda: taken_incomplete_cut(c, 'turn-ended-always'))
+            lambda: taken_incomplete_cut(c, 'turn-ended-always', events))
 
 
 def taken_unsaved_cut(c, control=None):
@@ -4638,12 +4706,12 @@ def taken_unsaved(c):
     """taken-unsaved: the Send's turn shows a tool call and reaches its own result, which proves the
     take, and every transcript write of the turn fails. The start that follows the kill writes the
     turn back from the journal's observed rows (lostrows.go), so the restart takes the Send from
-    that row, once, and hands nothing over. Control transcript-never-takes: a restart that never
-    takes a Send from a row the restored transcript holds."""
+    that row, once, and hands nothing over. Control held-take-incomplete: a restart that takes a
+    taken Send with its turn incomplete even where the restored transcript holds its row."""
     c.prepare(trace=True)
     taken_unsaved_cut(c)
-    refuted(c, 'transcript-never-takes', 'a restart takes an attempt the restored transcript holds', "the restart takes the Send from the row "
-            'the start wrote back', lambda: taken_unsaved_cut(c, 'transcript-never-takes'))
+    refuted(c, 'held-take-incomplete', 'a restart takes a taken attempt whole where the restored transcript holds its row',
+            'the restart takes the Send from the row the start wrote back', lambda: taken_unsaved_cut(c, 'held-take-incomplete'))
 
 
 
@@ -4689,6 +4757,8 @@ ROWS = {
     'steady-traffic': traffic,
     'lost-write-probe': lost_write_probe,
     'taken-incomplete': taken_incomplete,
+    'taken-incomplete-block': lambda c: taken_incomplete(c, 3),
+    'taken-incomplete-stop': lambda c: taken_incomplete(c, 4),
     'taken-unsaved': taken_unsaved,
 }
 for _fixture in OWNED_FIXTURES:
@@ -4716,8 +4786,8 @@ for _name, (_fixture, _variant, _control, _act, _claim, _rule) in OWNED_CONTROLS
     ROWS[_name] = lambda c, f=_fixture, v=_variant, b=_control, a=_act, k=_claim, r=_rule: refuted(
         c, b or a, r, f'the R claim {k}', lambda: owned(c, f, v, control=b, claim=k, act=a))
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
-# lose_writes fails.
-TRACED_ROWS = {'lost-write-probe', 'taken-unsaved'} | {name for name in ROWS if name.startswith('owned-')}
+# lose_writes fails, or of when Claude Code read, echoed and wrote a Send (send_timing).
+TRACED_ROWS = {'lost-write-probe', 'taken-unsaved'} | {name for name in ROWS if name.startswith(('owned-', 'taken-incomplete'))}
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
@@ -4756,7 +4826,8 @@ CONTROLS = {
     'steady-traffic': ('foreign-result-ends-step',),
 }
 CONTROLS.update({name: (spec[2],) for name, spec in OWNED_CONTROLS.items() if spec[2]})
-CONTROLS.update({'taken-incomplete': ('turn-ended-always',), 'taken-unsaved': ('transcript-never-takes',)})
+CONTROLS.update({name: ('turn-ended-always',) for name in ROWS if name.startswith('taken-incomplete')})
+CONTROLS.update({'taken-unsaved': ('held-take-incomplete',)})
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
 # crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
