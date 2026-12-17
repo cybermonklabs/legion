@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import {
   discardPendingEdits,
   listKeptDocuments,
+  memoryPendingEdits,
   newFormKey,
   openPendingEdits,
   type PendingEdits,
@@ -525,6 +526,31 @@ test("a store does not count a row whose write failed", async () => {
   const refused = store.record(edit(131, "second"));
   await expect(refused.written).rejects.toBeDefined();
   expect((await store.tally()).count).toBe(1);
+});
+
+// A refusal keeps a row its store refused to write in this tab's memory, parked. A store of
+// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none it could
+// send, since it restores no row from memory.
+test("a store's tally counts this tab's in-memory kept rows of its login", async () => {
+  const artifact = artifactId();
+  const reader = await open(artifact, 143, 0, alice);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+  const byAlice = memoryPendingEdits(artifact, 141, 0, alice);
+  const byBob = memoryPendingEdits(artifact, 142, 0, bob);
+  opened.push(byAlice, byBob);
+  const keys = [
+    newFormKey(artifact, 141, byAlice.record(edit(141, "kept")).seq),
+    newFormKey(artifact, 141, byAlice.record(edit(141, "sendable")).seq),
+    newFormKey(artifact, 142, byBob.record(edit(142, "bob's")).seq),
+  ];
+  try {
+    await byAlice.park([keys[0]]);
+    await byBob.park([keys[2]]);
+
+    expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+  } finally {
+    await discardPendingEdits(keys);
+  }
 });
 
 // A clearThrough whose delete fails leaves its rows stored, and the store reads them back. A later

@@ -27,9 +27,10 @@
  * A row is ordinary, one edit as the browser made it, unless its `kind` names it a recovery row:
  * the document a page held when the server refused one of its updates, without the refused
  * content and what depends on it. The rows that hold that content park in the transaction that
- * stores the recovery row (`pending-sync.ts`, `refused`). A browser that cannot open IndexedDB
- * keeps the same rows in memory instead, per document, for as long as the tab lives
- * (`memoryPendingEdits`).
+ * stores the recovery row (`pending-sync.ts`, `refused`). This tab keeps rows in memory, per
+ * document, for as long as it lives: every row of a browser that cannot open IndexedDB
+ * (`memoryPendingEdits`), and each row of refused content whose write IndexedDB refused, which
+ * parks there (`keepInMemory`).
  */
 
 import { committed, settled } from "./indexed-db";
@@ -155,10 +156,11 @@ export interface PendingEdits {
    * stored under after it, in the order of `keys`: undefined for a row no longer stored, or one
    * that parks by then, which no page sends and which is not moved. */
   adopt(keys: readonly PendingKey[]): Promise<(PendingKey | undefined)[]>;
-  /** The rows this document holds for this store's reader, from every client (`PendingTally`).
-   * The first tally reads them; the store then keeps the count, changed by its own records and
-   * clears, until something it does not follow changes the rows - its drop or park, a write it
-   * refused, a write of another store of this tab or of another tab, or `refresh`. */
+  /** The rows this document holds for this store's reader, from every client, those this tab keeps
+   * in memory that the reader keeps and cannot send among them (`PendingTally`). The first tally
+   * reads them; the store then keeps the count, changed by its own records and clears, until
+   * something it does not follow changes the rows - its drop or park, a write it refused, a write
+   * of another store of this tab or of another tab, a row this tab keeps in memory, or `refresh`. */
   tally(): Promise<PendingTally>;
   /** Reads the document's rows again at the next tally: an admission's, where another tab, or a
    * build that announces nothing, may have changed them. */
@@ -401,12 +403,13 @@ export async function openPendingEdits(
   const readable = async (): Promise<PendingRow[]> =>
     (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
 
-  // The tally's count, kept in memory from one read of the document's rows (`PendingCount`) and
-  // changed by this store's own records and clears as each is asked for, the order IndexedDB runs
-  // their transactions in. Undefined where the next tally reads the document again: before the
-  // first, and once something this store does not follow changed the rows - a drop or a park, a
-  // write the store refused, another store's write (`announce`), or an admission (`refresh`) -
-  // and for as long as the last read held a row of v36.7.0's form, whose tabs announce nothing.
+  // The tally's count, kept in memory from one read of the document's rows, this tab's kept rows
+  // in memory among them (`PendingCount`), and changed by this store's own records and clears as
+  // each is asked for, the order IndexedDB runs their transactions in. Undefined where the next
+  // tally reads the document again: before the first, and once something this store does not
+  // follow changed the rows - a drop or a park, a write the store refused, another writer's change
+  // (`announce`), or an admission (`refresh`) - and for as long as the last read held a row of
+  // v36.7.0's form, whose tabs announce nothing.
   let count: PendingCount | undefined;
   let reading: Promise<PendingCount> | undefined;
   // A change met while a read is in flight: the read's answer is stale, and it reads again.
@@ -454,6 +457,11 @@ export async function openPendingEdits(
         // Its transaction is created here, before the first await: every change asked for after
         // this line is one the read does not see, and goes to `sinceRead`.
         const rows = readable();
+        // This tab's rows in memory that the reader keeps and cannot send: a store of IndexedDB
+        // restores no row from memory, so it counts none there as one to send.
+        const keptInMemory = memoryDocumentRows(artifactId).filter(
+          (row) => visibleTo(row, writer.login) && keptUnsent(row, deleteCount)
+        );
         const fresh = new PendingCount();
         // A row of v36.7.0's form, which a tab of that build or of v37.0.0 writes and deletes
         // telling no tab: while the document holds one, no count of it holds for longer than the
@@ -465,6 +473,9 @@ export async function openPendingEdits(
             kept: keptUnsent(row, deleteCount),
           });
           if (!row.artifactId.startsWith(NEW_FORM)) heldOldForm = true;
+        }
+        for (const row of keptInMemory) {
+          fresh.add(keyText([row.artifactId, row.clientId, row.seq]), { at: row.at, kept: true });
         }
         for (const apply of sinceRead) apply(fresh);
         sinceRead = undefined;
@@ -573,9 +584,10 @@ export async function openPendingEdits(
   };
 }
 
-/** The rows of each document whose store had to be kept in memory, by artifact, for as long as
- * this tab lives: what a page with no IndexedDB keeps through a teardown and the admission after
- * it. A reload loses them, as it loses every unsent edit of such a page. */
+/** The rows this tab keeps in memory, by artifact, for as long as it lives: what a page with no
+ * IndexedDB keeps through a teardown and the admission after it, and the rows a refusal parks
+ * whose write IndexedDB refused (`keepInMemory`). A reload loses them, as it loses every unsent
+ * edit of a page with no IndexedDB. */
 const memoryRows = new Map<string, PendingRow[]>();
 
 function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolean {
@@ -583,11 +595,39 @@ function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolea
 }
 
 /**
+ * Keeps each of `rows`, an edit client `clientId` made to document `artifactId` under the seq its
+ * store gave it, whose write the store refused, in this tab's memory as a row of this build's form
+ * that parks: no page sends it, and the person can read and discard it. Each row names
+ * `deleteCount` and what `writer` names, as `openPendingEdits` writes them, and each store of the
+ * document reads its rows again.
+ */
+export function keepInMemory(
+  artifactId: string,
+  clientId: number,
+  rows: readonly { seq: number; update: Uint8Array }[],
+  deleteCount: number | undefined,
+  writer: RowWriter
+): Promise<void> {
+  const kept = memoryRows.get(artifactId) ?? [];
+  for (const { seq, update } of rows) {
+    kept.push({
+      ...newRow(artifactId, clientId, seq, update, undefined, deleteCount, writer),
+      parked: true,
+    });
+  }
+  memoryRows.set(artifactId, kept);
+  const done = Promise.resolve();
+  announce(artifactId, undefined, done);
+  return done;
+}
+
+/**
  * A store of the same rows in memory, for a browser that cannot open IndexedDB. It keeps the
  * order and the answers of an IndexedDB store, reads and writes its rows as `openPendingEdits`
  * does for `deleteCount` and `writer`, and each of its writes is done when it returns. Its rows
- * change elsewhere only by another store of this tab or the person's Discard, and it hears of
- * those changes as an IndexedDB store does (`announce`).
+ * change elsewhere only by another store of this tab, a row a refusal keeps in memory
+ * (`keepInMemory`) or the person's Discard, and it hears of those changes as an IndexedDB store
+ * does (`announce`).
  */
 export function memoryPendingEdits(
   artifactId: string,
