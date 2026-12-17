@@ -14,7 +14,7 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 `restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary; `go-envoy-infra`, on which a test-x86_64 leg's infra restore runs only for a part that holds that entry's one host-go reader, `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-test`, on which a test-arm64 leg restores that entry only for a part that holds `//packages/envoy/cmd/dispatch-readme-guard:readme_guard`, and a test-x86_64 leg for any part that holds a label ([the arm64 fill](ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
-The arm64 legs restore go-envoy-test where the part holds readme_guard, then go-envoy-race, and the elan home before tests can write them; they restore no go-daemon entry, since no arm64 test reads the daemon module's build with the host go.
+The arm64 legs restore go-envoy-test where the part holds readme_guard, and the elan home, before tests can write them; they restore no go-daemon entry, since no arm64 test reads the daemon module's build with the host go.
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
@@ -23,15 +23,22 @@ The actual repository-cache and remote-cache behavior is described in [the cache
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
 Go extracts module files read-only, so a later restore over them reports `Cannot open: File exists` and is treated as a miss.
 A `lookup-only` step extracts nothing and is not subject to that ordering.
-The arm64 go-envoy-test and go-envoy-race restores precede setup-bazel and every module download; the frozen rc passes their fixed cache path to the tests.
-A step before each makes the module cache writable, since an earlier restore's modules are read-only and the next restore would otherwise read as a miss.
+The arm64 go-envoy-test restore precedes setup-bazel and every module download; the frozen rc passes its fixed cache path to the tests.
+A step before it makes the module cache writable, since an earlier restore's modules are read-only and the next restore would otherwise read as a miss.
+
+## The images pulled in the background
+
+`Pull the test container images` starts the pulls of the images the tests start (`.github/actions/pull-test-images`, mode `start`) in the background just before `validate`, and `Wait for the test container images` (mode `wait`), after the service step and before the group-held check that must come right before the ordinary run, waits for them to end, prints their output and fails where they failed.
+In the 15 merge groups after batch 3 (2026-12-17 03:22Z to 05:19Z) the pull step took a median of 11 s of every non-empty host leg, test-arm64 and test-x86_64 alike.
+A pull extracts its layers onto the runner's disk, and a step beside it that reads or writes much of the disk waits for it. Started before setup-go, the pulls slowed setup-go from 7 s to 15 s on the x86_64 legs of run 49996798505; started right after setup-bazel, they slowed `pg-connection-ceiling.sh`'s `go run` from 2 s to 21 s on the arm64 legs of run 50002769027. Validate and prepare, which run beside them now, are mostly Bazel's analysis, and took 2 s more there.
+No step before the ordinary run reads an image the pulls fetch.
 
 ## Declared runtime inputs and the frozen rc
 
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
 `runtime-inputs services` records no service on an arm64 leg: the job's Postgres is read only by `external` tests, so its identity keys no test, and a test's key is the same on every arm64 leg.
 The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the fixed restored path.
-Runner executable and library bytes are declared by `runtime-inputs runner`.
+A test whose result may be reused runs with one constant `PATH`, `/opt/legion-undeclared-tools` and then the runner image's system directories: it runs a declared tool's program (node, gh, yq, go, jj, bun, psql...) only as that declared tool, keyed by its pin, and the job's `undeclared-tools` step fills that first directory with compiled programs that refuse every such name but jq, so the image's own copy never answers for one; the image's other programs, jq among them, key no test ([the cache notes](ci-caches.md#test-result-inputs-and-execution-evidence) list them).
 The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.
 Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
@@ -47,7 +54,7 @@ Both ordinary and fresh execution use this same frozen configuration.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+`evidence`, under `always()` once the leg's checkout succeeded (after a failed checkout there is no `ci-leg.sh` to run, and its failure would read as the change's), copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
@@ -105,7 +112,7 @@ The largest actions now reserve what they were measured to use:
   A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
 - The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` (7.1 GB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
-- A test that runs a go command (the host's, or the declared Go SDK of `tools = ["go"]`) compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race build the stale-bound session test makes is not compiled from nothing; the forced-order targets run the declared Go SDK, whose build cache is the test's own, so each of their runs compiles its race build from an empty cache.
+- A test that runs a go command (the host's, or the declared Go SDK of `tools = ["go"]`) compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `bazel/rc/ci.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The forced-order targets run the declared Go SDK, whose build cache is the test's own, so each of their runs compiles its race build from an empty cache.
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
 

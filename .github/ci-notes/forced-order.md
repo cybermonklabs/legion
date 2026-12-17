@@ -57,5 +57,5 @@ go reads modules from the go tool's module tree alone (`@go_module_proxy`, `baze
 The 2.10.29 run's build loads no go.mod the tree lacks.
 go's module and build caches are under the test's `$TEST_TMPDIR`, so no run reads a runner's Go cache.
 A source file a target does not declare is not in its copy, so a build that needs one fails rather than read the checkout.
-The race builds compile their C with the runner's gcc, and the script runs the runner's `patch` and `jq`, whose bytes `LEGION_RUNNER_TOOLS` holds.
+The race builds compile their C with the platform's gcc, and the script runs the declared `patch` (each target names the patch tool beside go) and the platform's `jq`, both of whose bytes a key holds: the patch tool's pin, and `LEGION_PLATFORM` (`.github/scripts/platform-identity.sh`).
 So the targets run in the sandbox, with the network blocked, and Bazel reuses each result until one of its inputs changes.

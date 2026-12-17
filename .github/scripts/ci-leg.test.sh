@@ -51,16 +51,15 @@
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
 #     inheritor, in an x86_64 leg or a browser leg, builds neither; a failed build of either, a
 #     build that leaves no image of its tag, an image of another platform, and a part that holds
-#     an image target itself fail by name; each variable reaches the ordinary run; natsd,
-#     fixturebuckets and the listener, built through Bazel where a test inherits
-#     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; Oh My Pi, laid out from Bazel's
-#     declared repository at a path naming its sha256 in a test-x86_64 leg whose entry's
-#     env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels, exported to the
-#     ordinary run, its files read with one cquery expression (the stand-in refuses two, as Bazel
-#     does), a failed build and a row with no sha256 refused by name; the boundary check's
-#     DISPATCH_MODULES_MODE, dispatch-modules-mode.sh's answer read once where a test inherits it
-#     and not otherwise, exact for `check --exact` and check for `check`, recorded and exported to
-#     the ordinary run, and a failure of the script or an answer of neither refused by name;
+#     an image target itself fail by name; each variable reaches the ordinary run; omp's Oh My Pi,
+#     laid out from Bazel's declared repository at a path naming its sha256 in a test-x86_64 leg
+#     whose entry's env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels,
+#     exported to the ordinary run, its files read with one cquery expression (the stand-in refuses
+#     two, as Bazel does), a failed build and a row with no sha256 refused by name; the boundary
+#     check's DISPATCH_MODULES_MODE, dispatch-modules-mode.sh's answer read once where a test
+#     inherits it and not otherwise, exact for `check --exact` and check for `check`, recorded and
+#     exported to the ordinary run, and a failure of the script or an answer of neither refused by
+#     name;
 #     gh_read_test's real Runner.Worker case, run where the part holds that target and not
 #     otherwise, a failure refused by name; no git call at all, so no fetch, where a target of the
 #     part links the contract order or the part holds the worker image's target, since the leg's
@@ -133,14 +132,13 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
-# which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
+# which would truncate its BEP file (bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs recovers the input).
 lost_flags="--experimental_remote_cache_eviction_retries=0"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
-# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third,
-# LEGION_TEST_OMP on a fourth, the registry variables on a fifth and DISPATCH_MODULES_MODE on a
-# sixth, and answers:
+# on one line, its two image variables on the next, LEGION_TEST_OMP on a third, the registry
+# variables on a fourth and DISPATCH_MODULES_MODE on a fifth, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -189,15 +187,9 @@ case "$command" in
         fi
       done
     fi
-    mkdir -p "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries"
-    for name in natsd fixturebuckets listener; do
-      printf '#!/bin/sh\n' > "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
-      chmod +x "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
-    done
     ;;
   info)
     case "${!#}" in
-      bazel-bin) printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin" ;;
       execution_root) printf '%s\n' "$STUB_EXECROOT" ;;
       output_base) printf '%s\n' "$STUB_OUTPUT_BASE" ;;
       *) exit 2 ;;
@@ -233,7 +225,6 @@ case "$command" in
       "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
     printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
-    printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
@@ -465,7 +456,7 @@ select_leg() {
 # $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
 leg() {
   status=0
-  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN -u LEGION_TEST_OMP -u DISPATCH_MODULES_MODE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_TEST_OMP -u DISPATCH_MODULES_MODE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" CI_DAILY_PAIR="$daily_pair" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
@@ -1336,21 +1327,16 @@ smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
 group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
-count_filters_test=//packages/envoy/scripts:count_filters
-ci_results_test=//packages/envoy-client:bun_test_ci_results
-stack_bin=envoy-stack-bin
 omp_test=//packages/daemon/internal/podsafety:podsafety_test
 omp_dir=omp-$omp_digest
 # with_omp: the jq edit of a leg's entry whose env_inherit holds LEGION_TEST_OMP, as targets.py
 # writes it where a test of the part, or a rule its data reaches, declares the variable.
 with_omp() { echo ".legs[\"$1\"][\"1\"].bun_checkout = true | .legs[\"$1\"][\"1\"].env_inherit = [\"HOME\", \"LEGION_TEST_OMP\"]"; }
 boundary_test=//.github/scripts:dispatch_boundary
-# inherits_all: STUB_INHERITS's lines for each of the four variables prepare asks about, two tests
-# for the third, and the contract order, which the merge-order wrapper's inner links.
+# inherits_all: STUB_INHERITS's lines for each of the three variables prepare asks about, and the
+# contract order, which the merge-order wrapper's inner links.
 inherits_all="ENVOY_SMOKE_IMAGE $smoke_test
 ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
-LEGION_ENVOY_STACK_BIN $count_filters_test
-LEGION_ENVOY_STACK_BIN $ci_results_test
 DISPATCH_MODULES_MODE $boundary_test
 STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
@@ -1366,8 +1352,6 @@ query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:r
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
-query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
-query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bDISPATCH_MODULES_MODE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
@@ -1376,9 +1360,7 @@ query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
-check "runs no go, and builds no Envoy stack" "$(is "$go_calls" "")"
-check "records no stack directory, and makes none" \
-  "$(is "$(test -e "$temp/leg/envoy-stack" && echo record) $(test -e "$temp/$stack_bin" && echo directory)" " ")"
+check "runs no go" "$(is "$go_calls" "")"
 check "records no Oh My Pi, and lays none out" \
   "$(is "$(test -e "$temp/leg/omp" && echo record) $(test -e "$temp/$omp_dir" && echo directory)" " ")"
 check "runs neither the Runner.Worker case, the client's install nor dispatch-modules-mode.sh" "$(is "$script_calls" "")"
@@ -1614,44 +1596,10 @@ for job in test-x86_64 test-browser; do
     "$(is "$script_calls" "dispatch-e2e-prepare.sh $temp/ci-targets/selection.json $job 1")"
 done
 
-new_case "prepare materializes the Bazel-built Envoy stack once for inheriting tests"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$count_filters_test\", \"$ci_results_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
-check "exits 0" "$(is "$status" 0)"
-check "says which tests use the stack" \
-  "$(is "$(has "$out" "  $count_filters_test") $(has "$out" "  $ci_results_test")" "true true")"
-check "builds the graph input once" "$(has "$calls" "build --config=ci //packages/envoy:envoy_stack_binaries")"
-check "does not build the stack with host go" "$(is "$go_calls" "")"
-check "copies the executables" "$(is "$(test -x "$temp/$stack_bin/listener" && test -x "$temp/$stack_bin/natsd" && test -x "$temp/$stack_bin/fixturebuckets" && echo yes || echo no)" yes)"
-check "records the variable, its directory and the tests it built them for" \
-  "$(is "$(cat "$temp/leg/envoy-stack")" "LEGION_ENVOY_STACK_BIN=$temp/$stack_bin $count_filters_test $ci_results_test")"
-check "writes no runtime.bazelrc line for it" \
-  "$(is "$(test -e "$temp/runtime.bazelrc.d/envoy-stack.bazelrc" && echo yes || echo no)" no)"
-leg service test-arm64 1
-check "the service step exits 0" "$(is "$status" 0)"
-check "the frozen runtime.bazelrc does not hold the variable" \
-  "$(is "$(grep -c -F LEGION_ENVOY_STACK_BIN "$temp/runtime.bazelrc" || true)" 0)"
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-arm64 1
-check "the ordinary run exits 0" "$(is "$status" 0)"
-check "the ordinary run's environment holds the directory, for the tests that inherit it" \
-  "$(is "$(grep '^stack ' <<<"$calls")" "stack LEGION_ENVOY_STACK_BIN=$temp/$stack_bin")"
-check "the leg built the stack once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //packages/envoy:envoy_stack_binaries")" 1)"
-
-new_case "a failed build of the Envoy stack binaries fails prepare by name"
-select_leg test-arm64 1 "[\"$count_filters_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:envoy_stack_binaries
-leg prepare test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the build and the test that starts the stack" \
-  "$(contains "$err" "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $count_filters_test")"
-check "records no stack directory" "$(is "$(test -e "$temp/leg/envoy-stack" && echo yes || echo no)" no)"
-
-new_case "prepare lays out Oh My Pi from Bazel's declared repository where the entry's env_inherit holds LEGION_TEST_OMP"
+new_case "omp lays out Oh My Pi from Bazel's declared repository where the entry's env_inherit holds LEGION_TEST_OMP, and prepare builds none"
 select_leg test-x86_64 1 "[\"//:pass_test\", \"$omp_test\"]" '[]' "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "says why" "$(contains "$out" "laying out Oh My Pi from //bazel/tools:omp, since the part's env_inherit holds LEGION_TEST_OMP")"
 check "builds the tool and its row once, asks for their files in one expression and the output base, and fetches nothing itself" \
@@ -1662,6 +1610,8 @@ check "lays out the whole repository at a path that names the archive's sha256" 
   "$(is "$(test -x "$temp/$omp_dir/bin/omp" && test -f "$temp/$omp_dir/lib/asset.txt" && echo yes || echo no)" yes)"
 check "records the variable and the binary" \
   "$(is "$(cat "$temp/leg/omp")" "LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
+leg prepare test-x86_64 1
+check "prepare exits 0" "$(is "$status" 0)"
 leg service test-x86_64 1
 check "the service step exits 0" "$(is "$status" 0)"
 check "the frozen runtime.bazelrc does not hold the variable" \
@@ -1671,14 +1621,14 @@ leg ordinary test-x86_64 1
 check "the ordinary run exits 0" "$(is "$status" 0)"
 check "the ordinary run's environment holds the binary, for the tests that inherit it" \
   "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
-check "the leg built the tool once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
+check "the leg built the tool once in all, in omp" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
 
 new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, which has a linux-x64 build alone, even where its env_inherit holds the variable"
 for job in test-arm64 test-browser; do
   select_leg "$job" 1 "[\"$omp_test\"]" '[]' "$(with_omp "$job")"
   export STUB_INHERITS=$inherits_all
   rm -f "$temp/bazel.log"
-  leg prepare "$job" 1
+  leg omp "$job" 1
   check "$job: exits 0" "$(is "$status" 0)"
   check "$job: builds no tool" "$(is "$(count "$calls" "//bazel/tools:omp")" 0)"
   check "$job: records no Oh My Pi" "$(is "$(test -e "$temp/leg/omp" && echo yes || echo no)" no)"
@@ -1690,26 +1640,26 @@ new_case "an x86_64 part whose env_inherit lacks LEGION_TEST_OMP builds none, wh
 select_leg test-x86_64 1 "[\"//:pass_test\", \"$omp_test\"]" '[]' \
   '.legs["test-x86_64"]["1"].bun_checkout = true | .legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMPX"]'
 export STUB_INHERITS=$inherits_all STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "builds no tool" "$(is "$(count "$calls" "//bazel/tools:omp")" 0)"
 leg service test-x86_64 1
 leg ordinary test-x86_64 1
 check "the ordinary run's environment holds no LEGION_TEST_OMP" "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=unset")"
 
-new_case "a failed build of Oh My Pi fails prepare by name"
+new_case "a failed build of Oh My Pi fails omp by name"
 select_leg test-x86_64 1 "[\"$omp_test\"]" '[]' "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//bazel/tools:omp
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the build and why the leg built it" \
   "$(contains "$err" "building //bazel/tools:omp failed, so the tests that run Oh My Pi cannot run (the part's env_inherit holds LEGION_TEST_OMP)")"
 check "records no Oh My Pi" "$(is "$(test -e "$temp/leg/omp" && echo yes || echo no)" no)"
 
-new_case "a repository row that names no sha256 fails prepare by name"
+new_case "a repository row that names no sha256 fails omp by name"
 select_leg test-x86_64 1 "[\"$omp_test\"]" '[]' "$(with_omp test-x86_64)"
 export STUB_INHERITS=$inherits_all STUB_OMP_REPO=omp_bad_row
-leg prepare test-x86_64 1
+leg omp test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the row" "$(contains "$err" "external/omp_bad_row/ci_tools_row.txt names no sha256 of the Oh My Pi archive")"
 check "records no Oh My Pi, and lays none out" \
@@ -2019,6 +1969,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|omp|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

@@ -89,8 +89,8 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
@@ -286,9 +286,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
-        # A part's copy of its base's: no job's server URL, and no test Docker's settings where it
-        # starts no image (bazel/tools/defs.bzl gives a requires-docker test DOCKER_ENV).
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (images or key not in DOCKER_ENV)]
+        # A part's copy of its base's: no job's server URL or PATH (EXTERNAL_INHERIT), and no test
+        # Docker's settings where it starts no image (bazel/tools/defs.bzl gives a requires-docker
+        # test DOCKER_ENV).
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT and (images or key not in DOCKER_ENV)]
     error = job_services_error(_label(name), services, job_services, tags)
     if error:
         fail(error)
@@ -303,7 +304,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         # private fixture instead of a partially configured job service.
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
+            [key for key in EXTERNAL_INHERIT if key not in env],
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
@@ -402,7 +403,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         data = service_data_files,
         env = env | given,
         args = args,
-        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_urls(job_services)),
+        env_inherit = with_job_urls(public.get("env_inherit", []), job_service_inherit(job_services)),
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         **run_attrs
     )
@@ -484,13 +485,16 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     (service_test_tags). Explicit data replaces of's data plus test_files and pins.
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
-    under a deadline wrapper of the part's own with the part's args (_shared_part). That wrapper
-    loads no images, so a part of a requires-docker test is refused shared."""
+    under a deadline wrapper of the part's own with the part's args (_shared_part), and under
+    with-tools.sh where the part names tools. That wrapper loads no images and runs no check, so a
+    part of a requires-docker test, and a part with check, is refused shared."""
     public, build = _of(name, of)
     if shared:
         if images or _image_inheritance(public):
             fail("%s: shared runs the binary of %s, a requires-docker test, under a deadline wrapper of its own, which loads no images: give it a part of its own (not shared), which takes them or images = []" % (name, of))
-        _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, kwargs)
+        if check != None:
+            fail("%s: shared runs %s's binary under a deadline wrapper of its own, which runs no check: give it a part of its own (not shared) for check" % (name, of))
+        _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, tools, kwargs)
         return
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -542,7 +546,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
-def _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, attrs):
+def _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, tools, attrs):
     """go_test_part's shared: a deadline wrapper, as _go_test_or_wrapper writes of's, that runs of's
     inner Go test with this part's args, so of and its shared parts take one compile and link of the
     package. of is a go_test with a deadline and shared_inner, whose inner keeps no args: an
@@ -550,7 +554,9 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
     differ. The part takes of's data, env, env_inherit, size, timeout, tags and
     target_compatible_with unless it gives its own, its data in addition to of's inner's, and of's
     services and job_services unless it names its own, as go_test_part's other parts do; with
-    services, the wrapper is deadline_test's service owner."""
+    services, the wrapper is deadline_test's service owner. Its tools are its own, as every part's
+    are: with tools, the wrapper is with_tools_test's, so of's binary runs under with-tools.sh with
+    them after the services start, as a go_test runs with its own."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):
@@ -568,7 +574,7 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS]
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT]
     tags = attrs.pop("tags", [])
     of_services, of_job_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
@@ -576,14 +582,34 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
+            [key for key in EXTERNAL_INHERIT if key not in env],
         )
+    run_deadline = deadline_of(public) if deadline == None else deadline
+    run_data = build["data"] if data == None else merge_data(data, build["data"])
+    run_args = _PANIC_ON_EXIT0 + args
+    if tools:
+        with_tools_test(
+            name = name,
+            test = ":" + build["name"],
+            tools = tools,
+            deadline = run_deadline,
+            data = run_data,
+            args = run_args,
+            tags = tags,
+            cacheable = cacheable,
+            env = env,
+            env_inherit = env_inherit,
+            services = given_services,
+            job_services = given_job_services,
+            **attrs
+        )
+        return
     deadline_test(
         name = name,
         src = ":" + build["name"],
-        deadline = deadline_of(public) if deadline == None else deadline,
-        data = build["data"] if data == None else merge_data(data, build["data"]),
-        args = _PANIC_ON_EXIT0 + args,
+        deadline = run_deadline,
+        data = run_data,
+        args = run_args,
         tags = tags,
         cacheable = cacheable,
         env = env,

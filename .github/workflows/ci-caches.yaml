@@ -257,68 +257,11 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the sizing program pg-connection-ceiling.sh runs with the host go of ci.yaml's
-  # test-arm64 legs, on ubuntu-24.04-arm.
-  # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
-  envoy-race:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04-arm
-    # Cold: the sizing program 15 s, modules 7 s (probe run 45779631560).
-    timeout-minutes: 20
-    outputs:
-      go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - id: go-envoy-race
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
-
-      # The sizing program, whose objects every leg's pg-connection-ceiling.sh reads.
-      - name: Build the sizing program
-        run: ../../.github/scripts/go-envoy-race-fill-build.sh
-        working-directory: packages/envoy
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-race-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, envoy, envoy-test, envoy-race]
+    needs: [daemon, envoy, envoy-test]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
@@ -329,7 +272,6 @@ jobs:
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
-          - { job: envoy-race, family: go-envoy-race, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
@@ -723,12 +665,19 @@ jobs:
             echo "::error::bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
             exit 1
           fi
+      # 'name' writes the repo contents cache's line in the home rc without restoring the last
+      # entry, which cache-fill.sh would delete before its first Bazel command. The leg saves that
+      # cache only on a platform some job restores it on (bazel/cache-fill.sh platforms'
+      # repo_contents, below).
       - uses: ./.github/actions/setup-bazel
+        with:
+          repo-contents: name
       - name: Fetch every external repository jobs on this platform need and keep what this fill used
         env:
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
           REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+          REPO_CONTENTS_CACHE: /tmp/legion-bazel/repo-contents
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
       # setup-bazel's path, outside the runner's work directory: a container job's restore hashes
       # this same string into the entry's version, where it would see runner.temp as /__w/_temp/...
@@ -737,11 +686,18 @@ jobs:
         with:
           path: /tmp/legion-bazel/repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+      # The repo contents cache in an entry of its own, which only a job that asks for it restores
+      # (setup-bazel's repo-contents), and only where such a job runs.
+      - if: matrix.repo_contents
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/repo-contents
+          key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-  # The Bazel repository entries of this ref that the fill above superseded, each deleted once its
-  # platform's new entry is saved, in a job of its own so the token that may delete caches is in no
-  # job that builds code. A platform whose fill saved nothing keeps its old entries
-  # (cache-superseded.sh).
+  # The bazel-repository and bazel-repo-contents entries of this ref that the fill above
+  # superseded, each deleted once its platform's new entry is saved, in a job of its own so the
+  # token that may delete caches is in no job that builds code. A platform whose fill saved nothing
+  # keeps its old entries (cache-superseded.sh).
   bazel-superseded:
     needs: [bazel-platforms, bazel-repository]
     if: ${{ !cancelled() && needs.bazel-platforms.result == 'success' }}
@@ -758,7 +714,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - name: Delete this ref's Bazel repository entries of each platform that its new one supersedes
+      - name: Delete this ref's repository and repo contents entries of each platform that its new ones supersede
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -767,7 +723,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS")
+          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)", (select(.repo_contents) | "bazel-repo-contents-\(.os)-\(.arch)")' <<<"$PLATFORMS")
           mapfile -t bases <<<"$list"
           for base in "${bases[@]}"; do
             [ -n "$base" ] || continue

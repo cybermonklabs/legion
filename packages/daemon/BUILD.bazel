@@ -3,7 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -238,17 +238,14 @@ go_vet_darwin(
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go version, which is
-# that gofmt's.
+# files in its runfiles, with the declared gofmt (the SDK's, which go.work selects).
 # keep
-harness_test(
+tool_harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
+    data = [":tree"],
+    tools = ["gofmt"],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the lock check's harness
@@ -682,15 +679,20 @@ exports_files(
 )
 
 # The daemon's legion, which the legion release path check
-# (//.github/scripts:check_legion_release_paths) builds with a go command, which
-# internal/leakguard's push-step harness builds with the link values it chooses when it runs, and
-# which internal/textcheck's boundary guard type-checks from its source (bazel/go:srcs.bzl): none of
-# them runs a binary Bazel built, so their runs compile none of it.
+# (//.github/scripts:check_legion_release_paths), the tests of cmd/legion and internal/leakguard's
+# push-step harness build with a go command (bazel/go:srcs.bzl), and whose packages
+# internal/textcheck's go list part and boundary guard type-check from their source. cmd/legion's
+# tests and the leak guard's push harness link -X flags of their own into the legion they build, so
+# no binary Bazel built serves them; they build it with the declared go in the tree of their
+# declared files (source_tree). The legion release path check lists legion's packages with the
+# declared go in the tree of its declared files (source_tree_git), so these sources must be all of
+# what legion builds from for every release target. Their runs compile none of it as Bazel actions.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],

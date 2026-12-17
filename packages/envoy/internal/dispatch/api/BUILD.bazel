@@ -2083,9 +2083,6 @@ go_test(
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
     },  # keep
-    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
-    # would override that file's value. Only the runner identity is inherited.
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read
     # the repository's files from their runfiles, so its result is reused until an input changes.

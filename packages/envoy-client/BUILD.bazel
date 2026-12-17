@@ -88,6 +88,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 # Job test-arm64: the build (`bun run build`).
@@ -114,27 +115,21 @@ _STALL_ENV = {
     "LEGION_E2E_ENVOY_STACK": "1",
 }
 
-# A target that sets LEGION_ENVOY_STACK_BIN to the bundle's rlocationpath, which the stack helpers
-# read under TEST_SRCDIR (test/envoy-stack.ts), starts the binaries of its own runfiles. One whose
-# stacks read no server of the job runs in the sandbox with the network blocked: linux-sandbox gives
-# it a network namespace of its own, whose loopback holds each address its natsd claims, and a /tmp
-# of its own, whose claim directory (packages/envoy/internal/testport) its own stacks alone share,
-# as no other test can reach that loopback.
+# Each target sets LEGION_ENVOY_STACK_BIN to the bundle's rlocationpath, which the stack helpers
+# read under TEST_SRCDIR (test/envoy-stack.ts), so it starts the binaries of its own runfiles. It
+# runs in the sandbox with the network blocked: linux-sandbox gives it a network namespace of its
+# own, whose loopback holds each address its natsd claims, and a /tmp of its own, whose claim
+# directory (packages/envoy/internal/testport) its own stacks alone share, as no other test can
+# reach that loopback.
 _RUNFILES_ENV = _STALL_ENV | {
     "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
 }
 
-# The live suites of a real Dispatch that read the leg's Postgres service (bun_test_ci_results,
-# bun_test_ci_report and the lanes below, through DISPATCH_TEST_DATABASE_URL, which the macros give
-# each external target) run outside the sandbox, where the natsd of every stack on the runner claims
-# its loopback address in the one claim directory under /tmp, which a sandbox's own /tmp would hide
-# from the others. bun_test_ci_report starts the binaries of its own runfiles (_RUNFILES_ENV); the
-# others inherit LEGION_ENVOY_STACK_BIN from the leg, which builds the bundle before any test and
-# names its copy there (.github/scripts/ci-leg.sh prepare).
-_STALL_TAGS = [
-    "no-sandbox",
-    "requires-network",
-]
+# The live suites of a real Dispatch (bun_test_ci_results, bun_test_ci_report and the lanes below)
+# make their Dispatch's and their brokers' databases on the server their postgres_bun service
+# starts, through DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL: their own Bun SQL
+# clients read those databases too, and Bun's client refuses the postgres service's verifier.
+_DISPATCH_SERVICES = ["postgres_bun"]
 
 # Job test-arm64: the stall test of envoy-client's NATS connection options, through the package's
 # test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says how it was
@@ -167,10 +162,9 @@ bun_test(
     bun_args = ["src/__tests__/ci-results.live.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     script = None,
-    tags = _STALL_TAGS,
+    services = _DISPATCH_SERVICES,
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
@@ -191,9 +185,7 @@ bun_test(
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy assembles the API document first (GEN_API). Its stacks start
-# the binaries of its own runfiles (_RUNFILES_ENV), and its brokers and its Dispatch make their
-# databases on the leg's Postgres service, so it runs outside the sandbox (_STALL_TAGS).
+# test/route-answers.ts, so the copy assembles the API document first (GEN_API).
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
@@ -211,7 +203,7 @@ bun_test(
     deadline = 900,
     env = _RUNFILES_ENV,
     script = None,
-    tags = _STALL_TAGS,
+    services = _DISPATCH_SERVICES,
 )
 
 # Job test-arm64: the delivery of a topic only a newer build's stream subject captures, through the
@@ -235,10 +227,9 @@ bun_test(
         bun_args = [test],
         data = _STALL_DATA,
         deadline = 900,
-        env = _STALL_ENV,
-        env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+        env = _RUNFILES_ENV,
         script = None,
-        tags = _STALL_TAGS,
+        services = _DISPATCH_SERVICES,
     )
     for lane, test in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),

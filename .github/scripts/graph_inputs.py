@@ -23,8 +23,9 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
   pin-inputs                     .bazelversion is an input of every test target, and .bun-version
-                                 of every Bun test target; .bazelrc's option lines enter the runtime
-                                 identity and widen pull-request selection when changed. Each shell-only pin
+                                 of every Bun test target; .bazelrc's option lines, those of the
+                                 bazel/rc/ files it imports among them, widen pull-request
+                                 selection when changed. Each shell-only pin
                                  named by an executed file is an input of some test target; bazel-diff's
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its

@@ -84,8 +84,11 @@ func lostStagingRunner(job RunJob) bool {
 // Sources: GitHub runner setup, ci.yaml and the workflows/actions it calls.
 var stagingSetupSteps = [...]string{
 	"Set up job",
+	"Download the targets job's checkout",
+	"Check out this run's commit from the targets job's checkout",
 	"Download this run's selection",
 	"Pull the test container images",
+	"Wait for the test container images",
 	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-zsh",
@@ -109,8 +112,11 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-omp",
 	"Run ./.github/actions/install-pulumi",
 	"Run ./.github/actions/install-uv",
+	"Lay out Oh My Pi from Bazel's repository",
 	"Set up Bazel",
 	"Set up Bazel for the selector harnesses",
+	"Set up Go for the graph checks",
+	"Set up Bazel for the graph checks",
 	"Setup Bun",
 	"Install dependencies",
 	"Install pinned Quint for model replay",

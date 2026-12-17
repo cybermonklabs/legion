@@ -282,8 +282,11 @@ go_test(
     # Its servers are its own (services): the nats_jetstream_pool service, eight servers, since its
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
     # 2.15.1, and a Postgres server, not the job's. So it runs in the sandbox under block-network,
-    # reaches no server a job runs, and its passes are cached. The groups 1 to 5 inherit its env and
-    # services; daemon_kept_property_test takes the one NATS server and its own Postgres.
+    # reaches no server a job runs, and its passes are cached. TestMain's fixture guard
+    # (fixtureenv.MustGuard) runs jj, and a daemon boot's tmux runtime runs tmux, both declared tools.
+    # The groups 1 to 5 inherit its env and services and, as every part, name their own tools, the
+    # same two, since deal_test_groups.py moves tests among the groups; daemon_kept_property_test
+    # takes the one NATS server and its own Postgres.
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
     services = [
@@ -301,6 +304,10 @@ go_test(
         "exclusive",
         "slow",
         "x86_64",
+    ],  # keep
+    tools = [
+        "jj",
+        "tmux",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -487,6 +494,10 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
@@ -504,6 +515,10 @@ go_test_part(
     tags = [
         "exclusive",
         "x86_64",
+    ],
+    tools = [
+        "jj",
+        "tmux",
     ],
 )
 
@@ -526,6 +541,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
@@ -543,6 +562,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
@@ -559,6 +582,10 @@ go_test_part(
     tags = [
         "exclusive",
         "x86_64",
+    ],
+    tools = [
+        "jj",
+        "tmux",
     ],
 )
 
@@ -585,6 +612,10 @@ go_test_part(
     tags = [
         "exclusive",
         "x86_64",
+    ],
+    tools = [
+        "jj",
+        "tmux",
     ],
 )
 
@@ -633,8 +664,9 @@ _PLUGIN_PACK_ENV = {
 # The plugin-pack tests: the declared Oh My Pi (LEGION_TEST_OMP, the pinned x86_64 build) over the
 # packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
 # cases in agentmodels_omp_test.go), which their targets pack, so the test packs nothing and reads
-# no node_modules. It reaches no server and no network, runs in the sandbox, and its pass keys on
-# the pin's and the tarballs' bytes. Kept off daemon_test, so a Bun, plugin or skill edit does not
+# no node_modules; it unpacks them with the declared tar, and TestMain's fixture guard runs the
+# declared jj. It reaches no server and no network, runs in the sandbox, and its pass keys on the
+# pins' and the tarballs' bytes. Kept off daemon_test, so a Bun, plugin or skill edit does not
 # select daemon_test's long race runs.
 # keep
 go_test_part(
@@ -652,7 +684,11 @@ go_test_part(
     services = [],
     # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
     tags = ["x86_64"],
-    tools = ["omp"],
+    tools = [
+        "jj",
+        "omp",
+        "tar",
+    ],
 )
 
 # The step-models chain's live tests, which only the e2e build tag compiles
@@ -683,7 +719,8 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 #
 # What the chain runs is declared: a Postgres server of its own for the daemon and Dispatch
 # (services), nats-server processes of the declared releases (testnats), the pinned Oh My Pi,
-# Claude Code and Bun (tools), and the builds it used to make at run time with the host go and the
+# Claude Code, Bun, jj and tar (tools: installProofPlugins unpacks the plugin packs with tar, and
+# the chain's fixtures run jj), and the builds it used to make at run time with the host go and the
 # checkout's node_modules, each a build output named in env: the `legion` (LEGION_TEST_BUILD_LEGION,
 # buildProofLegion), the two plugin releases (installProofPlugins), the claude-envoy plugin
 # (LEGION_TEST_BUILD_CLAUDE_ENVOY, buildClaudeEnvoy) and the person's `dispatch` bundle
@@ -732,8 +769,10 @@ with_tools_test(
     tools = [
         "bun",
         "claude",
+        "jj",
         "omp",
         "source_tree",
+        "tar",
     ],
 )
 
