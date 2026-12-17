@@ -559,7 +559,9 @@ with the operator's login as its access token file in a throwaway `CLOUDSDK_CONF
 these are the check's own steps. `k7` fetches `shims/gh`, the two scripts it runs and
 `gws/accounts.json`, whose read tier it reports, from `sjawhar/dotfiles` at main with
 `gh api`. `k15` needs no stack: it builds the Lean model with `lake`, prints its
-theorem statements and their axioms, runs the comparison fuzz test for ten minutes,
+theorem statements and their axioms, runs the comparison fuzz test for ten minutes
+with a worker for each CPU the process may use (`go -C tools run ./models/cmd/models cpus`,
+the count the models runner gives its own fuzz stage),
 and runs exactly ten mutants through `airlock-mutants.sh`: verification k15's five Go
 mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-widen` and
 `go-override-kind-allow-only`. Each must be caught and no other may run.

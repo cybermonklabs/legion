@@ -3055,12 +3055,16 @@ func main() {
 		wakesWithoutProject:     wakesWithoutProject,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
-		// One set of agent messages held back for the wait, for the life of the process, shared
-		// by construction by every handler built from this one value below - the role lane's and
-		// the durable's, which the receive loop keeps across every resubscribe and every take-over
-		// of the lease - so no handler opens a second budget beside the first
-		// (unplaceableDeferrals, unplaceable_delivery.go).
-		deferredUnplaceable: newUnplaceableDeferrals(unplaceableRetryWindow),
+		// The hold a copy on a session's agent subject takes for the session's own consumer
+		// (consumer_hold.go).
+		consumerHold: consumerCopyHold,
+		// One set of agent messages held back for the wait and for the sessions' consumers, for
+		// the life of the process, shared by construction by every handler built from this one
+		// value below - the role lane's and the durable's, which the receive loop keeps across
+		// every resubscribe and every take-over of the lease - so no handler opens a second budget
+		// beside the first (unplaceableDeferrals, unplaceable_delivery.go). Its slots and marks
+		// last as long as the longer of the two waits asks (unplaceableDeferralExpiry).
+		deferredUnplaceable: newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		// One guard per role for the life of the process, held for a whole handover of that
 		// role's kept lane, so the handovers the claim route, a keep, a registration that makes a
 		// holder live again and the sweep start never walk the lane together, and the sweep can
@@ -3133,12 +3137,15 @@ func main() {
 			}
 			return relays, err
 		})
-	// The answer to whether a takeover pass may run here is that of the session delivery the try
-	// that succeeded opened, which remembers a refusal for its episode
-	// (sessionDelivery.holdsConsumerGrant). It is set before /v1 opens and before any receive term
-	// starts the sweep, the two callers (passRecords); the configuration and each copy made of it
-	// already hold the answer this sets.
+	// The answer to whether a takeover pass may run here, and whether the durable holds a copy for
+	// a session's consumer, is that of the session delivery the try that succeeded opened, which
+	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant); its refusal
+	// episode tells the server's refusal from a read with no answer (sessionDelivery.grantRefused,
+	// readsSessionConsumers). Both are set before /v1 opens and before any receive term starts the
+	// sweep or subscribes the durable; the configuration and each copy made of it already hold the
+	// answers these set.
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
+	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	// The consumer naming mode's start steps run once the session consumers have connected and
 	// before any receive term creates, corrects or subscribes to the durable (startConsumerNaming):
 	// in the fixed mode they gate the session consumers' connection and the main client on the
