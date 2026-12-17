@@ -68,10 +68,10 @@ func (startup *startupState) startStoreLoops() {
 	// the other skips, since two of them would each pay the same hours for one result. The process
 	// that skipped tries again every five minutes until the labelling is over, so a holder killed
 	// mid-pass costs the fill that wait rather than lasting until something next boots
-	// (runLeasedFill in api/leased_fill.go, the loop this fill and the search items fill below
-	// make their passes through, says why the retry is written there and not taken from duty's
-	// loops). Each fill stops of its own accord, so its goroutine and lease connection go back
-	// for good once its pass is over.
+	// (runLeasedFill in api/leased_fill.go, the loop this fill, the meaning vector fill and the
+	// search items fill below make their passes through, says why the retry is written there and
+	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
+	// connection go back for good once its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
