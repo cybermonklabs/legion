@@ -1024,6 +1024,8 @@ func (b *bridge) awaitRead(d delivery) {
 		h = &handedFrame{row: b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}], mark: d.mark}
 		b.handed[d.uuid] = h
 	}
+	// Later frames wait unreadBound from this offer, which writes nothing (markUndecided).
+	h.handedAt = b.cfg.clock().Now()
 	b.markUndecided(d.uuid, h)
 	b.holdUndecided(d)
 	b.readFromNow()

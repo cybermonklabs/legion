@@ -1,0 +1,38 @@
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+index 2645f75bb8..27986a0c40 100644
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -2012,7 +2012,7 @@ func (b *bridge) result(res resultLine) (another bool) {
+ 		b.log.Printf("ignoring a %s result outside any turn", res.subtype)
+ 		return false
+ 	}
+-	if b.anotherTurns(res.user, res.inputs.named) {
++	if false && b.anotherTurns(res.user, res.inputs.named) {
+ 		b.anotherTurnsResult(res)
+ 		return true
+ 	}
+diff --git a/packages/daemon/internal/claudebridge/native_writes.go b/packages/daemon/internal/claudebridge/native_writes.go
+index af6b19fa81..fed1dd2d2a 100644
+--- a/packages/daemon/internal/claudebridge/native_writes.go
++++ b/packages/daemon/internal/claudebridge/native_writes.go
+@@ -305,11 +305,6 @@ func (b *bridge) answerUnechoed(failed error) {
+ 			b.settleWaiting(d.uuid, func(w delivery) { b.answerTaken(w, JournalEvidenceRow) })
+ 			delete(b.handed, d.uuid)
+ 			continue
+-		case b.stepEnded(d):
+-			b.log.Printf("Envoy delivery %s is not in the native transcript, which decides nothing of a frame Claude Code reports states of", d.id)
+-			d.readBound = nil
+-			b.pending = append(b.pending, d)
+-			continue
+ 		case d.rewrite:
+ 			b.log.Printf("Envoy delivery %s is not in the native transcript, so the bridge writes it, once", d.id)
+ 			d.rewrite = false
+@@ -337,7 +332,7 @@ func (b *bridge) answerUnechoed(failed error) {
+ 		b.decideNotTaken(d.uuid, b.lastingDrop(d), "the read of the native transcript after its step found no row of it, and Claude Code dropped it unrun")
+ 	}
+ 	for _, uuid := range unfound {
+-		b.undecide(uuid, "the read of the native transcript after its step found no row of it, which decides nothing while Claude Code runs")
++		b.decideNotTaken(uuid, "", "the read of the native transcript after its step found no row of it")
+ 	}
+ }
+ 
