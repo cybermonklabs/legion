@@ -82,8 +82,6 @@ analyze plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
-	// planTable is every claim of the table.
-	planTable = pgplan.FixtureLegion + pgplan.FixtureOther + 6
 	// planLive is the live claims of project legion.
 	planLive = pgplan.FixtureLive + 4
 	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty, LEGION-44's

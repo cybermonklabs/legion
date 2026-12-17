@@ -28,9 +28,7 @@ import (
 // session (supervise.Machine.LastAnswer). It reaches the supervisor through the outbox attach
 // stored, so a fact the boot applies before attach reads nothing, as does a claim this daemon does
 // not supervise. A retired claim whose machine the supervisor evicted is read from the store
-// instead (storedStepAgent), so the end names what the held machine named. It finds the machine
-// without the supervisor's lock (supervisedMachine), since the engine reads here inside a fact's
-// transaction, which holds the fact lock that a Create holding that lock waits on. Neither read of
+// instead (storedStepAgent), so the end names what the held machine named. Neither read of
 // the machine waits on a decision in flight, so the engine's transaction may make them. The session
 // is read on both sides of the model, and a model read while the session changed is left out, so
 // the pair never names a model with a session it did not serve; the end is the record's one write
@@ -106,7 +104,7 @@ func storedClaimIn(ctx context.Context, tx pgx.Tx, claims *store.Store, project 
 	if err != nil {
 		return supervise.Claim{}, false, err
 	}
-	defer sp.Rollback(ctx)
+	defer func() { _ = sp.Rollback(ctx) }()
 	c, found, err := claims.ClaimOfProjectTx(ctx, sp, project, token)
 	if err != nil {
 		return supervise.Claim{}, false, err
