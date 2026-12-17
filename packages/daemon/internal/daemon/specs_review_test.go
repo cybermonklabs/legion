@@ -608,7 +608,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	}
 	critic := planRoleOn("CAPTURE-1", record.PlanRole{Role: "critic", Type: planwords.TypeReview, Prompt: "# Critic"})
 	builder := specs{
-		project: "capture", prompts: composer, appOwners: noAppOwners,
+		stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
 		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
 			head, err := w.reviewHead(ctx, issue, role, token)
 			return head, "", err

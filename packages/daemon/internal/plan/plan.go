@@ -527,9 +527,9 @@ var legionNames = LegionNames()
 // (claim.Roles: the architect, the merger and the four roles of a step that are claims), the
 // controller's role (claim.RoleController), the role of a task's sub-owner (claim.RoleSubOwner),
 // each role of BuiltinRoles that is no role of a claim (acceptance), then each name an issue pod
-// uses for itself (claim.PodNames), which no claim can be on. The configuration loader refuses
-// each of them under `roles` (config's readRoles), and Validate refuses each as the name of a role
-// of a plan. The answer is a fresh slice.
+// uses for itself (claim.PodNames), which no claim can be on. Validate refuses each as the name of
+// a role of a plan, and a repository's role file named for one of them adds to or replaces that
+// role rather than defining one (internal/daemon's repositoryRoles). The answer is a fresh slice.
 func LegionNames() []string {
 	var names []string
 	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner) {
