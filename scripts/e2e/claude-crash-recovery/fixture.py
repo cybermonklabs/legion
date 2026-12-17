@@ -2975,8 +2975,10 @@ def stop(c, turn, wait_ms):
 
 
 def enqueued(c):
-    """The queue-operation enqueue rows of Claude Code's transcript that carry the target's words."""
-    return [r for _, r in c.native_rows() if r.get('type') == 'queue-operation' and r.get('operation') == 'enqueue' and c.token in json.dumps(r)]
+    """How many inputs wait in Claude Code's queue, by its transcript's queue-operation rows: the
+    enqueues less the dequeues and removals. An enqueue row of a frame carries no content."""
+    ops = [r.get('operation') for _, r in c.native_rows() if r.get('type') == 'queue-operation']
+    return ops.count('enqueue') - ops.count('dequeue') - ops.count('remove')
 
 
 def stop_native(c):
@@ -3014,7 +3016,7 @@ def behind_own_turn(c):
     c.slow = None
     wait_for(lambda: any(e.get('event') == 'provider_own_turn_waiting' for e in records(c.d / 'timeline.jsonl')[-400:]),
              "Claude Code's own turn for its task asks its model", 30)
-    wait_for(lambda: enqueued(c), 'Claude Code queues the target behind its own turn', 30)
+    wait_for(lambda: enqueued(c) > 0, 'Claude Code queues the target behind its own turn', 30)
     return wire
 
 
