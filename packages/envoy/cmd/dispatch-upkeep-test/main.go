@@ -361,8 +361,8 @@ func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o optio
 	if err != nil {
 		return result, err
 	}
-	copyOptions := upkeeptest.CopyOptions{Root: o.root, Dir: dir, LibPQ: libpq, LiveRows: o.liveRows, Parts: o.parts,
-		SetupMemory: o.setupMemory, Migrated: true, Output: os.Stdout}
+	copyOptions := upkeeptest.CopyOptions{Root: o.root, Dir: dir, LibPQ: libpq, Path: os.Getenv("PATH"), TempDir: os.Getenv("TMPDIR"),
+		LiveRows: o.liveRows, Parts: o.parts, SetupMemory: o.setupMemory, Migrated: true, Output: os.Stdout}
 	switch o.mode {
 	case "rebuild":
 		err = h.Rebuild(ctx, which)

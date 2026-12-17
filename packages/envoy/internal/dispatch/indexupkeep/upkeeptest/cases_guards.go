@@ -251,6 +251,11 @@ func (h Harness) otherDatabaseBuild(ctx context.Context) (string, func() error, 
 	drop := func() error {
 		return h.exec(context.WithoutCancel(ctx), `drop database if exists `+pgx.Identifier{name}.Sanitize()+` with (force)`)
 	}
+	// The database runs with JIT off, as production's does (docs/testing.md, "A database a Go test
+	// creates"); the setting reaches each session that connects after it, so it comes first.
+	if err = h.exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		return "", nil, errors.Join(err, drop())
+	}
 	config := h.DB.Pool.Config().ConnConfig.Copy()
 	config.Database = name
 	holder, err := pgx.ConnectConfig(ctx, config)
