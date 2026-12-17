@@ -774,6 +774,13 @@ type socketPauseQuery struct {
 	Wait string `query:"wait"`
 }
 
+// writePauseQuery is the query of GET /api/v1/artifacts/{id}/_test/write-pauses/{point} and of
+// GET /api/v2/_test/artifacts/{id}/write-pauses/{point}.
+type writePauseQuery struct {
+	// Wait is how long to wait for a write to park, a positive Go duration such as "10s".
+	Wait string `query:"wait"`
+}
+
 // stated reports whether a route declared this shape. Every shape answers with some status, so a
 // Shape whose Status is 0 is one the route never stated.
 func (shape routeShape) stated() bool { return shape.Status != 0 }

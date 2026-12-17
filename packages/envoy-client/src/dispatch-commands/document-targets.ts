@@ -695,10 +695,12 @@ export function retiredLine(resolved: ResolvedArtifact): string {
 }
 
 /** A live document as one answer of Dispatch carries it: the UTF-8 bytes of its markdown, the
- *  blocks whose ranges index those bytes, its whole-document token and its version. */
+ *  blocks whose ranges index those bytes, its whole-document token, its count of deletes (none
+ *  from a Dispatch older than the count) and its version. */
 export interface LiveBlocks {
   readonly bytes: Uint8Array;
   readonly token: string | undefined;
+  readonly deleteCount: number | undefined;
   readonly version: number | null;
   readonly blocks: ArtifactBlock[];
 }
@@ -725,6 +727,7 @@ export async function liveBlocks(
   return {
     bytes: new TextEncoder().encode(text.markdown),
     token: text.token,
+    deleteCount: typeof text.delete_count === "number" ? text.delete_count : undefined,
     // A Dispatch that names no version at all reads as a document with none.
     version: text.version ?? null,
     blocks: text.blocks,

@@ -1050,7 +1050,8 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
  *  body those same routes take as `multipart/form-data` - for a file picked, pasted or dropped.
  *  A create carrying neither a file nor content makes an empty document, so it goes as JSON with
  *  the name alone. An upload that names the base it replaces carries it either way, as the field
- *  `precondition`, which the form sends as the object's JSON text. */
+ *  `precondition`, which the form sends as the object's JSON text, and its count of deletes as
+ *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
@@ -1058,6 +1059,7 @@ function artifactUploadBody(
     return {
       actor: input.actor,
       content: input.content,
+      delete_count: input.delete_count,
       name: input.name,
       precondition: input.precondition,
       summary: input.summary,
@@ -1070,6 +1072,9 @@ function artifactUploadBody(
   }
   if (input.precondition !== undefined) {
     form.set("precondition", JSON.stringify(input.precondition));
+  }
+  if (input.delete_count !== undefined) {
+    form.set("delete_count", String(input.delete_count));
   }
   if (input.actor !== undefined) {
     form.set("actor", JSON.stringify(input.actor));
@@ -2514,11 +2519,18 @@ export class DispatchApiClient {
     );
   }
 
-  rebuildArtifact(id: string, markdown: string | undefined, bounds: WriteBounds) {
+  /** `POST /api/v1/artifacts/{id}/rebuild`: the document rebuilt from `source`, markdown the
+   *  caller supplies with the document's count of deletes it was made at, or, with none, from its
+   *  latest saved version, which stores no caller's text and so names no count. */
+  rebuildArtifact(
+    id: string,
+    source: { readonly markdown: string; readonly deleteCount: number | undefined } | undefined,
+    bounds: WriteBounds
+  ) {
     return this.post(
       "/api/v1/artifacts/{id}/rebuild",
       { id },
-      markdown === undefined ? {} : { markdown },
+      source === undefined ? {} : { delete_count: source.deleteCount, markdown: source.markdown },
       bounds
     );
   }

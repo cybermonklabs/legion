@@ -223,7 +223,7 @@ func windowOwedItems(t *testing.T, database *store.Store) {
 // write stands one tick after that write, and this is the tick.
 func windowOwedOwners(t *testing.T, deps Deps) {
 	t.Helper()
-	service, ok := deps.Docs.(*docs.Service)
+	service, ok := documentServiceOf(deps.Docs)
 	if !ok {
 		t.Fatal("the test server holds no document service to run the block-index tick with")
 	}

@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"INVALID_SESSION_ID.",
 		Handler:  s.uploadAgentArtifactV2,
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
+		Body: requestBody{Kind: bodyUpload, Type: jsonAgentArtifactUpload{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: artifactUploadV2{},
 			Refusals: uploadPreconditionRefusalAnswers(),

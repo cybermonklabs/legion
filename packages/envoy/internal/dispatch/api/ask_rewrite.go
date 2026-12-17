@@ -540,7 +540,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 	if ask.BlockID != nil {
 		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, record)
 	} else {
-		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
+		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record, nil)
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return reason, nil
@@ -586,14 +586,24 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 // holds is refused, as *docs.ErrAskBlockUnrepresentable, which askRewriteRefusal gives as the reason
 // it was not applied. ctx is the document context of tx's ledger (docs.API.Join), whose writes
 // the rewrite queues on ledger, and the caller has taken the ask's owner's lock and read the ask
-// under it; it publishes the event once its Commit has run the write phase.
+// under it; it publishes the event once its Commit has run the write phase. The rewrite is
+// Dispatch's write, made from the block as it stands, so it is made at the document's count of
+// deletes as tx reads it under the owner's lock, the lock a delete takes before it raises the count.
 func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}
+	blockArtifact, err := blockArtifactOf(ask)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
+	deletes, err := documentDeletesIn(ctx, tx, blockArtifact)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
 	wording := rewriteWording(rewrite)
 	wording.QuestionMarkdown = true
-	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record)
+	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record, &deletes)
 	return rewritten, event, err
 }
 

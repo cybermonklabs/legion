@@ -59,7 +59,18 @@ type RebuildReport struct {
 // would preflight against it. That is also why the close's states go into the seed rather than
 // through a live write after it (WriteIssueAskStates): such a write's fork is refused while the
 // rebuild holds the room, and would read the old history through the pool that owns loads.
-func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error) {
+//
+// precondition carries the count of deletes the caller made supplied markdown at
+// (model.EditPrecondition.DeleteCount), and supplied markdown made at another count than the
+// document's is refused (refuseStaleContent). Its content tokens are not read: the rebuild
+// replaces a history no reader can load, which no token describes.
+func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
+	if markdown != nil {
+		// Supplied markdown is the caller's content, which it can have held from before a
+		// delete; a rebuild from the latest saved version writes the server's own text, which
+		// no caller holds (withCallerContent).
+		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
+	}
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
@@ -124,6 +135,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	// The rebuild replaces the whole history rather than forking the document, so it reaches no
+	// fork that judges the count supplied markdown was made at (forkLive): the count of deletes
+	// is read here instead, under the owner's lock above, which a delete takes before it raises
+	// the count, and before this transaction has written anything.
+	if err := refuseStaleContent(ctx, tx, artifactID); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)

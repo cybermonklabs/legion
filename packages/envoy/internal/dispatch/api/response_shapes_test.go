@@ -263,6 +263,13 @@ func TestResponseShapes(t *testing.T) {
 			before: map[string]any{"document": "tok-1", "blocks": currentBlocks},
 		},
 		{
+			name:  "outsideSchemaText",
+			named: outsideSchemaText{Code: "DOC_SCHEMA", DeleteCount: new(int64(2)), Error: "document is outside the Proof schema"},
+			before: map[string]any{
+				"code": "DOC_SCHEMA", "delete_count": 2, "error": "document is outside the Proof schema",
+			},
+		},
+		{
 			name: "editPreconditionError",
 			named: editPreconditionError{
 				Code:       "PRECONDITION_FAILED",

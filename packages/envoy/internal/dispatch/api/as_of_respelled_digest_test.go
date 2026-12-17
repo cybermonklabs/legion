@@ -102,7 +102,7 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
 	}
-	tick, err := served.deps.Docs.(*docs.Service).ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
+	tick, err := routedDocuments(t, served).ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
 	if err != nil {
 		t.Fatalf("reconcile the block index: %v", err)
 	}

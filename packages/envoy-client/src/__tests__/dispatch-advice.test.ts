@@ -59,6 +59,16 @@ interface ChainIssue {
   parent: string | null;
 }
 
+/** The read a document's write makes of its live text first, for the count of deletes it names
+ *  (doc-edit's, and artifact --force's of the document the name holds), by the document's id.
+ *  Answered as a Dispatch older than the count answers it, with none, since no row here is about
+ *  the count. */
+function textRead(target: URL, method: string): Response | undefined {
+  return method === "GET" && /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(target.pathname)
+    ? response({ markdown: "", version: 1, token: "sha256:live" })
+    : undefined;
+}
+
 /** A write the tool makes end to end. `requestPaths`, when a row passes one, collects the path
  *  of every request the whole run made, so a row can hold what the run did NOT read. `chain`
  *  answers the read of each issue it names, DSP-42 included, in place of the read below; a key
@@ -75,6 +85,8 @@ async function executeWrite(
     requestPaths?.push(target.pathname);
     const method = init?.method ?? "GET";
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+    const text = textRead(target, method);
+    if (text !== undefined) return text;
 
     const issueRead =
       method === "GET" ? /^\/api\/v1\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
@@ -1441,6 +1453,8 @@ describe("a document write that superseded a person's approval", () => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+        const text = textRead(target, method);
+        if (text !== undefined) return text;
         if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
@@ -1566,6 +1580,8 @@ describe("a document write that superseded a person's approval", () => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+        const text = textRead(target, method);
+        if (text !== undefined) return text;
         if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",

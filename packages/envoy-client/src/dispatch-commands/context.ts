@@ -23,6 +23,7 @@ import {
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
+import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
@@ -267,10 +268,38 @@ export function optionalNumber(args: Record<string, unknown>, name: string): num
 /** The optimistic-concurrency guard a call carries, under whichever shape its tool takes: an
  *  edit's `EditPrecondition`, an upload's `UploadPrecondition`. The tool's own schema already
  *  held the value to that shape, so this only reads it off `args`, which carries an index
- *  signature a package built with `noPropertyAccessFromIndexSignature` denies a dotted read of. */
+ *  signature a package built with `noPropertyAccessFromIndexSignature` denies a dotted read of.
+ *  The count of deletes a guard may name beside its token is no part of Dispatch's guard: the
+ *  write sends it as its own `delete_count` (`givenDeleteCount`), so it is left out here. */
 export function optionalPrecondition<Guard>(args: Record<string, unknown>): Guard | undefined {
   const { precondition } = args;
-  return precondition as Guard | undefined;
+  if (typeof precondition !== "object" || precondition === null) return undefined;
+  const { delete_count: _count, ...guard } = precondition as Guard & { delete_count?: unknown };
+  return guard as Guard;
+}
+
+/**
+ * The count of deletes the caller names as the one a write's content was made at: `delete_count`
+ * (`--delete-count`), or the one its precondition names beside the token the same read printed.
+ * Undefined where it names neither. Two that differ name two reads, and are refused: one read
+ * made the content. The tool's own schema already held each to an integer of 0 or more.
+ */
+export function givenDeleteCount(tool: string, args: Record<string, unknown>): number | undefined {
+  const named = optionalNumber(args, "delete_count");
+  const { precondition } = args;
+  const guarded =
+    typeof precondition === "object" &&
+    precondition !== null &&
+    "delete_count" in precondition &&
+    typeof precondition.delete_count === "number"
+      ? precondition.delete_count
+      : undefined;
+  if (named !== undefined && guarded !== undefined && named !== guarded) {
+    throw new ToolInputError(tool, [
+      `delete_count ${named} and precondition.delete_count ${guarded} name two reads: name the count of the one read your content was made at`,
+    ]);
+  }
+  return named ?? guarded;
 }
 
 /** One field of a call's input, or no field at all when the argument was absent. An input whose

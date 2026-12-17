@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,7 +135,7 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	fixture.message = decodeBody[model.Message](t, direct).ID
 	// The rebuild route takes only a document whose history does not load, so one is uploaded and
 	// its stored history corrupted, as the close's tests corrupt one (makeDocumentUnloadable).
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -261,7 +260,7 @@ func askBlockEdit(block, question string) postCall {
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
