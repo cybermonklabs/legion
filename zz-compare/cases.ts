@@ -1727,6 +1727,75 @@ function markLines(words: string, lineEnd: string): string {
   return words.slice(0, start) + words.slice(start, end).replaceAll(" ", lineEnd) + words.slice(end);
 }
 
+/** The pairs of `tabAuditTexts`: two marks of one kind on one item line, a blank between them and a
+ *  word after them (`**q** **s** r`): the first mark, the second, the second's words, and the
+ *  definitions its references need. */
+const TWIN_MARKS: readonly (readonly [name: string, first: string, second: string, words: string, definitions: string])[] = [
+  ["strong", "**q**", "**s**", "s", ""],
+  ["emphasis", "*q*", "*s*", "s", ""],
+  ["strong-emphasis", "***q***", "***s***", "s", ""],
+  ["strikethrough", "~~q~~", "~~s~~", "s", ""],
+  ["link", "[l](u)", "[m](v)", "m", ""],
+  ["reference", "[l][1]", "[m][1]", "m", "\n\n[1]: /u"],
+];
+
+/** The holders of `tabAuditTexts`' pairs: the kind, the holder's name, the lines before the pair's
+ *  line, ending in the item before it, whose word is `p`, and the pair's item's lead up to its words. */
+const TWIN_MARK_HOLDERS: readonly (readonly [Kind, string, string, string])[] = [
+  ["bullet", "top", "- p\n", "- "],
+  ["numbered", "numbered", "1. p\n", "2. "],
+  ["task", "task", "- [ ] p\n", "- [x] "],
+  ["bullet", "quote", "> - p\n", "> - "],
+  ["bullet", "footnote", "[^1]: - p\n", "    - "],
+  ["bullet", "sublist", "- o\n  - p\n", "  - "],
+];
+
+/** The lists of `tabAuditTexts`' footnote definitions, by kind: a first item's marker, a sibling's,
+ *  and a child's with its indent. */
+const DEFINITION_LIST_MARKERS: Readonly<Record<Exclude<Kind, "mixed">, readonly [first: string, sibling: string, child: string]>> = {
+  bullet: ["- ", "- ", "  - "],
+  numbered: ["1. ", "2. ", "   1. "],
+  task: ["- [ ] ", "- [x] ", "  - [x] "],
+};
+
+/** A footnote definition holding a list in `tabAuditTexts`, by name, from a kind's markers: after
+ *  an item and a blank line, the definition's label line opening the list; or the definition's
+ *  words, then the list on its later lines, after an item or not, or in a quote; the list's second
+ *  item a sibling or a child. */
+const DEFINITION_LISTS: readonly (readonly [string, (markers: readonly [string, string, string]) => string])[] = [
+  ["item-then-list", ([first, sibling]) => `${first}a\n\n[^1]: ${first}b\n    ${sibling}c`],
+  ["item-then-sublist", ([first, , child]) => `${first}a\n\n[^1]: ${first}b\n    ${child}c`],
+  ["words-then-list", ([first, sibling]) => `[^1]: x\n    ${first}y\n    ${sibling}z`],
+  ["words-then-sublist", ([first, , child]) => `[^1]: x\n    ${first}y\n    ${child}z`],
+  ["item-then-words-list", ([first, sibling]) => `${first}a\n\n[^1]: x\n    ${first}y\n    ${sibling}z`],
+  ["quote-words-then-list", ([first, sibling]) => `> [^1]: x\n>     ${first}y\n>     ${sibling}z`],
+];
+
+/** Two shapes for Tab and Shift+Tab. Two marks of one kind on one item line (`TWIN_MARKS`), the
+ *  item after another in each holder of `TWIN_MARK_HOLDERS`, with Tab and Shift+Tab over
+ *  selections that start before the first opener, at the item before's words, the line's start or
+ *  the first opener, and end at each offset from the second mark's words to the line's end,
+ *  through its closer (`TextSpec.selections`, where no named selection has both ends). And a
+ *  footnote definition that holds a list (`DEFINITION_LISTS`), in each kind, whose later items
+ *  have the places and selections of any item. */
+export function tabAuditTexts(): TextSpec[] {
+  const twins = TWIN_MARK_HOLDERS.flatMap(([kind, holder, before, lead]) =>
+    TWIN_MARKS.map(([name, first, second, words, definitions]) => {
+      const lineStart = before.length;
+      const wordsStart = lineStart + lead.length;
+      const lineEnd = wordsStart + `${first} ${second} r`.length;
+      const secondWords = wordsStart + first.length + 1 + second.indexOf(words);
+      const selections = [before.lastIndexOf("p"), lineStart, wordsStart].flatMap((from) =>
+        Array.from({ length: lineEnd - secondWords + 1 }, (_, index) => ({ from, to: secondWords + index })));
+      return { id: `${kind}/tab-audit/twin-${holder}-${name}`, kind, selections, shape: "tab-audit", text: `${before}${lead}${first} ${second} r${definitions}` };
+    })
+  );
+  const lists = (["bullet", "numbered", "task"] as const).flatMap((kind) =>
+    DEFINITION_LISTS.map(([name, text]) => ({ id: `${kind}/tab-audit/definition-${name}`, kind, shape: "tab-audit", text: text(DEFINITION_LIST_MARKERS[kind]) }))
+  );
+  return [...twins, ...lists];
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -2338,7 +2407,7 @@ export function generateTexts(): TextSpec[] {
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts(), ...footnoteListTexts(), ...listRespellTexts(), ...tabBoxTexts(), ...closedHtmlTexts());
   texts.push(...boxBelowSweepTexts(), ...tabBoxBelowTexts(), ...movedTabBoxesTexts(), ...definitionTaskBelowTexts(), ...linkBreakRunTexts(), ...markSplitTexts());
-  texts.push(...markFamilyTexts());
+  texts.push(...markFamilyTexts(), ...tabAuditTexts());
   return texts;
 }
 
@@ -2846,7 +2915,8 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const linkBreakRun = plans.findIndex(({ spec }) => spec.id.includes("/link-break-run/"));
   const markSplit = plans.findIndex(({ spec }) => spec.id.includes("/mark-split/"));
   const markFamily = plans.findIndex(({ spec }) => spec.id.includes("/mark-family/"));
-  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily];
+  const tabAudit = plans.findIndex(({ spec }) => spec.id.includes("/tab-audit/"));
+  const appended = [seeds, nestedMarkerWords, footnoteList, listRespell, tabBox, closedHtml, boxBelowSweep, tabBoxBelow, movedTabBoxes, definitionTaskBelow, linkBreakRun, markSplit, markFamily, tabAudit];
   if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended].includes(-1)) throw new Error("the first text of an appended group is missing");
   const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, ...appended, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {

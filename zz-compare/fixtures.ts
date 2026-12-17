@@ -372,9 +372,9 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// The seeds, and after them the families from nested marker-words to the mark family, are appended
-// after every earlier case so no recorded case id moves, and an appended text that repeats an
-// earlier text would count one shape twice.
+// The seeds, and after them the families from nested marker-words to the Tab audit's shapes, are
+// appended after every earlier case so no recorded case id moves, and an appended text that repeats
+// an earlier text would count one shape twice.
 export async function appendedGroupControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
@@ -382,7 +382,7 @@ export async function appendedGroupControls(root: string) {
     { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
     { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
     { holds: (id: string) => id.includes("/footnote-list/"), name: "footnote lists" },
-    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run", "mark-split", "mark-family"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
+    ...["list-respell", "tab-box", "closed-html", "box-below-sweep", "tab-box-below", "moved-tab-boxes", "definition-task-below", "link-break-run", "mark-split", "mark-family", "tab-audit"].map((group) => ({ holds: (id: string) => id.includes(`/${group}/`), name: group })),
   ];
   const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
   const all = appended.flat();
@@ -396,7 +396,7 @@ export async function appendedGroupControls(root: string) {
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds and the appended families after them (nested marker-words to the mark family) append both phases after every earlier case, each text with every key family", [
+  want("seeds and the appended families after them (nested marker-words to the Tab audit's shapes) append both phases after every earlier case, each text with every key family", [
     earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
     appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
     texts.size === all.length,
@@ -1928,7 +1928,7 @@ const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
 // These exact text/id boundary assertions describe the preserved group, before dimensions and the
 // groups appended after them.
-const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/", "/mark-split/", "/mark-family/"].some((group) => id.includes(group));
+const appendedLast = (id: string) => id.startsWith("seeds/") || ["/nested-marker-words/", "/footnote-list/", "/list-respell/", "/tab-box/", "/closed-html/", "/box-below-sweep/", "/tab-box-below/", "/moved-tab-boxes/", "/definition-task-below/", "/link-break-run/", "/mark-split/", "/mark-family/", "/tab-audit/"].some((group) => id.includes(group));
 const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !appendedLast(plan.spec.id));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
