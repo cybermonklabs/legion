@@ -66,6 +66,8 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `1` – `9` | Pick option 1–9 of the selected ask; below 1280 px, on a focused row, open it and pick there |
 | `o` | Open the row's issue, document or thread on its own page; below 1280 px a focused thread row's `o` goes to the thread's page too, where a tap on its title opens the row in place |
 | `y` | Copy the selected row's reference; below 1280 px, on a focused ask row, open it and copy from its head |
+| `e` | Dismiss the selected thread; in the **Dismissed** view, move it back to the Inbox |
+| `m` | Mute the selected thread: it stays out of the Inbox when somebody else writes in it, until you move it back; in the **Dismissed** view, a dismissed thread stays there and is marked **Muted** |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
@@ -79,8 +81,8 @@ shrinks to that row. The anchor returns to the ticked or unticked state it had w
 If a step cannot reach another row, no ticks change.
 
 `Enter`, `1` – `9` and `h` are an open question's: a thread row has no options, no answer box and
-no snooze, so they do nothing on one. An agent-message row has no `dispatch://` reference, so `y`
-does nothing on one either.
+no snooze, so they do nothing on one. `e` and `m` are a thread's, so they do nothing on a question.
+An agent-message row has no `dispatch://` reference, so `y` does nothing on one either.
 
 ## Ask card
 

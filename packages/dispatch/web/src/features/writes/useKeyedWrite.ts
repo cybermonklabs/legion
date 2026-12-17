@@ -284,6 +284,9 @@ export interface KeptSurfaceWrite {
    *  that ended without Dispatch's verdict. */
   readonly refused?: Error;
   readonly method: WriteMethod;
+  /** The path of the request it was kept as (`Writes.requestOf`), which tells apart two writes
+   *  of one surface whose bodies are alike and whose routes are not. */
+  readonly path: string;
   /** The body of the request it was kept as (`Writes.requestOf`), which a surface reads the
    *  reader's own words back from; `undefined` where it names none. */
   readonly body: unknown;
@@ -1082,6 +1085,7 @@ export function useSubjectWrites<TData>({
       },
       id,
       method: keptRequest.method,
+      path: keptRequest.path,
       refusal,
       refused,
       retry: () => {

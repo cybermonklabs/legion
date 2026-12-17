@@ -751,9 +751,9 @@ function AskShortRow({
 
 /** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
  *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
- *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
- *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
- *  phone a Reply row names who replied under them: the thread's words are its subject, line
+ *  Copy reference and the **Mute** and **Dismiss** that take it out of the list, drawn while the
+ *  reader's hand is on the row, always on the selected one, and always where no pointer hovers.
+ *  On a phone a Reply row names who replied under them: the thread's words are its subject, line
  *  one. An Agent row's owner already names the session that answered. */
 function ThreadShortRow({
   group: groupKey,
@@ -2358,6 +2358,26 @@ function InboxBody({
     const row = handRow();
     return row === undefined ? undefined : dismissRow(row);
   };
+  /** Whether `e` and `m` act: on a thread row in hand, and not from inside an ask the reader is
+   *  answering, the rule `h` holds to: the card's own controls are not the list's, and a typed key
+   *  belongs to whatever holds the focus. */
+  const dismissKeyActs = () =>
+    dismissableRow() !== undefined && (!keysOnShownRow || outsideAskCard());
+  /** One press of `e` or `m` on the row in hand. From the column, the thread's going is the
+   *  reader's own loss there (`armPaneKey`). */
+  const pressDismissKey = (options?: { readonly mute?: boolean }) => {
+    const named = dismissableRow();
+    if (named === undefined) return;
+    // A Mute in the Dismissed view keeps the row where it is, so nothing goes for the column to
+    // hand off.
+    if (!(showDismissed && options?.mute === true)) armPaneKey();
+    dismissRows([named], options);
+  };
+  /** Whether the thread row in hand is already muted: it draws no Mute, so `m` passes it by. */
+  const handRowMuted = () => {
+    const row = handRow();
+    return row?.kind === "thread" && row.thread.muted;
+  };
   /** Where the Inbox's keys act: the reading column while it is on - its head's Snooze, owner
    *  link and Copy ref, and the answer form of whatever it is showing - else the row holding
    *  the focus. Null where there is neither, which is an Inbox with nothing selected (a wide
@@ -2942,16 +2962,21 @@ function InboxBody({
       label: showDismissed
         ? `Move the ${acted} thread back to the Inbox`
         : `Dismiss the ${acted} thread`,
-      run: () => {
-        const named = dismissableRow();
-        if (named === undefined) return;
-        // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
-        armPaneKey();
-        dismissRows([named]);
-      },
-      // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
-      // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
-      when: () => dismissableRow() !== undefined && (!keysOnShownRow || outsideAskCard()),
+      run: () => pressDismissKey(),
+      when: dismissKeyActs,
+    },
+    // The row's own Mute, as `e` is its Dismiss or Move to Inbox. A muted row draws no Mute, so
+    // the key does nothing on one: there `e` moves the thread back, which ends its mute. In the
+    // Inbox the row goes as `e` takes it, and stays out when somebody else writes in it, so the
+    // selection moves to the next row; in the Dismissed view the row stays where it is, drawn
+    // Muted, and the hand with it. `useKeymap` reads the effect at each press.
+    {
+      effect: showDismissed ? "moves nothing" : "moves the reader",
+      id: "mute",
+      keys: "m",
+      label: `Mute the ${acted} thread`,
+      run: () => pressDismissKey({ mute: true }),
+      when: () => dismissKeyActs() && !handRowMuted(),
     },
     {
       effect: "moves the reader",
@@ -4089,7 +4114,7 @@ function InboxBody({
       // drawer - draws its own Dismiss from here (`DismissControl`).
       <RowDismissContext
         value={{
-          dismiss: (named) => dismissRows([named]),
+          dismiss: (named, options) => dismissRows([named], options),
           pending: dismissWrite.pending,
           show,
         }}

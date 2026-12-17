@@ -24,6 +24,8 @@ func directPersonLogin(actor model.Actor) string {
 // Their own reply never does: a comment, a reply in a thread, an issue message or a reply under an
 // Agent row leaves the thread where it is, read. A write by somebody else brings a dismissed
 // thread back, unread, and the person's own write leaves it dismissed (migration 20261105093501).
+// A muted thread stays out under both (20261216230250): ownReplyDismissal moves the mark of one
+// and leaves its mute, which only a restore ends.
 //
 // ownReplyDismissal dismisses the person's Reply row of the ask's thread at $3, the moment of the
 // close: the answer's own `at` or the decline's, each the close transaction's now()

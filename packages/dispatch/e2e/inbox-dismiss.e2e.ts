@@ -127,10 +127,11 @@ function watchDismisses(page: Page) {
   return watchWrites(page, "POST", DISMISS_PATH);
 }
 
-/** The next `POST` to the dismiss route, as a promise to await before pressing. */
-function nextDismiss(page: Page): Promise<Request> {
+/** The next `POST` to the dismiss route, or to `path` (the mute route's), as a promise to await
+ *  before pressing. */
+function nextDismiss(page: Page, path = DISMISS_PATH): Promise<Request> {
   return page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
   );
 }
 
@@ -775,6 +776,100 @@ test("a reply somebody else writes brings a dismissed thread back into the Inbox
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     await expect.poll(async () => dismissedThreads()).toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// A muted thread is the dismissed one above with the come-back taken away: the same write by
+// somebody else leaves it out, read, until the reader's own Move to Inbox, after which that write
+// brings it back as it does any thread.
+// SLOW(>=2s): 4.8 s locally - three seeded rows, two writes by a session each waited out in the
+// page's own refetch, a second Agent thread, and four switches between the Inbox and Dismissed.
+test("a reply somebody else writes leaves a muted thread out and read, until Move to Inbox ends the mute", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice);
+    const rows = page.locator("[data-inbox-row]");
+    const replyId = replyRowId(seeded.reply);
+    const replyRow = page.locator(`[data-inbox-row="${replyId}"]`);
+    await expect(rows).toHaveCount(3);
+
+    const mute = page.locator(`[data-inbox-mute="${replyId}"]`).first();
+    await expect(mute).toHaveAttribute("aria-label", `Mute: ${REPLY_SUBJECT}`);
+    const sent = nextDismiss(page, "/api/v1/me/inbox/mute");
+    await mute.click();
+    await page.mouse.move(0, 0);
+    expect((await sent).postDataJSON()).toMatchObject({ threads: [replyId] });
+    await expect(replyRow).toHaveCount(0);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
+    await expectSidebarInboxCount(page, 2);
+
+    // The Dismissed view draws the muted thread, open in the reading column, before the write.
+    await chooseShow(page, "Dismissed");
+    await page.mouse.move(0, 0);
+    await expect(replyRow).toHaveCount(1);
+    await expect(replyRow.getByText("Muted", { exact: true })).toBeVisible();
+    await selectRow(page, replyId);
+
+    await createComment(
+      seeded.issueKey,
+      { body: "Make that two hours, from tonight.", reply_to: seeded.reply },
+      asSession()
+    );
+    // Dispatch has the write, in the dismissed row, read and still muted.
+    await expect
+      .poll(async () => {
+        const { rows: dismissed } = await listMyReplies({ kind: ["reply"], state: "dismissed" });
+        const [thread] = dismissed ?? [];
+        return { line: thread?.reply.first_line, muted: thread?.muted, unread: thread?.unread };
+      })
+      .toEqual({ line: "Make that two hours, from tonight.", muted: true, unread: false });
+    // The page heard of it: the column draws the write, which only a read made after it holds,
+    // and the row stays in the Dismissed view, muted.
+    await expect(
+      inboxPane(page).getByText("Make that two hours, from tonight.", { exact: true })
+    ).toBeVisible();
+    await expect(replyRow.getByText("Muted", { exact: true })).toBeVisible();
+    // A thread the session starts after that write reaches the Inbox, so the Inbox read that
+    // draws it was made after the write in the muted thread too, and it leaves that thread out.
+    const later = await seedAgentThread({
+      body: "Is the canary done?",
+      replies: ["Canary is done."],
+    });
+    await chooseShow(page, "Inbox");
+    await expect(page.locator(`[data-inbox-row="${agentRowId(later)}"]`)).toBeVisible();
+    await expect(replyRow).toHaveCount(0);
+    await expectSidebarInboxCount(page, 3);
+    expect(await dismissedThreads()).toBe(1);
+
+    // Move to Inbox from the Dismissed view puts it back, read, and unmuted.
+    await chooseShow(page, "Dismissed");
+    await page.mouse.move(0, 0);
+    await expect(replyRow.getByText("Muted", { exact: true })).toBeVisible();
+    await selectRow(page, replyId);
+    await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
+    await page.mouse.move(0, 0);
+    await expect(rows).toHaveCount(0);
+    await expect.poll(async () => dismissedThreads()).toBe(0);
+    await chooseShow(page, "Inbox");
+    await expect(replyRow).toBeVisible();
+    await expect(replyRow.locator("[aria-label='Unread']")).toHaveCount(0);
+
+    // Unmuted, the next write by somebody else brings it back unread, as for any thread.
+    await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
+    await page.mouse.move(0, 0);
+    await expect(replyRow).toHaveCount(0);
+    await createComment(
+      seeded.issueKey,
+      { body: "And three from tomorrow.", reply_to: seeded.reply },
+      asSession()
+    );
+    await expect(replyRow).toBeVisible();
+    await expect(replyRow.locator("[aria-label='Unread']")).toHaveCount(1);
   } finally {
     await alice.close();
   }

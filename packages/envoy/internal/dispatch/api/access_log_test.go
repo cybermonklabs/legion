@@ -577,15 +577,21 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 // The dismiss route names on its line how many threads it dismissed (inbox_dismissed): 1 for the
 // seed's Agent row alone, still in the Inbox, for which the request inserts a mark, 2 for two
 // named Reply threads, 0 for the same two again, which are already dismissed, 0 for a restore of
-// both, which dismisses none, and 3 for the list's filters through a mark over three threads. A
-// dismissal refused for naming both threads and filters (400) and one nobody signed in sent (401)
-// name none of the Inbox fields. No line carries a thread id, a mark sent or a text the seed wrote.
+// both, which dismisses none, and 3 for the list's filters through a mark over three threads; a
+// mute names 1 for a thread it takes out of the Inbox beside two it mutes where they already were
+// dismissed, though it answers all three changed, and 0 for the same mute again. A dismissal
+// refused for naming both threads and filters (400), a mute under the filters (400) and one
+// nobody signed in sent (401) name none of the Inbox fields. No line carries a thread id, a mark
+// sent or a text the seed wrote.
 func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	named := []string{inboxDismissReplyPrefix + seed.first, inboxDismissReplyPrefix + seed.second}
 	agent := []string{inboxDismissAgentPrefix + seed.agent}
+	// By the mute's row the filters have dismissed the first thread and the first row the Agent
+	// thread, and the other project's thread is still in the Inbox.
+	muted := []string{inboxDismissReplyPrefix + seed.other, inboxDismissReplyPrefix + seed.first, inboxDismissAgentPrefix + seed.agent}
 	var marks []string
 	logged := captureLog(t)
 	for _, row := range []struct {
@@ -593,6 +599,9 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 		login  string
 		body   func(t *testing.T) map[string]any
 		status int
+		// route is the route the row posts to: the dismiss route where it names none, and POST
+		// /api/v1/me/inbox/mute for a mute.
+		route string
 		// dismissed is how many threads the route answers it changed, and want the field its
 		// line names, empty for none of the five.
 		dismissed int
@@ -610,6 +619,16 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 			body: func(t *testing.T) map[string]any {
 				return map[string]any{"dismiss_through": recordMark(t, database, &marks), "project": []string{"TEST"}}
 			}},
+		{name: "a mute of a thread in the Inbox and of two already dismissed", login: "alice", status: http.StatusOK, dismissed: 3,
+			route: inboxMuteRoute, want: "inbox_dismissed=1",
+			body: func(t *testing.T) map[string]any { return muteBody(t, database, "alice", muted) }},
+		{name: "the same mute again", login: "alice", status: http.StatusOK, dismissed: 0, route: inboxMuteRoute,
+			want: "inbox_dismissed=0",
+			body: func(t *testing.T) map[string]any { return muteBody(t, database, "alice", muted) }},
+		{name: "a mute under the filters", login: "alice", status: http.StatusBadRequest, route: inboxMuteRoute,
+			body: func(t *testing.T) map[string]any {
+				return map[string]any{"dismiss_through": recordMark(t, database, &marks), "project": []string{"OTHER"}}
+			}},
 		{name: "named threads and filters both", login: "alice", status: http.StatusBadRequest,
 			body: func(t *testing.T) map[string]any {
 				return map[string]any{"threads": named, "dismiss_through": recordMark(t, database, &marks), "project": []string{"TEST"}}
@@ -620,8 +639,12 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			body := row.body(t)
 			before := len(accessLines(t, logged))
-			response := postInboxDismiss(t, handler, row.login, body)
-			line := requestLineSince(t, logged, before, http.MethodPost, "/api/v1/me/inbox/dismiss")
+			route := row.route
+			if route == "" {
+				route = "/api/v1/me/inbox/dismiss"
+			}
+			response := dispatchRequest(t, handler, http.MethodPost, route, body, row.login)
+			line := requestLineSince(t, logged, before, http.MethodPost, route)
 			if response.Code != row.status {
 				t.Fatalf("dismiss: status=%d body=%s, want %d", response.Code, response.Body.String(), row.status)
 			}

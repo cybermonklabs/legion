@@ -336,8 +336,9 @@ export function ReadingPaneHead({
  * The reading column's head for a Reply or an Agent row: who the thread belongs to, **Open
  * page** - the thread's own page, which the server names in the row's `ref`: the document with
  * the thread open, the issue's conversation, or `/agents/<id>/live` for an Agent row - **Copy
- * ref**, and the **Dismiss** that takes the row out of the Inbox, which in the Dismissed view
- * reads **Move to Inbox** (`DismissControl`).
+ * ref**, and the **Mute** and **Dismiss** that take the row out of the Inbox; in the Dismissed
+ * view **Move to Inbox**, beside the **Mute** that mutes the row where it stands or, on a muted
+ * row, its **Muted** label (`DismissControl`).
  *
  * The Reply thread of a decision block in an issue document is the one exception, once the
  * column shows that document: its `ref` is the ask's page, which sends the reader to the

@@ -240,6 +240,7 @@ test("nothing went out: a Move to Inbox under the narrowing a reload interrupted
   expect(
     dismissKeptText(inboxDismissBody({ filters: {}, restore: true, through: AS_OF }), {
       method: "POST",
+      path: "/api/v1/me/inbox/dismiss-by-type",
       refusal: new SendInterruptedError(),
     })
   ).toBe(
@@ -294,7 +295,7 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     dismissed.mockImplementation(() => pressLanded.promise);
     const press = dismissThreadRow(replyRow("c9"));
     await act(async () => hook.result.current.submit({ rows: [press] }));
-    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    expect(hook.result.current.pending).toEqual(new Map([["reply:c9", "dismiss"]]));
     // The press is kept in this tab and waits its turn: nothing of it goes out while the kept
     // dismissal is out.
     await waitFor(() =>
@@ -313,7 +314,7 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
       inboxDismissBody({ rows: [press] }),
     ]);
     expect(dismissed.mock.calls[2]?.[1].key).not.toBe(key);
-    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    expect(hook.result.current.pending).toEqual(new Map([["reply:c9", "dismiss"]]));
 
     await act(async () => pressLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
     await waitFor(() => expect(hook.result.current.pending.size).toBe(0));
