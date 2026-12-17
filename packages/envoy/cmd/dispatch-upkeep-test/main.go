@@ -66,7 +66,7 @@ func run(ctx context.Context, args []string) (code int) {
 	stdoutErr = nil
 	var o options
 	flags := flag.NewFlagSet("dispatch-upkeep-test", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy, copy-inputs or mutants")
+	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy, copy-inputs, mutants or want-mutants")
 	flags.StringVar(&o.which, "case", "all", "rebuild: a through p, or all")
 	flags.StringVar(&o.binary, "binary", "", "rebuild and cycle-copy: the head's envoy-dispatch binary")
 	flags.StringVar(&o.root, "root", "", "checkout root")
@@ -93,7 +93,7 @@ func run(ctx context.Context, args []string) (code int) {
 		}
 		return 2
 	}
-	if o.mode == "mutants" {
+	if o.mode == "mutants" || o.mode == "want-mutants" {
 		if flags.NArg() != 0 || o.root == "" || o.output == "" {
 			fmt.Fprintln(os.Stderr, "mutants requires --root and --output, with no positional arguments")
 			return 2
@@ -102,7 +102,7 @@ func run(ctx context.Context, args []string) (code int) {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		return 0
+		return afterMutants(o.mode, o.root, o.output)
 	}
 	if refusal := o.refusal(flags.NArg()); refusal != "" {
 		fmt.Fprintln(os.Stderr, refusal)

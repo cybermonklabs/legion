@@ -33,6 +33,7 @@ func (t *catalogTable) qualified() string { return t.schema + "." + t.name }
 type catalogIndex struct {
 	schema, name string
 	oid          uint32
+	filenode     uint32 // pg_class.relfilenode, which a rewrite that keeps the OID changes
 	size         int64
 	predicate    string // pg_get_expr(indpred, indrelid), "" for an index of every row
 }
@@ -53,10 +54,10 @@ const catalogTables = `select n.nspname, c.relname, c.oid,
 	left join pg_catalog.pg_stat_all_tables s on s.relid = c.oid
 	where ` + hnswfreeze.FreezePopulation + ` and (` + hnswfreeze.HNSWIndexed + ` or n.nspname || '.' || c.relname = any($1))`
 
-// catalogGraphs reads each valid HNSW index of the tables $1 with its size and predicate. An index
-// a concurrent swap drops between the catalog scan and its size read, as a running rebuild's own
-// swap does beside a pass, has no size and reads 0, so the pass goes on.
-const catalogGraphs = `select i.indrelid, n.nspname, ic.relname, ic.oid, coalesce(pg_catalog.pg_relation_size(ic.oid), 0),
+// catalogGraphs reads each valid HNSW index of the tables $1 with its size, file node and predicate.
+// An index a concurrent swap drops between the catalog scan and its size read, as a running
+// rebuild's own swap does beside a pass, has no size and reads 0, so the pass goes on.
+const catalogGraphs = `select i.indrelid, n.nspname, ic.relname, ic.oid, ic.relfilenode, coalesce(pg_catalog.pg_relation_size(ic.oid), 0),
 	coalesce(pg_catalog.pg_get_expr(i.indpred, i.indrelid), '')
 	from pg_catalog.pg_index i
 	join pg_catalog.pg_class ic on ic.oid = i.indexrelid
@@ -118,7 +119,7 @@ func (u *Upkeep) readCatalog(ctx context.Context, recorded []string) (map[string
 	}
 	graphs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graph, error) {
 		var g graph
-		err := row.Scan(&g.table, &g.index.schema, &g.index.name, &g.index.oid, &g.index.size, &g.index.predicate)
+		err := row.Scan(&g.table, &g.index.schema, &g.index.name, &g.index.oid, &g.index.filenode, &g.index.size, &g.index.predicate)
 		return g, err
 	})
 	if err != nil {

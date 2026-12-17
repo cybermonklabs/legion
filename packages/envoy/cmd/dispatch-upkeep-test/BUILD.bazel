@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "main.go",
         "mutants.go",
+        "mutants_want.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-upkeep-test",
     visibility = ["//visibility:private"],

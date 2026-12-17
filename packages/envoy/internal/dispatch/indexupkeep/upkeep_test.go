@@ -7,23 +7,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAZeroUpkeepIsRefusedByName: an Upkeep that New did not build owns no maintenance connection,
-// so its CleanupVacuum answers ErrNotBuilt at once, naming New, and opens no connection, since it
-// holds no store to open one from; a nil one too. New refuses a nil Store, a build memory above
+// so its passes answer ErrNotBuilt at once, naming New, and open no connection, since it holds no
+// store to open one from; a nil one too. New refuses a nil Store, a build memory above
 // 44 GiB while builds have workers, one that is no PostgreSQL size, and a table match the setting
 // itself refuses, each by name, and builds one from a store and a configuration it takes: 45 GB of
 // build memory with no build workers among them, since a build with no workers takes no
 // shared-memory segment. A zero disk factor is the default, 2.0.
 func TestAZeroUpkeepIsRefusedByName(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
 	for name, upkeep := range map[string]*Upkeep{"zero": {}, "nil": nil} {
-		result, err := upkeep.CleanupVacuum(ctx, "public.t")
-		if !errors.Is(err, ErrNotBuilt) || !strings.Contains(err.Error(), "indexupkeep.New") {
-			t.Errorf("a %s Upkeep's CleanupVacuum = %+v, %v, want ErrNotBuilt naming indexupkeep.New", name, result, err)
+		if err := upkeep.built(); !errors.Is(err, ErrNotBuilt) || !strings.Contains(err.Error(), "indexupkeep.New") {
+			t.Errorf("a %s Upkeep answers %v, want ErrNotBuilt naming indexupkeep.New", name, err)
 		}
 	}
 	if _, err := New(Options{}); err == nil || !strings.Contains(err.Error(), "Store") {

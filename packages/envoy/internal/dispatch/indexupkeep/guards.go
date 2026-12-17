@@ -1,10 +1,7 @@
 package indexupkeep
 
 import (
-	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
@@ -18,8 +15,6 @@ const (
 	StatementRebuild Statement = "rebuild"
 	// StatementCleanup is a cycle's VACUUM (INDEX_CLEANUP ON, PARALLEL 0) of a named table.
 	StatementCleanup Statement = "cleanup"
-	// StatementCleanupVacuum is a CleanupVacuum call's VACUUM (VERBOSE, INDEX_CLEANUP ON, PARALLEL 0).
-	StatementCleanupVacuum Statement = "cleanup_vacuum"
 )
 
 // Guard is one of the guards a start must pass.
@@ -59,8 +54,8 @@ type Admission struct {
 	Reading  map[string]any
 }
 
-// Admit judges a start by its statement's guards. The cycle's cleanup and a cleanup_vacuum call
-// take the pause alone. A rebuild takes six, in order, the first that refuses deciding: pause;
+// Admit judges a start by its statement's guards. The cycle's cleanup takes the pause alone. A
+// rebuild, the cycle's or a want's, takes six, in order, the first that refuses deciding: pause;
 // freezing, a relation past the freeze threshold; other_builds, another index build of this
 // database; gauge, a failed or missing reading; load, a newest sample more than LoadFreshness old,
 // or BusyCores + StatementCores not below CPUBar × CurrentCores; and disk, FreeBytes − ReserveBytes
@@ -70,7 +65,7 @@ func Admit(in GuardInput) Admission {
 	if in.Paused {
 		return Admission{Guard: GuardPause, Reading: map[string]any{"paused": true}}
 	}
-	if in.Statement == StatementCleanup || in.Statement == StatementCleanupVacuum {
+	if in.Statement == StatementCleanup {
 		return Admission{Admitted: true, Reading: map[string]any{"paused": false}}
 	}
 	reading := map[string]any{"oldest_relation": in.OldestName, "oldest_age": in.OldestAge}
@@ -110,7 +105,7 @@ func Admit(in GuardInput) Admission {
 	return Admission{Admitted: true, Reading: reading}
 }
 
-// readingOrder is the order describe and the lines print a reading's fields in.
+// readingOrder is the order the lines print a reading's fields in.
 var readingOrder = []string{"paused", "oldest_relation", "oldest_age", "freeze_threshold", "other_builds", "error",
 	"busy_cores", "statement_cores", "current_cores", "bar", "newest_sample", "sample_age",
 	"free_bytes", "reserve_bytes", "growable_bytes", "index_bytes", "disk_factor", "need_bytes"}
@@ -124,29 +119,4 @@ func readingFields(reading map[string]any) []any {
 		}
 	}
 	return fields
-}
-
-// describe is a refusal's guard and its reading, such as "load: busy_cores=9 statement_cores=1
-// current_cores=16 bar=0.6 ...", as CleanupResult.Guard carries it.
-func describe(a Admission) string {
-	var text strings.Builder
-	text.WriteString(string(a.Guard) + ":")
-	fields := readingFields(a.Reading)
-	for i := 0; i+1 < len(fields); i += 2 {
-		text.WriteString(" " + fields[i].(string) + "=" + readingText(fields[i+1]))
-	}
-	return text.String()
-}
-
-// readingText prints one value of a reading.
-func readingText(value any) string {
-	switch v := value.(type) {
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64)
-	case time.Time:
-		return v.UTC().Format(time.RFC3339)
-	case string:
-		return v
-	}
-	return fmt.Sprint(value)
 }

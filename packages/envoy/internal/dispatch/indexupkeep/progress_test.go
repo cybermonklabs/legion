@@ -24,9 +24,8 @@ func TestAShortCleanupReportsUnknownIndexScans(t *testing.T) {
 		h.owe("short")
 		h.passAndSettle()
 		cleaned := h.cleaned("short")
-		if len(cleaned) != 1 || h.field(cleaned[0], "index_scans") != "unknown" || h.field(cleaned[0], "call") != "false" ||
-			h.field(cleaned[0], "verbose") != "false" {
-			t.Fatalf("the short cleanup logged %q, want one completion with index_scans unknown, call false and verbose false", cleaned)
+		if len(cleaned) != 1 || h.field(cleaned[0], "index_scans") != "unknown" {
+			t.Fatalf("the short cleanup logged %q, want one completion with index_scans unknown", cleaned)
 		}
 	})
 	t.Run("sampled in truncating heap", func(t *testing.T) {
