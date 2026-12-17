@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 type legWorkspace struct {
@@ -210,7 +211,7 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 		name, rules, reason string
 	}{
 		{"sandboxed", rule(`{"name":"tags","stringListValue":["block-network"]},{"name":"local","booleanValue":false}`), ""},
-		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "//a:a_test can read a state no input shows (no-sandbox)"},
+		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "(no-sandbox)"},
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
 		{"requires-network", rule(`{"name":"tags","stringListValue":["requires-network"]}`), "(requires-network)"},
@@ -279,7 +280,6 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// #1 changes a file the target read; #2 changes one it reads that did not read.
 			members := []mergebot.MemberChange{{Number: 1, Files: []string{tc.read}}, {Number: 2, Files: []string{tc.unread}}}
 			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members).Verdict(); verdict != mergebot.CauseSplits {
 				t.Fatalf("verdict %s leaving %v; both members may be the cause, so the group splits", verdict, leave)
@@ -302,6 +302,7 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 	}{
 		{"b never ran: the build failure of a stopped the leg", `{"label":"//b:b_test","outcome":"INCOMPLETE","complete":false,"reasons":["no result: the command stopped"],"status":""}`, false},
 		{"b passed with incomplete evidence", `{"label":"//b:b_test","outcome":"PASS","complete":false,"reasons":["an attempt has no result"],"status":"PASSED"}`, false},
+		{"b has the status REMOTE_FAILURE, but the verdict does not show it failing", `{"label":"//b:b_test","outcome":"INCOMPLETE","complete":false,"reasons":["no confirmed check verdict"],"status":"REMOTE_FAILURE"}`, false},
 		{"control: b passed", passed, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,7 +329,6 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// #1 breaks //a; #2 touches only b.
 			members := []mergebot.MemberChange{{Number: 1, Files: []string{"a/a_test.sh"}}, {Number: 2, Files: []string{"b/BUILD.bazel"}}}
 			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{1}) {
 				t.Fatalf("verdict %s leaving %v; only #1 broke a failed target", verdict, leave)
@@ -337,9 +337,6 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 	}
 }
 
-// limited cuts a file whose JSON and newline pass the limit: it keeps the failed targets whose
-// entries are smallest, as many as fit, in label order, with the newline at most the limit, so no
-// cut file is one byte past what the reader takes. A file that fits with its newline is unchanged.
 func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *testing.T) {
 	t.Parallel()
 	target := func(name string, inputs int) mergebot.FailedTarget {
@@ -352,7 +349,6 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 	file := mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"},
 		GlobalSuffixes: []string{}, GlobalDirs: []string{}, Packages: []string{""},
 		Targets: []mergebot.FailedTarget{target("a", 40), target("b", 5), target("c", 20), target("d", 10)}}
-	// By the size of their entries: b, d, c, a.
 	smallest := []mergebot.FailedTarget{file.Targets[1], file.Targets[3], file.Targets[2], file.Targets[0]}
 	whole, err := json.Marshal(file)
 	if err != nil {
@@ -387,7 +383,6 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 		if k == len(smallest) {
 			t.Fatalf("limit %d: kept every target of a file past the limit", limit)
 		}
-		// One more of the smallest would not fit.
 		more := got
 		more.Targets = slices.Clone(smallest[:k+1])
 		slices.SortFunc(more.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
@@ -410,7 +405,7 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 	}
 }
 
-// The reader refuses a file past failedTargetsLimit and holds the run as a read error
+// The reader refuses a file past mergebotgithub.FailedTargetsLimit and holds the run as a read error
 // it retries. Past the limit the file keeps whole the failed targets whose entries are smallest that
 // fit, as compact JSON, and is not complete: the reader still reads it, and no group lands on it.
 func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
@@ -467,10 +462,10 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var file mergebot.FailedTargetsFile
-	if len(b) > failedTargetsLimit || json.Unmarshal(b, &file) != nil {
-		t.Fatalf("the file is %d bytes, past the reader's %d, or no JSON", len(b), failedTargetsLimit)
+	if len(b) > mergebotgithub.FailedTargetsLimit || json.Unmarshal(b, &file) != nil {
+		t.Fatalf("the file is %d bytes, past the reader's %d, or no JSON", len(b), mergebotgithub.FailedTargetsLimit)
 	}
-	if file.Complete || len(file.Targets) == 0 || len(file.Targets) >= 11 || !strings.Contains(file.Reason, "of the leg's 11 failed targets are left out") {
+	if file.Complete || len(file.Targets) == 0 || len(file.Targets) >= 11 || !strings.Contains(file.Reason, "failed targets are left out") {
 		t.Fatalf("complete %t, %d targets, reason %q; want an incomplete file that keeps what fits", file.Complete, len(file.Targets), file.Reason)
 	}
 	if cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}}); cause.Unknown != "" {

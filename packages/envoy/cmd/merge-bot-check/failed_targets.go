@@ -23,9 +23,6 @@ import (
 
 const failedTargetsSummary = "Writes a test leg's failed-target file (mergebot.FailedTargetsFile) after its verdict failed."
 
-// failedTargetsLimit is the largest file the readers take (delivery.ReadArtifactFile's bound).
-const failedTargetsLimit = mergebotgithub.FailedTargetsLimit
-
 const failedTargetsDescription = failedTargetsSummary + `
 It runs in a test leg of ci.yaml on a merge group, and on the merge bot's staging run, after the
 leg's verdict step (.github/scripts/leg-failed-targets.sh), and its file is the artifact
@@ -100,7 +97,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	file := failedTargetsFile(in)
-	b, file, err := limited(file, failedTargetsLimit)
+	b, file, err := limited(file, mergebotgithub.FailedTargetsLimit)
 	if err == nil {
 		err = os.WriteFile(out, append(b, '\n'), 0o600)
 	}
@@ -162,11 +159,11 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		if t.Outcome != "FAIL" || !t.Complete {
 			reason("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
 		}
-		target := mergebot.FailedTarget{Label: t.Label, Status: t.Status}
-		if !slices.Contains(mergebot.FailedStatuses, target.Status) {
-			reason("%s has the status %q, none of %s", t.Label, target.Status, strings.Join(mergebot.FailedStatuses, ", "))
+		failedStatus := slices.Contains(mergebot.FailedStatuses, t.Status)
+		if !failedStatus {
+			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
 		}
-		if t.Outcome != "FAIL" || !slices.Contains(mergebot.FailedStatuses, target.Status) {
+		if t.Outcome != "FAIL" || !failedStatus {
 			// A test that never ran (a build failure stops the leg's other tests) or a pass the
 			// verdict could not show whole failed nothing a member could have broken: kept, it
 			// would name a member alone whose change caused nothing.
@@ -195,8 +192,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 				reason("%s can read a state no input shows (%s)", t.Label, strings.Join(found, ", "))
 			}
 		}
-		target.Inputs = inputs
-		file.Targets = append(file.Targets, target)
+		file.Targets = append(file.Targets, mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs})
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	if failed == 0 {
@@ -219,8 +215,6 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	return file
 }
 
-// failedRule is what a failed target's own rule says of how it ran: its tags and its local
-// attribute.
 type failedRule struct {
 	tags  []string
 	local bool
@@ -301,12 +295,9 @@ func ruleLabel(label string) string {
 // reaches it. Where not one target fits, the file holds none.
 func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.FailedTargetsFile, error) {
 	data, err := json.Marshal(file)
-	if err != nil || len(data) < limit {
+	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
 	}
-	// Each target's bytes in the targets array with the comma before it. The cut file's size is
-	// its head (with "targets":[]) less 1, as the first kept target brings no comma, plus the
-	// kept targets' sizes; it fits under limit by one, the newline's byte.
 	sizes := make([]int, len(file.Targets))
 	smallest := make([]int, len(file.Targets))
 	for i, target := range file.Targets {
@@ -314,7 +305,7 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 		if err != nil {
 			return nil, file, err
 		}
-		sizes[i], smallest[i] = len(encoded)+1, i
+		sizes[i], smallest[i] = len(",")+len(encoded), i
 	}
 	slices.SortStableFunc(smallest, func(a, b int) int { return sizes[a] - sizes[b] })
 	all := len(file.Targets)
@@ -331,12 +322,12 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 		}
 		size := len(head)
 		if keep > 0 {
-			size--
+			size -= len(",")
 		}
 		for _, i := range smallest[:keep] {
 			size += sizes[i]
 		}
-		if size >= limit {
+		if size+len("\n") > limit {
 			continue
 		}
 		kept := slices.Clone(smallest[:keep])
