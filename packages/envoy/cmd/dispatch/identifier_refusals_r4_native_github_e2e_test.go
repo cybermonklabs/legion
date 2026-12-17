@@ -796,7 +796,7 @@ func r4NativeBindLimitEnds(cfg *r4ComparisonConfig, answer string, wait time.Dur
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
 	}
 	answerCfg := cfg.AnswerConfigs[answer]
-	answerCfg.RateLimitWaits = [2]time.Duration{wait, wait}
+	answerCfg.RateLimitWaits = [2]time.Duration{wait, wait + time.Second}
 	cfg.AnswerConfigs[answer] = answerCfg
 }
 
