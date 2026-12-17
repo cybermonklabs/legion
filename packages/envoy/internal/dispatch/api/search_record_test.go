@@ -142,13 +142,21 @@ func searchStepNames(steps []searchStep) []string {
 }
 
 // requireStepsWithinTotal fails what when record's steps take more than its total time, or a step
-// a negative one: the steps never overlap, so their sum is at most the whole.
+// a negative one: no two steps overlap but an embedding made beside the BM25 read (embed_wait
+// says it was), so the other steps' sum is at most the whole, and that embedding alone is too.
 func requireStepsWithinTotal(t *testing.T, what string, record storedSearchRecord) {
 	t.Helper()
+	beside := slices.Contains(searchStepNames(record.Steps), searchStepEmbedWait)
 	var sum int64
 	for _, step := range record.Steps {
 		if step.US < 0 {
 			t.Errorf("%s: the step %s took %d us", what, step.Name, step.US)
+		}
+		if beside && step.Name == searchStepEmbed {
+			if step.US > record.TotalUS {
+				t.Errorf("%s: the embedding took %d us, past the search's total_us %d", what, step.US, record.TotalUS)
+			}
+			continue
 		}
 		sum += step.US
 	}
@@ -837,7 +845,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		if step == searchStepIndexes {
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
@@ -1486,13 +1494,14 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		}
 		requireStepsWithinTotal(t, record.Words, record)
 	}
-	// The steps up to the keyword read, which both searches run: the embedding answered, and the
-	// meaning statement after it did not.
+	// The steps up to the keyword read, which both searches run: the embedding, made beside the
+	// BM25 read, answered, and the meaning statement after it did not.
 	fellBack := []searchStep{
 		{Name: searchStepKeys, Outcome: searchOutcomeOK},
 		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
 		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
 		{Name: "bm25_read", Outcome: searchOutcomeOK},
+		{Name: searchStepEmbedWait, Outcome: searchOutcomeOK},
 		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
 		{Name: searchStepKeywordFallback, Outcome: searchOutcomeOK},
 	}
@@ -1683,7 +1692,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
