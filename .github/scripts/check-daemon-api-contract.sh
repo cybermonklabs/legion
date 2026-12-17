@@ -45,13 +45,13 @@
 #    that changes no record (its bytes alone) is refused too, since it names no entry to correct.
 #
 # The base is the commit the change is compared with. For a merge group it is main's commit under
-# the group, which the lint job's step "Find main's commit under this merge group" finds and fetches
-# with .github/scripts/edited-migrations-base.sh and hands this check as DAEMON_API_CONTRACT_BASE:
+# the group, which ci.yaml's targets job finds with .github/scripts/edited-migrations-base.sh and
+# .github/scripts/with-legion-base.sh fetches and hands this check as DAEMON_API_CONTRACT_BASE:
 # the queue builds each group on the head of the group ahead of it (the payload's
 # merge_group.base_sha), and against that commit a group would check its own entry alone, while
 # from main it checks every entry ahead of it too, so a group that passes has checked every entry
 # it lands. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
-# that step. For a pull request it is the commit
+# where that base comes from. For a pull request it is the commit
 # GitHub built the merge ref this run checked out on: the tip of the base branch when the event
 # fired, the merge ref's first parent. A re-run reuses that merge ref while main moves on under
 # it, so the live tip of the branch holds entries and released fragments the merge ref never saw,
@@ -81,8 +81,8 @@
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
 # pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
 # CI_COMPARISON_KIND=none, with no base.
-# CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
-# test job.
+# CI runs it as //.github/scripts:check_daemon_api_contract, through with-legion-base.sh, and its
+# tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -275,15 +275,15 @@ else:
         fatal(
             WORKFLOW,
             f"this check runs on a pull request, whose base it reads from the merge ref, or with "
-            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this "
-            f"merge group\" hands a merge group, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base "
+            f"ci.yaml's targets job finds, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
         fatal(
             WORKFLOW,
             "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's "
-            "commit under the group, which the lint job's step \"Find main's commit under this merge "
-            "group\" finds and hands this check, and never the payload's merge_group.base_sha, the head "
+            "commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands "
+            "this check, and never the payload's merge_group.base_sha, the head "
             "of the group ahead, against which the group would check its own entry alone",
         )
     sha = merge_ref_parent()

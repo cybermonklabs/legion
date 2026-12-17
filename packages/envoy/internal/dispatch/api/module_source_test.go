@@ -4,17 +4,18 @@
 //
 // No tag, because its callers are on both sides of one. The static guards, and
 // one_expression_guard_test.go beside them, carry `//go:build !race` for what that saves the
-// race job (lock_level_test.go's header says what), while two tests of this package use its
-// declarations untagged and run in the race job: ask_asked_of_test.go:480 normalises a
+// race build (lock_level_test.go's header says what), while two tests of this package use its
+// declarations untagged and so compile in the race build: ask_asked_of_test.go:480 normalises a
 // migration's SQL with sqlWhitespace, and item_writer_census_test.go's
-// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus, which the text-check job does not run, walks
-// the module (moduleSources, sqlStatementsByFunction). A tagged toolkit drops both from the race
+// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus, which api_source_guards_test runs, walks the
+// module (moduleSources, sqlStatementsByFunction). A tagged toolkit drops both from the race
 // build and the package's test binary stops compiling.
 //
-// No test, because a test declared here would run wherever this file compiles - the race job
-// included - and the tests of those files are the text-check job's to run, once
-// each. What an untagged file of declarations costs the race build is its compile and the one
-// walk the census asks of it: nothing here walks or parses anything until a test calls it.
+// No test, because a test declared here would run wherever this file compiles - the race build
+// included - and the tests of those files are api_source_guards_test's to run, once each. What
+// an untagged file of declarations costs the race build is its compile: nothing here walks or
+// parses anything until a test calls it, and the race targets skip the census
+// (MODULE_SOURCE_GUARDS in BUILD.bazel).
 
 package api
 
@@ -51,10 +52,10 @@ type moduleSource struct {
 const moduleRoot = "../../.."
 
 // sharedModuleSources is the module's parsed source, walked once per test binary: six of this
-// package's ten guards and one_expression_guard_test.go read the same files, and the text-check
-// job's step runs all seven in one go test. In the race build its one caller is the item-writer
-// census, which carries no tag. A failed walk's error is kept and reported by each test that asks
-// for the sources, as the copy-lock guard's graph is.
+// package's ten guards and one_expression_guard_test.go read the same files, and
+// api_source_guards_test runs all seven in one go test. In the race build its one caller is the
+// item-writer census, which carries no tag. A failed walk's error is kept and reported by each
+// test that asks for the sources, as the copy-lock guard's graph is.
 var sharedModuleSources = sync.OnceValues(func() ([]moduleSource, error) { return scanModuleSources(moduleRoot) })
 
 // moduleSources reads and parses every non-test Go file of the envoy module, not just the

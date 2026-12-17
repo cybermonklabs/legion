@@ -242,11 +242,15 @@ measurement noise.
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
 `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
-use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
-and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set. Test binaries in one network
-namespace (every role of an issue pod shares the pod's) that name it by the same URL take it one test
-at a time, under any `-p`; on darwin, those that share `/tmp`. Give any other binary a server of its own.
+shows; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
+nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
+(eight, for tests that hold servers at once) runs, and the few that test a published release itself
+run containers of it through the image helper. A `go test`
+outside Bazel has no service, and uses a running nats-server with JetStream instead when
+`LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
+endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
+the pod's) that name it by the same URL take it one test at a time, under any `-p`; on darwin, those
+that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise as
@@ -263,8 +267,9 @@ publish its full stream refused as a duplicate it does not hold. The suites that
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and
 `packages/pi-legion` that need NATS read `LEGION_TEST_NATS_URL` too. On GitHub Actions they fail
-instead, and `.github/actions/install-omp` and `.github/actions/install-claude-code` install the
-pins there.
+instead; a CI test leg whose tests read Oh My Pi gets the pin there from Bazel's declared
+repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or Codex declare them as
+tools (`bazel/tools/defs.bzl`).
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its

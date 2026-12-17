@@ -191,10 +191,10 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
  * version whose document declares it. The inventory reads them through the two documents the route
  * table generates: the route table writes each route's answer into both documents;
- * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and envoy-go-build's
- * `go run ./cmd/dispatch openapi --check` fail while a committed document is not what the route
- * table writes; and G15's own test fails while a committed document lacks one of these routes or
- * answers its 201 with anything but the review this build writes, or while G15's anchors are not
+ * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and the `dispatch openapi --check` of
+ * `//packages/envoy/cmd/dispatch:openapi_check` fail while a committed document is not what the
+ * route table writes; and G15's own test fails while a committed document lacks one of these routes
+ * or answers its 201 with anything but the review this build writes, or while G15's anchors are not
  * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
  */
 const REVIEW_ROUTES = [

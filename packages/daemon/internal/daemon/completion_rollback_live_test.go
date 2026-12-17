@@ -493,7 +493,7 @@ func (r *lateCompletionLive) rollbackRetained(checkpoint string, before twoTreeP
 func (r *lateCompletionLive) rollbackRecord(role claim.Role, want phase.Phase, name string) {
 	r.t.Helper()
 	path := "/legion/v1/issues/" + r.key + "/record?claim=" + url.QueryEscape(string(r.token(role)))
-	status, body := r.d.request(http.MethodGet, path, nil, false)
+	status, body := r.d.request(http.MethodGet, path, nil, true)
 	r.rollbackCapture(name+".json", body)
 	r.note("GET %s = %d %s", path, status, body)
 	var issue api.Issue
