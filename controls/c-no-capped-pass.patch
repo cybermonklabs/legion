@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -3401,7 +3401,7 @@
+ 			if deadline, ok := ctx.Deadline(); ok {
+ 				bound = min(bound, time.Until(deadline))
+ 			}
+-			capped = searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond
++			capped = false
+ 			if capped {
+ 				trace.reopenStatement(open)
+ 			}

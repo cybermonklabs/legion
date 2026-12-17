@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -3395,7 +3395,7 @@
+ 		open := trace.statementStep()
+ 		capped := parameters.engine != nil && parameters.engine.writesPhrase
+ 		if !capped {
+-			exact := min(bound, s.exactReadBound(parameters))
++			exact := bound
+ 			response, err = s.runKeywordPass(ctx, parameters, statement, exact, exact,
+ 				searchKeywordRead{step: searchStepBM25Read, read: readBM25})
+ 			if deadline, ok := ctx.Deadline(); ok {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -3424,7 +3424,7 @@
+ // reads none. The answer is every empty page's, and every such search, of a project that does
+ // not exist too, reaches it the same way.
+ func emptyPageOfHiddenProjects(parameters searchParameters) (displaymodel.SearchResponse, bool) {
+-	if !parameters.namesNoProjectItsReaderMayRead() {
++	if true {
+ 		return displaymodel.SearchResponse{}, false
+ 	}
+ 	return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, true

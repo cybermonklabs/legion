@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -3427,7 +3427,7 @@
+ 	if !parameters.namesNoProjectItsReaderMayRead() {
+ 		return displaymodel.SearchResponse{}, false
+ 	}
+-	return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, true
++	return displaymodel.SearchResponse{}, true
+ }
+ 
+ // searchKeywordRead is the bm25 read a transaction of a search by keywords of the present runs

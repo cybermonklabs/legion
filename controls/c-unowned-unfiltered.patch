@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -885,9 +885,8 @@
+          case when w.words = 1 then w.every when w.words > 1 then w.most end as statistics
+     from keyword_read r,
+          (select count(*) as hits from (select distinct t.kind, t.id from keyword_top t) hit) h,
+-         (select count(*) as unowned from (select distinct l.kind, l.id from legs l
+-                                            where not l.own and l.list in (` + store.QuoteLiteral(searchListKeyword) + `, ` + store.QuoteLiteral(searchListTitle) + `)
+-                                              and l.issue_key is null and l.owner_project is null) unowned) u,
++         (select count(*) as unowned from search_items s
++           where s.project_key is null and s.search @@ ` + searchBM25AnyWord(searchParam(p.words)) + `) u,
+          ` + statistics + ` w
+ ),
+ keyword_count as (

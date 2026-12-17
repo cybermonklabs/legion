@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -3397,7 +3397,19 @@
+ 		if !capped {
+ 			exact := min(bound, s.exactReadBound(parameters))
+ 			response, err = s.runKeywordPass(ctx, parameters, statement, exact, exact,
+-				searchKeywordRead{step: searchStepBM25Read, read: readBM25})
++				searchKeywordRead{step: searchStepBM25Read, read: func(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
++					saved, err := tx.Begin(ctx)
++					if err != nil {
++						return searchBM25Read{}, err
++					}
++					if read, err := readBM25(ctx, saved, parameters, deadline); err == nil {
++						return read, saved.Commit(ctx)
++					}
++					if err := saved.Rollback(ctx); err != nil {
++						return searchBM25Read{}, err
++					}
++					return readCappedBM25(ctx, tx, parameters, deadline)
++				}})
+ 			if deadline, ok := ctx.Deadline(); ok {
+ 				bound = min(bound, time.Until(deadline))
+ 			}

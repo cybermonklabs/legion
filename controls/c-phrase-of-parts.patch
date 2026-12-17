@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -1096,7 +1096,7 @@
+ 	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes); err != nil {
+ 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
+ 	}
+-	engine.writesPhrase = engine.phrase && strings.Contains(q, `"`)
++	engine.writesPhrase = engine.phrase
+ 	return engine, nil
+ }
+ 

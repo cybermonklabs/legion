@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -3393,7 +3393,7 @@
+ 	} else {
+ 		trace := searchTraceOf(ctx)
+ 		open := trace.statementStep()
+-		capped := parameters.engine != nil && parameters.engine.writesPhrase
++		capped := false
+ 		if !capped {
+ 			exact := min(bound, s.exactReadBound(parameters))
+ 			response, err = s.runKeywordPass(ctx, parameters, statement, exact, exact,
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -1217,7 +1217,7 @@
+ 		return searchBM25Read{}, err
+ 	}
+ 	var read searchBM25Read
+-	if engine.writesPhrase {
++	if false {
+ 		read, err = runCappedBM25Read(ctx, tx, parameters, engine, searchBM25CappedSlice)
+ 	} else {
+ 		read, err = runExactBM25Read(ctx, tx, parameters, engine)

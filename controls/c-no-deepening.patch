@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -1353,7 +1353,7 @@
+ // whole and the read before it stands.
+ func deepenBM25Read(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine, read searchBM25Read,
+ 	deadline time.Time) (searchBM25Read, error) {
+-	page := parameters.offset + parameters.limit
++	page := 0
+ 	for slice, hits := 2*searchBM25CappedSlice, read.hits(); hits < page; slice *= 2 {
+ 		bound := time.Until(deadline) - searchBM25PageReserve
+ 		if bound < time.Millisecond {

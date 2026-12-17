@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -931,7 +931,7 @@
+                    from (select distinct u.lexeme from unnest(to_tsvector('english', ` + searchParam(p.words) + `)) u) w
+                   where ` + gate + searchParam(p.must) + ` = '' and ` + searchParam(p.status) + ` = '' and ` + searchParam(p.author) + ` = ''
+                     and ` + searchParam(p.since) + `::timestamptz is null
+-                    and not ` + searchHiddenItemNode(searchParam(p.seen)) + `) per_word)`
++                    and true) per_word)`
+ }
+ 
+ // searchHiddenItemNode is the test that the store holds a node of a search row's kind

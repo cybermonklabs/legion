@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -902,7 +902,7 @@
+ totals as (
+   select least(m.matched, ` + limit + `) + ` + searchBM25Unmatched(p) + ` as total,
+          (select count(*) from fused) as reachable,
+-         m.matched > ` + limit + ` or m.partial as capped
++         m.matched > ` + limit + ` as capped
+     from keyword_count m
+ ),
+ `

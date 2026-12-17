@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -1292,7 +1292,7 @@
+ 		return s.searchExactRead
+ 	}
+ 	if parameters.namesOneProject() {
+-		return searchBM25ScopedExactBound
++		return searchBM25ExactBound
+ 	}
+ 	return searchBM25ExactBound
+ }
