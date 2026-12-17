@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // meInboxSpeedReader is the login a seeded corpus gives a heavy reader's Inbox
@@ -50,7 +52,7 @@ func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
 	if !optedIn {
 		t.Skipf("set %s to opt in on a disposable clone of `dispatch-seed --profile expert-press --inbox-reader %s`", expertPressDatabaseEnv, meInboxSpeedReader)
 	}
-	database := openExpertPressClone(t, dsn, os.Getenv(expertPressScaleEnv))
+	database := openInboxSpeedClone(t, dsn, os.Getenv(expertPressScaleEnv))
 	bench := newMeInboxBench(t, database)
 	var others int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from user_threads where login <> $1`, meInboxSpeedReader).Scan(&others); err != nil {
@@ -336,4 +338,55 @@ func (d *meInboxDBTime) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	if started, ok := ctx.Value(meInboxDBStarted{}).(time.Time); ok {
 		d.total.Add(int64(time.Since(started)))
 	}
+}
+
+// openInboxSpeedClone opens the clone dsn names, which must be the database dispatch_press_trace
+// on a loopback PostgreSQL, with no password in the URL (PGPASSWORD gives it), no TLS fallback and
+// no other startup parameter than the store's own, at scale 0.001 or 1. It admits any port, unlike
+// openExpertPressClone, so a builds Job runs it on its PostgreSQL sidecar (inbox-speed-job.sh).
+func openInboxSpeedClone(t *testing.T, dsn, scale string) *store.Store {
+	t.Helper()
+	if scale != "0.001" && scale != "1" {
+		t.Fatalf("%s must be 0.001 or 1", expertPressScaleEnv)
+	}
+	if os.Getenv("PGSERVICE") != "" {
+		t.Fatal("unset PGSERVICE before timing the private clone")
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("read %s: %v", expertPressDatabaseEnv, err)
+	}
+	if _, hasPassword := parsed.User.Password(); hasPassword {
+		t.Fatalf("%s names a password; give it in PGPASSWORD", expertPressDatabaseEnv)
+	}
+	config, err := store.ConnConfig(dsn)
+	if err != nil {
+		t.Fatalf("read the clone's connection configuration: %v", err)
+	}
+	if config.Host != "127.0.0.1" || config.Database != "dispatch_press_trace" || config.TLSConfig != nil ||
+		len(config.Fallbacks) != 0 || len(config.RuntimeParams) != 1 || config.RuntimeParams["jit"] != "off" {
+		t.Fatal("the PostgreSQL configuration must name dispatch_press_trace on 127.0.0.1, with no fallbacks or extra startup parameters")
+	}
+	database, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("open the clone: %v", err)
+	}
+	testcleanup.Add(t, database.Pool.Close)
+	var loopback bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(current_database() = 'dispatch_press_trace' and inet_server_addr() = '127.0.0.1'::inet
+			and current_setting('transaction_read_only') = 'off' and not pg_is_in_recovery(), false)`).Scan(&loopback); err != nil {
+		t.Fatalf("read the connected database's identity: %v", err)
+	}
+	if !loopback {
+		t.Fatal("the connected database is not the writable loopback clone dispatch_press_trace")
+	}
+	versions, err := store.CheckVersions(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("check the clone's migration records: %v", err)
+	}
+	if !versions.OK() || len(versions.Pending) != 0 || len(versions.Backfills) != 0 {
+		t.Fatal("the clone must already be migrated for this build")
+	}
+	return database
 }

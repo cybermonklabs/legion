@@ -5,13 +5,13 @@
 #
 #   inbox-speed-job.sh <scale> [runs]
 #
-# <scale> is 0.001 (a minute, for iterating) or 1 (hours: run it in a builds Job, with
-# legion-remote-test.sh --postgres-setting port=5433). The PostgreSQL server listens on
-# 127.0.0.1:5433, the address TestMeInboxNoSlowerOnSeededCorpus admits alone
-# (openExpertPressClone); INBOX_SPEED_ADMIN_URL names a superuser login on it, and the script
-# makes the role legion_test with the password in PGPASSWORD (the clone's URL names no
-# password). The seed database, inbox_seed, is kept as the template of later runs; a run that
-# finds it seeds nothing. Each run prints the seed's, each clone's and the test's time.
+# <scale> is 0.001 (a minute, for iterating) or 1 (hours: run it in a builds Job, on the
+# PostgreSQL sidecar of legion-remote-test.sh). INBOX_SPEED_ADMIN_URL names a superuser login on
+# a PostgreSQL that listens on 127.0.0.1, the address TestMeInboxNoSlowerOnSeededCorpus admits
+# alone (openInboxSpeedClone), and the script makes the role legion_test there with the password
+# in PGPASSWORD (the clone's URL names no password). The seed database, inbox_seed, is kept as the
+# template of later runs; a run that finds it seeds nothing. Each run prints the seed's, each
+# clone's and the test's time.
 set -euo pipefail
 
 scale=${1:?usage: inbox-speed-job.sh <0.001|1> [runs]}
@@ -21,17 +21,18 @@ case "$scale" in 0.001 | 1) ;; *)
   exit 2
   ;;
 esac
-admin=${INBOX_SPEED_ADMIN_URL:?INBOX_SPEED_ADMIN_URL must name a superuser login on 127.0.0.1:5433}
+admin=${INBOX_SPEED_ADMIN_URL:?INBOX_SPEED_ADMIN_URL must name a superuser login on a PostgreSQL at 127.0.0.1}
 : "${PGPASSWORD:?PGPASSWORD is the password the role legion_test gets}"
 reader=inbox-reader@example.com
 root=$(git rev-parse --show-toplevel)
 
 sql() { psql "$admin" -v ON_ERROR_STOP=1 -qAtc "$1"; }
+port=$(sql "select inet_server_port()")
 
 if [ -z "$(sql "select 1 from pg_roles where rolname = 'legion_test'")" ]; then
   sql "create role legion_test login superuser password '$PGPASSWORD'"
 fi
-seed_url="postgres://legion_test@127.0.0.1:5433/inbox_seed?sslmode=disable"
+seed_url="postgres://legion_test@127.0.0.1:$port/inbox_seed?sslmode=disable"
 if [ -z "$(sql "select 1 from pg_database where datname = 'inbox_seed'")" ]; then
   sql "create database inbox_seed owner legion_test"
   started=$(date +%s)
@@ -48,7 +49,7 @@ for run in $(seq 1 "$runs"); do
   started=$(date +%s)
   status=0
   (cd "$root/packages/envoy" &&
-    DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
+    DISPATCH_EXPERT_PRESS_DATABASE_URL="postgres://legion_test@127.0.0.1:$port/dispatch_press_trace?sslmode=disable" \
     DISPATCH_EXPERT_PRESS_SCALE="$scale" \
     go test -v -count=1 -timeout 6h -run '^TestMeInboxNoSlowerOnSeededCorpus$' ./internal/dispatch/api) || status=$?
   echo "inbox-speed-job: run $run's test exited $status in $(($(date +%s) - started)) s"
