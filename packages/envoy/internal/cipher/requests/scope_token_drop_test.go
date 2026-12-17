@@ -20,15 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TestARereadThatMovesOrFailsMakesTheNextScopeReleaseMint: a reread of the secret a scope's token
-// is minted from drops each name the reread moved (policy.Lookup.Moved) from the tokens the broker
-// holds, as cmd/cipherd's reread paths drop them from the proxy, so the next release of the scope
-// mints from the value as it now stands: after a reread that merged a new value, and after one
-// whose merge failed, of a store that lists no value version, where the reread is the one sign
-// that the value may be new.
+// TestARereadThatMovesOrFailsMakesTheNextScopeReleaseMint: the next release of a scope after a
+// reread of the secret its token is minted from mints, after a reread that merged a new value and
+// after one whose merge failed, of a store that lists no value version, where the reread is the
+// one sign that the value may be new. The reread drops each name it moved (policy.Lookup.Moved)
+// from the tokens the broker holds, as cmd/cipherd's reread paths drop them from the proxy. The
+// first row holds through the scope's key alone, since a new value is a new scope; the second,
+// whose value is as it was, holds through the drop.
 //
-// The named revert: drop nothing from the held tokens at a reread, and the release after the
-// failed reread is served the token minted before it.
+// The named reverts: key the scope by no part of the value, and the release after the merged value
+// is served the token minted before it; drop nothing from the held tokens at a reread, and the
+// release after the failed reread is.
 func TestARereadThatMovesOrFailsMakesTheNextScopeReleaseMint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -42,7 +44,7 @@ func TestARereadThatMovesOrFailsMakesTheNextScopeReleaseMint(t *testing.T) {
 			if !held {
 				t.Fatalf("the store holds no %s", scopeSource)
 			}
-			source.Value = scopeAppValue(t, "123456", true)
+			source.Value = scopeAppValue(t, "123456", "  ")
 			f.store.Put(source)
 		}},
 		{"a reread whose merge fails, of a store that lists no version", true, func(t *testing.T, f *scopeFixture) {

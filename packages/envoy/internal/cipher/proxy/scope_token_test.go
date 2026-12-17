@@ -182,3 +182,44 @@ func TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken(t 
 		}
 	}
 }
+
+// TestAGrantCannotRevokeItsScopesTokenThroughTheProxy: a grant of a scope whose token the broker
+// serves other grants too sends GitHub's revoke of the token it holds a placeholder for (DELETE
+// /installation/token), which its profile's own allow admits. The proxy refuses it 403
+// TOKEN_REVOKE_REFUSED and carries nothing, so the other grant's next call still carries the
+// scope's token and GitHub still honours it.
+//
+// The named revert: drop the refusal, and the revoke reaches GitHub, which revokes the token the
+// other grant's calls carry, so that call is answered 401.
+func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
+	allow := `[{"method": "GET", "pathPrefix": "/repos/"}, {"method": "DELETE", "pathPrefix": "/installation/"}]`
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, allow), readWorld(), Options{})
+	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
+	_, holding := pr.grant(t, profileName, profileTarget)
+	_, revoking := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
+	repository := "https://" + boundHost + profileRepository
+	holdingPlaceholder := placeholderOf(t, holding, profileName, requests.SlotValue)
+	if answer, body := pr.get(pr.client(holding.ProxyPassword), repository, "Authorization", "Bearer "+holdingPlaceholder); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the holding grant's first read = %d %s; want 200", answer.StatusCode, body)
+	}
+	token := carriedToken(t, pr.upstream(0)[0])
+
+	sent, refusals := len(pr.requests()), len(pr.logs.refusals())
+	answer, body := pr.do(pr.client(revoking.ProxyPassword), http.MethodDelete, "https://"+boundHost+"/installation/token", "", "Authorization", "Bearer "+placeholderOf(t, revoking, profileName, requests.SlotValue))
+	if answer.StatusCode != http.StatusForbidden {
+		t.Fatalf("the other grant's DELETE /installation/token = %d %s; want 403 at the proxy", answer.StatusCode, body)
+	}
+	if lines := pr.logs.refusals()[refusals:]; len(lines) != 1 || lines[0].fields["code"] != codeTokenRevokeRefused {
+		t.Errorf("the refusal logged %+v; want one line, %s", lines, codeTokenRevokeRefused)
+	}
+	if got := pr.upstream(sent); len(got) != 0 {
+		t.Fatalf("the service was sent %+v; want nothing, the revoke refused at the proxy", got)
+	}
+	from := len(pr.requests())
+	if answer, body := pr.get(pr.client(holding.ProxyPassword), repository, "Authorization", "Bearer "+holdingPlaceholder); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the holding grant's read after the refused revoke = %d %s; want 200, the scope's token still honoured", answer.StatusCode, body)
+	}
+	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) != token {
+		t.Errorf("the holding grant's read after the refused revoke reached the service as %+v; want it under the scope's token", carried)
+	}
+}

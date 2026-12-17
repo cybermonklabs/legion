@@ -5,12 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -143,7 +143,7 @@
+@@ -154,7 +154,7 @@
  		c.mu.Unlock()
- 		return minted, true, nil
+ 		return minted, true, true, nil
  	}
 -	if fill := c.fills[key]; fill != nil {
 +	if fill := c.fills[key]; fill != nil && false { // MUTANT: no release waits for another's mint.
  		fill.names = withNames(fill.names, names)
+ 		fill.waiters++
  		c.mu.Unlock()
- 		select {

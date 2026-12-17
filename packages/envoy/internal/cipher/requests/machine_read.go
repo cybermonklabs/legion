@@ -834,11 +834,11 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 //
 // airlock says the airlock holds this name back, its value going to the proxy or to nobody. Such
 // a release of a github-app secret's value-token profile (scopeKeyOf) is served the token of its
-// scope that an earlier release minted, while more than MintAgainBefore of it is left, and else
+// scope that an earlier release minted, while at least MintAgainBefore of it is left, and else
 // mints the token later releases of the scope are served (scopeTokens.serve), counted by
 // ScopeTokenReleases: the release's own checks have all run by now, and only its mint is shared.
-// Its mintedFrom says which (mintedFrom.scope), and such a token is never given back. Every other
-// release mints a value of its own.
+// Its mintedFrom says whether other releases hold its token (mintedFrom.scope), and such a token
+// is never given back. Every other release mints a value of its own.
 func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
@@ -877,14 +877,21 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	from := mintedFromOf(secretType, spend, scope)
 	request := mintRequest(g.name, secretType, served, spend, scope)
 	var token secrets.Minted
-	if key, shared := scopeKeyOf(secretType, from.app, version, scope); airlock && shared {
-		var taken bool
-		token, taken, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now(), func(minting context.Context) (secrets.Minted, error) {
+	outcome := ""
+	if key, keyed := scopeKeyOf(secretType, spend, scope); airlock && keyed {
+		var taken, shared bool
+		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now(), func(minting context.Context) (secrets.Minted, error) {
 			return mint(minting, request)
 		})
-		from.scope = scopeMinted
-		if taken {
-			from.scope = scopeServed
+		switch {
+		case taken:
+			from.scope, outcome = scopeServed, "hit"
+		case shared:
+			from.scope, outcome = scopeMinted, "miss"
+		default:
+			// Minted for the scope, but neither held for it nor waited for: this release's
+			// alone, which it gives back as any value it minted.
+			outcome = "miss"
 		}
 	} else {
 		token, err = mint(ctx, request)
@@ -909,11 +916,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		}
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
-	if from.scope != scopeUnused {
-		outcome := "miss"
-		if from.scope == scopeServed {
-			outcome = "hit"
-		}
+	if outcome != "" {
 		m.ScopeTokenReleases.Inc([2]string{"profile", g.name}, [2]string{"outcome", outcome})
 	}
 	if scope != nil {

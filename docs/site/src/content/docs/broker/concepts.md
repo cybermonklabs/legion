@@ -1443,15 +1443,16 @@ The broker evaluates every name
   minutes before it expires, and puts it in place of the placeholder only in the requests its kind
   and its own `allow` allow.
   A `"value": "token"` profile of a `github-app` secret behind the airlock mints one token for each
-  scope, and each broker pod keeps it: the App, the version of its stored value, the account, the
-  repositories and the permissions. Every release of such a scope, a session's or the proxy's, for
-  any grant, still runs every check of its own grant and writes its own `grant.used` row, and is
-  then served the scope's token while more than five minutes of it are left; the release that finds
-  less mints the next one. So the proxy's calls of every grant of one scope carry one token, and
-  GitHub answers a conditional read of one grant `304` on another's validator. A reread of the
-  secret drops its tokens, and a new value is a new scope. The broker never revokes such a token:
-  while it lives, a release is served it even after GitHub suspends or removes the installation,
-  and GitHub refuses its calls.
+  scope, and each broker pod keeps it: the exact stored value the release reads (so the App and its
+  key), the account, the repositories and the permissions. Every release of such a scope, a
+  session's or the proxy's, for any grant, still runs every check of its own grant and writes its
+  own `grant.used` row, and is then served the scope's token while at least five minutes of it are
+  left; the release that finds less mints the next one. So the proxy's calls of every grant of one
+  scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
+  validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
+  never revokes such a token, and its proxy refuses `DELETE /installation/token` with one
+  (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. While it lives, a release is served it
+  even after GitHub suspends or removes the installation, and GitHub refuses its calls.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key
   for them: `{"shapeVersion": 1, "installations": {"<account login>": {"installation_id": 42,

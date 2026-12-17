@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  The broker mints one GitHub installation token for each scope of a `"value": "token"` profile of a `github-app` secret behind the airlock (the App, the stored value's version, the account, the repositories and the permissions), and each broker pod serves it to every release of that scope while more than five minutes of it are left: a session's release and the proxy's read of any grant of the scope, each still after all of its own grant's checks and with its own `grant.used` row.
+  The broker mints one GitHub installation token for each scope of a `"value": "token"` profile of a `github-app` secret behind the airlock (the exact stored value, the account, the repositories and the permissions), and each broker pod serves it to every release of that scope while at least five minutes of it are left: a session's release and the proxy's read of any grant of the scope, each still after all of its own grant's checks and with its own `grant.used` row.
   So many grants of one scope cost GitHub one token request, and the proxy's calls of all of them carry one token, whose conditional reads GitHub answers `304` whichever grant made them.
-  Such a token is never revoked, so a release is served it until it ends even after GitHub suspends or removes the installation, and GitHub refuses its calls; a reread of the secret drops the scope's token.
+  Such a token is never revoked, and the proxy refuses `DELETE /installation/token` with any GitHub installation token it swaps in (`403 TOKEN_REVOKE_REFUSED`); a release is served a scope's token until it ends even after GitHub suspends or removes the installation, and GitHub refuses its calls. A new value is a new scope, and a reread of the secret drops its tokens.
   The mint line `broker: a token was minted for a call` names `reason=release-minted` or `reason=release-cache` on a release's line, and the counter `broker_scope_token_releases_total{profile,outcome}` counts each such release as a `hit` or a `miss`.
 time: 2026-12-16T23:19:57Z
 custom:

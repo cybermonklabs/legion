@@ -40,9 +40,10 @@ import (
 // otherwise. GITHUB_READ, GITHUB_PR and GITHUB_ISSUES are profiles of SCOPE_APP that differ in
 // their permissions alone: GITHUB_PR adds pull_requests, and GITHUB_ISSUES adds issues, which the
 // stand-in's installations do not hold, so its cut leaves issues out. GITHUB_ALL is GITHUB_READ in
-// the installations form. GITHUB_OTHER is GITHUB_READ of OTHER_APP, another App. GITHUB_VALUE is
-// GITHUB_ISSUES of VALUE_APP, whose stored value is SCOPE_APP's own and which is behind no kind,
-// so its release hands the session the token itself.
+// the installations form. GITHUB_OTHER is GITHUB_READ of OTHER_APP, another App. GITHUB_TWIN is
+// GITHUB_READ of TWIN_APP, another secret whose value names SCOPE_APP's App at the same version
+// number but in other bytes. GITHUB_VALUE is GITHUB_ISSUES of VALUE_APP, whose stored value is
+// SCOPE_APP's own and which is behind no kind, so its release hands the session the token itself.
 const (
 	scopeSource = "SCOPE_APP"
 	scopeTarget = "https://github.com/" + standInOwner
@@ -55,19 +56,20 @@ var scopeProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_ISSUES", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
 	`{"name": "GITHUB_ALL", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	`{"name": "GITHUB_OTHER", "source": "OTHER_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
+	`{"name": "GITHUB_TWIN", "source": "TWIN_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
 	`{"name": "GITHUB_VALUE", "source": "VALUE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
 )
 
 // scopeAppValue is a github-app secret's stored value naming the App appID and the test binary's
-// App key, which the minter signs its App JWT with. indented writes the same fields in other
-// bytes, which the store holds as a new version of the value.
-func scopeAppValue(t *testing.T, appID string, indented bool) string {
+// App key, which the minter signs its App JWT with, indented by indent ("" for none): another
+// indent writes the same fields in other bytes.
+func scopeAppValue(t *testing.T, appID, indent string) string {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
 	fields := map[string]string{"app_id": appID, "private_key": pemText}
 	value, err := json.Marshal(fields)
-	if indented {
-		value, err = json.MarshalIndent(fields, "", "  ")
+	if indent != "" {
+		value, err = json.MarshalIndent(fields, "", indent)
 	}
 	if err != nil {
 		t.Fatalf("encode the github-app secret: %v", err)
@@ -77,10 +79,9 @@ func scopeAppValue(t *testing.T, appID string, indented bool) string {
 
 // numberedVersions is the fixture's store: the memory store, with each secret's value versions
 // numbered from 1 in its listings, as Secret Manager numbers a secret's versions, where the memory
-// store counts once across every secret. So two secrets each list a version 1, and only the App a
-// stored value names tells two scopes of them apart. With unversioned, its listings name no
-// version at all, as a store that keeps none, where a reread of a name is the one sign that its
-// value may be new.
+// store counts once across every secret. So two secrets each list a version 1, and a version tells
+// no two secrets' values apart. With unversioned, its listings name no version at all, as a store
+// that keeps none, where a reread of a name is the one sign that its value may be new.
 type numberedVersions struct {
 	*memory.Store
 	unversioned bool
@@ -150,10 +151,11 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		}
 		return secret
 	}
-	scopeValue := scopeAppValue(t, "123456", false)
+	scopeValue := scopeAppValue(t, "123456", "")
 	f := &scopeFixture{store: &numberedVersions{Store: memory.New(
 		appSecret(scopeSource, scopeValue, true),
-		appSecret("OTHER_APP", scopeAppValue(t, "654321", false), true),
+		appSecret("OTHER_APP", scopeAppValue(t, "654321", ""), true),
+		appSecret("TWIN_APP", scopeAppValue(t, "123456", "\t"), true),
 		appSecret("VALUE_APP", scopeValue, false),
 	), unversioned: unversioned, numbers: map[string]map[string]string{}}}
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -298,12 +300,15 @@ func (r *revokingReader) Read(ctx context.Context, source string, opts secretsto
 
 // TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame: two grants of one scope are served
 // one token, and a grant whose scope differs in any one part from the scope a token was minted for
-// is minted a token of its own: another App, another account, other permissions, other
-// repositories, and a new version of the stored value. A release of the installations form, whose
-// value holds a token for each account, mints its own token while the scope's token is held.
+// is minted a token of its own: another App, another secret's value that names the same App at the
+// same version number, another account, other permissions, other repositories, and a new version
+// of the stored value. A release of the installations form, whose value holds a token for each
+// account, mints its own token while the scope's token is held.
 //
-// The named reverts: drop any one of the five parts from what a scope's token is held under, and
-// that part's row is served the token of the scope it differs from.
+// The named reverts: drop any one of the four parts from what a scope's token is held under (the
+// stored value's own bytes, the account, the repositories, the permissions), and that part's rows
+// are served the token of the scope they differ from; key the value by the App it names and the
+// version the policy lists, and the other secret's value is served SCOPE_APP's token.
 func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -315,8 +320,12 @@ func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) 
 	if token := f.token(t, again, "GITHUB_READ"); token != scopeToken || f.mints() != 1 {
 		t.Fatalf("a second grant of one scope was served another token, or minted: %d mints; want the scope's one token", f.mints())
 	}
+	if f.Policy.Get().ValueVersion("GITHUB_TWIN") != f.Policy.Get().ValueVersion("GITHUB_READ") {
+		t.Fatalf("GITHUB_TWIN lists version %q and GITHUB_READ %q; want one number, which tells the two values apart by nothing", f.Policy.Get().ValueVersion("GITHUB_TWIN"), f.Policy.Get().ValueVersion("GITHUB_READ"))
+	}
 	for _, row := range []struct{ part, name, target string }{
 		{"the App", "GITHUB_OTHER", scopeTarget},
+		{"the secret whose value names the App", "GITHUB_TWIN", scopeTarget},
 		{"the account", "GITHUB_READ", "https://github.com/" + otherOwner},
 		{"the permissions", "GITHUB_PR", scopeTarget},
 		{"the repositories", "GITHUB_READ", scopeTarget + "/" + standInRepository},
@@ -333,7 +342,7 @@ func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) 
 	if !held {
 		t.Fatalf("the store holds no %s", scopeSource)
 	}
-	source.Value = scopeAppValue(t, "123456", true)
+	source.Value = scopeAppValue(t, "123456", "  ")
 	f.store.Put(source)
 	if err := f.Policy.Refresh(t.Context()); err != nil {
 		t.Fatalf("read the new value: %v", err)
@@ -397,8 +406,9 @@ func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
 // whose token the broker holds mints nothing, and answers what the release that minted the token
 // answered: the one value slot, which it hands a placeholder for and never the token, and the
 // entry the cut of the profile's permissions left out. A release of the same scope's value outside
-// the airlock, which hands the session the token itself, mints a token of its own, and nothing is
-// given back to GitHub, as before the scope's token was kept.
+// the airlock, which hands the session the token itself, mints a token of its own. Nothing is given
+// back to GitHub: the airlock releases' token is the scope's, which other releases hold, and the
+// session holds the other.
 //
 // The named revert: mint for every release, and the second release mints; serve a release outside
 // the airlock from the scope's token, and the session is handed the token the proxy swaps in.
@@ -512,5 +522,42 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 	if f.mints() != 2 {
 		t.Errorf("five releases within five minutes of the token's end minted %d tokens over the row; want two, the first and its one renewal", f.mints())
+	}
+}
+
+// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name starts its
+// scope's mint, and a reread drops the name while GitHub is still answering. The token that mint
+// answers may be of the value as it stood before the reread, so it is not held for the scope, and
+// nobody else holds it: the session is handed placeholders, and the token is given back to GitHub
+// as any value a release minted and handed to nobody. The next release of the scope mints anew.
+//
+// The named revert: mark every token a release minted for its scope as one other releases hold,
+// and the dropped mint's token is never revoked.
+func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget)
+	gate := f.holdTokens()
+	released := make(chan error, 1)
+	go func() {
+		_, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
+		released <- err
+	}()
+	testwait.Until(t, "the release's token request to reach GitHub", func() (int, bool) {
+		minted := f.mints()
+		return minted, minted >= 1
+	})
+	f.DropScopeTokens("GITHUB_READ")
+	close(gate)
+	if err := <-released; err != nil {
+		t.Fatalf("the session's release: %v", err)
+	}
+	f.WaitGiveBacks()
+	given := f.revoked()
+	if len(given) != 1 || f.live(t, given[0]) {
+		t.Fatalf("the release whose mint a reread dropped gave back %d tokens; want its one token, revoked", len(given))
+	}
+	if token := f.token(t, grantID, "GITHUB_READ"); token == given[0] || f.mints() != 2 {
+		t.Errorf("the next release was served the dropped mint's token, or minted %d tokens over the row; want a new token", f.mints())
 	}
 }

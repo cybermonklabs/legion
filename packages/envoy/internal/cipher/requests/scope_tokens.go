@@ -10,6 +10,7 @@ package requests
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,8 +24,8 @@ import (
 )
 
 // MintAgainBefore is how close to its expiry a minted token may come before it is minted again: a
-// scope's token is served only while more than this is left of it, and the airlock proxy reads a
-// grant again once less is left of a value it holds (internal/cipher/proxy), so that read is the
+// scope's token is served only while at least this much of it is left, and the airlock proxy reads
+// a grant again once less is left of a value it holds (internal/cipher/proxy), so that read is the
 // release that mints the scope its next token. The two are one value because a token served with
 // less left than the proxy's margin would have the proxy read the grant again at every call. Five
 // minutes, so that no call starts on a token about to end: a call the proxy carries may run for
@@ -35,7 +36,7 @@ const MintAgainBefore = 5 * time.Minute
 // (Machine.ScopeTokenReleases), registered on r as broker_scope_token_releases_total.
 func NewScopeTokenReleases(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_scope_token_releases_total",
-		"Releases of an airlock name of a GitHub value-token profile, by the profile and the outcome: hit, served the token this broker holds for the release's scope; miss, minted the scope a token, which this broker then holds.")
+		"Releases of an airlock name of a GitHub value-token profile, by the profile and the outcome: hit, served the token this broker holds for the release's scope; miss, minted the scope a token.")
 }
 
 // scopeUse is how one release of a name came by its value, as far as the scope tokens go.
@@ -43,7 +44,7 @@ type scopeUse int
 
 const (
 	// scopeUnused: the release read a stored value or minted a value of its own, which is every
-	// release a scope's token does not serve.
+	// release a scope's token does not serve, and one whose mint for its scope nobody else holds.
 	scopeUnused scopeUse = iota
 	// scopeMinted: the release minted the scope's token, which other releases of the scope are
 	// served.
@@ -53,25 +54,29 @@ const (
 )
 
 // scopeKey is the scope a token is minted for, every part of which a release knows before it
-// mints: the App its stored value names (app_id), the version of that value the policy lists
-// (policy.Set.ValueVersion), the one account, lowercased, the scope's repository entries,
-// case-folded and sorted ("all" for every repository the installation reaches), and the
-// permissions it asks for. Two releases of one key ask GitHub for one token: the one App's
-// installation on the one account, cut to the same repositories and permissions. It holds no
-// installation id, which only a call to GitHub could tell: a scope whose installation is suspended
-// or removed is served its token until the token ends, and GitHub refuses that token's calls.
+// mints: the SHA-256 of the exact stored value it read and would mint from (the App's id and its
+// private key), the one account, lowercased, the scope's repository entries, case-folded and
+// sorted ("all" for every repository the installation reaches), and the permissions it asks for.
+// Two releases of one key would ask GitHub, with one credential, for one App's installation on one
+// account, cut to the same repositories and permissions: one token. The value is keyed by its own
+// bytes rather than by the App id it names and the version the policy lists, since a version is a
+// number each secret counts on its own, and a value of another secret that names the same App id
+// and version, whatever key it holds, would otherwise be served a token its own key could not
+// mint. A new value is a new scope. It holds no installation id, which only a call to GitHub could
+// tell: a scope whose installation is suspended or removed is served its token until the token
+// ends, and GitHub refuses that token's calls.
 type scopeKey struct {
-	app, version, account, repositories, permissions string
+	value                              [sha256.Size]byte
+	account, repositories, permissions string
 }
 
-// scopeKeyOf is the key of a release of secretType that mints scope from the stored value naming
-// the App app, at the value version the policy lists, and false for a release no scope token
-// serves: one of a type other than github-app (a github-installations release mints nothing), of
-// no GitHub scope, of a value form other than a value token (the installations form holds a token
-// for each account, and an App's JSON Web Token is the App's own), of other than one account, or
-// of a value that names no App.
-func scopeKeyOf(secretType, app, version string, scope *secrets.GitHubScope) (scopeKey, bool) {
-	if secretType != policy.TypeGitHubApp || scope == nil || scope.Value != githubname.ValueToken || len(scope.Accounts) != 1 || app == "" {
+// scopeKeyOf is the key of a release of secretType that mints scope from the stored value value,
+// and false for a release no scope token serves: one of a type other than github-app (a
+// github-installations release mints nothing), of no GitHub scope, of a value form other than a
+// value token (the installations form holds a token for each account, and an App's JSON Web Token
+// is the App's own), or of other than one account.
+func scopeKeyOf(secretType, value string, scope *secrets.GitHubScope) (scopeKey, bool) {
+	if secretType != policy.TypeGitHubApp || scope == nil || scope.Value != githubname.ValueToken || len(scope.Accounts) != 1 {
 		return scopeKey{}, false
 	}
 	repositories := "all"
@@ -88,7 +93,7 @@ func scopeKeyOf(secretType, app, version string, scope *secrets.GitHubScope) (sc
 		permissions = append(permissions, permission+":"+level)
 	}
 	slices.Sort(permissions)
-	return scopeKey{app: app, version: version, account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
+	return scopeKey{value: sha256.Sum256([]byte(value)), account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
 }
 
 // scopeTokens is the tokens this broker holds, by scope, and the mint in flight for each scope no
@@ -115,12 +120,14 @@ type scopeFill struct {
 	minted secrets.Minted
 	err    error
 	names  []string
+	// waiters counts the releases that waited for this mint, each of which holds its token.
+	waiters int
 	// dropped is set by a reread of one of names while the mint runs (drop): its token may be of
 	// the value as it stood before, so it serves the releases that waited for it and is not held.
 	dropped bool
 }
 
-// live reports whether minted may be served at now: more than MintAgainBefore of it left.
+// live reports whether minted may be served at now: at least MintAgainBefore of it left.
 func live(minted secrets.Minted, now time.Time) bool {
 	return !minted.Expires.IsZero() && minted.Expires.Sub(now) >= MintAgainBefore
 }
@@ -129,28 +136,33 @@ func live(minted secrets.Minted, now time.Time) bool {
 // while it is live; else the token of the mint another release of the scope has in flight; else
 // the token mint mints, which is then held for key while it is live, beside every token whose end
 // now has passed being forgotten. It answers whether the release was served a token another
-// release minted. A release whose context ends while it waits for another's mint answers that
-// context's error inside secrets.ErrMintUpstream, the class of a mint of its own that its bound
-// cut short, and one whose awaited mint failed answers that mint's error, which is the scope's own
-// and what its own mint would have answered. A mint runs to the deadline of the release that
-// started it whatever that release's caller does (withoutCaller), since other releases may be
-// waiting for it, and a token it mints after every caller has gone is held for the next release.
-func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, now time.Time, mint func(context.Context) (secrets.Minted, error)) (secrets.Minted, bool, error) {
+// release minted, and whether the token is one other releases hold: one served, or one this
+// release minted that is held for key or that a release waited for. A token neither held nor
+// waited for (a reread dropped its mint, or less than MintAgainBefore of it was left) is this
+// release's alone, to give back as any value it minted. A release whose context ends while it
+// waits for another's mint answers that context's error inside secrets.ErrMintUpstream, the class
+// of a mint of its own that its bound cut short, and one whose awaited mint failed answers that
+// mint's error: the mint of the same stored value for the same scope, so what its own mint would
+// have answered. A mint runs to the deadline of the release that started it whatever that
+// release's caller does (withoutCaller), since other releases may be waiting for it, and a token
+// it mints after every caller has gone is held for the next release.
+func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, now time.Time, mint func(context.Context) (secrets.Minted, error)) (_ secrets.Minted, served, shared bool, _ error) {
 	c.mu.Lock()
 	if held := c.held[key]; held != nil && live(held.minted, now) {
 		held.names = withNames(held.names, names)
 		minted := held.minted
 		c.mu.Unlock()
-		return minted, true, nil
+		return minted, true, true, nil
 	}
 	if fill := c.fills[key]; fill != nil {
 		fill.names = withNames(fill.names, names)
+		fill.waiters++
 		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return secrets.Minted{}, true, fmt.Errorf("%w: the release ended while it waited for its scope's token: %w", secrets.ErrMintUpstream, ctx.Err())
+			return secrets.Minted{}, true, true, fmt.Errorf("%w: the release ended while it waited for its scope's token: %w", secrets.ErrMintUpstream, ctx.Err())
 		case <-fill.done:
-			return fill.minted, true, fill.err
+			return fill.minted, true, true, fill.err
 		}
 	}
 	fill := &scopeFill{done: make(chan struct{}), names: withNames(nil, names)}
@@ -167,7 +179,9 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, n
 	c.mu.Lock()
 	delete(c.fills, key)
 	fill.minted, fill.err = minted, err
+	shared = fill.waiters > 0
 	if err == nil && !fill.dropped && live(minted, now) {
+		shared = true
 		for other, held := range c.held {
 			if !now.Before(held.minted.Expires) {
 				delete(c.held, other)
@@ -180,12 +194,12 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, n
 	}
 	c.mu.Unlock()
 	close(fill.done)
-	return minted, false, err
+	return minted, false, shared, err
 }
 
 // drop forgets every token held for a scope a release of name was minted for or served, and keeps
-// any mint in flight for such a scope from being held: a reread of name may have given the value
-// those tokens are minted from a new version.
+// any mint in flight for such a scope from being held: the next release of such a scope mints from
+// the value as the reread of name found it, rather than being served a token minted before it.
 func (c *scopeTokens) drop(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -213,8 +227,7 @@ func withNames(held, names []string) []string {
 
 // DropScopeTokens drops the tokens this broker holds for scopes a release of name was minted for
 // or served (scopeTokens.drop). The broker calls it, beside the airlock proxy's DropName, for each
-// name a reread moved (policy.Lookup.Moved), so the next release of such a scope mints from the
-// value as it now stands. A reread that moved a value's version moves the version every scope of
-// it is held under as well; this is what reaches a store that lists no version, where the reread
-// is the one sign of a new value.
+// name a reread moved (policy.Lookup.Moved). A new value is a new scope already, since a scope is
+// keyed by the value's own bytes; this forgets the tokens of the value the reread replaced, and
+// has the next release of a value a failed reread left as it was mint again.
 func (m *Machine) DropScopeTokens(name string) { m.scopeTokens.drop(name) }

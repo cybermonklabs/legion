@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -94,9 +95,9 @@ type grantValues struct {
 // read again, which runs the release checks again, and a grant those checks now refuse ends there:
 // one whose profile is not the one its request was decided under among them. A grant those checks
 // pass may be served a GitHub token it was served before: the broker serves every release of one
-// scope its one token (requests' scope tokens), and a scope is the App, the stored value's version,
-// the account, the repositories and the permissions, which a change that leaves all five as they
-// were does not move.
+// scope its one token (requests' scope tokens), and a scope is the stored value itself, the
+// account, the repositories and the permissions, which a change that leaves all four as they were
+// does not move.
 //
 // keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
 // version and the margin alike, which is the negative control of the checks they belong to and
@@ -550,6 +551,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
 			return
 		}
+	}
+	if holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
+		request.Method == http.MethodDelete && proxyrules.PathUnder("/installation/token", request) {
+		// A value-token profile's token is its scope's, which the broker serves every grant of
+		// that scope (requests' scope tokens), and a github-installations token is the stored
+		// value every release of it hands out: a revoke a grant sent through here would end the
+		// token other grants spend. The broker gives back what it minted for one release itself.
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and the broker revokes what it minted for one release itself")
+		return
 	}
 	if secret.Limited && way != proxyrules.WaySwap {
 		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
