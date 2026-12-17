@@ -41,14 +41,17 @@
  *   the selection the edit settled at: for an edit through `insertTextCommand` whose helper names
  *   the selection it sets once the edit is made - a list key's selection carried through the
  *   edit, the live composer's caret at the end of the box - that one, in its direction; for any
- *   other, the one its `input` left.
+ *   other, the one its `input` left. An edit of the app's own that finishes a drop or an input
+ *   method's composition (`replaceNatively`'s `finishes`), as list typing's rewrite of the words
+ *   either put in, is no step of its own: it joins that input's one step. Where it leaves the text
+ *   as the drop or the composition found it, as list typing's taking back words past the box's
+ *   `maxLength` does, that input leaves no step at all.
  * - A drop is one undo step, whose undo puts back the selection the box held when the `drop`
  *   came, read in the capture phase before the browser moves the selection to the drop point.
  *   Text moved inside the box is two changes, a drag's deletion and the drop's insertion, which
  *   the drop's own undo group (`InputOptions.composition`) joins however far apart they lie, in
  *   whichever order the engine sends them, and also where it sends both `input`s after both
- *   changes. An edit of the app's own that finishes the drop, as list typing's rewrite of the
- *   dropped words (`replaceNatively`'s `ofDrop`), joins the same step, before or after the drag's
+ *   changes. An edit that finishes the drop joins the same step, before or after the drag's
  *   deletion. Text dropped from another box is a step of this box alone: that box keeps the step
  *   of its own deletion. The drop's step ends at the next key, pointer press, composition or
  *   input that is none of its own, never at a change of focus between its two changes or from a
@@ -75,6 +78,7 @@
  */
 
 import {
+  type HistoryMark,
   TextHistory,
   type TextRange,
   type TextSnapshot,
@@ -218,6 +222,10 @@ interface Drop {
   readonly group: number;
   /** Whether the history holds a change of the drop's yet. */
   recorded: boolean;
+  /** The history as it stood before the drop's first change: where the drop's changes leave the
+   *  text as they found it, as list typing's taking back words past the box's `maxLength` does,
+   *  the box goes back there, and the drop leaves no step. */
+  mark?: HistoryMark;
 }
 
 /** Scrolls `node` inside itself so its caret - the end its selection moves from - is in view. A
@@ -287,6 +295,11 @@ class BoxHistory {
   /** The id of the box's newest composition, kept for the input that ends it, which WebKit sends
    *  after `compositionend`, until an input of no composition comes. */
   private composition: number | undefined;
+  /** The history as it stood when the newest composition started: where an edit of the app's own
+   *  that finishes the composition leaves the text as the composition found it, as list typing's
+   *  taking back words past the box's `maxLength` does, the box goes back there, and the
+   *  composition leaves no step. */
+  private compositionMark: HistoryMark | undefined;
   /** The drop under way in the box, from its `drop` to the next event that is none of its own. */
   private drop: Drop | undefined;
   /** The box holds the reader's focus: it took the focus, no blur since has left the focus
@@ -410,17 +423,24 @@ class BoxHistory {
 
   /** Records a change of `drop`'s, from `before` to `after` and `text`: the drop's first change
    *  starts a step from the selection the drop found, which the drop's undo puts back, and each
-   *  later one joins that step by the drop's group, with no close between them. */
+   *  later one joins that step by the drop's group, with no close between them. Changes that
+   *  leave the text as the drop found it leave no step (`Drop.mark`). */
   private recordDrop(drop: Drop, before: TextRange, after: TextRange, text: string): void {
     const { history } = this.model;
     const old = history.text;
-    if (!drop.recorded) history.close();
+    if (!drop.recorded) {
+      drop.mark = history.mark();
+      history.close();
+    }
     history.input(
       within(drop.recorded ? before : drop.found, old.length),
       { ...after, text },
       { composition: drop.group }
     );
-    if (history.text !== old) drop.recorded = true;
+    if (drop.mark !== undefined && history.text === drop.mark.text) {
+      history.restore(drop.mark);
+      drop.recorded = false;
+    } else if (history.text !== old) drop.recorded = true;
     this.changed = after;
     this.rest = after;
   }
@@ -546,8 +566,9 @@ class BoxHistory {
     }
     const at = selectionOf(this.node);
     this.before = at;
-    // A change of the drop's joins the drop's one step, with no close before it (`recordDrop`).
-    if (drop !== undefined) return;
+    // A change of the drop's joins the drop's one step, with no close before it (`recordDrop`),
+    // and so does an edit of the app's own that finishes the composition (`finishesComposition`).
+    if (drop !== undefined || this.finishesComposition()) return;
     const moved =
       at.start !== this.changed.start ||
       at.end !== this.changed.end ||
@@ -561,12 +582,19 @@ class BoxHistory {
     }
   };
 
+  /** Whether the input now is an edit of the app's own that finishes the box's newest composition
+   *  (`nativeEditOf`'s `finishes`), as list typing's rewrite of composed words, which joins the
+   *  composition's one step. */
+  private finishesComposition(): boolean {
+    return nativeEditOf(this.node)?.finishes === "composition" && this.composition !== undefined;
+  }
+
   /** The drop under way where an input of `type` is a change of its: one of a drop's own two
-   *  changes, or an edit of the app's own that finishes the drop (`nativeEditOf`'s `ofDrop`), as
-   *  list typing's rewrite of dropped words, which joins the drop's one step in whichever order it
-   *  comes among the drop's changes. */
+   *  changes, or an edit of the app's own that finishes the drop (`nativeEditOf`'s `finishes`),
+   *  as list typing's rewrite of dropped words, which joins the drop's one step in whichever order
+   *  it comes among the drop's changes. */
   private dropOf(type: string): Drop | undefined {
-    const ofDrop = DROP_INPUTS[type] === true || nativeEditOf(this.node)?.ofDrop === true;
+    const ofDrop = DROP_INPUTS[type] === true || nativeEditOf(this.node)?.finishes === "drop";
     return ofDrop ? this.drop : undefined;
   }
 
@@ -596,14 +624,16 @@ class BoxHistory {
     // Firefox send it no `beforeinput`: its undo puts back the selection its helper found.
     const found = native?.found;
     const before = found ?? announced ?? this.rest;
-    const composes = this.composes(event);
+    const finishes = this.finishesComposition();
+    const composes = finishes || this.composes(event);
     // Deleting a selection outside a composition ends the step, so subsequent typing undoes to
     // the text the deletion left. An input method can delete its selected provisional word
     // during a composition; that deletion must stay in the composition's one step.
     const ownStep =
-      found !== undefined ||
-      OWN_STEP_INPUTS[type] === true ||
-      (!composes && type.startsWith("delete") && before.start !== before.end);
+      !finishes &&
+      (found !== undefined ||
+        OWN_STEP_INPUTS[type] === true ||
+        (!composes && type.startsWith("delete") && before.start !== before.end));
     if (composes) this.composition ??= ++groups;
     else this.composition = undefined;
     if (ownStep) history.close();
@@ -613,6 +643,9 @@ class BoxHistory {
       { composition: this.composition, time: typedTime(event, key) }
     );
     if (ownStep) history.close();
+    if (finishes && history.text === this.compositionMark?.text) {
+      history.restore(this.compositionMark);
+    }
     // The box holds what the history now holds, unless the host rewrites it.
     if (text === value) this.agreed = { box: value, history: history.text };
     this.changed = after;
@@ -623,6 +656,7 @@ class BoxHistory {
     this.endDrop();
     this.composing = true;
     this.composition = ++groups;
+    this.compositionMark = this.model.history.mark();
   };
 
   private readonly compositionEnd = () => {

@@ -1,10 +1,18 @@
 import { expect, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: a drag and drop and the browser's events for a native edit have no user-event form, so the rows dispatch the events the browser sends for them.
+// biome-ignore lint/style/noRestrictedImports: a drag and drop, an input method's composition and the browser's events for a native edit have no user-event form, so the rows dispatch the events the browser sends for them.
 import { fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { replaceInTextarea, replaceNatively } from "./textarea-edit";
-import { announce, box, browserWrite, Page, report, selection } from "./textarea-history-fixture";
+import {
+  announce,
+  box,
+  browserWrite,
+  compose,
+  Page,
+  report,
+  selection,
+} from "./textarea-history-fixture";
 
 const UNDO = "{Control>}z{/Control}";
 const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
@@ -88,7 +96,7 @@ for (const engine of ENGINES) {
     await withBox(engine, async (field, user) => {
       await user.keyboard("abcd");
       dropAtEnd(field);
-      expect(replaceNatively(field, 5, 7, "Z", { end: 6, start: 6 }, true)).toBe("made");
+      expect(replaceNatively(field, 5, 7, "Z", { end: 6, start: 6 }, "drop")).toBe("made");
       expect(field.value).toBe("abcd Z");
 
       await user.keyboard(UNDO);
@@ -112,7 +120,7 @@ for (const engine of ENGINES) {
       announce(field, "insertFromDrop");
       browserWrite(field, "XYZabc XYZ", 0, 3);
       report(field, "insertFromDrop");
-      expect(replaceNatively(field, 0, 3, "Q", { end: 1, start: 1 }, true)).toBe("made");
+      expect(replaceNatively(field, 0, 3, "Q", { end: 1, start: 1 }, "drop")).toBe("made");
       field.setSelectionRange(5, 8);
       announce(field, "deleteByDrag");
       browserWrite(field, "Qabc ", 1);
@@ -124,6 +132,55 @@ for (const engine of ENGINES) {
       await user.keyboard(REDO);
       expect(field.value).toBe("Qabc ");
       await user.keyboard(UNDO);
+      await user.keyboard(UNDO);
+      expect(field.value).toBe("");
+    });
+  });
+
+  // A drop whose words an edit that finishes it takes back out, as list typing does with words
+  // past the box's maxLength, leaves the text as the drop found it, and no undo step: the next
+  // undo takes back what came before the drop.
+  test(`in ${engine}, a drop that an edit of the drop's takes back out leaves no undo step`, async () => {
+    await withBox(engine, async (field, user) => {
+      await user.keyboard("abcd");
+      dropAtEnd(field);
+      expect(replaceNatively(field, 4, 7, "", { end: 4, start: 4 }, "drop")).toBe("made");
+      expect(field.value).toBe("abcd");
+
+      await user.keyboard(UNDO);
+      expect(field.value).toBe("");
+    });
+  });
+
+  // An edit that finishes an input method's composition, as list typing's rewrite of composed
+  // words, is a change of the composition's: one undo takes back both, and one redo makes both.
+  test(`in ${engine}, an edit that finishes a composition is part of the composition's one undo step`, async () => {
+    await withBox(engine, async (field, user) => {
+      await user.keyboard("ab{ArrowLeft}{ArrowRight}");
+      fireEvent.compositionStart(field);
+      compose(field, 2, "cd");
+      fireEvent.compositionEnd(field);
+      expect(replaceNatively(field, 2, 4, "CD", { end: 4, start: 4 }, "composition")).toBe("made");
+      expect(field.value).toBe("abCD");
+
+      await user.keyboard(UNDO);
+      expect([field.value, ...selection(field)]).toEqual(["ab", 2, 2]);
+      await user.keyboard(REDO);
+      expect([field.value, ...selection(field)]).toEqual(["abCD", 4, 4]);
+    });
+  });
+
+  // An edit that finishes a composition and takes its words back out leaves the text as the
+  // composition found it, and no undo step.
+  test(`in ${engine}, a composition that an edit of its own takes back out leaves no undo step`, async () => {
+    await withBox(engine, async (field, user) => {
+      await user.keyboard("ab{ArrowLeft}{ArrowRight}");
+      fireEvent.compositionStart(field);
+      compose(field, 2, "cd");
+      fireEvent.compositionEnd(field);
+      expect(replaceNatively(field, 2, 4, "", { end: 2, start: 2 }, "composition")).toBe("made");
+      expect(field.value).toBe("ab");
+
       await user.keyboard(UNDO);
       expect(field.value).toBe("");
     });

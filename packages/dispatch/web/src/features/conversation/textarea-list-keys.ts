@@ -5,7 +5,13 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
 import { diffRange } from "./block-spans";
-import { nativeEditOf, refusesTyping, replaceNatively, selectionOf } from "./textarea-edit";
+import {
+  type FinishedInput,
+  nativeEditOf,
+  refusesTyping,
+  replaceNatively,
+  selectionOf,
+} from "./textarea-edit";
 import type { SourceEdit } from "./textarea-list-edits";
 import { listNewlineEdit } from "./textarea-list-newline";
 import { listSelectionTabEdit } from "./textarea-list-tab";
@@ -37,21 +43,21 @@ function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean
 /** Makes a list edit of the box's text, `edit.text` for `edit.start`..`edit.end`, as one native
  *  edit (`replaceNatively`), which the box's undo history records as one step of its own: its undo
  *  puts back the selection the box held before the edit, and its redo `selection`, which the edit
- *  leaves. An edit `ofDrop` finishes the drop the box is taking, and joins the drop's step. The
- *  box moves back to where it scrolled from where `keepScroll`. An edit that changes nothing makes
- *  no edit, so it adds no undo step, and leaves the selection where it was. "tooLong" is an edit
- *  that would pass the box's `maxLength` (`exceedsMaxLength`), and "refused" one the browser could
- *  not make, where the selection goes back where it was; neither changes the text. */
+ *  leaves. An edit that `finishes` a drop or a composition joins that input's step. The box moves
+ *  back to where it scrolled from where `keepScroll`. An edit that changes nothing makes no edit,
+ *  so it adds no undo step, and leaves the selection where it was. "tooLong" is an edit that would
+ *  pass the box's `maxLength` (`exceedsMaxLength`), and "refused" one the browser could not make,
+ *  where the selection goes back where it was; neither changes the text. */
 function makeListEdit(
   field: HTMLTextAreaElement,
   edit: SourceEdit,
   selection: TextRange,
-  { keepScroll = false, ofDrop = false }: { keepScroll?: boolean; ofDrop?: boolean } = {}
+  { finishes, keepScroll = false }: { finishes?: FinishedInput; keepScroll?: boolean } = {}
 ): "made" | "tooLong" | "refused" {
   if (exceedsMaxLength(field, edit)) return "tooLong";
   if (edit.start === edit.end && edit.text === "") return "made";
   const { scrollTop } = field;
-  if (replaceNatively(field, edit.start, edit.end, edit.text, selection, ofDrop) !== "made") {
+  if (replaceNatively(field, edit.start, edit.end, edit.text, selection, finishes) !== "made") {
     return "refused";
   }
   if (keepScroll) moveTheBox(field, scrollTop - field.scrollTop);
@@ -218,18 +224,18 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
  *  (`writtenPart`), and `listTypingEdit` has an edit for `data` there, the box changes what
  *  differs between its text and that edit's text (`makeListEdit`), and the caret goes where the
  *  edit puts it: after the words, or back at `at` for blanks alone, which the change takes out
- *  again. The box's history has already taken a composition's words as an input of their own, so
- *  its change is a second step, after it; a drop's change finishes the drop (`ofDrop`) and joins
- *  the drop's one step. Where that change would pass the box's `maxLength`, the words come back
- *  out, with the caret at `at`, as typed words past it are cancelled (`typeWords`). Anything else
- *  stays as the browser wrote it: words with no edit, empty ones among them, a box that takes no
- *  typing now, and a text in another shape. */
+ *  again. The change finishes the input that wrote the words (`finishes`), the drop or the
+ *  composition, and the box's history keeps it in that input's one step. Where that change would
+ *  pass the box's `maxLength`, the words come back out, with the caret at `at`, as typed words
+ *  past it are cancelled (`typeWords`), and the input leaves no undo step. Anything else stays as
+ *  the browser wrote it: words with no edit, empty ones among them, a box that takes no typing
+ *  now, and a text in another shape. */
 function listWrittenWords(
   field: HTMLTextAreaElement,
   before: string,
   at: number,
   data: string,
-  ofDrop: boolean
+  finishes: FinishedInput
 ): void {
   if (refusesTyping(field)) return;
   const edit = listTypingEdit(before, at, data);
@@ -239,8 +245,8 @@ function listWrittenWords(
   const listed = before.slice(0, edit.start) + edit.text + before.slice(edit.end);
   const change = { ...differingRange(written, listed), caret: edit.caret };
   const caret = { end: change.caret, start: change.caret };
-  if (makeListEdit(field, change, caret, { ofDrop }) === "tooLong") {
-    makeListEdit(field, differingRange(written, before), { end: at, start: at }, { ofDrop });
+  if (makeListEdit(field, change, caret, { finishes }) === "tooLong") {
+    makeListEdit(field, differingRange(written, before), { end: at, start: at }, { finishes });
   }
 }
 
@@ -278,7 +284,7 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
       if (!(event instanceof InputEvent)) return;
       if (drop === undefined || event.inputType !== "insertFromDrop") return;
       const at = droppedAt(field, drop.value, writtenPart(field, drop.value, drop.data));
-      if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data, true);
+      if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data, "drop");
     },
     { signal }
   );
@@ -296,7 +302,7 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
       const before = composing;
       composing = undefined;
       if (before !== undefined) {
-        listWrittenWords(field, before.value, before.caret, event.data, false);
+        listWrittenWords(field, before.value, before.caret, event.data, "composition");
       }
     },
     { signal }

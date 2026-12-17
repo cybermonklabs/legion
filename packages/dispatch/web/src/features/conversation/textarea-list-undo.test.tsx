@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { render } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: an input method's composition has no user-event form, so its row dispatches the events the browser sends for it.
+import { fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { box, directedSelection, ListDraft, withInsertText } from "./textarea-history-fixture";
+import {
+  box,
+  browserWrite,
+  directedSelection,
+  ListDraft,
+  withInsertText,
+} from "./textarea-history-fixture";
 import { markedSelection } from "./textarea-list-fixture";
 
 const UNDO = "{Control>}z{/Control}";
@@ -94,5 +101,32 @@ test("Undo of words typed after a list key leaves the key's edit, and the next U
     expect(marked(field)).toBe("- One\n  - Tw|o");
     await user.keyboard(UNDO);
     expect(marked(field)).toBe("- One\n- Tw|o");
+  });
+});
+
+// Words an input method composes at the start of a line of two markers go on the outer item's
+// line as typed words do, by list typing's rewrite once the composition ends, which is part of
+// the composition's one undo step: one Undo gives back the text and the caret before the words.
+test("one Undo takes back words composed at a line of two markers with list typing's rewrite of them", async () => {
+  await withListBox("- Alpha\n- |- Bravo", async (field, user) => {
+    fireEvent.compositionStart(field);
+    const composing = { data: "Zed", inputType: "insertCompositionText", isComposing: true };
+    fireEvent(
+      field,
+      new InputEvent("beforeinput", { bubbles: true, cancelable: true, ...composing })
+    );
+    browserWrite(field, "- Alpha\n- Zed- Bravo", 13);
+    fireEvent(field, new InputEvent("input", { bubbles: true, ...composing }));
+    // happy-dom's CompositionEvent is a plain Event, so the words it carries are set on it.
+    fireEvent(
+      field,
+      Object.assign(new Event("compositionend", { bubbles: true }), { data: "Zed" })
+    );
+    expect(marked(field)).toBe("- Alpha\n- Zed|\n  - Bravo");
+
+    await user.keyboard(UNDO);
+    expect(marked(field)).toBe("- Alpha\n- |- Bravo");
+    await user.keyboard(REDO);
+    expect(marked(field)).toBe("- Alpha\n- Zed|\n  - Bravo");
   });
 });
