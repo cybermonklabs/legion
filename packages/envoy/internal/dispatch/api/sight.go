@@ -93,14 +93,20 @@ func (class sightClass) String() string {
 	return "sightUnset"
 }
 
-// viewerKey carries the viewer of a request's caller on its context (viewerFrom).
-type viewerKey struct{}
-
-// viewerFrom is the viewer ctx carries, and false where it carries none: a request the gate did not
-// resolve one for, a caller that did not authenticate, or a context made apart from a request.
+// viewerFrom is the viewer ctx carries as read (requestViewerKey, the sight gate's read for every
+// route that reads the viewer), and false where it carries none read yet: a route whose class reads
+// no viewer, a caller that did not authenticate, or a context made apart from a request. A carried
+// read that failed is held as the zero viewer, which sees no project, so a reader fails closed on
+// it; the gate itself refuses such a request (requestViewerOf).
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
-	viewer, held := ctx.Value(viewerKey{}).(model.Viewer)
-	return viewer, held
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || !lazy.read.Load() {
+		return model.Viewer{}, false
+	}
+	if lazy.err != nil {
+		return model.Viewer{}, true
+	}
+	return lazy.viewer, true
 }
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
@@ -419,17 +425,19 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 	return kind == model.MemberRestricted, err
 }
 
-// requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
-// else access.Resolve over the caller optionalActor resolves, carried beside that caller
-// (resolvedCallerKey) so no layer behind resolves either again. A caller whose credential does not
+// requestViewerOf is r carrying what its caller sees, and that viewer: the read r carries already,
+// else the read of the caller optionalActor resolves, carried beside that caller (resolvedCallerKey,
+// withRequestViewer) so no layer behind resolves either again. A caller whose credential does not
 // resolve, or whose lookup fails (an identity service that cannot answer), is that refusal (err),
-// and a caller access cannot resolve because it carries no credential (access.ErrUnresolvedActor)
-// is refused as one that did not authenticate (401 NO_IDENTITY): the gate writes the refusal and
+// and so is a caller whose viewer read fails (viewerReadRefusal): the gate writes the refusal and
 // passes nothing on, so no request reaches a handler with a viewer nobody read. resolved is false,
 // with no error, only for a server with no store, which reads no row at all.
-func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if viewer, held := viewerFrom(r.Context()); held {
-		return r, viewer, true, nil
+func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	if lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer); carried && lazy.read.Load() {
+		if lazy.err != nil {
+			return r, model.Viewer{}, false, viewerReadRefusal(lazy.err)
+		}
+		return r, lazy.viewer, true, nil
 	}
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
@@ -441,20 +449,28 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
-	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, actor)
-	switch {
-	case errors.Is(err, access.ErrUnresolvedActor):
-		return r, model.Viewer{}, false, fmt.Errorf("%w: %w", identity.ErrNoIdentity, err)
-	case err != nil:
-		return r, model.Viewer{}, false, err
+	r = requestWithViewer(r, actor)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return r, model.Viewer{}, false, viewerReadRefusal(err)
 	}
-	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
+	return r, viewer, true, nil
+}
+
+// viewerReadRefusal is the refusal of a caller whose viewer read failed: a caller access cannot
+// resolve because it carries no credential (access.ErrUnresolvedActor) is refused as one that did
+// not authenticate (401 NO_IDENTITY), and every other failure is refused as it is.
+func viewerReadRefusal(err error) error {
+	if errors.Is(err, access.ErrUnresolvedActor) {
+		return fmt.Errorf("%w: %w", identity.ErrNoIdentity, err)
+	}
+	return err
 }
 
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
 // every route inside it (routeHandler), and refuses a table whose classes it cannot hold
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
-// Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewer), and a
+// Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewerOf), and a
 // caller whose viewer it could not read is refused with that failure: no class passes such a
 // request on. The one request a class passes on unread is a browser's on a sightPath route that
 // admits a bearer alone, which that route refuses whatever row its path names.
@@ -476,7 +492,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return next
 	case sightFiltered:
 		return func(w http.ResponseWriter, r *http.Request) {
-			r, _, _, err := s.requestViewer(r)
+			r, _, _, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
@@ -484,10 +500,10 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			next(w, r)
 		}
 	case sightUntilPrivate:
-		return s.holdUntilPrivate(name, s.requestViewer, s.writeAuthenticationError, next)
+		return s.holdUntilPrivate(name, s.requestViewerOf, s.writeAuthenticationError, next)
 	case sightOpenOnly:
 		return func(w http.ResponseWriter, r *http.Request) {
-			r, viewer, resolved, err := s.requestViewer(r)
+			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
@@ -518,7 +534,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				next(w, r)
 				return
 			}
-			r, viewer, resolved, err := s.requestViewer(r)
+			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
@@ -593,11 +609,12 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, signInFailure{err: err}
 	}
-	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, model.BrowserActor(login))
+	r = requestWithViewer(r, model.BrowserActor(login))
+	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
-	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
+	return r, viewer, true, nil
 }
 
 // signInFailure is browserViewer's failure to read a request's sign-in.

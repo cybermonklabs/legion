@@ -977,14 +977,24 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		rig := start(t)
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
-		after := lastEventID(t, rig.database)
+		after := rig.stored.mark()
 		ctx, cancel := context.WithCancel(store.WithTransactionTracking(t.Context()))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)
 		rig.settler.hooks.afterCompute = nil
-		if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
-			t.Fatalf("a settle whose transaction failed published %v, want nothing", eventLines(events))
+		// What this release does with a settle: it stores the state in check_states and appends no
+		// event, so the failed settle is read there, and in the log, where it holds no event.
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "no" || row.reason != "no_result" {
+			t.Fatalf("after a settle whose transaction failed k3 at H1 is stored %+v (held %v), want no for no_result as the settle before stored it", row, held)
+		}
+		var stateEvents int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
+			rig.issue, model.CheckStateChangedEventType).Scan(&stateEvents); err != nil {
+			t.Fatalf("count the state events of %s: %v", rig.issue, err)
+		}
+		if changes := rig.stored.after(after); len(changes) != 0 || stateEvents != 0 {
+			t.Fatalf("a settle whose transaction failed told the changes %v and the log holds %d check.state_changed events, want neither", eventLines(changes), stateEvents)
 		}
 		if kept := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.issue, kept, before)
@@ -1435,7 +1445,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig := newCISettlementRig(t, checkStatesWithCI)
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		after := lastEventID(t, rig.database)
+		after := rig.stored.mark()
 		rig.served.checkStatesSchedule.sweep = 10 * time.Minute
 		passed := make(chan struct{})
 		waits := 0
@@ -1455,7 +1465,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}, nil)
 		testwait.Receive(t, "the initial background pass to end with no wake", passed)
 		stop()
-		wantCISuccess(t, "the initial background pass", eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1), eachHeadH1)
+		wantCISuccess(t, "the initial background pass", eventsOfCheck(rig.stored.after(after), "k3", eachHeadH1), eachHeadH1)
 	})
 	t.Run("1a two keys of one head under the row's lower-cased name", func(t *testing.T) {
 		t.Parallel()
@@ -1527,7 +1537,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if formers := rig.formerHeads(t, 70); len(formers) != 0 {
 			t.Fatalf("#70 has the former heads %v after the first start, want none: no push of this deploy named one", formers)
 		}
-		if at := eventsAt(checkStateEventsAfter(t, rig.database, 0), ciJobRepository, formerH0); len(at) != 0 {
+		if at := eventsAt(rig.stored.after(0), ciJobRepository, formerH0); len(at) != 0 {
 			t.Fatalf("the first start published %v at H0, want nothing", eventLines(at))
 		}
 		after := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now().Add(time.Minute))

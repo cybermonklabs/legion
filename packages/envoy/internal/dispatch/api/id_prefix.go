@@ -97,14 +97,16 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // A value that is one is looked for among the items of its kind, within the owner the route
 // names — the issue of /issues/{key}/messages/{id}, the document of
 // /artifacts/{id}/blocks/{block_id} — and otherwise among every item of the kind, the same set
-// a whole id is looked for in; the route then applies its own rule to the item resolved, the
-// direct-message guard and the project check included. One match rewrites the value
-// (SetPathValue). A prefix two items or more carry is 409 ID_AMBIGUOUS. One nothing carries is
-// the 404 that route answers for a whole id of its kind that names no item (idRoute.NotFound),
-// so a short id fails where a whole one fails; the one route that answers no 404 for an id it
-// does not hold keeps that answer (idRoute.NoNotFound). Either way the handler never runs, which is
-// where this differs from a whole id on a request that is malformed besides: the whole id would
-// reach the handler and be refused for that other reason first, and the prefix is refused here.
+// a whole id is looked for in, less every item the caller's projects leave out before the
+// matches are counted (refs.Viewer.Projects); the route then
+// applies its own rule to the item resolved, the direct-message guard and the project check
+// included. One match rewrites the value (SetPathValue). A prefix two items or more carry is 409
+// ID_AMBIGUOUS. One nothing carries is the 404 that route answers for a whole id of its kind that
+// names no item (idRoute.NotFound), so a short id fails where a whole one fails; the one route
+// that answers no 404 for an id it does not hold keeps that answer (idRoute.NoNotFound). Either
+// way the handler never runs, which is where this differs from a whole id on a request that is
+// malformed besides: the whole id would reach the handler and be refused for that other reason
+// first, and the prefix is refused here.
 //
 // Nothing is read for a caller that did not authenticate: every route with an id in its path is
 // an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
@@ -139,27 +141,29 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		// The caller is resolved once a request: every layer below and the handler read this.
+		// The caller is resolved once a request, and so is what it sees, carried on the request
+		// (requestViewerOf, withRequestViewer), which the sight gate behind and every read below
+		// read from this one: a prefix of a row the caller does not see is no candidate, so it
+		// matches nothing, as an id nobody holds does, and a prefix that row shares with one the
+		// caller sees names that one.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		// What the caller sees, which the sight gate behind reads too (requestViewer): a prefix
-		// of a row it does not see is no candidate, so it matches nothing, as an id nobody
-		// holds does, and a prefix that row shares with one the caller sees names that one.
-		r, seen, resolved, err := s.requestViewer(r)
+		r, seen, resolved, err := s.requestViewerOf(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		// Who asks: the acting person decides which items a prefix may name at all, since an
-		// item reserved for another author is no candidate (refs.ResolvePrefix), and whether
-		// a direct message's first line is listed among the candidates: a person reads any,
-		// and a bearer the conversations the session it names in ?session= is in, the claim
-		// the message routes already read. A route the decoder reads names the session it
-		// decoded (requestSession, R4); every other route reads it off the raw query, as it
-		// always did.
+		// item reserved for another author is no candidate (refs.ResolvePrefix), and so does what
+		// the caller sees (refs.Viewer.Projects, the viewer read above); and whether a direct
+		// message's first line is listed among the candidates: a person reads any, and a bearer
+		// the conversations the session it names in ?session= is in, the claim the message routes
+		// already read. A route the decoder reads names the session it decoded (requestSession,
+		// R4); every other route reads it off the raw query, as it always did.
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
-		if resolved && !viewerSeesEveryRow(seen) {
-			viewer.Sees = &seen
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		if !resolved || viewerSeesEveryRow(seen) {
+			// A caller that sees every row is held to none of them, as the server reads.
+			viewer.Projects = *model.ServerViewer
 		}
 		if id != "" {
 			scope := refs.Scope{}
@@ -178,7 +182,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// sight), names no blocks to match among, and the route answers for that {id} rather
 			// than for its block, so the lookup tells such a caller nothing of the document's
 			// blocks.
-			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Sees)
+			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Projects)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -194,11 +198,14 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, or none at all
-// where none is set, the value then left as written for the handler to answer for.
+// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, in message
+// where the route declares words of its own (idRoute.NotFoundMessage) and else in the words that
+// name the prefix, or none at all where none is set, the value then left as written for the
+// handler to answer for.
 type prefixNotFound struct {
-	code apicode.Code
-	none bool
+	code    apicode.Code
+	message string
+	none    bool
 }
 
 // resolvePathValue rewrites the path value `name`, written as the prefix of an id of kind, to
@@ -227,7 +234,11 @@ func (s *server) resolvePathValue(
 		if notFound.none {
 			return true
 		}
-		writeError(w, r, notFound.code, fmt.Sprintf("no %s whose id starts with %q", kind, prefix))
+		message := notFound.message
+		if message == "" {
+			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
+		}
+		writeError(w, r, notFound.code, message)
 		return false
 	}
 	r.SetPathValue(name, whole)
@@ -293,25 +304,25 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}
-	return prefixNotFound{code: entry.NotFound}
+	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
 // documentRefKey is the ref_key of the document id names, the address refs.Scope holds a
 // document under; "" for an id that is no uuid, that no document has, or whose document the
-// caller does not see (sees, by access.DocumentClause; nil for a caller that sees every row),
-// which is an id the route behind this is about to refuse anyway.
+// caller does not see (reads, by access.DocumentClause; one that reads every project, All, holds
+// none), which is an id the route behind this is about to refuse anyway.
 //
 // The id is the one this layer canonicalized a step earlier (canonicalizeUUIDPath), so it is
 // sent as it stands, and the parse here decides one thing only: whether the value is an id at
 // all, since a value that is none names no document.
-func (s *server) documentRefKey(ctx context.Context, id string, sees *model.Viewer) (string, error) {
+func (s *server) documentRefKey(ctx context.Context, id string, reads model.Viewer) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
 	statement, args := `select ref_key from artifacts a where a.id = $1::uuid`, []any{id}
-	if sees != nil {
+	if !reads.All {
 		statement += ` and ` + access.DocumentClause("a", "$2")
-		args = append(args, access.VisibilityArgument(*sees))
+		args = append(args, access.VisibilityArgument(reads))
 	}
 	var refKey string
 	if err := s.deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {

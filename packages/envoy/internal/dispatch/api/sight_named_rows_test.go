@@ -65,7 +65,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	resolve := func(viewer *model.Viewer, address string) error {
 		ctx := context.Background()
 		if viewer != nil {
-			ctx = context.WithValue(ctx, viewerKey{}, *viewer)
+			ctx = withHeldViewer(ctx, *viewer)
 		}
 		_, _, err := pointerEnd(ctx, f.rig.database.Pool, who, f.seen.issue, graphstore.TuplePreventedBy, address)
 		return err
@@ -84,7 +84,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
 	}
 	convert := func(viewer *model.Viewer) (map[string]premortemCheck, map[string]error) {
-		ctx := context.WithValue(context.Background(), viewerKey{}, *viewer)
+		ctx := withHeldViewer(context.Background(), *viewer)
 		checks, owed, err := premortemChecks(ctx, f.rig.database.Pool, who, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
 		if err != nil {
 			t.Fatalf("read a pre-mortem map's checks: %v", err)
@@ -192,7 +192,7 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		{"a viewer that sees SEEN alone", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, 1, 1},
 	} {
 		state := &legionIssueState{WaitingLine: &legionIssueWaitingLine{Place: 2, Length: 2}}
-		ctx := context.WithValue(context.Background(), viewerKey{}, *held.viewer)
+		ctx := withHeldViewer(context.Background(), *held.viewer)
 		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, f.seen.issue, []string{f.hidden.issue, f.seen.issue}, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", held.what, err)
 		}
@@ -219,7 +219,7 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		{"an ask id no ask holds, for a viewer that sees SEEN alone", uuid.NewString(), &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
 	} {
 		state := &legionIssueState{WaitingOn: &legionIssueWaitingOn{Ask: wait.ask}}
-		ctx := context.WithValue(context.Background(), viewerKey{}, *wait.viewer)
+		ctx := withHeldViewer(context.Background(), *wait.viewer)
 		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, f.seen.issue, nil, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", wait.what, err)
 		}
@@ -401,7 +401,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		{"a viewer that sees HIDDEN", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen, sightHidden}}, true},
 		{"a viewer that sees SEEN alone", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
 	} {
-		ctx := context.WithValue(context.Background(), viewerKey{}, held.viewer)
+		ctx := withHeldViewer(context.Background(), held.viewer)
 		summary, err := form.summaryFor(ctx, f.rig.database.Pool, document)
 		if err != nil || summary == nil {
 			t.Fatalf("the summary of %s for %s: %+v, %v", document, held.what, summary, err)
@@ -617,7 +617,7 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	walk := func(viewer *model.Viewer) []string {
 		ctx := context.Background()
 		if viewer != nil {
-			ctx = context.WithValue(ctx, viewerKey{}, *viewer)
+			ctx = withHeldViewer(ctx, *viewer)
 		}
 		under, err := refs.IssueDescendants(ctx, f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, f.seen.issue)
 		if err != nil {

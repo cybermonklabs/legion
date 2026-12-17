@@ -17,7 +17,10 @@ What it checks, per Go module (packages/envoy and packages/daemon unless others 
 
   * every main package of `go list ./...`, and every main package in a testdata directory of the
     module, which `./...` does not list but a test can build and start (the daemon's
-    internal/runtime/tmux/testdata/omp-standin.go is one): `go list -deps` of each;
+    internal/runtime/tmux/testdata/omp-standin.go is one): `go list -deps` of each. One command
+    is exempt, STARTED_ONCE_PER_TEST_BINARY's: a fixture helper that a test binary starts at most
+    once and keeps until it ends, so it pays the init once per test binary, as a test binary does,
+    and lets a test binary that starts itself use containers without linking the library;
   * every test binary that starts itself, under the build that compiles the code that starts it:
     `go list -deps -test` of each. A package's test binary starts itself when one of its own
     _test.go files names `os.Args[0]`, `os.Executable(` or `testenv.Executable(` on a line that
@@ -63,6 +66,11 @@ SELF_START = re.compile(r"\bos\.Args\[0\]|\bos\.Executable\(|\btestenv\.Executab
 BARE_TAG = re.compile(r"^[A-Za-z0-9_.]+$")
 EXCLUDED_BY_CONSTRAINTS = "build constraints exclude all Go files"
 PACKAGE_FIELDS = "ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,TestImports,XTestImports"
+# The commands a test binary starts at most once and keeps until it ends: Envoy's NATS image
+# helper, which runs the daemon tests' nats-server containers through the Testcontainers NATS
+# module for their test binaries, which start themselves (packages/daemon/internal/testnats,
+# container.go). Each pays the init once per test binary that uses it, not at each start of a child.
+STARTED_ONCE_PER_TEST_BINARY = {"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage"}
 
 
 class Refusal(Exception):
@@ -92,6 +100,7 @@ class Report:
     binaries: list = field(default_factory=list)
     self_starts: list = field(default_factory=list)
     offenders: list = field(default_factory=list)
+    exempt: list = field(default_factory=list)
 
 
 def go(module: Path, *args: str) -> str:
@@ -257,6 +266,9 @@ def check_module(module: Path) -> Report:
 
     edges = graph(module, *mains)
     for main in mains:
+        if main in STARTED_ONCE_PER_TEST_BINARY:
+            report.exempt.append(main)
+            continue
         report.binaries.append(Binary(main, edges, f"the command {main}", "a command pays the init at every start"))
 
     report.self_starts = self_starting_tests(packages)
@@ -300,6 +312,8 @@ def main(argv: list) -> int:
         for start in report.self_starts:
             build = f" (built with -tags {start.tags})" if start.tags else ""
             print(f"  {start.package}{build}: {start.evidence}")
+        for main in report.exempt:
+            print(f"{name}: {main} is exempt: a test binary starts it at most once (STARTED_ONCE_PER_TEST_BINARY)")
         for binary, chain in report.offenders:
             print(f"::error::{name}: {binary.what} links testcontainers-go, and {binary.why}. "
                   f"The import chain: {shown(chain)}")
