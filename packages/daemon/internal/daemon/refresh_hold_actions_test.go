@@ -132,10 +132,46 @@ func (r *heldActRig) movesTheIssueTo(status string) {
 }
 
 // A role held in a turn and one held outside a turn are each offered every act a phase worker is
-// offered, and each act, taken as the telling states it, ends the hold by its own result.
+// offered, and each act, taken as the telling states it, ends the hold by its own result, as does
+// each command of the operator that the message and the alert of a telling its owner did not take
+// name (heldOperatorActs): the suspend and then the resume, and the stop.
 func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T) {
 	t.Parallel()
 	offered := heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog)
+	stops := func(by supervise.SuspendSource) func(r *heldActRig) {
+		return func(r *heldActRig) {
+			r.handle(claim.RoleImplementer, supervise.RequestStop{Claim: r.token, By: by, Asked: true})
+			if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateRetired || c.Locator != nil {
+				r.t.Fatalf("the stopped role is %s at %+v, want it retired with no process", c.State, c.Locator)
+			}
+			r.wantHoldEnded(0)
+		}
+	}
+	suspendsAndResumes := func(by supervise.SuspendSource) func(r *heldActRig) {
+		return func(r *heldActRig) {
+			err := rigMachine(r.podUpdateRig, claim.RoleImplementer).Handle(r.ctx, supervise.RequestSuspend{Claim: r.token,
+				Reason: "the " + string(by) + " suspended it", By: by, Asked: true})
+			if r.inTurn {
+				if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking || !c.SuspensionHeld {
+					r.t.Fatalf("the suspension in a turn left the role %s (held %t), want it waiting for the turn's end: %v", c.State, c.SuspensionHeld, err)
+				}
+				r.endsTheTurn()
+			} else if err != nil {
+				r.t.Fatalf("the suspension of the idle held role: %v", err)
+			}
+			r.suspendedByTheAct(by)
+			r.wantHoldEnded(0)
+			conn := fake.NewConn()
+			r.conns.Register(r.token, conn)
+			r.workers[claim.RoleImplementer] = conn
+			r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(r.token, podUpdateIssue, podUpdatePod)})
+			r.handle(claim.RoleImplementer, supervise.RequestResume{Claim: r.token, By: by})
+			if c := r.comesBackIn("ses_implementer"); c.State != supervise.StateReady || c.Generation != 2 || c.PluginContract != api.DaemonAPIVersion() {
+				r.t.Fatalf("the resumed role is %s at launch %d on contract %d, want it ready at launch 2 on this daemon's", c.State, c.Generation, c.PluginContract)
+			}
+			r.wantHoldEnded(1)
+		}
+	}
 	for _, state := range []struct {
 		name   string
 		inTurn bool
@@ -144,36 +180,10 @@ func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T)
 			name string
 			take func(r *heldActRig)
 		}{
-			{name: "the controller's stop", take: func(r *heldActRig) {
-				r.handle(claim.RoleImplementer, supervise.RequestStop{Claim: r.token, By: supervise.SuspendedByController, Asked: true})
-				if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateRetired || c.Locator != nil {
-					r.t.Fatalf("the stopped role is %s at %+v, want it retired with no process", c.State, c.Locator)
-				}
-				r.wantHoldEnded(0)
-			}},
-			{name: "the controller's suspension and resume", take: func(r *heldActRig) {
-				err := rigMachine(r.podUpdateRig, claim.RoleImplementer).Handle(r.ctx, supervise.RequestSuspend{Claim: r.token,
-					Reason: "the controller suspended it", By: supervise.SuspendedByController, Asked: true})
-				if r.inTurn {
-					if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking || !c.SuspensionHeld {
-						r.t.Fatalf("the suspension in a turn left the role %s (held %t), want it waiting for the turn's end: %v", c.State, c.SuspensionHeld, err)
-					}
-					r.endsTheTurn()
-				} else if err != nil {
-					r.t.Fatalf("the suspension of the idle held role: %v", err)
-				}
-				r.suspendedByTheAct(supervise.SuspendedByController)
-				r.wantHoldEnded(0)
-				conn := fake.NewConn()
-				r.conns.Register(r.token, conn)
-				r.workers[claim.RoleImplementer] = conn
-				r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(r.token, podUpdateIssue, podUpdatePod)})
-				r.handle(claim.RoleImplementer, supervise.RequestResume{Claim: r.token, By: supervise.SuspendedByController})
-				if c := r.comesBackIn("ses_implementer"); c.State != supervise.StateReady || c.Generation != 2 || c.PluginContract != api.DaemonAPIVersion() {
-					r.t.Fatalf("the resumed role is %s at launch %d on contract %d, want it ready at launch 2 on this daemon's", c.State, c.Generation, c.PluginContract)
-				}
-				r.wantHoldEnded(1)
-			}},
+			{name: "the controller's stop", take: stops(supervise.SuspendedByController)},
+			{name: "the controller's suspension and resume", take: suspendsAndResumes(supervise.SuspendedByController)},
+			{name: "the operator's stop", take: stops(supervise.SuspendedByOperator)},
+			{name: "the operator's suspension and resume", take: suspendsAndResumes(supervise.SuspendedByOperator)},
 			{name: "the controller's fresh session", take: func(r *heldActRig) {
 				err := rigMachine(r.podUpdateRig, claim.RoleImplementer).Handle(r.ctx, supervise.RequestSuspend{Claim: r.token,
 					Reason: "fresh session", By: supervise.SuspendedByController, NeverHold: true})

@@ -807,6 +807,55 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorInTheLogWhereNoWorkflowRuns(t *test
 	}
 }
 
+// A deployment with no workflow writes its line to the operator only once the transaction that
+// marks the telling commits: where the store refuses that commit, no line is written, neither the
+// telling's once-only mark nor the hold's told mark stays, and one Warn line says the telling could
+// not be written. The next decision, once the store commits again, writes the one line.
+func TestADaemonWithNoWorkflowWritesNoLineForATellingItsStoreDoesNotCommit(t *testing.T) {
+	t.Parallel()
+	r := newHeldRig(t)
+	worker := r.heldWorker()
+	r.s = r.noWorkflow()
+	held := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}
+	r.tell(worker, held)
+	r.clock.advance(tellerLimit + time.Second)
+	// A deferred trigger refuses the transaction at its commit, after every statement of the
+	// telling ran, so only a line that waits for the commit stays unwritten.
+	for _, statement := range []string{
+		`create function refuse_at_commit() returns trigger language plpgsql as $$ begin raise exception 'refused at commit'; end $$`,
+		`create constraint trigger refuse_at_commit after insert on processed_events deferrable initially deferred for each row execute function refuse_at_commit()`,
+	} {
+		if _, err := r.pool.Exec(r.ctx, statement); err != nil {
+			t.Fatalf("refuse the store's commits: %v", err)
+		}
+	}
+	r.tell(worker, held)
+	if lines := operatorLines(t, r.logs); len(lines) != 0 {
+		t.Fatalf("the daemon wrote %d lines to the operator of a telling whose commit the store refused, want none: %v", len(lines), lines)
+	}
+	if warned := r.warnings(); len(warned) != 1 {
+		t.Fatalf("the teller wrote %d Warn lines of the telling whose commit the store refused, want one: %v", len(warned), warned)
+	}
+	since := r.heldSince(worker.Token, 1)
+	if r.marked(refreshHoldEventID(worker.Token, 1, since)) {
+		t.Errorf("the once-only mark of the telling whose commit the store refused stayed")
+	}
+	r.wantHold(worker.Token, 1, tellerStart, time.Time{})
+
+	if _, err := r.pool.Exec(r.ctx, `drop trigger refuse_at_commit on processed_events`); err != nil {
+		t.Fatalf("take the commit refusal away: %v", err)
+	}
+	told := r.clock.Now()
+	r.tell(worker, held)
+	if lines := operatorLines(t, r.logs); len(lines) != 1 {
+		t.Fatalf("once the store commits again the daemon wrote %d lines to the operator, want one: %v", len(lines), lines)
+	}
+	r.wantHold(worker.Token, 1, tellerStart, told)
+	if !r.marked(refreshHoldEventID(worker.Token, 1, since)) {
+		t.Errorf("the once-only mark of the telling is not written once the store commits")
+	}
+}
+
 // The message of a telling its owner did not take, built at its largest as the outbox posts it (the
 // telling, why the owner did not take it, the operator's commands and the outbox's own marker,
 // record.LongestPost), is within Dispatch's block and body bounds: for a phase worker and a root's
