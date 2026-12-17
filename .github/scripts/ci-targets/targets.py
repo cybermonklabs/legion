@@ -24,15 +24,19 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
      HEAD whose impacted targets hold no test; an empty change selects nothing and passes.
-     The widening rules, on the pull_request route: a change between --base and HEAD to a file a
-     run of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache
-     then decides what executes. Those files are no input of any test, so the graph cannot reach the
-     tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
-     prints from repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD
-     files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
-     reaches only the targets that declare it. So does a change that adds, removes or edits a line
-     of .bazelrc that sets an option, which can change what any test runs while no test's data
-     holds the file; a change to a comment or a blank line alone widens nothing.
+     The widening rules, on the pull_request route. A change between --base and HEAD to a file a
+     run of ci.yaml executes reaches, through the graph, the tests that hold it, as any file does:
+     the harness that checks it, and the //:tree checks. Beside them it selects the tests tagged
+     merge-group-excluded, which no merge group runs: the merge group runs every other test under
+     the change's own ci.yaml, so for those tests the pull request is the one run before main
+     that runs them under it, and a fault the change makes in how CI runs them shows nowhere
+     else. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed` prints from
+     repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD files of the
+     Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script reaches only
+     the targets that declare it. A change that adds, removes or edits a line of .bazelrc that
+     sets an option selects //..., every test the run can select, and Bazel's test cache then
+     decides what executes: such a line can change what any test runs while no test's data holds
+     the file. A change to a comment or a blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -149,6 +153,9 @@ AUDIT_TAG = "graph-audit"
 SHARED_IMAGE_TAG = "ci-shared-image"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
+# The tag of a test no merge group runs (left_out): a pull request runs it on the pull_request
+# route, and the schedule on the full route.
+GROUP_EXCLUDED_TAG = "merge-group-excluded"
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
 TIMES = Path(".github/ci/test-times.json")
@@ -346,13 +353,19 @@ def left_out(tags, route, job="", event=None):
         for tag in ("slow", "merge-group-placement"):
             if tag in tags:
                 return tag
-    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
-        return "merge-group-excluded"
+    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and GROUP_EXCLUDED_TAG in tags:
+        return GROUP_EXCLUDED_TAG
     if route == "release" and "release-comparison" not in tags:
         return "no release-comparison tag"
     if route == "named" and class_job(class_of(tags)) != job:
         return f"the {class_of(tags)} class, not {job}'s"
     return None
+
+
+def group_excluded():
+    """The tests tagged merge-group-excluded, which no merge group runs: on the pull_request route,
+    the one run before main that runs them under the change's own ci.yaml."""
+    return sorted(query_xml(f'attr(tags, "\\b{GROUP_EXCLUDED_TAG}\\b", tests(//...))'))
 
 
 def step_tests(universe):
@@ -634,6 +647,7 @@ def select(args):
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
     changed = set()
+    unrun = set()
     if args.route == "pull_request":
         if not args.impacted or not args.base:
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
@@ -641,10 +655,14 @@ def select(args):
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
         if widening and universe is not None:
+            # The merge group runs every other test under the change's own ci.yaml; these it never
+            # runs, so this run is the one before main that runs them under it.
+            unrun = set(group_excluded()) - set(universe)
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
-                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
-                  file=sys.stderr)
-            universe = None
+                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so it also selects the tests "
+                  f"no merge group runs (tagged {GROUP_EXCLUDED_TAG}), {len(unrun)} of them not reached already"
+                  f"{': ' + ', '.join(sorted(unrun)) if unrun else ''}", file=sys.stderr)
+            universe = sorted(set(universe) | unrun)
         if universe is not None and bazelrc_options_changed(args.base):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
@@ -655,10 +673,11 @@ def select(args):
         universe = None
     tests = population(universe)
     steps = step_tests(universe)
-    if args.route == "pull_request" and not tests and changed:
+    if args.route == "pull_request" and changed and not set(tests) - unrun:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
-        # the change, and a green verdict over it would test nothing.
+        # the change, and a green verdict over it would test nothing. The tests no merge group runs,
+        # which a change to what the run executes adds, are no answer of bazel-diff's.
         names = sorted(changed)
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
