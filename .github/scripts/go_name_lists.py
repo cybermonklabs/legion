@@ -38,10 +38,10 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
    under its tag), and the race build compiles no test of a `//go:build !race` file.
    What rule 5 does not check: a target with no -test.skip runs every test of its package, its
-   parts' too, as a check-states unit's base (model_test, intake_test) does by design, so a skip
-   deleted whole goes unseen; two targets that both run the package with no -test.run are not
-   compared; a tagged wrapper (--tagged) is no part; and a build is read from the target's
-   attributes and every _test.go file of its directory, not its srcs, env, services or data.
+   parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
+   -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
+   target's attributes and every _test.go file of its directory, not its srcs, env, services or
+   data.
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads

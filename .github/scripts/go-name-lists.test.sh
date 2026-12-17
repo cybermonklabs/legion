@@ -450,8 +450,8 @@ check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
-# As record_test and its parts were: the race wrapper's skip takes daemon_group1_test's TestA,
-# and a check-states part runs TestB, which the skip does not take, so TestB runs in both.
+# The race wrapper's skip takes daemon_group1_test's TestA, and a check-states part runs TestB,
+# which the skip does not take, so TestB runs in both.
 defaults
 extra="$(part daemon_check_states_test on '^(TestB)$$')"$'\n'
 run_check check_states_part
