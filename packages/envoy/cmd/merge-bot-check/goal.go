@@ -256,7 +256,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	r.MergedBefore = append([]int{}, before...)
+	r.Merged, r.MergedBefore = append([]int{}, merged...), append([]int{}, before...)
 	facts := map[int]bool{}
 	budget := &goalBudget{remaining: -1}
 	fetch := func(numbers []int) error {
@@ -733,12 +733,9 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 			firstOver.at.Format(time.RFC3339), firstOver.number, firstOver.wait, over, readings)
 	}
 
-	merged, newly := 0, 0
-	for _, pr := range r.PullRequests {
-		if goalMerged(pr, from, end) {
-			merged++
-		}
-	}
+	// goalCheckMerged has held GitHub's merged search of the window to the facts: the count is the
+	// search's.
+	merged, newly := len(r.Merged), 0
 	for _, p := range population {
 		if !p.first.Before(from) && p.first.Before(end) {
 			newly++
@@ -810,6 +807,39 @@ func goalJobMinutes(weeks []goalJobWeek, from time.Time) string {
 	return fmt.Sprintf("%.0f over %d runs", total.Minutes(), len(week.Runs))
 }
 
+// goalCheckMerged holds GitHub's merged search of the window to the pull requests' own facts:
+// each pull request the search lists has a merged_at inside the window, and each whose merged_at
+// is inside it is in the search. Anything else is UNKNOWN naming the pull request, never a merge
+// dropped from merges a day or a merged pull request read as still waiting.
+func goalCheckMerged(r *goalRecord, out *result) {
+	if r.Merged == nil {
+		out.unread("the window's merged pull requests were not read")
+		return
+	}
+	from, end := r.From, r.end()
+	facts := make(map[int]pullRequest, len(r.PullRequests))
+	for _, pr := range r.PullRequests {
+		facts[pr.Number] = pr
+	}
+	listed := make(map[int]bool, len(r.Merged))
+	for _, number := range r.Merged {
+		listed[number] = true
+		switch pr, ok := facts[number]; {
+		case !ok:
+			out.unread("#%d is in GitHub's merged search of the window and has no GitHub facts", number)
+		case pr.MergedAt == nil:
+			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at is null", number)
+		case !goalMerged(pr, from, end):
+			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at %s is outside it", number, pr.MergedAt.Format(time.RFC3339))
+		}
+	}
+	for _, pr := range r.PullRequests {
+		if goalMerged(pr, from, end) && !listed[pr.Number] {
+			out.unread("#%d merged at %s in the window by its GitHub facts, and GitHub's merged search of the window does not list it", pr.Number, pr.MergedAt.Format(time.RFC3339))
+		}
+	}
+}
+
 // checkGoal judges R10 over the window: the population of pull requests ready at any time in it
 // (goalPopulation), R10's rules on it (goalJudgePopulation), the share of group runs cancelled, and
 // each landed commit's exact-tree evidence against the main record at its merge. A window with no
@@ -836,6 +866,7 @@ func checkGoal(r *goalRecord, _ options) result {
 	if r.MergedBefore == nil {
 		out.unread("the week before's merged pull requests were not read")
 	}
+	goalCheckMerged(r, &out)
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
 	population, borrowed, ready := goalPopulation(r, readiness, &out)
 	out.summary = append(out.summary, fmt.Sprintf("window %s to %s: %d ready pull requests; %d take their rank from another of their records, their first ready record having none",

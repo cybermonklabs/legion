@@ -26,6 +26,7 @@
       "merge_commit_sha": "landed-c"
     }
   ],
+  "merged": [1, 2, 3],
   "merged_before": [90, 91],
   "groups": [
     {

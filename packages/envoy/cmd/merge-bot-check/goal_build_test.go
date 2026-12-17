@@ -110,13 +110,20 @@ func (b *goalBuild) staging(id string, start, end time.Time, members ...int) *go
 	return b
 }
 
-// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time.
+// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time, and
+// GitHub's merged search of the window lists each pull request whose facts merge it there.
 func (b *goalBuild) record() *goalRecord {
 	r := b.r
 	r.FirstGroupAt = time.Time{}
 	for _, g := range r.Groups {
 		if !g.PassAt.IsZero() && (r.FirstGroupAt.IsZero() || g.PassAt.Before(r.FirstGroupAt)) {
 			r.FirstGroupAt = g.PassAt
+		}
+	}
+	r.Merged = []int{}
+	for _, pr := range r.PullRequests {
+		if goalMerged(pr, r.From, r.end()) {
+			r.Merged = append(r.Merged, pr.Number)
 		}
 	}
 	return &r
@@ -179,6 +186,7 @@ func goalTopStarvedRecord() *goalRecord {
 		for j := range size {
 			n := 100 + k*size + j
 			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: commit})
+			r.Merged = append(r.Merged, n)
 			group.Members = append(group.Members, goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}})
 			check.Members = append(check.Members, struct {
 				Number int    `json:"number"`

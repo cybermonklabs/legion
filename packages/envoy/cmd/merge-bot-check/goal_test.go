@@ -35,6 +35,10 @@ func TestGoalFromFile(t *testing.T) {
 		{"runs-ci-evidence", 0, ""},
 		{"evidence-unreadable", 3, "evidence"},
 		{"before-records", 3, "created"},
+		{"merged-at-null", 3, "#3 merge time is unreadable"},
+		{"merged-before-window", 3, "#3 merge time is unreadable"},
+		{"merged-not-searched", 3, "#3 merged at 2026-12-09T07:00:00Z"},
+		{"merged-unread", 3, "the window's merged pull requests were not read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

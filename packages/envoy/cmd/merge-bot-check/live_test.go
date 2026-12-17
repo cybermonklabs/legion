@@ -246,6 +246,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
 	var saturated, lowBudget atomic.Bool
+	// mergedFact, when set, is #3's merged_at in its own facts while GitHub's merged search still
+	// lists it in the window.
+	var mergedFact atomic.Pointer[time.Time]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -277,7 +280,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			for _, pr := range fixture.PullRequests {
 				if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", pr.Number) {
-					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "created_at": pr.CreatedAt, "merged_at": pr.MergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+					mergedAt := pr.MergedAt
+					if fact := mergedFact.Load(); fact != nil && pr.Number == 3 {
+						mergedAt = fact
+						if fact.IsZero() {
+							mergedAt = nil
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 					return
 				}
 			}
@@ -387,6 +397,19 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "#2 not read: stopped: GitHub's rate budget has 4999 calls left") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("low budget exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	// GitHub's merged search lists #3 in the window while its own facts give no merge time in it:
+	// merged_at null, or an hour before the window. Each is UNKNOWN naming #3, never a verdict
+	// that drops it or reads it as not merged.
+	lowBudget.Store(false)
+	early := fixture.From.Add(-time.Hour)
+	for _, fact := range []time.Time{{}, early} {
+		mergedFact.Store(&fact)
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "UNKNOWN: #3 merge time is unreadable") || strings.Contains(stderr.String(), "FAIL") || strings.Contains(stdout.String(), "PASS") {
+			t.Fatalf("#3 merged_at %v while the search lists it: exit=%d stdout=%s stderr=%s", fact, code, &stdout, &stderr)
+		}
 	}
 }
 
