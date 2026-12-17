@@ -11,8 +11,9 @@
 // ($TEST_TARGET). Such a target runs in the sandbox, and a file it does not declare is absent from
 // the tree. A target that names no source_tree reads the live checkout instead: the directory of
 // the checkout's .bazelversion, which every test's runfiles link to (//:bazel_pins). Every target
-// that reads its sources names source_tree. A copy of the test binary the test starts inherits
-// the variables, wherever it runs.
+// that reads its sources names source_tree, except legion_test and launcher_test, which run outside
+// the sandbox (no-sandbox) and read the live checkout. A copy of the test binary the test starts
+// inherits the variables, wherever it runs.
 package testcheckout
 
 import (
