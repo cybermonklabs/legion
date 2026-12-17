@@ -22,6 +22,10 @@ Run `ci-test-results profiles` to print the implemented profiles and exact reade
 The executable embeds only the public kept and race sources unchanged, and the two readings changed only in their Dispatch citations and issue keys, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 `.github/scripts/ci_run_reading.py`, the reading of one or two runs and of one commit, loads the version 23 copy, refuses it unless its hash is the pin below, and reads GitHub through that copy's own functions, so the copy stays while that script reads through it.
+`kept.py` version 10 is beside version 9 in `tools/bazelci/cmd/ci-test-results/pinned/`, for a reader who runs the comparator itself over two runs' reports.
+It reads a percent-encoded time in a subtest's name as version 9 reads a plain one, so a subtest named by a URL that carries the run's own time is not read as lost; it changes no other line.
+`//tools/bazelci/cmd/ci-test-results:kept_v10_test` holds it to that, with version 9 over the same reports as each case's control.
+No profile serves version 10: the `kept-go-v9` profile embeds version 9, and a manifest that names a profile is unchanged.
 
 | Asset | SHA256 |
 | --- | --- |
@@ -30,6 +34,7 @@ No earlier reader computes the same-suite or run-provenance checks, so those two
 | Group dealer, `tools/bazelci/cmd/ci-test-results/pinned/go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
 | `ci-reading.py` v18 copy | `61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
 | `ci-reading.py` v23 copy | `296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
+| `kept.py` v10, `tools/bazelci/cmd/ci-test-results/pinned/kept-v10.py` | `c6cc2bf6da2f3719898c275a6d7cb58ff2e57f72d0de56fabc6ff164434b199c` |
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
