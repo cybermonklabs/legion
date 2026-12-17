@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# The dedicated check-states unit runs these tests; the leg runs every other test.
+CHECK_STATES_TESTS = [
+    "TestTheIntakeDecodesACheckStateChangedEvent",
+]
+
 go_library(
     name = "intake",
     srcs = [
@@ -141,6 +146,10 @@ go_test(
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
@@ -214,16 +223,19 @@ go_test(
     ],
 )
 
-# The check-states job's race unit (daemon-go/check-states-race): the decode test a check names
-# that job for, under one name at every head. intake_test runs it too.
+# The check-states part runs the tests intake_test skips, so each runs once. A part does not
+# inherit race, so it gives its own, as intake_test runs with it. Its check fails the part when a
+# test it ran skipped for want of a database.
 # keep
 go_test_part(
     name = "intake_check_states_test",
     of = "intake_test",
     args = [
         "-test.run",
-        anchored(["TestTheIntakeDecodesACheckStateChangedEvent"]),
+        anchored(CHECK_STATES_TESTS),
     ],
+    check = "//packages/daemon/internal/testpg/testdb:check-db-skips.py",
+    race = "on",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

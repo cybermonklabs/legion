@@ -129,6 +129,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/cicase",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -181,7 +182,15 @@ go_test(
         "check_late_report_test.go",
         "check_merging_task_test.go",
         "check_of_each_merge_test.go",
+        "check_states_fence_bound_test.go",
+        "check_states_former_head_test.go",
+        "check_states_judge_test.go",
+        "check_states_move_test.go",
+        "check_states_multi_read_test.go",
+        "check_states_restart_test.go",
         "check_states_store_test.go",
+        "check_states_tasks_test.go",
+        "check_states_test.go",
         "check_task_test.go",
         "check_test.go",
         "check_wait_idle_test.go",
@@ -259,6 +268,7 @@ go_test(
         "handoff_tasks_test.go",
         "handoff_test.go",
         "hash_gate_test.go",
+        "held_cause_test.go",
         "held_for_children_lines_test.go",
         "held_merge_close_test.go",
         "held_task_test.go",
@@ -277,7 +287,6 @@ go_test(
         "issue_phase_test.go",
         "issue_phase_writes_test.go",
         "join_backward_test.go",
-        "join_head_test.go",
         "join_review_wait_test.go",
         "join_test.go",
         "kept_approval_cleared_test.go",
@@ -519,6 +528,8 @@ go_test(
         "task_text_test.go",
         "task_view_test.go",
         "tasks_start_test.go",
+        "tester_states_test.go",
+        "tester_verdict_test.go",
         "two_checks_test.go",
         "two_role_tasks_test.go",
         "typed_refs_test.go",
@@ -550,7 +561,7 @@ go_test(
         "working_copy_shell_test.go",
         "workspace_after_release_test.go",
     ],
-    # After its tests pass, check the held-merge-close and workflow-regression cases.
+    # After its tests pass, check the held-merge-close, workflow-regression and check-state cases.
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -580,6 +591,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/checkstatetest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
@@ -622,8 +634,9 @@ go_test(
     ],
 )
 
-# The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close
-# cases and the workflow-regression cases for joining failed checks to an open change.
+# The check runs over workflow_test's test.xml. The declaration holds the held-merge-close cases,
+# the workflow-regression cases for joining failed checks to an open change, and the testing
+# move's check-state cases, so a skip of any of them fails workflow_test.
 # keep
 required_cases_check(
     name = "held_merge_close_check",

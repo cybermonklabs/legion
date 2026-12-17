@@ -9,9 +9,10 @@
 # a projected token.
 #
 # Sourced, never run, in one of two ways. A proof that sources it after lib/rig.sh calls
-# dispatch_identity_start, which builds the issuer into $work/bin, starts it as the service
-# dispatch_identity_issuer, waits for its URL, and sets two arrays of NAME=value settings the caller
-# adds to the settings it gives each service (lib/rig.sh's setting_flags and start_with_settings):
+# dispatch_identity_start [<prebuilt-issuer>], which uses that executable when supplied, otherwise
+# builds the issuer into $work/bin, starts it as the service dispatch_identity_issuer, waits for
+# its URL, and sets two arrays of NAME=value settings the caller adds to the settings it gives each
+# service (lib/rig.sh's setting_flags and start_with_settings):
 #   dispatch_identity_listener_env  ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_DISPATCH_PRINCIPAL,
 #                                   for each listener Dispatch calls
 #   dispatch_identity_dispatch_env  ENVOY_ACCOUNT_TOKEN_FILE, for Dispatch
@@ -30,11 +31,16 @@ dispatch_identity_dispatch_env=()
 dispatch_identity_issuer_pid=
 
 dispatch_identity_start() {
-  local token_file="$work/dispatch-listener-token" log="$evidence/logs/dispatch_identity_issuer.log" url
-  mkdir -p "$work/bin"
-  go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer ||
-    fail "./cmd/dev-oidc-issuer did not build"
-  start_process dispatch_identity_issuer "$work/bin/dev-oidc-issuer" \
+  local token_file="$work/dispatch-listener-token" log="$evidence/logs/dispatch_identity_issuer.log" url issuer=${1:-}
+  if [ -n "$issuer" ]; then
+    [ -f "$issuer" ] && [ -x "$issuer" ] || fail "dev-oidc-issuer is not an executable file: $issuer"
+  else
+    mkdir -p "$work/bin"
+    issuer=$work/bin/dev-oidc-issuer
+    go -C "$root/packages/envoy" build -o "$issuer" ./cmd/dev-oidc-issuer ||
+      fail "./cmd/dev-oidc-issuer did not build"
+  fi
+  start_process dispatch_identity_issuer "$issuer" \
     --token "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"
   await_start dispatch_identity_issuer "$dispatch_identity_issuer_pid" 60 "dev-oidc-issuer to report its URL" \
     grep -q 'issuer listening url=' "$log"

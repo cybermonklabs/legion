@@ -783,41 +783,43 @@ func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target
 	return returned, false, nil
 }
 
-// returnAct is what names a step to go back to: a failed step's report (failReport) or a move back
-// (backwardMove). This is the act as a refusal names it, Again what the caller sends again, Verb
-// what the step at its place did, and Left what the refusal says the act changed. A fail's
-// refusal is kept under its report's key (intake.ApplyFact, returnToOf), so it says the report
-// moved nothing rather than that nothing was recorded.
+// returnAct is what names a step to go back to: a completion (completionReport), a tester's, which
+// the testing move uses if the check states fail its step, or a deployment role's fail; or a move
+// back (backwardMove). This is the act as a refusal names it, Again what the caller sends again,
+// Verb what the step at its place did, and Left what the refusal says the act changed. A
+// completion's refusal is kept under its report's key (intake.ApplyFact, returnToOf), so it says
+// the completion moved nothing rather than that nothing was recorded.
 type returnAct struct{ This, Again, Verb, Left string }
 
 var (
-	failReport   = returnAct{This: "this fail", Again: "the fail", Verb: "failed", Left: "this report moved nothing"}
-	backwardMove = returnAct{This: "this move", Again: "the move", Verb: "moves back", Left: "nothing was recorded"}
+	completionReport = returnAct{This: "this completion", Again: "the completion", Verb: "ends with this completion", Left: "this completion moved nothing"}
+	backwardMove     = returnAct{This: "this move", Again: "the move", Verb: "moves back", Left: "nothing was recorded"}
 )
 
-// returnStep is the one judge of a named place: the place of step n of w's task, which the report
-// or the move sent from the place at from names as the one its task returns to (returnTo), or why
-// it is refused, which changes nothing. That place is a step of the task, or its retro or its
-// merge, from which a move back is sent: every step ranks below the retro and the merge
-// (record.TaskPlace.Rank), so each step of the task is earlier than either. An issue with no plan
-// rows has no step to name, a place that is no step of the task's line now, nor its retro or its
-// merge, names no place to return from, a place past the task's last step names no step of it, and
-// the step at from itself or a later one is not earlier (the spec's words: a report that names a
-// step of another task, or a step that is not earlier). The sentences take the route's shape for a
-// returnTo it refuses before the workflow reads one (api's INVALID_RETURN_TO). from is off the line
-// where a later version of the plan took its step away while the report was on its way: the report
-// is of a run the daemon ended without it (leftItsPhase), and the route takes returnTo on every
-// fail of a step's worker.
-func returnStep(issue record.Issue, w Walk, from stepSite, n int, act returnAct) (record.TaskPlace, string) {
+// returnStep is the one judge of a named place: the place of step n of w's task, which the
+// completion or the move sent from the place at from names as the one its task returns to
+// (returnTo), or why n cannot be a return (returnRefusal), which changes nothing. That place is a
+// step of the task, or its retro or its merge, from which a move back is sent: every step ranks
+// below the retro and the merge (record.TaskPlace.Rank), so each step of the task is earlier than
+// either. An issue with no plan rows has no step to name, a place that is no step of the task's
+// line now, nor its retro or its merge, names no place to return from, a place past the task's
+// last step names no step of it, and the step at from itself or a later one is not earlier (the
+// spec's words: a report that names a step of another task, or a step that is not earlier). The
+// sentences take the route's shape for a returnTo it refuses before the workflow reads one (api's
+// INVALID_RETURN_TO). from is off the line where a later version of the plan took its step away
+// while the completion was on its way: the completion is of a run the daemon ended without it
+// (leftItsPhase).
+func returnStep(issue record.Issue, w Walk, from stepSite, n int, act returnAct) (record.TaskPlace, *returnRefusal) {
+	noReturnTo := fmt.Sprintf("send %s again without returnTo", act.Again)
 	if !w.Stored {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send %s again without returnTo; %s",
-			n, issue.Key, act.Again, act.Left)
+		return record.TaskPlace{}, &returnRefusal{cause: fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name",
+			n, issue.Key), remedy: noReturnTo, left: act.Left}
 	}
 	at, ok := w.resolveSite(from)
 	step := at.Kind == record.PlaceStep && at.Position >= 1 && at.Position <= len(w.Steps)
 	if !ok || !step && at.Kind != record.PlaceRetro && at.Kind != record.PlaceMerge {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so %s names no step of the task to return to; send %s again without returnTo; %s",
-			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "), act.This, act.Again, act.Left)
+		return record.TaskPlace{}, &returnRefusal{cause: fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so %s names no step of the task to return to",
+			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "), act.This), remedy: noReturnTo, left: act.Left}
 	}
 	// The place the act is sent from, as the refusals name it: the step with its role, or the retro
 	// or the merge.
@@ -828,13 +830,28 @@ func returnStep(issue record.Issue, w Walk, from stepSite, n int, act returnAct)
 	named := record.TaskPlace{Kind: record.PlaceStep, Position: n}
 	switch {
 	case n > len(w.Steps):
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose %s %s; send %s again naming an earlier step of that task, or without returnTo; %s",
-			n, w.Task, issue.Key, len(w.Steps), sent, act.Verb, act.Again, act.Left)
+		return record.TaskPlace{}, &returnRefusal{cause: fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose %s %s",
+			n, w.Task, issue.Key, len(w.Steps), sent, act.Verb), remedy: fmt.Sprintf("send %s again naming an earlier step of that task, or without returnTo", act.Again), left: act.Left}
 	case named.Rank() >= at.Rank():
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before %s, the step that %s; send %s again naming an earlier step, or without returnTo; %s",
-			n, n, w.Steps[n-1].Role, w.Task, issue.Key, sent, act.Verb, act.Again, act.Left)
+		return record.TaskPlace{}, &returnRefusal{cause: fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before %s, the step that %s",
+			n, n, w.Steps[n-1].Role, w.Task, issue.Key, sent, act.Verb), remedy: fmt.Sprintf("send %s again naming an earlier step, or without returnTo", act.Again), left: act.Left}
 	}
-	return named, ""
+	return named, nil
+}
+
+// returnRefusal is why returnStep finds no step to return to: cause, what is wrong with the step
+// the act named, remedy, what the agent sends instead, and left, what the act changed
+// (returnAct.Left). The workflow's refusal (RETURN_REFUSED, returnToOf; BACKWARD_REFUSED,
+// backwardReturn) tells the agent all three. A state event that meets the same cause later
+// (namedReturn) moves the issue by the walk's default, so it logs the cause alone: no completion
+// is refused there and none is to be sent again.
+type returnRefusal struct {
+	cause, remedy, left string
+}
+
+// message is the refusal as the workflow answers it.
+func (r returnRefusal) message() string {
+	return r.cause + "; " + r.remedy + "; " + r.left
 }
 
 // table is the table of w's line: Table for a run with no plan rows, which is TableOf(phase.Order)

@@ -108,9 +108,12 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 		r.implementerCompletes()
 		firstTest := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 		r.testRecord = r.writeRecord(firstTest.Session, "test")
-		r.testerCall.input = map[string]any{"op": "handoff_complete", "summary": "A second implementation run is needed.", "verdict": "fail", "return_to": 2}
+		// H's tester sends no verdict: the failing check state at the head decides its step, and the
+		// step it names is where the task returns.
+		r.testerCall.input = map[string]any{"op": "handoff_complete", "summary": "A second implementation run is needed.", "return_to": 2}
 		r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
 			map[string]any{"op": "handoff_complete", "summary": "The returned implementation is complete at its pushed head."}, true)
+		testedAs(t, r.st.Pool(), r.key, r.head, false)
 		r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Implementing, claim.RoleImplementer)
 		r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 		original = r.twoTree.pane(r.token(claim.RoleImplementer))
@@ -155,7 +158,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	})
 	if subcase == "rollback-reviewer" || subcase == "rollback-merger" {
 		r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
-			map[string]any{"op": "handoff_complete", "summary": "The returned implementation passes.", "verdict": "pass"}, true)
+			map[string]any{"op": "handoff_complete", "summary": "The returned implementation passes."}, true)
 		r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, r.implementRecord, phase.Testing, claim.RoleTester)
 		r.finishedImplementerRepeats()
 		r.testerCompletes()
@@ -209,6 +212,9 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	var supportTester twoTreePane
 	r.step("support-record-completion-and-next-start", func() {
 		r.rollbackRecord(claim.RoleImplementer, phase.Implementing, "support-record")
+		// The tester's pane is the support release's, whose daemon reads its verdict; the head's
+		// daemon, back at reapplication, ignores the verdict of a plugin below the testing
+		// completion contract and decides on the check state the driver gives it there.
 		r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
 			map[string]any{"op": "handoff_complete", "summary": "The rolled-forward work passes.", "verdict": "pass"}, true)
 		r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, r.implementRecord, phase.Testing, claim.RoleTester)
@@ -275,6 +281,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 		held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 		r.testRecord = r.writeRecord(held.Session, "test")
 		r.rollbackRecord(claim.RoleTester, phase.Testing, "reapplied-record")
+		testedAs(t, r.st.Pool(), r.key, r.head, true)
 		r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Reviewing, claim.RoleReviewer)
 		r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
 		r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)

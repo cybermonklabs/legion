@@ -149,7 +149,37 @@ type PhaseRow struct {
 	// (workflow's recordRound). A new generation clears it (Store.ClearGeneration), so a tree sent
 	// back to the start tells again from its own first crossing.
 	CapTold int
+	// StatesSerial is, on the tester's row, the check states serial of the record its completion
+	// of testing named (intake.HandoffComplete.StatesSerial): the testing move decides once the
+	// daemon holds every state event of the issue through it (Store.StatesFenceReached), and 0, a
+	// record written while the issue had no state event, passes that fence at once. This release
+	// writes a null column where the row holds no serial: every other row, and a tester's row whose
+	// test record named none, which a Dispatch that publishes no check states writes, so the
+	// tester's Verdict decides that move instead (workflow's decideTesting). The migration that
+	// adds the column gives every row it finds a 0 there instead; the move reads the serial only on
+	// a tester's row in testing. The next phase's start clears it with the rest of the handoff
+	// (workflow's clearHandoff), and so does a new generation (ClearGeneration).
+	StatesSerial *int64
+	// Verdict is a deployment role's pass or fail, and the tester's where its row holds no
+	// StatesSerial. A tester's row that holds one reads no verdict (phaseColumns), since the check
+	// states decide that move.
 	Verdict string
+	// ReturnTo is the step of the issue's running task a completion named for the task to return
+	// to (intake.HandoffComplete.ReturnTo), by its place in the task, 1 for its first, and 0 where
+	// it named none. On the tester's row whose StatesSerial the check states decide by, the states
+	// can arrive after the completion, so the step is kept here with it and read when the states fail
+	// the step (workflow's decideTesting); a pass does not use it. A role of the deployment or of
+	// the plan names it on its fail, which goes back to that step at once. Every completion with no
+	// step, and every other row, holds 0. The next phase's start clears it with the rest of the
+	// handoff (workflow's clearHandoff), and so does a new generation (ClearGeneration).
+	ReturnTo int
+	// FailedTasks is the implementation inputs a completion named as failed, by task id
+	// (intake.HandoffComplete.FailedTasks), nil where it named none. On the tester's row the inputs
+	// are kept here with the completion and read when the move decides: a pass passes every input of
+	// the tester's attestation, and a fail fails the named inputs, or every input where it named
+	// none. The next phase's start clears it with ReturnTo, and so does a new generation
+	// (ClearGeneration).
+	FailedTasks []string
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string

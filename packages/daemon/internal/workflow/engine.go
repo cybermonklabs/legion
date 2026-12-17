@@ -223,6 +223,10 @@ type Config struct {
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
 	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	// TestingLeavesCI is whether the testing move leaves out each check a CI job runs, the one
+	// whose state names its job's case (judgeStates' leaveCI). False reads every check, including
+	// those a CI job runs. The daemon wires it false (engineConfig).
+	TestingLeavesCI bool
 	// SlotRule is the slot rule this engine's transitions read (record.SlotRule): the slot mark
 	// each start of a phase worker carries (StartOrOwe). The zero value is the daemon's own rule
 	// (record.SlotRule.OrMain), which every engine a caller builds without one runs.
@@ -455,6 +459,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
+	case intake.TestingHeadUnread:
+		return e.testingHeadUnread(ctx, tx, fact)
+	case intake.TestingFenceUnmet:
+		return e.testingFenceUnmet(ctx, tx, fact)
 	case intake.ForwardMergeComputed:
 		return e.forwardMergeComputed(ctx, tx, fact)
 	case intake.PullRequestMissing:

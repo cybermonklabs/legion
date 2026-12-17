@@ -45,8 +45,29 @@ func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
 
-func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
-	return e.transitionReporting(ctx, tx, s, trigger, target, handoff, pr, reason, nil)
+// moveWhy carries the testing move (Testing, the tester's move back naming each check that does not
+// pass at the head it tested) and the words of any other move (Reason), so the task, the status and
+// the notice of a move all read one value. A join's move back can carry both: a review's request for
+// changes beside the tester's failing checks.
+type moveWhy struct {
+	Reason  string
+	Testing *testingMove
+}
+
+// reason is the move's words: the review's or the worker's, the testing move's sentence, or both,
+// the words first.
+func (why moveWhy) reason() string {
+	switch {
+	case why.Testing == nil:
+		return why.Reason
+	case why.Reason == "":
+		return why.Testing.sentence()
+	}
+	return why.Reason + "\n\n" + why.Testing.sentence()
+}
+
+func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, why moveWhy) error {
+	return e.transitionReporting(ctx, tx, s, trigger, target, handoff, pr, why, nil)
 }
 
 // transitionReporting is transition for the move of a join, reports being its steps' phases rows
@@ -55,7 +76,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // architect is told the end of each step in place of the one the move ends (endNotices); nil
 // reports is transition itself. The join's move is its one caller with reports (settleJoin).
 func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow,
-	pr *record.PullRequest, reason string, reports []record.PhaseRow) error {
+	pr *record.PullRequest, why moveWhy, reports []record.PhaseRow) error {
+	reason := why.reason()
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk). issue and w are s's issue and walk, read again from s
 	// after the move writes s below, and at is the phase s's task stands at before the move
@@ -185,6 +207,18 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		issue = s.issue
 	}
+	// The testing move's line is written once its row is chosen, from the move its notice is
+	// written from, before a hold of the parent's children or of its retro takes the start's
+	// place, so a held move logs it too: the move back's head and failing checks from why.Testing,
+	// and the move on's head the tester's handoff commit, which the reviewer's task names.
+	// A join's move back carries the testing move under the review's trigger where the review
+	// failed too, so the move is read from why and not from the trigger alone.
+	switch {
+	case why.Testing != nil:
+		e.logTestingMove(ctx, issue.Key, string(row.To), why.Testing.Head, why.Testing)
+	case trigger == TriggerTesterPassed:
+		e.logTestingMove(ctx, issue.Key, string(row.To), handoff.HandoffCommit, nil)
+	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
 	// backward move. The pass tells each pass through a phase from the last
@@ -264,7 +298,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
-		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended, reports,
+		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, why, open, ended, reports,
 			withChangeReasons(withCarried("", carried), changing))
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
@@ -278,7 +312,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
+		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, why, held, ended, reports)
 	}
 	// A merge whose close waits stands the issue in verifying, where no role works and nothing
 	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
@@ -339,7 +373,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	starting := w.endingRole(row.To)
 	// The notice that hands the architect its acceptance names each open pull request of the
 	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
-	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
+	notice := noticeFor(trigger, issue, from, row.To, handoff, why, ended)
 	if row.To == phase.Accepting && notice.Kind != "" {
 		pulls, err := e.acceptancePart(ctx, tx, issue, pr)
 		if err != nil {
@@ -353,7 +387,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
 		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(w)),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
-		notices: endNotices(notice, w, from, reports)}); err != nil {
+		notices: endNotices(notice, w, from, reports, why.Testing)}); err != nil {
 		return err
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
@@ -547,22 +581,32 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // kind the architect's prompt routes on, and says in its reason what happened and who asked: the
 // phase it moved the issue to, the role that moved it and the words that role gave. The handoff
 // row a move writes is empty, so without that reason the architect reads a completion with no
-// summary and no verdict and cannot tell it from a worker that finished its phase.
+// summary and cannot tell it from a worker that finished its phase. The tester's move back is the
+// testing move's own notice (why.Testing, decideTesting): its reason and fields name the head
+// and each check that does not pass there.
 //
 // ended is the role whose step the move ends, read on the moved task's walk before the move
 // (Walk.endingRole).
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
+func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, why moveWhy, ended claim.Role) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			return record.Notice{}
 		}
-		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
+		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary}
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
-			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
+			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, why.reason())}
+	case TriggerTesterFailed:
+		if why.Testing != nil {
+			return why.Testing.notice(handoff)
+		}
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}
-	return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
+	notice := record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary}
+	if from == phase.Step {
+		notice.StepVerdict = handoff.Verdict
+	}
+	return notice
 }

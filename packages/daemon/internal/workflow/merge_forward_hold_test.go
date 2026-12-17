@@ -117,8 +117,8 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 		t.Errorf("the landing in testing queued %v, want no landing message or new review", toldWho(got))
 	}
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
-		Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Summary: "tested", Verdict: "pass", Commit: conflictHead,
-		HandoffRecord: "test-1", HandoffVersion: 1})
+		Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Summary: "tested", Commit: conflictHead,
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Errorf("the tester's pass at %s, the head the merge replaced, was answered %q, want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code)
 	}
@@ -161,9 +161,10 @@ func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 // `implementer acceptance:owner tester`: the owner's sign-off starts the tester while the
 // implementer's ask of the head is open, and the move withdraws that ask, which the implementer is
 // to be told; while the issue stands in testing, where the record keeps the withdrawn ask, the row
-// is delivered. The tester's fail then sends the task back into implementing before the row is
-// delivered, and that entry drops the record's ask: there the merge is the implementer's own work,
-// so the row ends rather than telling the implementer at its own step that the merge is no longer
+// is delivered. Failing check states at the head the tester names then send the task back into
+// implementing before the row is delivered, and that entry drops the record's ask: there the merge
+// is the implementer's own work, so the row ends rather than telling the implementer at its own
+// step that the merge is no longer
 // its work. A rule that delivers every withdrawal of an ask the record no longer holds tells it.
 func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAsk(t *testing.T) {
 	t.Parallel()
@@ -180,9 +181,11 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 		t.Fatalf("the implementer's withdrawal in testing ends undelivered (%s), want it delivered", left)
 	}
 
-	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "fail", Commit: conflictHead,
-		HandoffRecord: "test-1", HandoffVersion: 1})
+	failedAt := readsAfter(4 * time.Minute)
+	testedAs(t, pool, failedAt, "LEGION-208", conflictHead, false)
+	applyRefusingNothing(t, pool, failedAt, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Commit: conflictHead,
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the tester's fail the issue is in %s, want implementing", got)
 	}
@@ -257,7 +260,7 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 	}{
 		{name: "the move into reviewing after the tester's completion withdraws the ask", from: phase.Testing,
 			start: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)),
-				Summary: "tested", Verdict: "pass", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1},
+				Summary: "tested", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))},
 			to: phase.Reviewing, started: withdrawnIn(phase.Reviewing, why)},
 		{name: "the reviewer's move back into testing withdraws the ask", from: phase.Reviewing,
 			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "the work needs another look"},
@@ -270,6 +273,9 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
+			if _, completing := tc.start.(intake.HandoffComplete); completing {
+				testedAs(t, pool, readsAfter(2*time.Minute), "LEGION-208", conflictHead, true)
+			}
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), tc.start)
 			if got := issuePhase(t, pool); got != tc.to {
 				t.Fatalf("after the start the issue is in %s, want %s", got, tc.to)

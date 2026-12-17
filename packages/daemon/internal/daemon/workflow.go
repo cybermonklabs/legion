@@ -182,6 +182,11 @@ type workflowRuntime struct {
 	// after the last event it handled rather than from the issue's cursor, and passes over an issue
 	// it finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
 	checkStatesRead map[string]*checkStatesProgress
+	// checkStatesListed is every issue the listing of the boot's catch-up of check states named that
+	// its probe does not read — unrecorded, done or lingering — each with its cursor and the last
+	// sequence the listing named (catchUpCheckStates), which catchUpListedCheckStates reads once run
+	// starts. The boot alone writes it, from its one readiness goroutine, before run starts.
+	checkStatesListed []checkStatesIssue
 	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
 	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
 	// test shortens it.

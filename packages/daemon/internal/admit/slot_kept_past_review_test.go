@@ -362,7 +362,7 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
-		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: "head-42"}, admission.engine, admission)
+		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: pwHead}, admission.engine, admission)
 }
 
 // sendBackKeptWork applies the current worker's move to implementing with no admission pass.

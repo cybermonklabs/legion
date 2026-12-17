@@ -85,10 +85,16 @@ const phaseHeldLine = "workflow: a phase is held"
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
-// and nothing is held, since the phase is not that role's. A later start of the role relaunches its
-// session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// and nothing is held, since the phase is not that role's. The tester's phase can outlast its
+// work: once its completion named the head it tested, the issue waits in testing for the check
+// states there, which decide the move with nothing more of the tester. Its failure then holds
+// nothing either, and its worker-died's reason says the states decide (holdsNothingFor), so the
+// completion stands and the next state event moves the issue as it would have. A tester still at
+// its work, or whose completion named no head and so is owed again, holds the phase as any
+// working role does. A later start of the role relaunches its session (the outbox executor's
+// retry of a failed claim). An issue that left the workflow suspended its claims (a parked child)
+// or closed them (a child closed as done), and a lingering tree holds its members where they
+// stood, so neither tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -212,11 +218,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	working := s.standsAt()
 	failure := noticeFailure(fact)
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
+	unheld, err := e.holdsNothingFor(ctx, tx, s, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !works {
+	if unheld != "" {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, and only for the claim that failed.
@@ -224,7 +230,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
+		reason := unheld + "; nothing is held"
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason + owed})
 	}
@@ -293,6 +299,31 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// holdsNothingFor is why the failure of role's claim holds nothing of the phase of s's task
+// (claimFailed), as the words a worker-died's reason opens with, and "" where the failure holds the
+// phase. Two roles' failures hold nothing: a role that works no step of s's issue at working
+// (worksAt), and the tester whose completion the check states alone now decide (completedTestAt,
+// on the tester's row of the step s's task stands at). A hold of the second would stop the states
+// deciding the move, since a state event moves nothing out of held (checkState), and the hold's
+// retry would clear the completion (restart), so testing would be done again where the states it
+// waited for would have decided.
+func (e *Engine) holdsNothingFor(ctx context.Context, tx pgx.Tx, s TaskScope, working phase.Phase, role claim.Role) (string, error) {
+	issue := s.issue
+	works, err := e.worksAt(ctx, tx, s, working, role)
+	if err != nil {
+		return "", err
+	}
+	if !works {
+		return fmt.Sprintf("the %s does not work %s's phase %s", role, issue.Key, working), nil
+	}
+	task, place := rowStepOf(s.walk)
+	head, err := completedTestAt(ctx, tx, e.store, issue, s.at(), task, place, role)
+	if err != nil || head == "" {
+		return "", err
+	}
+	return fmt.Sprintf("the tester completed %s's testing at %s, and the check states there decide its move", issue.Key, head), nil
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges
@@ -393,11 +424,12 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 // them the notice would say nothing of why the claim failed. A held phase's fact that names no
 // cause does not name `died` either, so its reason names no death.
 //
-// A role that does not work the issue's phase keeps a reason of its own, the daemon's words alone,
-// since what its failure means for that issue is more than this says. A checking role of a closed
-// issue writes this after the look and the role it names (claimFailed), with failureCarried false
-// since that notice carries no failure record, and where this says nothing, a sentence of the
-// daemon's own; then the cause and the look that retries the claim.
+// A role whose failure holds nothing of the issue's phase keeps a reason of its own, the daemon's
+// words alone (holdsNothingFor), since what its failure means for that issue is more than this
+// says. A checking role of a closed issue writes this after the look and the role it names
+// (claimFailed), with failureCarried false since that notice carries no failure record, and where
+// this says nothing, a sentence of the daemon's own; then the cause and the look that retries the
+// claim.
 func deathReason(fact intake.ClaimFailed, failureCarried bool) string {
 	said := make([]string, 0, 2)
 	if !failureCarried && fact.Reason != "" {

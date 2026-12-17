@@ -168,8 +168,8 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:a:3:"+written+":pass"; len(got) != 1 || got[0] != want {
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:a:3:"+written+":"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's completion is of task a, at testing", key, got, want)
 	}
 	applied := facts.recorded()
@@ -263,12 +263,12 @@ func TestTheCompletionHookIsToldTheCompletingTask(t *testing.T) {
 	seedTwoTasks(t, h, several)
 	seedIssueAt(t, h, several, phase.Implementing)
 	tester := newLiveClaim(t, h, several, claim.RoleTester)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 
 	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 2})
 	seedIssueAt(t, h, one, phase.Testing)
 	alone := newLiveClaim(t, h, one, claim.RoleTester)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: alone.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: alone.writeHandoff("test", 1), HandoffVersion: 1}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: alone.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: alone.writeHandoff("test", 1), HandoffVersion: 1}))
 
 	if got, want := facts.completions(), []toldCompletion{{issue: several, task: "a"}, {issue: one, task: "a"}}; !slices.Equal(got, want) {
 		t.Fatalf("the completion hook was told %+v, want %+v: the task whose step completed, a plan of one task's among them", got, want)
@@ -303,7 +303,7 @@ func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 	var named []string
 	for _, key := range []string{delivered, waiting} {
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
-		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 		applied := facts.recorded()
 		fact, ok := applied[len(applied)-1].(intake.HandoffComplete)
 		if !ok {
@@ -390,15 +390,14 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 	seedReviewedTasks(t, h, reviewedTwice, true)
 
 	for _, tc := range []struct {
-		key           string
-		role          claim.Role
-		word, verdict string
-		want          string
+		key        string
+		role       claim.Role
+		word, want string
 	}{
-		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:implementing:a:2:%s:pass"},
-		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:implementing:a:3:%s:pass"},
-		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:implementing:a:1:%s:"},
-		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:implementing:a:1:%s:"},
+		{one, claim.RoleTester, "test", "handoff:" + one + ":1:1:1:tester:implementing:a:2:%s:"},
+		{several, claim.RoleTester, "test", "handoff:" + several + ":1:1:1:tester:implementing:a:3:%s:"},
+		{reviewed, claim.RoleReviewer, "review", "handoff:" + reviewed + ":1:1:1:reviewer:implementing:a:1:%s:"},
+		{reviewedTwice, claim.RoleReviewer, "review", "handoff:" + reviewedTwice + ":1:1:1:reviewer:implementing:a:1:%s:"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			worker := newLiveClaim(t, h, tc.key, tc.role)
@@ -412,7 +411,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 				t.Fatalf("seed the %s's row of %s: %v", tc.role, tc.key, err)
 			}
 			written := worker.writeHandoff(tc.word, 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved", Verdict: tc.verdict,
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved",
 				HandoffID: written, HandoffVersion: 1}))
 			if got, want := completionKeys(t, h, tc.key), fmt.Sprintf(tc.want, written); len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase a stands in", tc.key, got, want)
@@ -492,9 +491,9 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	ranStep(t, h, key, "b", 2, tester.token, false)
 
 	written := tester.writeHandoff("test", 1)
-	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", HandoffID: written, HandoffVersion: 1}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:"+written+":"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, which its stop holds", key, got, want)
 	}
 	applied := facts.recorded()
@@ -600,9 +599,9 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)
-	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", HandoffID: written, HandoffVersion: 1}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:"+written+":"; len(got) != 1 || got[0] != want {
 		t.Fatalf("the completion keys of %s = %q, want [%q]: a plan of one task is keyed by its issue's phase", key, got, want)
 	}
 	applied := facts.recorded()
@@ -664,9 +663,9 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tester := newLiveClaim(t, h, tc.key, claim.RoleTester)
 			written := tester.writeHandoff("test", 1)
-			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1}
 			completion(t, h.complete(request))
-			if got, want := completionKeys(t, h, tc.key), "handoff:"+tc.key+":1:1:1:tester:testing:"+tc.counted+":"+written+":pass"; len(got) != 1 || got[0] != want {
+			if got, want := completionKeys(t, h, tc.key), "handoff:"+tc.key+":1:1:1:tester:testing:"+tc.counted+":"+written+":"; len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.key, got, want)
 			}
 			request.GrantID = tester.grant(t)
@@ -676,43 +675,69 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 	}
 }
 
-// A completion the release before recorded, sent again after the upgrade, is answered
-// HANDOFF_ALREADY_RECORDED and moves nothing, whatever that release keyed it by: the plan of
+// A tester's completion the release before recorded, sent again after the upgrade, is answered
+// HANDOFF_ALREADY_RECORDED by the key that release stored, and moves nothing: the plan of
 // LEGION-226 holds one task, a, at its tester's step at pass 1, and the processed events hold the
 // key the release before's route gave the tester's completion of it, written as that release's
 // intake writes it (record's MarkProcessed, by plain SQL): the issue, its tree's and its own
 // generation, the serving run, the role, the issue's phase, the task and its pass, the handoff
-// record and the verdict, where a plan with rows puts its task before the pass. The same
-// completion through this release's route is refused naming task a, applies no fact, tells the
-// completion hook nothing, and records no key of its own.
+// record, the verdict the tester sent, and the return step a fail named, where a plan with rows
+// puts its task before the pass. Each row stores one such key: a pass, a fail, a pass whose test
+// record carries no check states serial, as a record Dispatch wrote before it stored one does, and
+// a fail that named its return step on such a record. The same completion through this release's
+// route, which sends no verdict, is refused naming task a, applies no fact, tells the completion
+// hook nothing, and records no key of its own. The rows on a record with no serial are answered so
+// too, not refused for the verdict that record leaves to the tester.
 //
-// The fault it catches is a completion key this release spells otherwise for a plan of one task, so
-// a completion the release before took is taken a second time and moves its task again (its
-// control: answerCompletion's key naming the task as `task-a` rather than `a`, its counted, under
-// which the completion is answered 200 and applied).
+// The fault it catches is a tester's completion looked up under this release's key alone, whose
+// verdict segment is empty, so a completion the release before took is taken a second time and
+// moves its task again, or is refused TESTER_VERDICT_REQUIRED where its record carries no serial
+// (its control: answerCompletion's lookup of the release before's keys removed, under which the
+// pass and the fail are answered 200 and applied, and the other two rows are refused
+// TESTER_VERDICT_REQUIRED).
 func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-226"
-	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 1})
-	seedIssueAt(t, h, key, phase.Testing)
+	for _, tc := range []struct {
+		name, verdict string
+		returnTo      *int
+		unserialed    bool
+	}{
+		{name: "a pass", verdict: "pass"},
+		{name: "a fail", verdict: "fail"},
+		{name: "a pass whose record carries no serial", verdict: "pass", unserialed: true},
+		{name: "a fail naming its return step whose record carries no serial", verdict: "fail", returnTo: new(1), unserialed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 1})
+			seedIssueAt(t, h, key, phase.Testing)
 
-	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	written := tester.writeHandoff("test", 1)
-	before := "handoff:" + key + ":1:1:1:tester:testing:a:1:" + written + ":pass"
-	if _, err := h.store.Pool().Exec(context.Background(), `insert into processed_events (source, event_id) values ('api', $1)`, before); err != nil {
-		t.Fatalf("record the release before's completion of %s: %v", key, err)
-	}
+			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			written := tester.writeHandoff("test", 1)
+			if tc.unserialed {
+				written = tester.writeUnserialedTestHandoff(1)
+			}
+			before := "handoff:" + key + ":1:1:1:tester:testing:a:1:" + written + ":" + tc.verdict
+			if tc.returnTo != nil {
+				before += fmt.Sprintf(":%d", *tc.returnTo)
+			}
+			if _, err := h.store.Pool().Exec(context.Background(), `insert into processed_events (source, event_id) values ('api', $1)`, before); err != nil {
+				t.Fatalf("record the release before's completion of %s: %v", key, err)
+			}
 
-	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}),
-		http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase testing of task a (pass 1 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("the completion the release before recorded applied %#v, want no fact", got)
-	}
-	if got := facts.completions(); len(got) != 0 {
-		t.Fatalf("the completion the release before recorded told the hook %+v, want nothing", got)
-	}
-	if got := completionKeys(t, h, key); len(got) != 1 || got[0] != before {
-		t.Fatalf("the completion keys of %s = %q, want only the release before's [%q]", key, got, before)
+			refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1,
+				ReturnTo: tc.returnTo}),
+				http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
+				"the tester completion of phase testing of task a (pass 1 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("the completion the release before recorded applied %#v, want no fact", got)
+			}
+			if got := facts.completions(); len(got) != 0 {
+				t.Fatalf("the completion the release before recorded told the hook %+v, want nothing", got)
+			}
+			if got := completionKeys(t, h, key); len(got) != 1 || got[0] != before {
+				t.Fatalf("the completion keys of %s = %q, want only the release before's [%q]", key, got, before)
+			}
+		})
 	}
 }

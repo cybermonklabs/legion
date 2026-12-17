@@ -549,13 +549,13 @@ func (r *cutoverRig) roots() []cutoverIssue {
 }
 
 // cutoverMergerRow is what a repair that selects a merger can change of it: the handoff it clears
-// on the merger's phases row (workflow's clearHandoff empties the commit, the verdict, the summary
-// and the completion's time) and the entry a start is built from, which a phase worker's run holds
+// on the merger's phases row (workflow's clearHandoff empties the commit, the summary and the
+// completion's time) and the entry a start is built from, which a phase worker's run holds
 // (record.RunEntry, roleEntryRun).
 type cutoverMergerRow struct {
-	handoff, verdict, summary, completed string
-	entry                                int64
-	task                                 string
+	handoff, summary, completed string
+	entry                       int64
+	task                        string
 }
 
 // mergerRow reads issue's merger phases row, and the entry and task of the run that raised its
@@ -565,9 +565,9 @@ func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRo
 	var row cutoverMergerRow
 	var rowEntry int64
 	var rowTask string
-	if err := r.pool.QueryRow(context.Background(), `select handoff_commit, verdict, summary, completed_at::text, entry, entry_task
+	if err := r.pool.QueryRow(context.Background(), `select handoff_commit, summary, completed_at::text, entry, entry_task
 		from phases where issue = $1 and role = $2`, issue.key, string(claim.RoleMerger)).Scan(
-		&row.handoff, &row.verdict, &row.summary, &row.completed, &rowEntry, &rowTask); err != nil {
+		&row.handoff, &row.summary, &row.completed, &rowEntry, &rowTask); err != nil {
 		t.Fatalf("read %s's merger phases row: %v", issue.key, err)
 	}
 	var run record.Run

@@ -145,7 +145,7 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 			if got := issuePhase(t, pool); got != phase.Implementing {
 				t.Fatalf("after the person's request for changes the issue is in %s, want implementing", got)
 			}
-			backToReviewing(t, apply, 3)
+			backToReviewing(t, pool, apply, 3)
 			next := reviewerEntry(t, pool)
 			task := next.Entry.Task
 			readsReviewingTask(t, "the next round", task, 3)
@@ -204,7 +204,7 @@ func TestAReviewOfTheRoundBeforeAReadmissionMovesNoCommitWhateverTimeGitHubGives
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the person's request for changes the issue is in %s, want implementing", got)
 	}
-	backToReviewing(t, apply, 3)
+	backToReviewing(t, pool, apply, 3)
 	next := reviewerEntry(t, pool)
 	task := next.Entry.Task
 	readsReviewingTask(t, "the next round", task, 3)
@@ -273,7 +273,7 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			entered := engine.now()
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, apply, 2)
+			backToReviewing(t, pool, apply, 2)
 			before, beforeEntry := reviewerRow(t, pool), reviewerEntry(t, pool)
 			if before.ReviewedHead != headOne {
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", before.ReviewedHead, headOne)
@@ -352,15 +352,17 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			var logs bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 			apply := applyFacts(t, pool, engine)
+			state, id := testedFact(t, pool, "LEGION-208", headOne, true)
+			apply(id, state)
 			if result := apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
-				Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1}); result.Refusal != nil {
+				Summary: "tested", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))}); result.Refusal != nil {
 				t.Fatalf("round 1's tester was refused: %+v", result.Refusal)
 			}
 			assertPhase(t, pool, phase.Reviewing)
 			first := reviewerEntry(t, pool).Entry.Entry
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, apply, 2)
+			backToReviewing(t, pool, apply, 2)
 			standing, standingEntry := reviewerRow(t, pool), reviewerEntry(t, pool)
 			if standing.ReviewedHead != headOne || standingEntry.Entry.Entry <= first {
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q on entry %d, want %s on an entry above round 1's %d",

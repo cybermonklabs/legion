@@ -435,8 +435,9 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 
 // A move into the task's implementation step drops the record's merge forward, as a move into
 // implementing does: the agent of that step works the head there, and a head it pushes is read for
-// a conflict of its own. In `coder tester` the tester's fail returns the task to the coder's step,
-// which runs as step. The control is the tester's fail on the default steps, into implementing. No
+// a conflict of its own. In `coder tester` failing check states at the head the tester names return
+// the task to the coder's step, which runs as step. The control is the same fail on the default
+// steps, into implementing. No
 // conflict interrupts a tester's round (classify.ConflictDefersForRound), so the ask each case
 // stands on is one an earlier release made in testing (asksWhereItStands, legacyRoundAsk).
 func TestAMoveIntoTheImplementationStepDropsTheMergeForward(t *testing.T) {
@@ -464,9 +465,11 @@ func TestAMoveIntoTheImplementationStepDropsTheMergeForward(t *testing.T) {
 			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Testing {
 				t.Fatalf("the record's merge forward = %+v, want the one asked in testing", asked)
 			}
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-				Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "fail", Commit: conflictHead,
-				HandoffRecord: "test-1", HandoffVersion: 1})
+			failedAt := readsAfter(2 * time.Minute)
+			testedAs(t, pool, failedAt, "LEGION-208", conflictHead, false)
+			applyRefusingNothing(t, pool, failedAt, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+				Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Commit: conflictHead,
+				HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			if got := issuePhase(t, pool); got != tc.back {
 				t.Fatalf("after the tester's fail the issue is in %s, want %s", got, tc.back)
 			}

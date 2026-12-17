@@ -55,13 +55,16 @@ func walkAt(t *testing.T, w Walk, p phase.Phase) Walk {
 
 // completes applies role's completion of its step of LEGION-208 with the handoff record word-n at
 // version n, through the completion route (intake.ApplyFact), which writes the role's phases row.
+// For a tester, it reports the pull request's head and applies passing check states at that head
+// before the completion.
 func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, word string, n int) {
 	t.Helper()
 	token := wakeTokenOf(t, "LEGION-208", role)
 	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: token,
 		Summary: "done", Commit: "head", HandoffRecord: word + "-" + string(rune('0'+n)), HandoffVersion: n}
 	if role == claim.RoleTester {
-		fact.Verdict = "pass"
+		fact.Commit, fact.StatesSerial = recordedPR(t, pool, fact.Issue).HeadSHA, new(int64(0))
+		testedAs(t, pool, engine, fact.Issue, fact.Commit, true)
 	}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion %s version %d was refused: %+v", role, word, n, result.Refusal)
@@ -406,7 +409,8 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		completes(t, pool, engine, claim.RolePlanner, "plan", 1)
 		completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-		if result := applyFacts(t, pool, engine)("fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
+		testedAs(t, pool, engine, root.Key, headOne, false)
+		if result := applyFacts(t, pool, engine)("fail-1", testerCompletion(t, root.Key, 1, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
 		}
 		planner := lastStart(t, pool, root.Key, claim.RolePlanner)
@@ -640,7 +644,7 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tester := record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1, Verdict: "pass"}
+	tester := record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1}
 	written := task(issue, at, tester, "the reviewer asked again")
 
 	for _, label := range []string{"Phase", "Task", "Steps", "Task text", "reported", "Handoff", "Pull request", "Reason"} {

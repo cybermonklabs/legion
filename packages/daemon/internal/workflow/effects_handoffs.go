@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,16 +14,19 @@ import (
 )
 
 // clearHandoff empties the handoff a role reported for its previous phase — its commit, the
-// Dispatch handoff record it named, its verdict and summary, and the review round's decision,
-// which ends with the round — keeping its claim, the record it last named (LastHandoff) and the
-// review rounds, when a transition starts it on a new phase. A role's recorded handoff is then
-// always its current phase's: the implementer's round-1 commit cannot advance round 2, a reviewer
-// starting round 2 or a tester starting a new round reads as not completed until it completes
-// again (record.PhaseRow.Completed), a merger sent back has no summary until its next one, and no
-// round inherits an earlier decision. The architect reports no handoff, so it has none to clear:
-// its phases row holds only the entry it was handed work on (EnterArchitect), which no move
-// between phases clears. The row cleared is role's row where w's task stands (phaseRowOn), so a
-// step that runs again clears its own row and leaves the report of every other step of the role.
+// Dispatch handoff record it named and its check states serial, the step it named to return to,
+// the inputs it named failed, its summary, a deployment role's verdict, and the review round's
+// decision, which ends with the round — keeping its claim, the record it last named (LastHandoff)
+// and the review rounds, when a transition starts it on a new phase. A role's recorded handoff is
+// then always its current phase's: the implementer's round-1 commit cannot advance round 2, a
+// reviewer starting round 2 or a tester starting a new round reads as not completed until it
+// completes again (record.PhaseRow.Completed), so no earlier test record's serial decides a later
+// testing move, a merger sent back has no summary until its next one, and no round inherits an
+// earlier decision.
+// The architect reports no handoff, so it has none to clear: its phases row holds only the entry it
+// was handed work on (EnterArchitect), which no move between phases clears. The row cleared is
+// role's row where w's task stands (phaseRowOn), so a step that runs again clears its own row and
+// leaves the report of every other step of the role.
 func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
@@ -91,13 +95,17 @@ func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue stri
 // on cannot drift apart. It is a struct of its own, and not record.PhaseRow, because the decision
 // is a comparison and a phase row cannot be compared: the row holds the map of its backward moves
 // (record.PhaseRow.BackwardMoves), and Go refuses == on a struct type that holds a map whatever
-// its values are, two nil maps included.
+// its values are, two nil maps included. For the same reason it holds the failed inputs the row
+// names (record.PhaseRow.FailedTasks) as one string, each task id on a line of its own.
 type phaseHandoff struct {
 	commit         string
 	dispatchRecord string
 	version        int
-	verdict        string
+	statesSerial   *int64
+	returnTo       int
+	failedTasks    string
 	summary        string
+	verdict        string
 	decision       *record.ReviewDecision
 	completedAt    time.Time
 }
@@ -105,7 +113,8 @@ type phaseHandoff struct {
 // handoffOf is the handoff row carries.
 func handoffOf(row record.PhaseRow) phaseHandoff {
 	return phaseHandoff{commit: row.HandoffCommit, dispatchRecord: row.HandoffRecord, version: row.HandoffVersion,
-		verdict: row.Verdict, summary: row.Summary, decision: row.Decision, completedAt: row.CompletedAt,
+		statesSerial: row.StatesSerial, returnTo: row.ReturnTo, failedTasks: strings.Join(row.FailedTasks, "\n"), summary: row.Summary,
+		verdict: row.Verdict, decision: row.Decision, completedAt: row.CompletedAt,
 	}
 }
 
@@ -113,7 +122,11 @@ func handoffOf(row record.PhaseRow) phaseHandoff {
 // named, its rounds and their counts — left as it stands.
 func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = h.commit, h.dispatchRecord, h.version
-	row.Verdict, row.Summary, row.Decision = h.verdict, h.summary, h.decision
+	row.StatesSerial, row.ReturnTo, row.Summary, row.Verdict, row.Decision = h.statesSerial, h.returnTo, h.summary, h.verdict, h.decision
+	row.FailedTasks = nil
+	if h.failedTasks != "" {
+		row.FailedTasks = strings.Split(h.failedTasks, "\n")
+	}
 	row.CompletedAt = h.completedAt
 	return row
 }

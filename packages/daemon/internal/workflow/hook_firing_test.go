@@ -94,7 +94,18 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Run("one role message for each role the hook names", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(50, oneFiring)
-		seedWorkBackIssue(t, pool, "h0")
+		seedWorkBackIssue(t, pool, headOne)
+
+		// A tester's fail, sent as a plugin before the check states sends it, moves nothing back
+		// and fires nothing: the testing move reads no verdict and waits for Dispatch's states at
+		// the head the completion names.
+		standsIn(t, pool, phase.Testing, "testing")
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester,
+			Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))})
+		if got, prompts := storedIssue(t, pool, "LEGION-208").Phase, hookPrompts(t, pool); got != phase.Testing || len(prompts) != 0 {
+			t.Fatalf("after a tester's fail with no state at %s the issue stands in %s with %d hook messages, want testing and none", headOne, got, len(prompts))
+		}
 
 		testerFails(t, pool, engine, "1")
 
@@ -118,7 +129,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Run("an issue whose reviewer has never started", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(50, oneFiring)
-		seedWorkBackIssue(t, pool, "h0")
+		seedWorkBackIssue(t, pool, headOne)
 
 		// The move is the tester's, so no fact of this run writes the reviewer a phases row: the
 		// reviewer has run no phase, holds no claim and no session, and the hook names it all the
@@ -171,7 +182,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		engine := workBackEngine(50,
 			Hook{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
 			Hook{Name: "review-loop", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleReviewer}, Prompt: readTheThreads})
-		seedWorkBackIssue(t, pool, "h0")
+		seedWorkBackIssue(t, pool, headOne)
 
 		testerFails(t, pool, engine, "1")
 
@@ -250,9 +261,15 @@ func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *tes
 		Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar}}
 	root, implemented, tester := numberedImplementerAtTesting(t, pool, engine)
 
+	// The tester gives no verdict: the check state at the head it tested fails its step. The pull
+	// request stands at a full commit, which that state is keyed by.
+	pr := recordedPR(t, pool, root.Key)
+	pr.HeadSHA = headOne
+	seedPR(t, pool, pr)
+	testedAs(t, pool, engine, root.Key, headOne, false)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Issue: root.Key, Generation: root.Generation,
-		Task: "a", Role: claim.RoleTester, Claim: tester.Claim, Entry: tester.Entry.Entry, Commit: "head",
-		Verdict: "fail", Summary: "the implementation needs a fix", HandoffRecord: "numbered-test", HandoffVersion: 1})
+		Task: "a", Role: claim.RoleTester, Claim: tester.Claim, Entry: tester.Entry.Entry, Commit: headOne,
+		Summary: "the implementation needs a fix", HandoffRecord: "numbered-test", HandoffVersion: 1, StatesSerial: new(int64(0))})
 
 	prompts := hookPrompts(t, pool)
 	if len(prompts) != 1 || prompts[0].Role != claim.RoleImplementer || prompts[0].Claim != implemented.Claim {

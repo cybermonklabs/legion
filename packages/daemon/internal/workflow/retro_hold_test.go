@@ -525,8 +525,8 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 			t.Fatalf("the retro's task = %q, want it to say %q", starts[0].Task, says)
 		}
 	}
-	if strings.Contains(starts[0].Task, testerVerdictLabel) {
-		t.Fatalf("the retro's task = %q, want no %s: the report is the checker's", starts[0].Task, testerVerdictLabel)
+	if strings.Contains(starts[0].Task, "Tester's verdict") {
+		t.Fatalf("the retro's task = %q, want no tester verdict: the report is the checker's", starts[0].Task)
 	}
 }
 

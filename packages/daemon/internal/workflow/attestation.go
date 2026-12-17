@@ -18,7 +18,11 @@ import (
 
 // completionAttestations validates the complete read before handoff writes anything. The proof
 // is produced by the route's GitHub read, and is fenced against this transaction's source heads,
-// step, entry and join attempt. An unchanged joined read needs no second network operation.
+// step, entry and join attempt. An unchanged joined read needs no second network operation. A
+// tester's read is validated here as every attester's is, and the inputs it names failed only for
+// being inputs of its step, but its rows are written once its step is decided, by the check states
+// or, where its test record carries no serial, by its verdict at its completion
+// (testerAttestations), so this returns none of them.
 func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fact intake.HandoffComplete, current bool) ([]record.Attestation, *intake.Refusal) {
 	if !current || s.plan == nil || !s.plan.TaskAttestations || s.walk.Place.Kind != record.PlaceStep {
 		if len(fact.FailedTasks) > 0 {
@@ -29,6 +33,12 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 	w := s.of(fact.Role).walk
 	inputs := s.plan.AttestedInputs(w.Task, w.Place.Position)
 	fails := fact.Verdict == "fail" || fact.Role == claim.RoleReviewer && (len(fact.FailedTasks) > 0 || row.Decision != nil && row.Decision.State == "changes_requested")
+	if fact.Role == claim.RoleTester {
+		// The states at the tested head decide a tester's step, so the inputs it names are failed
+		// only once they do (testerAttestations); where its test record carries no serial, no state
+		// of that head is published and its own verdict decides, at its completion.
+		fails = len(fact.FailedTasks) > 0 || fact.StatesSerial == nil && fact.Verdict == "fail"
+	}
 	failed, refusal := intake.AttestationReport(s.plan, w.Task, w.Place.Position, fact.FailedTasks, fails)
 	if refusal != nil {
 		return nil, refusal
@@ -60,6 +70,9 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 			return nil, refused("ATTESTATION_OLD_HEAD", fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", fact.Commit, id, source)).Refusal
 		}
 	}
+	if fact.Role == claim.RoleTester {
+		return nil, nil
+	}
 	result := make([]record.Attestation, 0, len(inputs))
 	for _, id := range inputs {
 		verdict := "pass"
@@ -74,6 +87,64 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 			Verdict: verdict, Report: fact.HandoffRecord})
 	}
 	return result, nil
+}
+
+// testerAttestations writes the tester's attestation of each input of its step once that step is
+// decided, by the check states at the head it tested or, where its test record carries no serial,
+// by its verdict (verdictMove), row being the tester's completion and fails saying the step
+// failed: every input passes on a pass, whatever inputs the completion named failed; on a fail the
+// inputs it named (record.PhaseRow.FailedTasks) fail and the others pass, and where it named none
+// every input fails. For one input that is the rule a completion's fail follows
+// (intake.AttestationReport); for several, that rule refuses a fail that names none, but a fail of
+// the states is decided after the completion was taken, so nothing can be refused and every input
+// fails. The rows are the
+// ones a completion writes (completionAttestations): the read head is the head the tester tested,
+// fenced as the completion was, by the source heads the plan holds now, read directly or through
+// the joined read the completion kept (record.PlanTask.JoinedHead). A source the tester did not
+// read writes nothing, and nor does a step that attests no input or a row of another step. It
+// returns s with the plan read again where it wrote, since a pass of every attester can finish a
+// task.
+func (e *Engine) testerAttestations(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fails bool) (TaskScope, error) {
+	if s.plan == nil || !s.plan.TaskAttestations {
+		return s, nil
+	}
+	w := s.of(claim.RoleTester).walk
+	if w.Place.Kind != record.PlaceStep || row.StepTask != w.Task || row.StepPlace != w.Place.Position {
+		return s, nil
+	}
+	inputs := s.plan.AttestedInputs(w.Task, w.Place.Position)
+	expected, ready := s.plan.CompletionInputs(w.Task, w.Place.Position)
+	if len(inputs) == 0 || !ready {
+		return s, nil
+	}
+	task, _ := s.plan.TaskOf(w.Task)
+	for _, id := range inputs {
+		source := expected[id]
+		if row.HandoffCommit == "" || !(row.HandoffCommit == source || task.JoinedHead == row.HandoffCommit && task.JoinedInputs[id] == source) {
+			return s, nil
+		}
+	}
+	run, err := e.entryRunOn(ctx, tx, s.issue, w, claim.RoleTester)
+	if err != nil {
+		return s, err
+	}
+	failed := row.FailedTasks
+	if fails && len(failed) == 0 {
+		failed = inputs
+	}
+	for _, id := range inputs {
+		verdict := "pass"
+		if fails && slices.Contains(failed, id) {
+			verdict = "fail"
+		}
+		if err := e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: w.Task,
+			Position: w.Place.Position, Entry: run.Entry.Entry, Attempt: w.JoinAttempt, SourceHead: expected[id], ReadHead: row.HandoffCommit,
+			Verdict: verdict, Report: row.HandoffRecord}); err != nil {
+			return s, err
+		}
+	}
+	s.plan, err = e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
+	return s, err
 }
 
 func (e *Engine) keepCompletionAttestations(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, evidence []record.Attestation) error {
@@ -401,7 +472,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
+				report.row, pr, moveWhy{Reason: why}, open, back.walk.endingRole(back.at()), nil); err != nil {
 				return err
 			}
 			continue
@@ -492,7 +563,7 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	if len(open) > 0 {
 		if err := e.holdForChildren(ctx, tx, s, TriggerBackward, to, place, record.PhaseRow{}, pr,
-			"read the corrected joined inputs", open, s.walk.endingRole(s.at()), nil); err != nil {
+			moveWhy{Reason: "read the corrected joined inputs"}, open, s.walk.endingRole(s.at()), nil); err != nil {
 			return err
 		}
 		_, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.Task, e.now())
@@ -513,7 +584,9 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // joinedAttestationNeedsRejoin checks every report held at a joined attestation wait. The lead's
 // pass cannot hide a later step's failure, and an input-head change requires a fresh join.
-func joinedAttestationNeedsRejoin(stored *record.StoredPlan, task record.PlanTask, w Walk, rows []record.PhaseRow) bool {
+// testerFailed says the tester's step failed (testerFailedAt): by the check states at the head it
+// tested, or by its verdict where its test record carries no serial.
+func joinedAttestationNeedsRejoin(stored *record.StoredPlan, task record.PlanTask, w Walk, rows []record.PhaseRow, testerFailed bool) bool {
 	if stored.Implements(task.Task) {
 		return false
 	}
@@ -523,11 +596,26 @@ func joinedAttestationNeedsRejoin(stored *record.StoredPlan, task record.PlanTas
 	for _, position := range w.joinAt(task.Place) {
 		role := record.PlaceRoleAt(w.Steps, record.TaskPlace{Kind: record.PlaceStep, Position: position})
 		row, _ := record.StepRowOf(rows, role, task.Task, position)
-		if row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested" {
+		if role == claim.RoleTester && testerFailed || row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested" {
 			return true
 		}
 	}
 	return false
+}
+
+// testerFailedAt says the tester's step failed, row being its completion and pr the pull request
+// of its task: the check states at the head it tested fail it (judgeTested), or, where its test
+// record carries no serial, its own verdict does (verdictMove). It is false for a row of another
+// role and for a judgement that still waits.
+func (e *Engine) testerFailedAt(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (bool, error) {
+	if row.Role != claim.RoleTester || !row.Completed() {
+		return false, nil
+	}
+	if row.StatesSerial == nil {
+		return row.Verdict == "fail", nil
+	}
+	judged, err := e.judgeTested(ctx, tx, issue, row, pr)
+	return judged.back != nil, err
 }
 
 // settleAttestations is run for every relevant fact, including boot/replay and late head facts.
@@ -581,15 +669,26 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				if err != nil {
 					return err
 				}
-				if joinedAttestationNeedsRejoin(stored, task, s.walk, rows) {
+				pr, err := e.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				testerFailed := false
+				for _, position := range s.walk.joinAt(task.Place) {
+					if record.PlaceRoleAt(s.walk.Steps, record.TaskPlace{Kind: record.PlaceStep, Position: position}) != claim.RoleTester {
+						continue
+					}
+					tester, _ := record.StepRowOf(rows, claim.RoleTester, task.Task, position)
+					tester.Issue, tester.Role = issue.Key, claim.RoleTester
+					if testerFailed, err = e.testerFailedAt(ctx, tx, *issue, tester, pr); err != nil {
+						return err
+					}
+				}
+				if joinedAttestationNeedsRejoin(stored, task, s.walk, rows, testerFailed) {
 					if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
 						return err
 					}
 					continue
-				}
-				pr, err := e.scopePullRequestRow(ctx, tx, s)
-				if err != nil {
-					return err
 				}
 				if err := e.settleJoin(ctx, tx, s, pr); err != nil {
 					return err
@@ -606,16 +705,20 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				// their entry until the first report is delivered to the returned work.
 				continue
 			}
-			rejected := row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
+			pr, err := e.scopePullRequestRow(ctx, tx, s)
+			if err != nil {
+				return err
+			}
+			testerFailed, err := e.testerFailedAt(ctx, tx, *issue, row, pr)
+			if err != nil {
+				return err
+			}
+			rejected := testerFailed || row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
 			if !stored.Implements(task.Task) && (rejected || !joinedCurrent(stored, task)) {
 				if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
 					return err
 				}
 				continue
-			}
-			pr, err := e.scopePullRequestRow(ctx, tx, s)
-			if err != nil {
-				return err
 			}
 			if at := s.walk.placePhase(); at == phase.Reviewing {
 				pulls, err := e.roundPullsOn(ctx, tx, s, pr)
@@ -628,7 +731,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			}
 			// The attestation wait ended this step's run. Its historical pr judges the pass;
 			// transition leaves the next start to choose and record its own pull request.
-			if err := e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr, ""); err != nil {
+			if err := e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr, moveWhy{}); err != nil {
 				return err
 			}
 		}

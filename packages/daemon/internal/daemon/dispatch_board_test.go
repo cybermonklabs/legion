@@ -421,7 +421,9 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 }
 
 // handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
-// `dispatch handoff-write` leaves it, and answers its id for the completion to name.
+// `dispatch handoff-write` leaves it, and answers its id for the completion to name. A test record
+// carries the check states serial Dispatch stores on every test record it takes, 0 here, as for an
+// issue with no state event yet.
 func (b *liveDispatch) handoff(key, word, session string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -429,6 +431,9 @@ func (b *liveDispatch) handoff(key, word, session string) string {
 	b.handoffs[id] = map[string]any{
 		"id": id, "issue_key": key, "phase": word, "version": 1, "created_at": "2026-10-27T00:00:00Z",
 		"author": map[string]any{"kind": "session", "id": session}, "body": "{}",
+	}
+	if word == "test" {
+		b.handoffs[id]["check_states_serial"] = 0
 	}
 	return id
 }

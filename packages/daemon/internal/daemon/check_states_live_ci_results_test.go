@@ -12,40 +12,46 @@ import (
 )
 
 // The case group ci-results-from-record: Dispatch takes a CI job's result for a check's state from
-// the listener's CI record of the head, read through delivery.CIRecords, and never from GitHub.
-// Each row drives one issue of its own, whose Verification document holds k3, a before_merge check
-// whose ci_check names the CI job acme-unit, and its one pull request on liveRepo; every webhook
-// goes to the real listener, and each state is read as Dispatch published it on the broker, as
-// Dispatch's check_states holds it, and as the daemon took it (its store and its engine's line). In
-// every row the stand-in of GitHub's log holds no request attributable to state settlement
-// (settler-requests).
+// the listener's CI record of the head, read through delivery.CIRecords, and never from GitHub, and
+// stores that state, sending it to nobody. Each row drives one issue of its own, whose Verification
+// document holds k3, a before_merge check whose ci_check names the CI job acme-unit, and its one
+// pull request on liveRepo; every webhook goes to the real listener, and each state is read as
+// Dispatch's check_states holds it. In every row the stand-in of GitHub's log holds no request
+// attributable to state settlement (settler-requests), and Dispatch stores the row's states naming
+// no event and raises no serial, the broker carries no check.state_changed of the row's issue, and
+// the daemon holds no state of it (storedNotSent: states-stored, no-state-event,
+// daemon-holds-none).
 //
-//   - before-start: #n opens at H; with Dispatch stopped, the terminal success of acme-unit at H
-//     reaches the listener, which records it and is killed before its summary loop settles it, so
-//     no CI event of it reaches the bus. Dispatch starts again, and with the listener still down,
-//     the first state of k3 at H after the start is yes (initial-event). The listener then starts
-//     again.
-//   - record-only: #n opens at H, and acme-unit's one check_run delivery is its terminal success:
-//     the record holds it, the listener settles the head, and k3 at H is published yes (yes).
+//   - before-start: #n opens at H, and Dispatch stores k3 there not yes (head-state); with Dispatch
+//     stopped, the terminal success of acme-unit at H reaches the listener, which records it and is
+//     killed before its summary loop settles it, so no CI event of it reaches the bus. Dispatch
+//     starts again, and with the listener still down, it stores k3 at H yes (initial-event). The
+//     listener then starts again.
+//   - record-only: #n opens at H, and Dispatch stores k3 there not yes (head-state); acme-unit's one
+//     check_run delivery is its terminal success: the record holds it, the listener settles the
+//     head, and Dispatch stores k3 at H yes (yes).
 //   - late-terminal: #n opens at H and acme-unit's check run starts (in_progress): the state of k3
-//     at H the record publishes then is not yes (no-yes-before-terminal), and for statesHold after
-//     it no yes comes. Then its terminal success arrives at the listener, which settles the head, and
-//     k3 at H is published yes after that settlement (yes-after-settlement).
+//     at H Dispatch stores then is not yes, with the CI case not_completed
+//     (no-yes-before-terminal), and for statesHold after it Dispatch stores no yes. Then its
+//     terminal success arrives at the listener, which settles the head, and Dispatch stores k3 at H
+//     yes after that settlement (yes-after-settlement).
 //   - former-head: #n opens at H1 while acme-unit runs there, the terminal success of acme-unit at
-//     H2 is recorded, and #n moves from H1 to H2 (synchronize). k3 at H2 is published yes (h2-yes);
-//     k3 at H1 is never published yes, and Dispatch and the daemon hold it not yes
-//     (no-yes-at-h1); once a CI reconcile pass has run past the move and taken up H2 (h2-taken-up),
-//     no request of any maker has read H1 from GitHub (no-read-of-h1). Both of #n's events carry
-//     GitHub's updated_at of more than cireconcile.UnreadGrace ago, so the pass takes each head up
-//     at once, as it takes up a head whose webhooks have had their grace.
+//     H2 is recorded, and #n moves from H1 to H2 (synchronize). Dispatch stores k3 at H2 yes
+//     (h2-yes), and for statesHold after it k3 at H1 not yes (no-yes-at-h1); once a CI reconcile
+//     pass has run past the move and taken up H2 (h2-taken-up), no request of any maker has read H1
+//     from GitHub (no-read-of-h1). Both of #n's events carry GitHub's updated_at of more than
+//     cireconcile.UnreadGrace ago, so the pass takes each head up at once, as it takes up a head
+//     whose webhooks have had their grace.
 //   - recovered-current: two pull requests whose events are as old (statesBackdated). #c opens at
 //     Hc and no webhook of acme-unit at Hc ever reaches the listener, while GitHub holds its
 //     terminal success: the CI reconcile pass reads Hc from GitHub (recovery-read), writes the run
-//     into the record, the listener settles Hc, and k3 at Hc is published yes after that read and
-//     that settlement and never before the read (current-yes). #e was opened at He with acme-unit
-//     running there before the first row (prepareExpired), and GitHub holds its terminal success
-//     since: the record of He expires (expired), the pass reads He again (expired-recovery-read),
-//     and k3 at He is published yes after that read and a settlement of #e (expired-yes).
+//     into the record, and Dispatch stores k3 at Hc yes after that read and never before it
+//     (current-yes), and the listener settles Hc after the read (current-settled). The pass stores
+//     the state from the record it repaired, so the yes and the settlement come in either order. #e
+//     was opened at He with acme-unit running there before the first row (prepareExpired), and
+//     GitHub holds its terminal success since: the record of He expires (expired), the pass reads
+//     He again (expired-recovery-read), and Dispatch stores k3 at He yes after that read
+//     (expired-yes), and the listener settles #e after it (expired-settled), in either order.
 
 // statesCIResultsGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesCIResultsGroup = "ci-results-from-record"
@@ -57,8 +63,8 @@ var statesCIResultsRows = []string{"before-start", "record-only", "late-terminal
 
 // statesCIResultsIssues is each issue of the group, by its row.
 var statesCIResultsIssues = []statesIssueSpec{
-	{row: "before-start", title: "A terminal success held before the settler starts is published at its first pass"},
-	{row: "record-only", title: "A terminal success in the CI record is published yes"},
+	{row: "before-start", title: "A terminal success held before the settler starts is stored at its first pass"},
+	{row: "record-only", title: "A terminal success in the CI record is stored yes"},
 	{row: "late-terminal", title: "A run in progress stays not yes until its terminal success arrives"},
 	{row: "former-head", title: "The new head's success never makes the former head pass"},
 	{row: "recovered-current", title: "A current head whose terminal webhook was lost is recovered"},
@@ -79,8 +85,8 @@ The unit tests pass at the head.
 // statesWait bounds each wait for what a row's drive must bring: a state, a settlement, a read.
 const statesWait = 90 * time.Second
 
-// statesHold is how long late-terminal watches for a yes that must not come before the terminal
-// event: well past the listener's debounce (five seconds).
+// statesHold is how long late-terminal and former-head watch for a yes that must not come: well
+// past the listener's debounce (five seconds).
 const statesHold = 10 * time.Second
 
 // statesBackdated is how old GitHub's updated_at is in each pull_request delivery of former-head
@@ -153,48 +159,16 @@ func (r *statesProof) open(issue *statesIssue, head string, updated time.Time) s
 	return pull
 }
 
-// isYes judges a state event.
-func isYes(event statesEvent) bool { return event.state == "yes" }
-
-// awaitState waits up to statesWait for an event of k3 at head of issue read at or after from that
-// want holds, and ends the row at assertion, naming the events it read, where none comes.
-func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time, after, assertion string, want func(statesEvent) bool) statesEvent {
+// openedNotYes waits for Dispatch to store the first state of k3 at head of issue, whose pull
+// request was just opened there with no run of acme-unit in the record, and ends the row at
+// head-state unless it is not yes: a yes later in the row is then a change Dispatch stored.
+func (r *statesProof) openedNotYes(issue *statesIssue, head string) statesStoredState {
 	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		events := r.bus.statesOf(issue.key, "k3", head, from)
-		for _, event := range events {
-			if want(event) {
-				return event
-			}
-		}
-		if time.Now().After(deadline) {
-			r.fail(assertion, "no state of k3 at %.12s of %s that the row waits for came within %s of %s; the bus carried: %s",
-				head, issue.key, statesWait, after, eventLines(events))
-		}
-		time.Sleep(100 * time.Millisecond)
+	first := r.awaitStored(issue, "k3", head, "the opened delivery", "head-state", func(statesStoredState) bool { return true })
+	if isYes(first) {
+		r.fail("head-state", "Dispatch stored k3 at %.12s of %s as %s once its pull request opened, before any run of %s reached the record", head, issue.key, first, statesCIJob)
 	}
-}
-
-// daemonHoldsYes holds that the daemon took the yes of k3 at head of issue: its store holds yes,
-// and its engine logged that it holds it. It waits up to statesWait, the daemon's intake reading
-// the event off its durable as Dispatch's outbox published it.
-func (r *statesProof) daemonHoldsYes(issue *statesIssue, event statesEvent) {
-	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		held, ok := r.daemonHolds(issue.key, event.repo, event.head, "k3")
-		lines := r.engineHeld(issue.key, "k3", event.head, "yes")
-		if ok && held.State == "yes" && len(lines) > 0 {
-			r.note("read back: the daemon holds k3 at %.12s of %s %s at Dispatch's sequence %d, and its engine logged %q", event.head, issue.key, held.State, held.Seq, statesHeldLine)
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("daemon-holds-yes", "within %s of the yes on the bus the daemon holds k3 at %.12s of %s as %+v (held %t) and its engine logged %d %q lines of yes",
-				statesWait, event.head, issue.key, held, ok, len(lines), statesHeldLine)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	return first
 }
 
 // noSettlerRequests holds that the stand-in's log holds no request attributable to state settlement
@@ -214,8 +188,8 @@ func (r *statesProof) beforeStart() {
 	from := time.Now()
 	head := issue.head("opened")
 	pull := r.open(issue, head, time.Now())
-	first := r.awaitState(issue, head, from, "the opened delivery", "head-state", func(statesEvent) bool { return true })
-	r.note("opened #%d at %.12s: k3 there is %s", pull.number, head, first)
+	first := r.openedNotYes(issue, head)
+	r.note("opened #%d at %.12s: Dispatch stores k3 there %s", pull.number, head, first)
 
 	r.dispatch.stop()
 	r.note("stopped Dispatch (SIGINT)")
@@ -245,21 +219,18 @@ func (r *statesProof) beforeStart() {
 	r.dispatchStarted = restarted
 	r.dispatch.start()
 	r.note("started Dispatch again on its database and its broker, with the listener still down")
-	yes := r.awaitState(issue, head, restarted, "Dispatch's start", "initial-event", func(statesEvent) bool { return true })
-	if !isYes(yes) {
-		r.fail("initial-event", "the first state of k3 at %.12s of %s after Dispatch's start is %s, want yes from the record it holds", head, issue.key, yes)
-	}
+	yes := r.awaitStored(issue, "k3", head, "Dispatch's start", "initial-event", isYes)
 	if yes.ciCase != "success" {
-		r.fail("initial-event", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
+		r.fail("initial-event", "Dispatch stored the yes of k3 at %.12s with the CI case %q, want success", head, yes.ciCase)
 	}
 	if settled := r.bus.settlementsOf(pull.number, written); len(settled) > 0 {
 		r.fail("no-ci-event", "the bus carried %d settlements of #%d between the record's write and the yes, so the yes did not come from the start alone", len(settled), pull.number)
 	}
-	r.note("read back: %s after Dispatch's start, %s; no CI event of #%d reached the bus", yes, yes.at.Sub(restarted).Round(time.Millisecond), pull.number)
+	r.note("read back: Dispatch stores k3 at %.12s %s, read %s after its start; no CI event of #%d reached the bus", head, yes, yes.at.Sub(restarted).Round(time.Millisecond), pull.number)
 	r.listener.start()
 	listenerDown = false
 	r.note("started the listener again")
-	r.daemonHoldsYes(issue, yes)
+	r.storedNotSent(issue, head)
 	r.noSettlerRequests(from)
 }
 
@@ -269,22 +240,19 @@ func (r *statesProof) recordOnly() {
 	from := time.Now()
 	head := issue.head("opened")
 	pull := r.open(issue, head, time.Now())
-	first := r.awaitState(issue, head, from, "the opened delivery", "head-state", func(statesEvent) bool { return true })
-	r.note("opened #%d at %.12s: k3 there is %s", pull.number, head, first)
+	first := r.openedNotYes(issue, head)
+	r.note("opened #%d at %.12s: Dispatch stores k3 there %s", pull.number, head, first)
 	run := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(head, run)
 	terminal := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, run))
 	r.note("posted acme-unit's terminal success at %.12s (check run %d), its one delivery", head, run.id)
-	yes := r.awaitState(issue, head, terminal, "the terminal success", "yes", isYes)
+	yes := r.awaitStored(issue, "k3", head, "the terminal success", "yes", isYes)
 	if yes.ciCase != "success" {
-		r.fail("yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
+		r.fail("yes", "Dispatch stored the yes of k3 at %.12s with the CI case %q, want success", head, yes.ciCase)
 	}
-	if state, reason, _, held := r.publishedState(issue.key, "k3", head); !held || state != "yes" {
-		r.fail("yes", "Dispatch's check_states holds k3 at %.12s as %q (%s, held %t), want yes", head, state, reason, held)
-	}
-	r.note("read back: %s, %s after the delivery; Dispatch's check_states holds yes", yes, yes.at.Sub(terminal).Round(time.Millisecond))
-	r.daemonHoldsYes(issue, yes)
+	r.note("read back: Dispatch stores k3 at %.12s %s, read %s after the delivery", head, yes, yes.at.Sub(terminal).Round(time.Millisecond))
+	r.storedNotSent(issue, head)
 	r.noSettlerRequests(from)
 }
 
@@ -294,31 +262,22 @@ func (r *statesProof) lateTerminal() {
 	from := time.Now()
 	head := issue.head("opened")
 	pull := r.open(issue, head, time.Now())
-	first := r.awaitState(issue, head, from, "the opened delivery", "head-state", func(statesEvent) bool { return true })
-	r.note("opened #%d at %.12s: k3 there is %s", pull.number, head, first)
+	first := r.openedNotYes(issue, head)
+	r.note("opened #%d at %.12s: Dispatch stores k3 there %s", pull.number, head, first)
 
 	started := time.Now()
 	running := nextRun("in_progress", "", started)
 	r.github.holds(head, running)
 	r.listener.post("check_run", checkRunHook("created", pull, head, running))
 	r.note("posted acme-unit's check run %d at %.12s in progress; its terminal event is withheld", running.id, head)
-	progress := r.awaitState(issue, head, started, "the in-progress delivery", "no-yes-before-terminal", func(event statesEvent) bool {
-		return event.id > first.id
+	progress := r.awaitStored(issue, "k3", head, "the in-progress delivery", "no-yes-before-terminal", func(stored statesStoredState) bool {
+		return stored.ciCase == "not_completed" || isYes(stored)
 	})
 	if isYes(progress) {
-		r.fail("no-yes-before-terminal", "the state of k3 at %.12s the in-progress run published is %s, before any terminal event", head, progress)
+		r.fail("no-yes-before-terminal", "Dispatch stored k3 at %.12s as %s while its run goes on, before any terminal event", head, progress)
 	}
-	if progress.ciCase != "not_completed" {
-		r.fail("no-yes-before-terminal", "the state of k3 at %.12s while its run goes on is %s, want the CI case not_completed", head, progress)
-	}
-	time.Sleep(statesHold)
-	if yes := r.bus.statesOf(issue.key, "k3", head, started); len(yes) > 0 && isYesAny(yes) {
-		r.fail("no-yes-before-terminal", "k3 at %.12s was published yes while its run went on, before its terminal event: %s", head, eventLines(yes))
-	}
-	if state, reason, ciCase, held := r.publishedState(issue.key, "k3", head); !held || state == "yes" {
-		r.fail("no-yes-before-terminal", "Dispatch's check_states holds k3 at %.12s as %q (%s/%s, held %t) while its run goes on", head, state, reason, ciCase, held)
-	}
-	r.note("read back: %s, and for %s no yes of k3 at %.12s; Dispatch's check_states holds it not yes", progress, statesHold, head)
+	r.neverYes(issue, "k3", head, statesHold, "no-yes-before-terminal", "its run goes on, before its terminal event")
+	r.note("read back: Dispatch stores k3 at %.12s %s, and for %s no yes", head, progress, statesHold)
 
 	done := running
 	done.status, done.conclusion, done.completedAt = "completed", "success", time.Now()
@@ -326,25 +285,15 @@ func (r *statesProof) lateTerminal() {
 	terminal := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, done))
 	r.note("posted the terminal success of check run %d at %.12s to the listener", done.id, head)
-	yes := r.awaitState(issue, head, terminal, "the terminal success", "yes-after-settlement", isYes)
+	yes := r.awaitStored(issue, "k3", head, "the terminal success", "yes-after-settlement", isYes)
 	settled := r.bus.settlementsOf(pull.number, terminal)
 	if len(settled) == 0 || settled[0].at.After(yes.at) {
-		r.fail("yes-after-settlement", "the yes of k3 at %.12s (%s) came before any settlement of #%d reached the bus (%d since the terminal event)", head, yes, pull.number, len(settled))
+		r.fail("yes-after-settlement", "Dispatch stored the yes of k3 at %.12s (%s) before any settlement of #%d reached the bus (%d since the terminal event)", head, yes, pull.number, len(settled))
 	}
-	r.note("read back: the listener's settlement of #%d on %s, %s after the terminal event, then %s", pull.number, settled[0].subject,
+	r.note("read back: the listener's settlement of #%d on %s, %s after the terminal event, then Dispatch stores k3 %s", pull.number, settled[0].subject,
 		settled[0].at.Sub(terminal).Round(time.Millisecond), yes)
-	r.daemonHoldsYes(issue, yes)
+	r.storedNotSent(issue, head)
 	r.noSettlerRequests(from)
-}
-
-// isYesAny is whether any of events is a yes.
-func isYesAny(events []statesEvent) bool {
-	for _, event := range events {
-		if isYes(event) {
-			return true
-		}
-	}
-	return false
 }
 
 // formerHead is the row former-head (the group's comment).
@@ -360,8 +309,10 @@ func (r *statesProof) formerHead() {
 	pull := r.open(issue, h1, updated)
 	r.note("posted acme-unit's check run %d at H1 %.12s in progress, then opened #%d at H1 (updated_at %s ago); H1's terminal event never comes",
 		running.id, h1, pull.number, statesBackdated)
-	atH1State := r.awaitState(issue, h1, from, "the opened delivery", "h1-state", func(event statesEvent) bool { return event.ciCase == "not_completed" || isYes(event) })
-	r.note("k3 at H1: %s", atH1State)
+	atH1State := r.awaitStored(issue, "k3", h1, "the opened delivery", "h1-state", func(stored statesStoredState) bool {
+		return stored.ciCase == "not_completed" || isYes(stored)
+	})
+	r.note("Dispatch stores k3 at H1 %s", atH1State)
 
 	success := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(h2, success)
@@ -370,22 +321,16 @@ func (r *statesProof) formerHead() {
 	r.github.pull(atH2)
 	r.listener.post("pull_request", pullRequestHook("synchronize", atH2, h1))
 	r.note("posted acme-unit's terminal success at H2 %.12s (check run %d), then #%d's synchronize from H1 to H2", h2, success.id, pull.number)
-	yes := r.awaitState(issue, h2, from, "the move to H2", "h2-yes", isYes)
-	r.note("read back: %s", yes)
+	yes := r.awaitStored(issue, "k3", h2, "the move to H2", "h2-yes", isYes)
+	r.note("read back: Dispatch stores k3 at H2 %s", yes)
 
-	// The settles of the move and of H2's settlement have run once H2's yes is published; a yes at
-	// H1 would come from one of them.
-	time.Sleep(statesHold)
-	if atH1 := r.bus.statesOf(issue.key, "k3", h1, from); isYesAny(atH1) {
-		r.fail("no-yes-at-h1", "k3 at the former head H1 %.12s was published yes, from H2's success: %s", h1, eventLines(atH1))
+	// The settles of the move and of H2's settlement have run once H2's yes is stored; a yes at H1
+	// would come from one of them.
+	r.neverYes(issue, "k3", h1, statesHold, "no-yes-at-h1", "the former head took H2's success")
+	if stored, held := r.storedState(issue.key, "k3", h1); !held || isYes(stored) {
+		r.fail("no-yes-at-h1", "Dispatch stores k3 at H1 %.12s as %s (held %t), want not yes", h1, stored, held)
 	}
-	if state, reason, ciCase, held := r.publishedState(issue.key, "k3", h1); !held || state == "yes" {
-		r.fail("no-yes-at-h1", "Dispatch's check_states holds k3 at H1 %.12s as %q (%s/%s, held %t), want not yes", h1, state, reason, ciCase, held)
-	}
-	if held, ok := r.daemonHolds(issue.key, yes.repo, h1, "k3"); !ok || held.State == "yes" {
-		r.fail("no-yes-at-h1", "the daemon holds k3 at H1 %.12s as %+v (held %t), want not yes", h1, held, ok)
-	}
-	r.note("read back: k3 at H1 never published yes (%s); Dispatch and the daemon hold it not yes", eventLines(r.bus.statesOf(issue.key, "k3", h1, from)))
+	r.note("read back: for %s after H2's yes Dispatch stored no yes of k3 at H1", statesHold)
 
 	// H2's yes is settled from the head row the move wrote, so a pass that began after it lists that
 	// head among the heads it takes up.
@@ -402,7 +347,7 @@ func (r *statesProof) formerHead() {
 		r.fail("no-read-of-h1", "the stand-in of GitHub was asked for H1 %.12s, a former head: %s", h1, requestLines(reads))
 	}
 	r.note("read back: a CI reconcile pass after the move took up #%d at H2 %.12s, and no request of any maker read H1 %.12s (%s)", pull.number, h2, h1, r.github.summary(from))
-	r.daemonHoldsYes(issue, yes)
+	r.storedNotSent(issue, h1, h2)
 	r.noSettlerRequests(from)
 }
 
@@ -441,7 +386,7 @@ type statesExpiredPrep struct {
 // prepareExpired opens recovered-current's second pull request with acme-unit running at its head,
 // before the rows that take the record's lifetime to pass: the in-progress delivery, then the
 // opened delivery (updated_at statesBackdated ago), and GitHub's terminal success of the run, whose
-// webhook never comes. It reads k3's state there once the record holds the run.
+// webhook never comes.
 func (r *statesProof) prepareExpired() statesExpiredPrep {
 	issue := r.issues["recovered-current"][1]
 	prep := statesExpiredPrep{issue: issue, head: issue.head("opened"), from: time.Now()}
@@ -471,60 +416,75 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	pull := r.open(issue, head, time.Now().Add(-statesBackdated))
 	r.note("opened #%d at %.12s (updated_at %s ago); GitHub holds acme-unit's terminal success there (check run %d), and no webhook of it reaches the listener",
 		pull.number, head, statesBackdated, success.id)
-	read := r.awaitRead(head, opened, statesWait, "recovery-read")
-	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub: %s", head, read)
-	if early := r.bus.statesOf(issue.key, "k3", head, from); isYesAny(statesBefore(early, read.at)) {
-		r.fail("current-yes", "k3 at %.12s was published yes before the CI reconcile pass read it: %s", head, eventLines(early))
-	}
-	yes := r.awaitState(issue, head, read.at, "the CI reconcile pass's read", "current-yes", isYes)
-	settled := r.bus.settlementsOf(pull.number, read.at)
-	if len(settled) == 0 || settled[0].at.After(yes.at) {
-		r.fail("current-yes", "the yes of k3 at %.12s (%s) came before the listener's settlement of the recovered record of #%d (%d settlements since the read)", head, yes, pull.number, len(settled))
-	}
+	read := r.readBeforeYes(issue, head, opened, statesWait, "recovery-read", "current-yes")
+	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub, and Dispatch stored no yes of k3 there before it: %s", head, read)
+	yes := r.awaitStored(issue, "k3", head, "the CI reconcile pass's read", "current-yes", isYes)
 	if yes.ciCase != "success" {
-		r.fail("current-yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
+		r.fail("current-yes", "Dispatch stored the yes of k3 at %.12s with the CI case %q, want success", head, yes.ciCase)
 	}
-	r.note("read back: the listener's settlement of #%d, %s after the read, then %s", pull.number, settled[0].at.Sub(read.at).Round(time.Millisecond), yes)
-	r.daemonHoldsYes(issue, yes)
+	settled := r.awaitSettlement(pull.number, read.at, "current-settled")
+	r.note("read back: after the read, Dispatch stores k3 %s, and the listener settles #%d %s after the read", yes, pull.number, settled.at.Sub(read.at).Round(time.Millisecond))
+	r.storedNotSent(issue, head)
 
 	// The expired record.
-	before := r.bus.statesOf(expired.issue.key, "k3", expired.head, expired.from)
-	if isYesAny(before) {
-		r.fail("expired-yes", "k3 at %.12s was published yes while its run went on: %s", expired.head, eventLines(before))
+	if stored, held := r.storedState(expired.issue.key, "k3", expired.head); held && isYes(stored) {
+		r.fail("expired-yes", "Dispatch stores k3 at %.12s as %s while its run goes on", expired.head, stored)
 	}
-	r.note("k3 at %.12s of %s while its record holds the run in progress: %s", expired.head, expired.issue.key, eventLines(before))
 	gone := r.awaitExpired(expired)
 	r.note("read back: the record of #%d at %.12s left the CI record's bucket, seen %s after its write", expired.pull.number, expired.head, gone.Sub(expired.written).Round(time.Second))
 	// A pass that probes the bucket a moment before the broker drops the record finds it there and
 	// checks again an Interval on (cireconcile's advanceExpiry), so the read may come that much
 	// later. The pass reads no head whose record carries it (the record of a webhook, holding a
 	// run), so any read of He since the preparation is one made after its record went.
-	again := r.awaitRead(expired.head, expired.from, statesWait+cireconcileInterval, "expired-recovery-read")
-	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub again: %s", expired.head, again)
-	yesAgain := r.awaitState(expired.issue, expired.head, again.at, "the CI reconcile pass's read of the expired head", "expired-yes", isYes)
-	settledAgain := r.bus.settlementsOf(expired.pull.number, again.at)
-	if len(settledAgain) == 0 || settledAgain[0].at.After(yesAgain.at) {
-		r.fail("expired-yes", "the yes of k3 at %.12s (%s) came before the listener's settlement of the recovered record of #%d", expired.head, yesAgain, expired.pull.number)
-	}
-	r.note("read back: the listener's settlement of #%d, then %s", expired.pull.number, yesAgain)
-	r.daemonHoldsYes(expired.issue, yesAgain)
+	again := r.readBeforeYes(expired.issue, expired.head, expired.from, statesWait+cireconcileInterval, "expired-recovery-read", "expired-yes")
+	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub again, and Dispatch stored no yes of k3 there before it: %s", expired.head, again)
+	yesAgain := r.awaitStored(expired.issue, "k3", expired.head, "the CI reconcile pass's read of the expired head", "expired-yes", isYes)
+	settledAgain := r.awaitSettlement(expired.pull.number, again.at, "expired-settled")
+	r.note("read back: after the read, Dispatch stores k3 %s, and the listener settles #%d %s after the read", yesAgain, expired.pull.number,
+		settledAgain.at.Sub(again.at).Round(time.Millisecond))
+	r.storedNotSent(expired.issue, expired.head)
 	r.noSettlerRequests(from)
 	r.noSettlerRequests(expired.from)
 }
 
-// awaitRead waits up to within for the CI reconcile pass's read of head's check runs at or after
-// from, and ends the row at assertion where none comes.
-func (r *statesProof) awaitRead(head string, from time.Time, within time.Duration, assertion string) statesLoggedRequest {
+// awaitSettlement waits up to statesWait for the listener's first settlement of pull request number
+// at or after from on the bus, and ends the row at assertion where none comes. The CI reconcile
+// pass stores the state from the record it repaired, so the settlement can come after the state.
+func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
+	r.t.Helper()
+	deadline := time.Now().Add(statesWait)
+	for {
+		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 {
+			return settled[0]
+		}
+		if time.Now().After(deadline) {
+			r.fail(assertion, "the listener published no settlement of #%d within %s of the CI reconcile pass's read", number, statesWait)
+			return statesSettlement{}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// readBeforeYes waits up to within for the CI reconcile pass's read of head's check runs at or
+// after from, and ends the row at readAssertion where none comes. Each poll reads Dispatch's stored
+// state of k3 at head of issue before it reads the stand-in's log, so a yes it reads in a poll
+// whose read of the log then finds no such read was stored before the read, and ends the row at
+// yesAssertion.
+func (r *statesProof) readBeforeYes(issue *statesIssue, head string, from time.Time, within time.Duration, readAssertion, yesAssertion string) statesLoggedRequest {
 	r.t.Helper()
 	deadline := time.Now().Add(within)
 	for {
+		stored, held := r.storedState(issue.key, "k3", head)
 		for _, request := range r.github.readsOf(head, from) {
 			if request.maker == statesMakerReconcile && strings.HasSuffix(request.path, "/check-runs") {
 				return request
 			}
 		}
+		if held && isYes(stored) {
+			r.fail(yesAssertion, "Dispatch stored k3 at %.12s of %s as %s before the CI reconcile pass read it from GitHub", head, issue.key, stored)
+		}
 		if time.Now().After(deadline) {
-			r.fail(assertion, "the CI reconcile pass read no check runs of %.12s from GitHub within %s; the stand-in was asked: %s",
+			r.fail(readAssertion, "the CI reconcile pass read no check runs of %.12s from GitHub within %s; the stand-in was asked: %s",
 				head, within, requestLines(r.github.readsOf(head, from)))
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -557,15 +517,4 @@ func (r *statesProof) awaitExpired(expired statesExpiredPrep) time.Time {
 		}
 		time.Sleep(time.Second)
 	}
-}
-
-// statesBefore is each of events read before at.
-func statesBefore(events []statesEvent, at time.Time) []statesEvent {
-	var out []statesEvent
-	for _, event := range events {
-		if event.at.Before(at) {
-			out = append(out, event)
-		}
-	}
-	return out
 }

@@ -12,8 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
+// phaseColumns is the columns of a phases row as scanPhase reads them, in its order. A tester's
+// row reads its verdict only where it holds no check states serial, the completion the verdict
+// decides (PhaseRow.Verdict); where it holds one, the check states decide, and a verdict the
+// release before wrote on such a row during a roll reads as none.
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, states_serial, coalesce(return_to, 0), failed_tasks, case when role = 'tester' and states_serial is not null then '' else verdict end, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
 // the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the
@@ -139,14 +142,14 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	return entries, nil
 }
 
-const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
+const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, states_serial, return_to, failed_tasks, verdict, summary, last_handoff,
 		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, null, $21, $22, $23, $24)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, false, null, $24, $25, $26, $27)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
 		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
-		cap_told = excluded.cap_told, verdict = excluded.verdict,
+		cap_told = excluded.cap_told, states_serial = excluded.states_serial, return_to = excluded.return_to, failed_tasks = excluded.failed_tasks, verdict = excluded.verdict,
 		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
 		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`
 
@@ -240,13 +243,19 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			}
 		}
 	}
+	// failed_tasks is not null and defaults to the empty array, so a row naming no failed input
+	// holds '{}', which scanPhase reads back as nil.
+	failedTasks := phase.FailedTasks
+	if failedTasks == nil {
+		failedTasks = []string{}
+	}
 	statement := putWorkerPhaseSQL
 	if architect {
 		statement = putArchitectPhaseSQL
 	}
 	tag, err := tx.Exec(ctx, statement,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
-		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
+		backwardMoves, phase.CapTold, phase.StatesSerial, phase.ReturnTo, failedTasks, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
 		entry, entryTask, awaiting, raisedAt, phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
@@ -277,9 +286,12 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
-		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
+		&backwardMoves, &phase.CapTold, &phase.StatesSerial, &phase.ReturnTo, &phase.FailedTasks, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
+	}
+	if len(phase.FailedTasks) == 0 {
+		phase.FailedTasks = nil
 	}
 	if raisedAt != nil {
 		phase.EntryRaisedAt = raisedAt.UTC()

@@ -138,6 +138,50 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 // repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
+// TestingHeadRead is the daemon's read from GitHub of pull request Number of Repo, the pull
+// request of task Task of the issue, after the tester's completion: the tester's row of entry
+// Entry completed at CompletedAt after testing head Tested, while the record held the pull
+// request open at another head that no read answered after that completion
+// (PullRequest.StateReadAt). The testing move sends the work back for that other head only on
+// such a read, and this row makes sure one is made. The transaction that decides the move at the
+// tester's completion, or on a move of the pull request's head, writes it, due 30 seconds later,
+// so the read the completion or the head move already asks for decides first; the row then
+// finishes with no read. A read that fails is made again a bounded number of times, and at the
+// bound the row applies intake.TestingHeadUnread, which holds the task in testing and tells the
+// architect. It is a durable row so that a restart loses no read the move waits on.
+type TestingHeadRead struct {
+	Repo        string    `json:"repo"`
+	Number      int       `json:"number"`
+	Task        string    `json:"task,omitempty"`
+	Entry       int64     `json:"entry"`
+	Tested      string    `json:"tested"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+func (TestingHeadRead) OutboxKind() OutboxKind { return OutboxKindTestingHeadRead }
+
+// TestingFenceBound is the bound of the testing move's wait for the check states of the issue
+// through Serial, the serial of test record Record that the tester's row of task Task and entry
+// Entry named when it completed at CompletedAt, having tested head Tested. The move decides only
+// once the daemon holds every state event of the issue through that serial
+// (Store.StatesFenceReached), and a Dispatch that wrote the serial but never sends an event through
+// it would leave the task waiting with nobody told. The transaction that decides the move at the
+// tester's completion writes this row where the fence is not reached, due the workflow's
+// testingFenceWait later. At the bound it applies intake.TestingFenceUnmet: where the task still
+// stands in testing on that completion and the fence is still not reached, the architect is told
+// once, naming the record and the serial, and the task stays in testing; an event that reaches the
+// fence later decides as it would have. It is a durable row so that a restart keeps the bound.
+type TestingFenceBound struct {
+	Task        string    `json:"task,omitempty"`
+	Entry       int64     `json:"entry"`
+	Record      string    `json:"record"`
+	Serial      int64     `json:"serial"`
+	Tested      string    `json:"tested"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+func (TestingFenceBound) OutboxKind() OutboxKind { return OutboxKindTestingFenceBound }
+
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
 // writes where the merger's ask ends the implementer's, the landed the landing of a new head

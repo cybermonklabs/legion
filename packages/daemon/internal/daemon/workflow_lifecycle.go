@@ -182,6 +182,13 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		// The catch-up of the check states of every issue the boot's listing named and its probe did
+		// not read runs beside the consumers, so a project of many such issues holds no consumer
+		// back (catchUpListedCheckStates).
+		w.catchUpListedCheckStates(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		w.outbox.Run(store.ForConcurrentWorker(running))
 		return nil
 	})

@@ -69,7 +69,7 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 // names no handoff record: the checker at step with pass and a commit is taken, as one
 // HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
 // MISSING_FIELD, and with a handoff record HANDOFF_RECORD_MISMATCH; with fail and returnTo 1 it is
-// taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
+// taken. A verdict of one of Legion's own roles is refused VERDICT_NOT_TAKEN.
 func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
 	one := 1
@@ -91,7 +91,8 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			text: "phase step of LEGION-208 ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
+			status: http.StatusBadRequest, code: "VERDICT_NOT_TAKEN",
+			text: "A completion of a step of Legion's own roles carries no verdict; only a role of the deployment or of the issue's plan reports one, and a tester whose test record carries no check states serial. Dispatch's check states decide the testing move. Send the completion again without verdict."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,

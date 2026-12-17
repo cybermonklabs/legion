@@ -45,7 +45,9 @@ import (
 // role's step where the task stands raised (entryRunIn); a role whose runs raised none there hands
 // no entry, and no run keeps the retry's task.
 //
-// restart sends the held task's work again, using the pull request already read for its retry.
+// restart sends the held task's work again, using the pull request already read for its retry. A
+// tester started again loses the handoff its last completion reported (clearHandoff), so no check
+// state event decides a testing move on a completion the retry asked to be done again.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, pull taskPull, told func(Standing) string, freshSession bool) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
@@ -65,6 +67,11 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	entry, err := e.entryRunOn(ctx, tx, issue, w, role)
 	if err != nil {
 		return err
+	}
+	if role == claim.RoleTester {
+		if err := e.clearHandoff(ctx, tx, issue, w, role); err != nil {
+			return err
+		}
 	}
 	work := told(at)
 	if entry.Entry.Entry != 0 {

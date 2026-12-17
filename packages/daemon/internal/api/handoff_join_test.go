@@ -76,9 +76,9 @@ func seedJoin(t *testing.T, h *harness, key string) {
 // HANDOFF_RECORD_REQUIRED before any fact, naming the command that writes the record, as a
 // reviewer's in reviewing is; one naming its record is keyed by the reviewer and the phase the
 // issue stands in, and the workflow records it on the reviewer's row as its completion of the
-// round that runs. With the tester's pass and the reviewer's approval of one head, the pull
-// request's, on the record, that completion settles the round and the join moves the issue to the
-// owner's acceptance.
+// round that runs. With the check states passing at the head the tester tested and the reviewer's
+// approval of that head, the pull request's, on the record, that completion settles the round and
+// the join moves the issue to the owner's acceptance.
 //
 // The fault it catches is a reviewer's completion at a join read as one of a phase the role has
 // left (its controls: the route's record check without the running step's term, under which the
@@ -97,11 +97,14 @@ func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 		t.Fatalf("the roles of the running steps of %s at testing = %v, want the tester and the reviewer", key, roles)
 	}
 
+	// The tester's completion carries no verdict: the check states at the head it names decide its
+	// step (testedAs), here passing.
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
+	testedAs(t, h, key, headSHA, true)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA,
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 	if at := readIssue(t, h, key); at == nil || at.Phase != phase.Testing || !at.RunsAt(phase.Testing, claim.RoleReviewer) || at.RunsAt(phase.Testing, claim.RoleTester) {
-		t.Fatalf("%s after the tester's pass = %+v, want testing with the reviewer's step alone", key, at)
+		t.Fatalf("%s after the tester's completion at passing check states = %+v, want testing with the reviewer's step alone", key, at)
 	}
 
 	reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)

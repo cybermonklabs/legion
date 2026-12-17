@@ -158,7 +158,10 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // anything is written, so a refusal moves nothing and leaves the handoff record the report names
 // unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps
 // the refusal under the report's key (intake.ApplyFact): the same report again is answered
-// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
+// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key. A deployment
+// role's fail uses the target at once, and so does the fail of a tester whose test record carries
+// no check states serial; any other tester names it with no verdict, and the testing move reads it
+// again only if the check states fail the tester's step (namedReturn).
 func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported phase.Phase, current bool) (record.TaskPlace, *intake.Refusal) {
 	if fact.ReturnTo <= 0 {
 		return record.TaskPlace{}, nil
@@ -171,11 +174,11 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 		place, _ := w.placeOfRole(fact.Role)
 		site = placeNamed(place, reported)
 	}
-	target, why := returnStep(issue, w, site, fact.ReturnTo, failReport)
-	if why == "" {
+	target, refusal := returnStep(issue, w, site, fact.ReturnTo, completionReport)
+	if refusal == nil {
 		return target, nil
 	}
-	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal
+	return record.TaskPlace{}, refused("RETURN_REFUSED", refusal.message()).Refusal
 }
 
 // recordStepReview keeps this run's reviewed head on its task's step row. The run's entry must
@@ -452,8 +455,19 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		row.Reviews = prepared.Reviews
 	}
-	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
-	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
+	// A tester whose test record carries a check states serial gives no verdict: the states at the
+	// head it tested decide its step (decideTesting). Where it carries none, Dispatch published no
+	// state of that head and its verdict decides instead (verdictMove), so the row keeps it, as it
+	// keeps the verdict of a role the deployment or the plan defines. The inputs a tester names
+	// failed are kept on its row and read when its step is decided (testerAttestations).
+	row.Claim, row.HandoffCommit, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Summary, e.now()
+	row.HandoffRecord, row.HandoffVersion, row.StatesSerial, row.ReturnTo = fact.HandoffRecord, fact.HandoffVersion, fact.StatesSerial, fact.ReturnTo
+	if claim.IsDeploymentRole(fact.Role) || fact.Role == claim.RoleTester && fact.StatesSerial == nil {
+		row.Verdict = fact.Verdict
+	}
+	if fact.Role == claim.RoleTester {
+		row.FailedTasks = slices.Clone(fact.FailedTasks)
+	}
 	if current && e.technicalReviewReadOwed(s, row, pr) {
 		decision := reviewDecisionCopy(row.Decision)
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
@@ -474,8 +488,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// Two of the six movements are this one write (the rule in dispatchIssue): the handoff the
 	// role recorded, and the completion that reports it. Every refusal above returned before it,
 	// so a completion that changed nothing marks nothing, and the completions that move the issue
-	// no further than this row — a tester reporting neither verdict, an implementer whose pull
-	// request has not been recorded yet, a role reporting a phase the issue has already left —
+	// no further than this row — a tester whose move waits for check states, an implementer whose
+	// pull request has not been recorded yet, a role reporting a phase the issue has already left —
 	// are movements all the same, which is why the mark is here and not only in the transitions
 	// below.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -520,7 +534,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// at a join the phase of the completing role's own step.
 	switch reported {
 	case phase.Planning:
-		return intake.Result{}, e.transition(ctx, tx, s, TriggerPlannerCompleted, record.TaskPlace{}, row, pr, "")
+		return intake.Result{}, e.transition(ctx, tx, s, TriggerPlannerCompleted, record.TaskPlace{}, row, pr, moveWhy{})
 	case phase.Implementing:
 		// A completion the route applied with GitHub unread has only the record to say where its
 		// pull request stands, so a record holding that pull request open at another head than
@@ -537,41 +551,39 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{}, e.implementationReady(ctx, tx, s, row, pr)
 	case phase.Testing:
-		// The tester's verdict of a join's step is that step's report, which moves nothing until
-		// each step of the join has reported (reportJoined); outside a join it moves the task.
-		if joined && (fact.Verdict == "pass" || fact.Verdict == "fail") {
-			named := 0
-			if fact.Verdict == "fail" {
-				named = fact.ReturnTo
-			}
-			return intake.Result{}, e.reportJoined(ctx, tx, s, s.walk.joinedPlace(claim.RoleTester), named, pr)
-		}
-		if fact.Verdict == "fail" {
-			return intake.Result{}, e.transition(ctx, tx, s, TriggerTesterFailed, returnTo, row, pr, "")
-		}
-		if fact.Verdict == "pass" {
-			return intake.Result{}, e.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, pr, "")
-		}
+		// A test record that carries a check states serial is decided by the states Dispatch
+		// published at the tested head, once the daemon holds them through that serial, and one that
+		// carries none by the tester's verdict (verdictMove). Outside a join a fail returns the work
+		// to the step the completion named (row.ReturnTo), or, where it named none, as every failed
+		// step that names none does: to the first implementation step
+		// before it in the walk's task (transition's returnOf), or to implementing for a run with no
+		// plan rows. At a join the decision is the tester's report of its step (reportJoined), and
+		// the join moves once each of its steps has reported. The step named was judged above
+		// (returnToOf).
+		return intake.Result{}, e.decideTesting(ctx, tx, s, row, pr, atTesterCompletion)
 	case phase.Reviewing:
 		// The end of the round settles a join's review step as its report (settleReview).
 		_, err := e.settleRound(ctx, tx, s, row, pulls, found, byCompletion)
 		return intake.Result{}, err
 	case phase.Step:
-		// A custom review records its head before the move can raise another agent's entry.
+		// A role the deployment or the plan defines reports pass or fail and writes no handoff
+		// record, and moves on its own report, never on check states; its fail goes back to the step
+		// its returnTo names, or to the one its plan reads (returnOf). A custom review records its
+		// head before the move can raise another agent's entry (recordStepReview).
 		if err := e.recordStepReview(ctx, tx, s, &row, entry, fact); err != nil {
 			return intake.Result{}, err
 		}
 		switch fact.Verdict {
 		case "fail":
-			return intake.Result{}, e.transition(ctx, tx, s, TriggerStepFailed, returnTo, row, pr, "")
+			return intake.Result{}, e.transition(ctx, tx, s, TriggerStepFailed, returnTo, row, pr, moveWhy{})
 		case "pass":
-			return intake.Result{}, e.transition(ctx, tx, s, TriggerStepPassed, record.TaskPlace{}, row, pr, "")
+			return intake.Result{}, e.transition(ctx, tx, s, TriggerStepPassed, record.TaskPlace{}, row, pr, moveWhy{})
 		}
 	case phase.Retro:
 		// The completion that ends the retro carries the rating its agent gave the plan, which
 		// planRatingRefusal above took on no other completion, and a plugin before the rating
 		// sends none, so its retro writes no rating.
-		if err := e.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, row, pr, ""); err != nil || fact.PlanRating == nil {
+		if err := e.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, row, pr, moveWhy{}); err != nil || fact.PlanRating == nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.rateRetro(ctx, tx, s, *fact.PlanRating)

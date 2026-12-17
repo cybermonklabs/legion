@@ -163,7 +163,7 @@ func TestAStoredJoinKeepsACompletedReviewWhileGitHubDecidesTheSameHeads(t *testi
 									t.Fatalf("%s, the implementer's starts = %+v, want one return", when, starts)
 								}
 								for _, want := range []string{"Handoff: test version 1", "Handoff: review version 1",
-									testerVerdictLabel + ": fail.", reviewerVerdictLabel + ": approved at head " + headOne + "."} {
+									testerFailing, reviewerVerdictLabel + ": approved at head " + headOne + "."} {
 									if !strings.Contains(starts[0].Task, want) {
 										t.Fatalf("%s, the returned task = %q, want it to hold %q", when, starts[0].Task, want)
 									}
@@ -236,7 +236,7 @@ func TestAStoredJoinKeepsACompletedReviewWhileGitHubDecidesTheSameHeads(t *testi
 							t.Fatalf("the completed join's acceptance notices = %+v, want one acceptance", notices)
 						}
 						for _, want := range []string{ownPR, linkedPR, "Handoff: review version 1", "Handoff: test version 1",
-							testerVerdictLabel + ": pass.", reviewerVerdictLabel + ": approved at head " + headOne + "."} {
+							reviewerVerdictLabel + ": approved at head " + headOne + "."} {
 							if !strings.Contains(notices[0].Reason, want) {
 								t.Fatalf("the completed join's acceptance task = %q, want %q", notices[0].Reason, want)
 							}

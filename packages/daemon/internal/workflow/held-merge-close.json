@@ -146,6 +146,19 @@
     "TestANextChangesFirstTaskNamesEachReasonItCarries",
     "TestAPassWhileTheNextChangeIsOpenClosesNothing",
     "TestAReasonAfterTheLastStepWaitsForTheChangeAfter",
-    "TestASecondFailOfTheSameCheckJoinsTheOpenChange"
+    "TestASecondFailOfTheSameCheckJoinsTheOpenChange",
+    "TestOnlyTheStateEventMovesTheTester",
+    "TestTheMoveReadsTheStatesAtTheTestedHead",
+    "TestJudgeStates",
+    "TestTheTestingMoveStateTable",
+    "TestATestingStepPassesWhenItsChecksPass",
+    "TestAFailStateBeforeTheTesterCompletesStartsNothing",
+    "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
+    "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
+    "TestAnUnmetFenceTellsTheArchitectOnceAtItsBound",
+    "TestTheStatesBeforeTheFenceBoundDecideAndTheBoundDoesNothing",
+    "TestTheStatesAfterTheFenceBoundStillDecide",
+    "TestTheFenceBoundOutlivesARestart",
+    "TestAnUnmetFenceAtAJointStepTellsTheArchitectOnceAndMovesNothing"
   ]
 }

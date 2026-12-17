@@ -33,8 +33,8 @@ import (
 // A plan in another order than the default steps' runs to done: the issue whose plan is
 // `implementer reviewer tester` launches its implementer, its reviewer and its tester in that order.
 // The tester fails the task through the completion route, and the implementer takes it again in
-// the session it registered, with no launch of its own, told the tester's handoff record and its
-// verdict. The reviewer and the tester then run again, the tester's pass moves the issue to merging
+// the session it registered, with no launch of its own, told the tester's handoff record. The
+// reviewer and the tester then run again, the tester's pass moves the issue to merging
 // with the retro beside the merge, the retro rates the plan, and the merge ends the walk at done.
 // The control is a second issue given the same steps as `implementer tester reviewer`: it launches
 // its tester before its reviewer, and the same check of the order must fail.
@@ -102,9 +102,11 @@ func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
 }
 
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
-// verdict returned to it: the claim that implemented the task takes it in the session it
-// registered, with no launch after its first, and its task names the tester's handoff record and
-// the verdict fail. It implements again, and the task moves on to its reviewer.
+// verdict returned to it: the tester's row holds its record and the verdict fail, and the claim
+// that implemented the task takes it in the session it registered, with no launch after its
+// first, its task naming the tester's handoff record and the command that reads it. A task names
+// no tester's verdict (workflow's effects_tasks.go): the record holds the tester's report. It
+// implements again, and the task moves on to its reviewer.
 func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	t := r.t
 	t.Helper()
@@ -118,11 +120,13 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	for _, want := range []string{
 		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d);", tested.HandoffVersion, r.key, tested.HandoffVersion),
 		fmt.Sprintf("the newest version of that record: dispatch handoff-read --issue %s --phase test.", r.key),
-		"Tester's verdict: fail.",
 	} {
 		if !strings.Contains(told, want) {
 			t.Fatalf("%s's implementer was told %q after the tester failed the task, want the tester's report %q", r.key, told, want)
 		}
+	}
+	if strings.Contains(told, "Tester's verdict") {
+		t.Fatalf("%s's implementer was told %q after the tester failed the task, want no tester's verdict: the tester's record holds its report", r.key, told)
 	}
 	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
 		t.Fatalf("%s's implementer was launched %v by the time it took the task again, want its first launch alone: it starts again in its session", r.key, launches)

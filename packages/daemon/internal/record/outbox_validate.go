@@ -141,6 +141,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
 		}
+		if move := value.Head != "" || value.WaitsFor != "" || len(value.Waiting) > 0 || len(value.Failing) > 0; move && (value.Kind != "phase-finished" || value.Role != claim.RoleTester || value.Phase != phase.Testing) {
+			return fmt.Errorf("a %s notice carries the testing move's head, wait or checks; only the tester's phase-finished notice of testing does", value.Kind)
+		}
+		if value.StepVerdict != "" && (value.Kind != "phase-finished" || value.Phase != phase.Step || !claim.IsDeploymentRole(value.Role) ||
+			(value.StepVerdict != "pass" && value.StepVerdict != "fail")) {
+			return fmt.Errorf("only a deployment role's phase-finished notice of step carries step_verdict pass or fail")
+		}
 		decision, spec := SpecDecision(value.Kind)
 		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
 			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
@@ -529,6 +536,21 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.FirstReadAt.IsZero() {
 			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
+		}
+	case TestingHeadRead:
+		if value.Number < 1 || value.Tested == "" {
+			return fmt.Errorf("a testing head read names the pull request it reads and the head the tester tested; it names #%d at %q", value.Number, value.Tested)
+		}
+		if value.CompletedAt.IsZero() {
+			return fmt.Errorf("a testing head read names when the tester completed; its read of #%d after %q names no time", value.Number, value.Tested)
+		}
+	case TestingFenceBound:
+		if value.Serial < 1 || value.Record == "" || value.Tested == "" {
+			return fmt.Errorf("a testing fence bound names the test record, its check states serial from 1 and the head the tester tested; it names %q, serial %d, at %q",
+				value.Record, value.Serial, value.Tested)
+		}
+		if value.CompletedAt.IsZero() {
+			return fmt.Errorf("a testing fence bound names when the tester completed; its bound of record %q names no time", value.Record)
 		}
 	case ForwardMergeRead:
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {

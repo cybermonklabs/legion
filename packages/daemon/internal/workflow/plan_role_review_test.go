@@ -281,9 +281,10 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			if tc.moved {
 				tester := roleEntryRowOf(t, pool, engine, key, claim.RoleTester)
 				testerClaim := claim.Token(treeRoleToken(t, key, claim.RoleTester))
+				testedAs(t, pool, engine, key, stepCommitY, true)
 				mustTake(t, "tester pass", applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{
 					Generation: generation, Issue: key, Role: claim.RoleTester, Claim: testerClaim,
-					Verdict: "pass", Commit: stepCommitY, Entry: tester.Entry, HandoffRecord: "test-1", HandoffVersion: 1,
+					Commit: stepCommitY, Entry: tester.Entry, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0)),
 				}))
 			}
 			second := roleEntryRowOf(t, pool, engine, key, "critic")

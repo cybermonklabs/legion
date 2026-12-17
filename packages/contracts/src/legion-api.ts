@@ -3413,23 +3413,36 @@ export function legionPlanRatingLoneField(
  * commit its task's working copy stands on (`@-`, in the directory the task's `Working copy:` line
  * names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own branch) is not on its
  * task's branch at origin (`legion/<issue>@origin` for that task), and when the record's head is
- * not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
- * the reviewer's completion without one. Retro and every completion of a phase its
- * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report or a report of the retro after a close carries
- * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
- * requires each where it applies. A named check report with any of these phase fields is refused
- * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * not that pushed `@-`. In testing the tester's `test` record decides what moves its completion.
+ * A record that carries the check states serial Dispatch stores on it moves by Dispatch's check
+ * states: the completion carries no verdict and, while the issue stands in testing, names the
+ * tested head (`400 TESTED_HEAD_REQUIRED`). A record that carries none was written by a Dispatch
+ * that publishes no check states, so the tester's verdict moves it: the completion carries pass or
+ * fail (`400 TESTER_VERDICT_REQUIRED`) and needs no head. Each refusal records nothing on any
+ * contract. A completion the release before recorded, sent again naming the same record, is
+ * answered `409 HANDOFF_ALREADY_RECORDED` before them. A record naming no head leaves the
+ * planner's, the tester's and the reviewer's completion without one: the plugin sends the
+ * tester's record as it stands, in testing as in a phase it left, for the daemon to decide.
+ * Retro, a phase the role left with no record or with an `implement` record naming no head, and a
+ * phase that writes no record report the commit the workspace stands on instead; the merger's
+ * reports the head the merger merged. A check report or a report of the retro after a close
+ * carries neither commit nor record (nothing was pushed), so all three are optional here, and the
+ * daemon requires each where it applies. A named check report with any of these phase fields is
+ * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * The daemon refuses the implementer's completion of implementing, and records nothing, when the
  * open pull request on its task's branch is against another branch than the task's base, for a
  * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
- * `verdict` is `pass`
- * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
- * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * A production check report names a `verdict` of `pass`, `pending` or `fail`
+ * (`CHECK_VERDICT_REQUIRED`), and the completion of a step of a role of the deployment or of the
+ * issue's plan `pass` or `fail` (`STEP_VERDICT_REQUIRED`), as does a tester's completion of
+ * testing whose `test` record carries no check states serial (`TESTER_VERDICT_REQUIRED`). Every
+ * other phase completion sends the empty string, and one that sends a verdict is refused
+ * (`VERDICT_NOT_TAKEN`); it stays a string on the wire, as the Go field is. The daemon ignores a
+ * tester's verdict beside a record that carries a serial from a plugin below the
+ * testing-completion contract. `wakeAt` is the check report's
+ * alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -3445,11 +3458,12 @@ export function legionPlanRatingLoneField(
  * ends the retro carries and no other completion does (`PLAN_RATING_UNEXPECTED`): a whole number
  * from 1 (the plan cost the work) to 5 (the plan fit the work), and why, the two together
  * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
- * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
- * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
- * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
- * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
- * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
+ * (`PLAN_RATING_REQUIRED`). A tester can name `returnTo`, the position of an earlier step, starting
+ * at 1: where its record carries a serial, the daemon uses that step only if the check states
+ * decide a failure; where it carries none, the tester names it only with its own `fail`. A role of
+ * the deployment or of the issue's plan names one only with the verdict `fail`
+ * (`RETURN_TO_NEEDS_FAIL`), and its fail goes back to that step. A production check report does
+ * not name `returnTo`. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
@@ -3477,7 +3491,10 @@ export const LegionHandoffCompleteRequest = z
     planReason: legionPlanReason.optional(),
     returnTo: z.number().int().positive().optional(),
     /** Failed implementation inputs, not step positions. A multi-input failure must name all
-     * failures; inputs not listed passed this read. Review failures use this field too. */
+     * failures; inputs not listed passed this read. Review failures use this field too. A tester
+     * whose `test` record carries a check states serial names them with no verdict, and the daemon
+     * uses them only if the check states fail its step; one whose record carries none names them
+     * with its own `fail` (`FAILED_TASKS_NEED_FAILURE`). */
     failedTasks: z
       .array(nonEmptyString)
       .min(1)
@@ -3488,8 +3505,8 @@ export const LegionHandoffCompleteRequest = z
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
     { message: "planRating and planReason appear together" }
   )
-  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-    message: "returnTo is carried only by a completion with the verdict fail",
+  .refine((request) => request.returnTo === undefined || request.checkOpenedAt === undefined, {
+    message: "a production check report carries no returnTo",
   })
   .refine(
     (request) =>

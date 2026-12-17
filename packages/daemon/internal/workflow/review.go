@@ -420,6 +420,24 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
+	// A read of the head the record holds decides the testing move again: a read answered after the
+	// tester's completion says whether the pull request left the tested head (formerHead). A read
+	// dropped above, of another head or answered before the record's own, decides nothing.
+	if s.at() == phase.Testing {
+		if err := e.redecideTestingOn(ctx, tx, s, pr, atHeadRead); err != nil {
+			return intake.Result{}, err
+		}
+		if !s.reviewRoundOpen() {
+			return intake.Result{}, nil
+		}
+		// A join of the tester and the reviewer settles its round too, on the task as the testing
+		// move left it.
+		again, err := e.scopeAgain(ctx, tx, s)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		s = again
+	}
 	if !s.reviewRoundOpen() {
 		return intake.Result{}, nil
 	}
@@ -1797,7 +1815,7 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // request event moves the issue on a completion recorded before it only through
 // heldImplementationReady.
 func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
-	return e.transition(ctx, tx, s, TriggerImplementationReady, record.TaskPlace{}, row, pr, "")
+	return e.transition(ctx, tx, s, TriggerImplementationReady, record.TaskPlace{}, row, pr, moveWhy{})
 }
 
 // heldImplementationReady moves s's task on the completion its implementer's row holds, the row
@@ -1874,7 +1892,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if joined > 0 {
 			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
 		}
-		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
+		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, moveWhy{Reason: r.body})
 	case roundApproved:
 		ready, err := e.approveAttestation(ctx, tx, s, row)
 		if err != nil || !ready {
@@ -1883,7 +1901,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if joined > 0 {
 			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
 		}
-		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
+		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, moveWhy{})
 	case roundStuck:
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)

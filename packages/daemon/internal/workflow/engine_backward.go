@@ -95,9 +95,9 @@ func backwardReturn(issue record.Issue, w Walk, fact intake.BackwardMove) (recor
 		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s stands at no act, not at a step; send the move again without returnTo; nothing was recorded",
 			fact.ReturnTo, w.Task, issue.Key)
 	}
-	place, why := returnStep(issue, w, placeNamed(w.Place, w.placePhase()), fact.ReturnTo, backwardMove)
-	if why != "" {
-		return record.TaskPlace{}, why
+	place, refusal := returnStep(issue, w, placeNamed(w.Place, w.placePhase()), fact.ReturnTo, backwardMove)
+	if refusal != nil {
+		return record.TaskPlace{}, refusal.message()
 	}
 	if runs := record.PhaseAt(w.Line, place, record.TaskRunning); runs != fact.To {
 		return record.TaskPlace{}, fmt.Sprintf("returnTo %d names step %d (%s) of task %s, which runs as %s, and to names %s; this move changed nothing.",
@@ -224,7 +224,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 				fact.By, fact.Requester, issue.Key, worker)).Refusal, Unspent: true}, nil
 		}
 	}
-	return intake.Result{}, e.transition(ctx, tx, s, TriggerBackward, target, row, pr, fact.Reason)
+	return intake.Result{}, e.transition(ctx, tx, s, TriggerBackward, target, row, pr, moveWhy{Reason: fact.Reason})
 }
 
 // staleBackwardMove is the 409 BACKWARD_REFUSED refusal of requester's move of issue back from p,

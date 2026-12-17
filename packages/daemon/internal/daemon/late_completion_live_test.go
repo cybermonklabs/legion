@@ -250,7 +250,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
 	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
-	r.step("step6-each-repeat-is-refused-not-current-phase-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
+	r.step("step6-the-implementers-repeat-is-refused-not-current-phase-the-testers-identical-repeat-is-already-recorded-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
@@ -708,20 +708,21 @@ func (r *lateCompletionLive) reviewerCompletesLate() {
 }
 
 // Step 6. The three late answers are this branch's. Each finished role's repeat made one request,
-// naming its own record at the head that record names, and was refused
-// `409 HANDOFF_NOT_CURRENT_PHASE`, the refusal the tool passes to the agent: the implementer's
-// carried the implementer's head and not the tester's commit its workspace stands on, so the tool
-// ran none of its push checks and the daemon answered it. The reviewer's late completion names its
-// own review record and is taken, which GET /legion/v1/state shows as that record on the
-// reviewer's phases row. Every mismatch is named in one failure, so a negative control's run
-// reads every answer.
+// naming its own record at the head that record names. The implementer's was refused
+// `409 HANDOFF_NOT_CURRENT_PHASE`, the refusal the tool passes to the agent: it carried the
+// implementer's head and not the tester's commit its workspace stands on, so the tool ran none of
+// its push checks and the daemon answered it. The tester's repeat is the completion step 3
+// recorded, the same record and the same verdict, so the daemon answers it by that completion's
+// key, `409 HANDOFF_ALREADY_RECORDED`. The reviewer's late completion names its own review record
+// and is taken, which GET /legion/v1/state shows as that record on the reviewer's phases row.
+// Every mismatch is named in one failure, so a negative control's run reads every answer.
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
-	if problem := refusedNotCurrent("the finished implementer's repeat", r.implementerRepeat, r.implementRecord, r.head); problem != "" {
+	if problem := refusedWith("the finished implementer's repeat", r.implementerRepeat, r.implementRecord, r.head, "HANDOFF_NOT_CURRENT_PHASE"); problem != "" {
 		wrong = append(wrong, problem)
 	}
-	if problem := refusedNotCurrent("the finished tester's repeat", r.testerRepeat, r.testRecord, r.head); problem != "" {
+	if problem := refusedWith("the finished tester's repeat", r.testerRepeat, r.testRecord, r.head, "HANDOFF_ALREADY_RECORDED"); problem != "" {
 		wrong = append(wrong, problem)
 	}
 	late := r.late.lines[0].Attrs
@@ -742,25 +743,25 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	}
 	r.note("the finished implementer's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own implement record %s (version %d) at its head %s, not the tester's commit %s its workspace stands on, in one request",
 		r.implementRecord.ID, r.implementRecord.Version, r.head, r.testerCommit)
-	r.note("the finished tester's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own test record %s (version %d), in one request", r.testRecord.ID, r.testRecord.Version)
+	r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED, naming its own test record %s (version %d), in one request", r.testRecord.ID, r.testRecord.Version)
 	r.note("the reviewer's late completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
 	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
 }
 
-// refusedNotCurrent says how what, a finished role's repeat, was answered other than this branch
-// answers it: one request, naming want at head, refused 409 HANDOFF_NOT_CURRENT_PHASE, with that
-// code in the tool's answer. It is "" for a repeat answered so.
-func refusedNotCurrent(what string, answer lateAnswer, want handoffRecord, head string) string {
+// refusedWith says how what, a finished role's repeat, was answered other than this branch
+// answers it: one request, naming want at head, refused 409 with code, with that code in the
+// tool's answer. It is "" for a repeat answered so.
+func refusedWith(what string, answer lateAnswer, want handoffRecord, head, code string) string {
 	if len(answer.lines) != 1 {
-		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, refused 409 HANDOFF_NOT_CURRENT_PHASE naming record %s version %d at commit %s",
-			what, len(answer.lines), answer.result.text, want.ID, want.Version, head)
+		return fmt.Sprintf("%s made %d requests to the daemon, and its tool answered %q; want one request, refused 409 %s naming record %s version %d at commit %s",
+			what, len(answer.lines), answer.result.text, code, want.ID, want.Version, head)
 	}
 	got := answer.lines[0].Attrs
-	if got["status"] != float64(http.StatusConflict) || got["code"] != "HANDOFF_NOT_CURRENT_PHASE" ||
+	if got["status"] != float64(http.StatusConflict) || got["code"] != code ||
 		got["handoffId"] != want.ID || got["handoffVersion"] != float64(want.Version) || got["commit"] != head ||
-		!answer.result.isError || !strings.Contains(answer.result.text, "409 HANDOFF_NOT_CURRENT_PHASE") {
-		return fmt.Sprintf("%s was answered %v %v naming record %q version %v at commit %q, and its tool answered %q; want 409 HANDOFF_NOT_CURRENT_PHASE naming record %s version %d at commit %s",
-			what, got["status"], got["code"], got["handoffId"], got["handoffVersion"], got["commit"], answer.result.text, want.ID, want.Version, head)
+		!answer.result.isError || !strings.Contains(answer.result.text, "409 "+code) {
+		return fmt.Sprintf("%s was answered %v %v naming record %q version %v at commit %q, and its tool answered %q; want 409 %s naming record %s version %d at commit %s",
+			what, got["status"], got["code"], got["handoffId"], got["handoffVersion"], got["commit"], answer.result.text, code, want.ID, want.Version, head)
 	}
 	return ""
 }

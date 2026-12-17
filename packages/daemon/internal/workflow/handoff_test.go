@@ -112,7 +112,7 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 		},
 		{
 			name: "tester naming no handoff record", current: phase.Testing,
-			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Verdict: "pass"},
+			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester},
 			code: "HANDOFF_RECORD_REQUIRED",
 		},
 	} {
@@ -292,7 +292,8 @@ func TestAHandoffMustBeNewSinceTheRolesPreviousPhase(t *testing.T) {
 		t.Fatalf("round 0 refused: %+v", *refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
-	if refusal := complete("test-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Verdict: "fail", HandoffRecord: "test-record-0", HandoffVersion: 1}); refusal != nil {
+	testedAs(t, pool, engine, "LEGION-208", headOne, false)
+	if refusal := complete("test-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Commit: headOne, HandoffRecord: "test-record-0", HandoffVersion: 1, StatesSerial: new(int64(0))}); refusal != nil {
 		t.Fatalf("tester refused: %+v", *refusal)
 	}
 	assertPhase(t, pool, phase.Implementing)
@@ -325,8 +326,9 @@ func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 		intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Summary: "renamed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
+	testedAs(t, pool, engine, "LEGION-208", headTwo, true)
 	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 1})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Commit: headTwo, HandoffRecord: "test-2", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	assertPhase(t, pool, phase.Reviewing)
 	reviewer := phaseRowOf(t, pool, claim.RoleReviewer)
 	if reviewer.Completed() || reviewer.HandoffVersion != 0 || reviewer.LastHandoff != "review-1" {
@@ -396,8 +398,9 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffRecord: "implement-1", HandoffVersion: 1, LastHandoff: "implement-1"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	testedAs(t, pool, engine, "LEGION-208", headOne, false)
 	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Summary: "two scenarios fail", Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Summary: "two scenarios fail", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	assertPhase(t, pool, phase.Implementing)
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Summary: "fixed", Commit: "head", HandoffRecord: "implement-2", HandoffVersion: 2})
@@ -481,9 +484,10 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed,
 		StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()})
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	testedAs(t, pool, engine, "LEGION-208", headOne, true)
 	report := func(token claim.Token) intake.HandoffComplete {
-		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass",
-			HandoffRecord: "test-1", HandoffVersion: 1}
+		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested",
+			Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))}
 	}
 
 	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), engine, admissionStub{})
@@ -520,9 +524,11 @@ func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intak
 	}
 	seedPhase(t, pool, row)
 	assertPhase(t, pool, phase.Testing)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	testedAs(t, pool, engine, "LEGION-208", headOne, true)
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		Role: claim.RoleTester, Claim: token, Summary: "tested", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))},
+		engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply the tester's completion: %v", err)
 	}
@@ -617,10 +623,17 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			}
 			seedPhase(t, pool, row)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
+			completed := intake.HandoffComplete{
 				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
 				Commit: pr.HeadSHA, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
-			})
+			}
+			if tc.role == claim.RoleTester {
+				// The tester gives no verdict: the check states at the tested head decide the testing
+				// move, through the serial the tester's test record carries.
+				testedAs(t, pool, engine, key, pr.HeadSHA, true)
+				completed.Verdict, completed.StatesSerial = "", new(int64(0))
+			}
+			got := applyFacts(t, pool, engine)("completed", completed)
 			if got.Refusal != nil {
 				t.Fatalf("completion refused: %+v", got.Refusal)
 			}

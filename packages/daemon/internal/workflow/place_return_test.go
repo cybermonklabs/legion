@@ -37,14 +37,14 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 
 		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
 		from := standingIn(issue.Phase)
-		got, why := returnStep(issue, w, from, 3, failReport)
-		if why != "" || got != stepPlace(3) {
-			t.Fatalf("returnStep(3) at step 4 = %+v, %q; want step 3 and no refusal", got, why)
+		got, why := returnStep(issue, w, from, 3, completionReport)
+		if why != nil || got != stepPlace(3) {
+			t.Fatalf("returnStep(3) at step 4 = %+v, %+v; want step 3 and no refusal", got, why)
 		}
-		const refusal = "returnTo is 4, and step 4 (critic) of task a of LEGION-208 is not before step 4 (critic), the step that failed; " +
-			"send the fail again naming an earlier step, or without returnTo; this report moved nothing"
-		if got, why := returnStep(issue, w, from, 4, failReport); why != refusal || got != (record.TaskPlace{}) {
-			t.Fatalf("returnStep(4) at step 4 = %+v, %q; want the refusal %q", got, why, refusal)
+		const refusal = "returnTo is 4, and step 4 (critic) of task a of LEGION-208 is not before step 4 (critic), the step that ends with this completion; " +
+			"send the completion again naming an earlier step, or without returnTo; this completion moved nothing"
+		if got, why := returnStep(issue, w, from, 4, completionReport); why == nil || why.message() != refusal || got != (record.TaskPlace{}) {
+			t.Fatalf("returnStep(4) at step 4 = %+v, %+v; want the refusal %q", got, why, refusal)
 		}
 
 		move(t, pool, engine, root.Key, TriggerStepFailed, stepPlace(3), record.PhaseRow{})
@@ -58,8 +58,8 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, types, "implementer", "checker", "linter")
 
 		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2, failReport); why != "" || got != stepPlace(2) {
-			t.Fatalf("returnStep(2) at step 3 = %+v, %q; want step 2 and no refusal", got, why)
+		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2, completionReport); why != nil || got != stepPlace(2) {
+			t.Fatalf("returnStep(2) at step 3 = %+v, %+v; want step 2 and no refusal", got, why)
 		}
 	})
 }

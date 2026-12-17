@@ -1,0 +1,68 @@
+kind: Changed
+body: |-
+    Daemon API contract entry `20261130212544` testing-moves-by-check-states: Dispatch's check
+    states at the tested head decide the testing phase. The tester's completion names its `test`
+    record, whose `check_states_serial` the daemon keeps on the tester's row. The workflow holds each
+    `check.state_changed` event (the head's set of checks, the check's state and the event's serial,
+    which the decoder now requires from 1 up) in the event's own transaction, whether or not it has
+    recorded the issue yet, so the events the live consumer takes before an issue is recorded are
+    held under the issue's key for its first testing move to read.
+    The move waits until the daemon holds every state event of the issue from serial 1 through the
+    record's serial, and decides from the states held with no read of Dispatch.
+    The move reads the states under Dispatch's key: the configured rename's new repository name,
+    lower-cased, and the recorded repository name lower-cased where no rename applies. The recorded
+    issue, pull request and tested head keep their names. Old-name states are never a fallback,
+    even while no canonical state set is held.
+    At the head the record names, the move waits while a check of the head's set has no state, or no
+    result while its CI job runs, whatever the other checks read. Once every check holds a state it
+    ends at, the issue goes on to the task's next step, `reviewing` in the default steps, when every
+    check reads yes there, and otherwise back to the step the completion's `returnTo` named, or the
+    first implementation step before the tester, with a task naming each check that does not pass
+    with its state and reason. With `TestingLeavesCI` off, a CI check whose held state at the
+    tested head names no result while its job is not known to have ended does not pass once the
+    pull request has left that head, and the task names the check, the tested head and the pull
+    request's new head. The move decides that the pull request left the tested head only on a
+    GitHub read of it answered after the tester's completion that finds it open at another head; a
+    head the record holds with no such read decides nothing, since the tester's own cleanup push
+    can have moved it before its synchronize arrives. Until such a read the move waits; where those
+    CI checks are all it waits for, the tester's notice says so with `waits_for` `head`. The
+    tester's completion, or a move of the head
+    while the move waits, writes a `testing_head_read` outbox row due 30 seconds later, so that a
+    read is made even if no other one comes: the row finishes with no GitHub call once the record
+    holds a read after the completion, reads the pull request again after a failed read, up to five
+    attempts, and at that bound holds the task in testing and tells the architect once, with
+    `waits_for` `head-unread`; a later read of the pull request still decides. A synchronize, a
+    reopen and a read of the pull request at the head the record holds each decide the move again.
+    A GitHub read sent before the tester's cleanup push and answered after its completion can
+    still show the head before the push; each such read is bounded at 30 seconds.
+    A wait at the completion tells the architect once, in a
+    `phase-finished` notice whose `reason` names what the move waits for and whose fields `head`,
+    `waits_for` and `waiting` carry it; a move back carries the failing checks in `failing`. With no
+    state events, a tested issue whose record carries a serial stays in `testing`, and ten minutes
+    after the completion the architect is told once. The setting `TestingLeavesCI` (wired off)
+    would leave out the checks a CI job runs. The reviewer's task no longer names `Tester's
+    verdict:`, and a `phase-finished` notice no longer carries `verdict`. A step of a role that the
+    deployment defines keeps its pass or fail on its phases row, and its `phase-finished` notice
+    names it as `step_verdict`. A restart of the tester
+    clears its earlier completion. A `check.state_changed` whose `ci_case` this release does not know
+    is held with that case, and a state of it with no result waits as one whose CI job has not ended;
+    one whose state word this release does not know is refused, its serial counts toward no fence,
+    and the boot's catch-up reads it again at every boot. An event with a readable issue and serial
+    but another unreadable field counts toward the testing move's fence without changing any set
+    or state, even if it also names a new state word. A `check.state_changed` with no `checks`, or
+    `checks` null, tells no set of its head: the decoder names it unread, its state is held, the
+    head's held set stays, and a head with no set held keeps the testing move waiting for its set.
+    Migrations
+    `20261207134404_check_state_serials` (also creates `check_state_cursors`, the catch-up cursor
+    of an issue with no record, and sets every `issues.check_states_seq` back to 0, so the first
+    boot holds the serial of every state event an earlier boot read; its way back also deletes each
+    `testing_head_read` outbox row),
+    `20261207134405_phase_verdict_gone` (keeps `phases.verdict`, adds the
+    nullable `phases.states_serial` at 0, moves a queued step notice's `verdict` to `step_verdict`
+    and strips it from every other queued notice; its way back also
+    reopens each tester whose completion stands while its issue is in `testing`) and
+    `20261207134406_phase_return_to` (the nullable `phases.return_to` at 0); each header holds its
+    way back. Every daemon of one database moves to this release, and back from it, together.
+time: 2026-11-30T21:23:17Z
+custom:
+    Issue: check-states-move

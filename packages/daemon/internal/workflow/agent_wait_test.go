@@ -167,7 +167,7 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, TriggerBackward, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, row, pr, reason)
+		return engine.transition(ctx, tx, s, TriggerBackward, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, row, pr, moveWhy{Reason: reason})
 	})
 }
 
@@ -633,11 +633,13 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 		{
 			name: "a tester's fail",
 			back: moveBack{second: "tester", at: phase.Testing,
-				report: &record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-w", HandoffVersion: 1, HandoffCommit: "head-w", Verdict: "fail", StepTask: "w", StepPlace: 2},
+				report: &record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-w", HandoffVersion: 1, HandoffCommit: "head-w", StatesSerial: new(int64(0)), StepTask: "w", StepPlace: 2},
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					taskMoves(t, pool, engine, key, "w", TriggerTesterFailed, "")
 				}},
-			names:    []string{"head-w", "sjawhar/legion#42"},
+			// The tester's report names no verdict: the task the move back starts names the check the
+			// states failed at the tested head, the testing move's own sentence (whyOf), as its reason.
+			names:    []string{"head-w", "sjawhar/legion#42", sentence(whyOf(TriggerTesterFailed, "").reason())},
 			handoffs: 1,
 		},
 		{

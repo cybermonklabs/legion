@@ -34,9 +34,11 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 
 func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust func(*Options), joined bool) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
 	t.Helper()
-	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
+	// A tester's completion carries no verdict: the check states decide its step, and the failed
+	// inputs it names are used only if they fail it.
+	at, stepType, word := phase.Testing, plan.TypeTesting, "test"
 	if role == claim.RoleReviewer {
-		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
+		at, stepType, word = phase.Reviewing, plan.TypeReview, "review"
 	}
 	position := 1
 	if joined {
@@ -102,19 +104,29 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 	}
 	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: at,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
-	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: "joined-head", HandoffID: tester.writeHandoff(word, 1), HandoffVersion: 1}
+	req := HandoffCompleteRequest{Summary: "A failed; B passed", Commit: "joined-head", HandoffID: tester.writeHandoff(word, 1), HandoffVersion: 1}
 	return h, facts, tester, req
 }
 
+// A report that names its failed inputs is held to the step's current inputs, each once, and a
+// refused report spends no fact or completion identity, so the corrected report applies under its
+// own. A reviewer that requested changes must also name them where it reads several inputs
+// (FAILED_TASKS_REQUIRED). A tester reports no failure, since the check states decide its step, so
+// naming none is no ambiguity for it: its named inputs ride the fact for the workflow to use if
+// the checks fail.
 func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, role, nil)
 	before := len(facts.recorded())
-	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
-		req.FailedTasks, req.GrantID = bad, tester.grant(t)
+	bad := [][]string{nil, {"c"}, {"a", "a"}}
+	if role == claim.RoleTester {
+		bad = bad[1:]
+	}
+	for _, failed := range bad {
+		req.FailedTasks, req.GrantID = failed, tester.grant(t)
 		answer := h.complete(req)
 		if answer.Code != http.StatusConflict || !(strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") || strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
-			t.Fatalf("failed inputs %v = %d %s", bad, answer.Code, answer.Body)
+			t.Fatalf("failed inputs %v = %d %s", failed, answer.Code, answer.Body)
 		}
 		if len(facts.recorded()) != before || len(completionKeys(t, h, key)) != 0 {
 			t.Fatal("a refused report spent a fact or completion identity")
@@ -125,6 +137,9 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	keys := completionKeys(t, h, key)
 	if len(facts.recorded()) != before+1 || len(keys) != 1 || !strings.HasSuffix(keys[0], `:failedTasks:["a"]`) {
 		t.Fatalf("the corrected report did not get its own completion identity: %v, %v", keys, facts.recorded())
+	}
+	if fact := lastCompletion(t, facts); fact.Verdict != "" || len(fact.FailedTasks) != 1 || fact.FailedTasks[0] != "a" {
+		t.Fatalf("the corrected report applied %+v, want failed input a and no verdict", fact)
 	}
 }
 
@@ -184,7 +199,7 @@ func (c *attestationTokenCalls) Token(ctx context.Context, role appauth.AppRole,
 func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	tokens := &attestationTokenCalls{}
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = tokens })
-	req.Verdict, req.FailedTasks = "pass", nil
+	req.FailedTasks = nil
 	invalid := req
 	invalid.Commit, invalid.PlanRating, invalid.PlanReason, invalid.GrantID = "a-head-that-needs-compare", new(0), new("invalid"), tester.grant(t)
 	refused(t, h.complete(invalid), http.StatusBadRequest, "PLAN_RATING_INPUT")

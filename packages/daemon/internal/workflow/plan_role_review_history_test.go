@@ -86,9 +86,10 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 						token = claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
 					}
 					id := fmt.Sprintf("tester-%d-%d", version, i)
+					testedAs(t, pool, engine, root.Key, commit, true)
 					mustTake(t, "tester pass", applyFacts(t, pool, engine)(id, intake.HandoffComplete{
 						Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token,
-						Verdict: "pass", Commit: commit, Entry: tester.Entry, HandoffRecord: id, HandoffVersion: 1,
+						Commit: commit, Entry: tester.Entry, HandoffRecord: id, HandoffVersion: 1, StatesSerial: new(int64(0)),
 					}))
 				}
 				return roleEntryRowOf(t, pool, engine, root.Key, "critic")

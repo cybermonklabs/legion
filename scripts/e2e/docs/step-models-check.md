@@ -129,3 +129,35 @@ Each fault above has its row, `--lower-one` fails both comparisons, and two issu
 One row renders the made records through the real `dispatch steps` code and holds the text to the fixture.
 Three rows read what the whole-chain test captured in CI: a Claude Code session, and both issues' records, read lines and transcripts.
 The other rows read made read lines, or none.
+
+## Running the complete step-models chain
+
+`TestStepModelsLive` in `packages/daemon/internal/daemon/step_models_live_test.go` runs both real harnesses, its comparator and both controls.
+No entry script runs it.
+`check-states-move.red.txt` therefore retains its named `go test -tags e2e` command as a `cmd` row.
+The required binary variables are `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE`, not `LEGION_OMP_PATH`.
+Set them to the executable builds pinned by `.omp-pin` and `.claude-code-pin`, respectively.
+The install procedures are `.github/actions/install-omp/action.yml` and `.github/actions/install-claude-code/action.yml`; neither binary's install path is fixed here.
+
+Use Linux with the checkout's Go toolchain, `bun` after `bun install --frozen-lockfile` at the root, `jj` 0.38 or later and `git` on `PATH`.
+Set `LEGION_TEST_PG_DSN` to a dedicated test PostgreSQL 18 server with pgvector and a role allowed to create and drop databases.
+The broker is `internal/testnats`'s: provide Docker for its pinned test image, or set both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated test server with JetStream and monitoring enabled.
+`LEGION_E2E_NATS_BIN` alone does not supply that broker.
+The model endpoints are the test's own stand-ins; no model credential is required.
+
+From the checkout root, with those prerequisites supplied and `TMPDIR` outside the checkout:
+
+```sh
+run=$(mktemp -d "${TMPDIR:?}/step-models-chain.XXXXXXXX")
+export LEGION_E2E_STEP_MODELS_EVIDENCE="$run"
+export LEGION_E2E_DAEMON_LOG="$run/daemon.log"
+(cd packages/daemon &&
+  go test -tags e2e -count=1 -timeout 40m -v -run '^TestStepModelsLive$' ./internal/daemon/) &&
+  test -s "$run/passed.txt"
+```
+
+Require the named test's `--- PASS: TestStepModelsLive (` line and the fresh `passed.txt`, which the test writes only after all checks pass.
+Outside GitHub Actions, either binary variable being unset skips the test and exits 0; an unset database DSN can also skip it.
+A `cmd` row reads exit status alone, so that zero exit is not proof.
+Read its BASE log separately: a failure must be caused by the copied change, not by absent prerequisites, and a skipped run establishes neither RED nor a meaningful GREEN.
+The command above is a verification procedure, not a claim that this chain has run.

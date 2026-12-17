@@ -1008,11 +1008,13 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	requestChanges := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 10, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 1", headOne)}
+	passed, _ := testedFact(t, pool, "LEGION-208", headOne, true)
 	for i, fact := range []intake.Fact{
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
+		passed,
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(0))},
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 2", headOne)},
@@ -1023,7 +1025,7 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 		switch got := issuePhase(t, pool); {
 		case i == 1 && got != phase.Implementing:
 			t.Fatalf("after round 1 the issue is in %s, want implementing", got)
-		case i == 5 && got != phase.Reviewing:
+		case i == 6 && got != phase.Reviewing:
 			t.Fatalf("after round 1's review delivered again and round 2's completion the issue is in %s, want reviewing", got)
 		}
 	}
@@ -2275,8 +2277,10 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 		t.Fatalf("round 2's implementer was refused: %+v", result.Refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
+	state, id := testedFact(t, pool, "LEGION-208", headOne, true)
+	apply(id, state)
 	if result := apply("tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
-		Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2}); result.Refusal != nil {
+		Summary: "tested", Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(0))}); result.Refusal != nil {
 		t.Fatalf("round 2's tester was refused: %+v", result.Refusal)
 	}
 	assertPhase(t, pool, phase.Reviewing)

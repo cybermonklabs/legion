@@ -45,11 +45,18 @@ import { staleGitLockNote } from "./git-lock";
  * moves `legion/<issue>@origin` under a worker whose evidence is older. A record whose body does
  * not parse, holds no `head`, or holds one of another shape reports no commit for the planner, the
  * tester and the reviewer, whose completion still goes; the daemon refuses it `HANDOFF_STALE_ENTRY`
- * when it is of an earlier phase entry, and
- * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
- * issue's pull request has landed, since a completion naming no commit says nothing about a head.
- * A role of the deployment or of the issue's plan writes no record and reports `@-`, which the
- * daemon refuses `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced.
+ * when it is of an earlier phase entry, and `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning,
+ * testing or reviewing once a merge forward of the issue's pull request has landed, since a
+ * completion naming no commit says nothing about a head. A role of the deployment or of the
+ * issue's plan writes no record and reports `@-`, which the daemon refuses
+ * `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. The tester's `test`
+ * record goes as it stands in testing too, and the tool relays what the daemon answers: that
+ * record decides the testing move's source, so the daemon refuses a completion whose record
+ * carries a check states serial and names no head (`TESTED_HEAD_REQUIRED`) or carries a verdict
+ * (`VERDICT_NOT_TAKEN`), and one whose record carries no serial and no verdict
+ * (`TESTER_VERDICT_REQUIRED`), and answers a completion the release before recorded, sent again
+ * with its record unchanged, `HANDOFF_ALREADY_RECORDED`. Only the daemon's read of the record
+ * tells those apart, so this module refuses none of them.
  *
  * While the step stands in implementing, the phase the implementer works, its round is the
  * commit its working copy stands on, `@-`, so its record and its branch are held to that commit:

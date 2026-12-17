@@ -220,7 +220,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
 				}
 			}
@@ -389,31 +389,73 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	}
 }
 
-// The architect learns what a phase produced from its phase-finished notice: the worker's own
-// summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
-// that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.
-func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
+// The tester's pass moves the issue to reviewing and starts the reviewer once. The reviewer's task
+// is built from the tester's phase row, which holds no verdict (record.PhaseRow): no completion
+// carries one, and the check states at the head decided the move.
+func TestAReviewerIsToldTheTestersRecordAndNoVerdict(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-
-	if _, err := intake.ApplyFact(ctx, pool, "api", "tester-passed", intake.HandoffComplete{
-		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: "twelve scenarios pass against the head", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 1,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	testedAs(t, pool, engine, "LEGION-208", headOne, true)
+	if _, err := intake.ApplyFact(context.Background(), pool, "api", "tester-passed", intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "passed", Commit: headOne, HandoffRecord: "test-handoff", HandoffVersion: 3, StatesSerial: new(int64(0)),
+	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
-	var payload []byte
-	if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
-		t.Fatalf("read the phase-finished notice: %v", err)
+	assertPhase(t, pool, phase.Reviewing)
+	if starts := len(roleStartsOf(t, pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
+		t.Fatalf("the tester's pass started the reviewer %d times, want once", starts)
 	}
-	var notice map[string]any
-	if err := json.Unmarshal(payload, &notice); err != nil {
-		t.Fatalf("decode notice %s: %v", payload, err)
+	task := startTask(t, pool, claim.RoleReviewer)
+	if !strings.Contains(task, "Handoff: test version 3 (dispatch handoff-read --issue LEGION-208 --phase test --version 3)") ||
+		strings.Contains(task, "Tester's verdict:") {
+		t.Fatalf("the reviewer's task = %q, want the tester's version 3 handoff and no verdict", task)
 	}
-	if notice["role"] != "tester" || notice["phase"] != "testing" || notice["summary"] != "twelve scenarios pass against the head" || notice["verdict"] != "pass" {
-		t.Fatalf("phase-finished notice = %s, want the tester's summary and its verdict pass", payload)
+}
+
+// The architect learns what a phase produced from its phase-finished notice: the worker's own
+// summary, and, for the tester's move back, the tested head and each check that does not pass
+// there, as fields of the notice.
+func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndFailingChecks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		passes  bool
+		head    string
+		failing []record.FailingCheck
+	}{
+		{"a pass", true, "", nil},
+		{"a fail", false, headOne, []record.FailingCheck{{Check: "k1", State: "no", Reason: "fail"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			ctx := context.Background()
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			testedAs(t, pool, engine, "LEGION-208", headOne, tc.passes)
+			if _, err := intake.ApplyFact(ctx, pool, "api", "tester-completed", intake.HandoffComplete{
+				Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: "twelve scenarios pass against the head", Commit: headOne,
+				HandoffRecord: "test-handoff", HandoffVersion: 1, StatesSerial: new(int64(0)),
+			}, engine, admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact tester completion: %v", err)
+			}
+			var payload []byte
+			if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
+				t.Fatalf("read the phase-finished notice: %v", err)
+			}
+			var sent record.Notice
+			if err := json.Unmarshal(payload, &sent); err != nil {
+				t.Fatalf("decode notice %s as the architect receives it: %v", payload, err)
+			}
+			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != "twelve scenarios pass against the head" ||
+				sent.Head != tc.head || !slices.Equal(sent.Failing, tc.failing) {
+				t.Fatalf("phase-finished notice = %s, want the tester's summary, the head %q and failing %+v", payload, tc.head, tc.failing)
+			}
+		})
 	}
 }
 
@@ -586,15 +628,21 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		},
 		{
 			name: "tester pass", current: phase.Testing, role: claim.RoleTester,
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				testedAs(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne, true)
+			},
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1, StatesSerial: new(int64(0))}
 			},
 			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
 		{
 			name: "tester fail", current: phase.Testing, role: claim.RoleTester,
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				testedAs(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne, false)
+			},
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Verdict: "fail", HandoffRecord: "test", HandoffVersion: 1}
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1, StatesSerial: new(int64(0))}
 			},
 			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},

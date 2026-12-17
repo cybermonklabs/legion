@@ -156,3 +156,17 @@ first, lists every other test the package declares in `daemon_test`'s list, and 
 group's modelled time and the size of `daemon_test`'s `-test.skip`, refusing a deal that would pass
 Linux's cap. A new eight-slot group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
 index in `daemon_test`'s skip.
+
+## Why each check-state test runs once, in a part with a database check
+
+A Verification check names the daemon's check-state tests one by one.
+In record, api, intake and daemon, each package's `CHECK_STATES_TESTS` list names its check-state tests (daemon's in `test_groups.bzl`, beside the lists the deal leaves as they are), and a `go_test_part` target of the package runs only them: `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/api:api_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test` and `//packages/daemon/internal/daemon:daemon_check_states_test`.
+The package's other test targets skip those tests with a `-test.skip` of the same list, so each test runs once.
+`.github/scripts/go_name_lists.py` (rule 4) holds each skipped name to the part's `-test.run`.
+The workflow package's check-state tests run in `workflow_test` alone: its held-merge-close check, a `required_cases_check`, refuses a run that a `-test.run` or `-test.skip` narrowed, so that target skips nothing and the package has no part.
+
+A test of the daemon module that needs PostgreSQL skips when `LEGION_TEST_PG_DSN` is unset (`testdb.SkipMessage`), and a skip passes its target.
+So each part's `check` is `packages/daemon/internal/testpg/testdb/check-db-skips.py`.
+After the part's tests pass, the check reads the test's log with `go tool test2json` and fails the target when a test skipped with that message, or when the log holds no test's result.
+A run without `--config=ci` writes no test's events into the log: in CI that fails the target, and elsewhere the check says so and passes.
+`workflow_test` holds one check, the held-merge-close check, which fails only a skipped case that its declaration (`packages/daemon/internal/workflow/held-merge-close.json`) names.

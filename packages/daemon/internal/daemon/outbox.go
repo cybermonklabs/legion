@@ -1161,13 +1161,13 @@ type rateLimit struct {
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create; a task branch's create, merges, comparisons and pull request;
 // the read, comment and close of a task's pull request) spend REST core and secondary budgets.
-// A kind not named here is never deferred for a limit another row met. MergeQueueRead and
-// ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt
-// without making a read. Their failed reads wait for the longer of the runtime's wait and
-// GitHub's Retry-After, including a readBaseRules rate limit. A next change's branch move is
-// GraphQL (ghbranch.Reset), and a limit fails its row, whose retry waits for Retry-After.
-// MergeRead counts attempts in its own progress, so a deferral spends none and a later shared
-// rate-limit deadline holds it.
+// A kind not named here is never deferred for a limit another row met. MergeQueueRead,
+// ConflictConfirm and TestingHeadRead (testingHeadRead) deliberately stay out: a deferral would
+// spend a mergeStateLadderReads attempt without making a read. Their failed reads wait for the
+// longer of the runtime's wait and GitHub's Retry-After, including a readBaseRules rate limit. A
+// next change's branch move is GraphQL (ghbranch.Reset), and a limit fails its row, whose retry
+// waits for Retry-After. MergeRead counts attempts in its own progress, so a deferral spends none
+// and a later shared rate-limit deadline holds it.
 // CloseRead uses its existing failed-read retry for merge snapshots and ancestry comparisons.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
@@ -1476,6 +1476,16 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
 		return r.conflictConfirm(ctx, row, value)
+	case record.TestingHeadRead:
+		return r.testingHeadRead(ctx, row, value)
+	case record.TestingFenceBound:
+		// The bound of the testing move's wait for the check states through the test record's
+		// serial: its one act is the workflow's fact, which tells the architect once where the task
+		// still waits for those states. The event id names the row, so a retry applies it once.
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("testing-fence-unmet:%s:%d", row.Issue, row.ID),
+			intake.TestingFenceUnmet{Issue: row.Issue, Task: value.Task, Record: value.Record, Tested: value.Tested, Serial: value.Serial,
+				Entry: value.Entry, CompletedAt: value.CompletedAt}, r.handlers...)
+		return err
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:

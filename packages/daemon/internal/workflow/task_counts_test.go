@@ -15,13 +15,15 @@ import (
 
 // defaultTaskWorkedBack is a database where the default task of an issue whose owner gave no plan
 // (seedWorkBackIssue's plan of the one task default) went back once, at its tester's fail, under a
-// work-back hook that fires at every move back and prompts the implementer and the tester.
+// work-back hook that fires at every move back and prompts the implementer and the tester. Its
+// pull request stands at headOne, a full commit, since the check state that fails the tester's
+// step is keyed by the head it tested.
 func defaultTaskWorkedBack(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := workBackEngine(50, Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer, claim.RoleTester}, Prompt: saySoFar})
-	seedWorkBackIssue(t, pool, "h0")
+	seedWorkBackIssue(t, pool, headOne)
 	testerFails(t, pool, engine, "1")
 	return pool
 }

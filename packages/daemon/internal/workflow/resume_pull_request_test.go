@@ -350,6 +350,11 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
+		// The tester's completion names the pull request's head, which a check state is keyed by,
+		// so the pull request stands at a full commit.
+		pr := recordedPR(t, pool, root.Key)
+		pr.HeadSHA = headOne
+		seedPR(t, pool, pr)
 		reads := countsPullReads(engine, root.Key)
 
 		completes(t, pool, engine, claim.RoleTester, "test", 1)

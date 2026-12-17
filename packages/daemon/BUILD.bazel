@@ -343,6 +343,7 @@ filegroup(
         "//packages/daemon/internal/bootprobe:all_files",
         "//packages/daemon/internal/capabilities:all_files",
         "//packages/daemon/internal/capabilities/capabilitiestest:all_files",
+        "//packages/daemon/internal/checkstatetest:all_files",
         "//packages/daemon/internal/cipher:all_files",
         "//packages/daemon/internal/claim:all_files",
         "//packages/daemon/internal/classify:all_files",
@@ -484,6 +485,7 @@ filegroup(
         "//packages/daemon/internal/bootprobe:context_files",
         "//packages/daemon/internal/capabilities:context_files",
         "//packages/daemon/internal/capabilities/capabilitiestest:context_files",
+        "//packages/daemon/internal/checkstatetest:context_files",
         "//packages/daemon/internal/cipher:context_files",
         "//packages/daemon/internal/claim:context_files",
         "//packages/daemon/internal/classify:context_files",
@@ -607,7 +609,8 @@ filegroup(
 )
 
 # The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
-# harnesses that run the Go a test leg installs from it (.github/scripts, scripts).
+# harnesses that run the Go a test leg installs from it (.github/scripts, scripts,
+# scripts/red-at-base).
 # keep
 exports_files(
     ["go.mod"],
@@ -615,6 +618,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
+        "//scripts/red-at-base:__pkg__",
     ],
 )
 

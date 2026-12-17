@@ -191,7 +191,9 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				report.HandoffRecord, report.HandoffVersion = "retro-walk-report:"+run.Kept.ID, 1
 			}
 			if from == phase.Testing {
-				report.Verdict = "pass"
+				// A tester gives no verdict: the check state at the head it tested passes its step.
+				report.StatesSerial = new(int64(0))
+				testedAs(t, r.pool, r.engine, key, report.Commit, true)
 			}
 			if from == phase.Reviewing {
 				session := "ses-reviewer-" + key

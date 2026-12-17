@@ -49,19 +49,23 @@ func backwardMoves(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	return returnCountsOf(t, pool, "LEGION-208").BackwardMoves
 }
 
-// testerFails is the tester's fail of the round named, which sends the work back from testing,
-// under the tester's own claim, the claim of its step's run (seedAt): once a move back into
-// testing has raised the tester's entry, its row stands on its step, and only that run's claim
-// reports the step. The tester's row is seeded afresh each time because the transition before it
-// cleared the handoff the completion writes (clearHandoff).
+// testerFails is the tester's round named ending on a check that fails at the head, which sends
+// the work back from testing: the state event of the fail, then the tester's completion naming
+// that head, the one the pull request on record stands at, as the head it tested, under the
+// tester's own claim, the claim of its step's run (seedAt): once a move back into testing has
+// raised the tester's entry, its row stands on its step, and only that run's claim reports the
+// step. The tester's row is seeded afresh each time because the transition before it cleared the
+// handoff the completion writes (clearHandoff).
 func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string) {
 	t.Helper()
 	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	standsIn(t, pool, phase.Testing, "testing")
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
+	head := recordedPR(t, pool, "LEGION-208").HeadSHA
+	testedAs(t, pool, engine, "LEGION-208", head, false)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: tester, Summary: "the fix is not in", Verdict: "fail",
-		HandoffRecord: "test-" + round, HandoffVersion: 1})
+		Role: claim.RoleTester, Claim: tester, Summary: "the fix is not in", Commit: head,
+		HandoffRecord: "test-" + round, HandoffVersion: 1, StatesSerial: new(int64(0))})
 }
 
 // reviewerRequestsChanges is the review App's request for changes at head on a review round the

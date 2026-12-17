@@ -1711,11 +1711,13 @@ func (r *retroLive) waitProcessedAny(eventID string) {
 // walkTo plays key, an issue whose first phase started, through its steps up to the phase to: the
 // planner's plan, the implementer's push, the tester's pass, the reviewer's turn and its own
 // approval, and the architect's sign-off. Each role's process registers when the daemon launches
-// its claim and takes the task the daemon sends it. The reviewer ends its turn without completing
-// and approves the pull request with a review of its own: the review App's, whose Legion footer
-// names the session the reviewer's claim registered and the head (workflow's byReviewer). That
-// review ends the round with no completion, where a person's approval waits for one (workflow's
-// reviewRound).
+// its claim and takes the task the daemon sends it. The tester's pass is the check of the head it
+// tested passing, which the store holds before its completion, as Dispatch's event of the tester's
+// result puts it there (testedAs), and the completion names that head. The reviewer ends its turn
+// without completing and approves the pull request with a review of its own: the review App's,
+// whose Legion footer names the session the reviewer's claim registered and the head (workflow's
+// byReviewer). That review ends the round with no completion, where a person's approval waits for
+// one (workflow's reviewRound).
 func (r *retroLive) walkTo(key string, to phase.Phase) {
 	r.t.Helper()
 	tree := r.treeOf(key)
@@ -1741,7 +1743,10 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			if err := json.Unmarshal([]byte(answer), &pull); err != nil {
 				r.fail("decode the pull request head the tester reads for %s: %v", key, err)
 			}
-			r.complete(key, tree, claim.RoleTester, "test", testCompletion(pull.Head.SHA))
+			// The board's test record carries a check states serial, so the passing state at the head
+			// decides the tester's step and its completion carries no verdict.
+			testedAs(r.t, r.st.Pool(), key, pull.Head.SHA, true)
+			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: pull.Head.SHA})
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)

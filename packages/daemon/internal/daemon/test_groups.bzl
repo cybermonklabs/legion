@@ -1148,7 +1148,6 @@ GROUPS = [
         "TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix",
         "TestTheBoardRefusesAnIDOfAnotherIssue",
         "TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime",
-        "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
         "TestTheBootFactCarriesTheBootAlone",
         "TestTheBootFillsRecordsWithNoRepository",
         "TestTheBootProvesEachAppKeyWithItsInstallations",
@@ -1162,7 +1161,6 @@ GROUPS = [
         "TestTheCatchUpReadsNoRootWhoseArchitectDoesNotHoldTheWork",
         "TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence",
         "TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck",
-        "TestTheCheckStatesCatchUpResumesPageByPage",
         "TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended",
         "TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController",
         "TestTheControllerTickComesShortlyAfterTheRuntimeStarts",
@@ -3063,6 +3061,15 @@ NATS_GRANT_SERVERS = [
 # pull-request leg sets and a merge group leaves empty, so only its target keys on that variable.
 KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
+]
+
+# The check-state tests (daemon_check_states_test), which no group holds and the race legs skip
+# (daemon_test's -test.skip): each runs once, in the part whose check fails it on a skip for want
+# of a database.
+CHECK_STATES_TESTS = [
+    "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
+    "TestTheCheckStatesCatchUpResumesPageByPage",
+    "TestTheDaemonWiresTheTestingMoveToReadEveryCheck",
 ]
 
 # The step-models chain, the late-completion proof and the stand-ins' unit tests, all in

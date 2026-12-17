@@ -162,6 +162,16 @@ The script reports the control as biting only for that failure in that check's o
 A failure there in other words, such as the line the driver prints when its harness fails because the base daemon died, is `no control`.
 Either flag runs part one alone: the control is part one's, and part two carries a control of its own, its base arm.
 
+For the testing-move inventory, `check-states-move.red.txt` retains the full default `--part both` command.
+If part one fails at the change's merge base, the script exits before part two; that RED is evidence for part one alone.
+It does not establish that `TestRealSessionsTellAndAnswerANewVersionLive` ran at that base.
+Part two therefore needs a separate measured disposition for its fixture inputs.
+First check whether the merge-base form of an altered fixture remains valid at the head, using the real setup and driver, and restore that form if it does.
+If changed inputs remain necessary, extend this script's existing `--part` option with a part-two-only mode using the same setup and driver, then run part two at the head and the change's merge base.
+That mode is not available in the `one|both` interface documented here.
+Keep `one`, `both`, every arm and every repetition; neither a diff-only classification nor a part-one failure supplies part two's execution evidence.
+The script's prompt-control base described above is a different choice from the testing change's merge base.
+
 ## Part two
 
 Every part a session touches is the real one.

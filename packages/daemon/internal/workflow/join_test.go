@@ -119,14 +119,24 @@ func implementerCompletion(t *testing.T, key, head, record string) intake.Handof
 		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Commit: head, Summary: "ready", HandoffRecord: record, HandoffVersion: 1}
 }
 
-// testerReports is the tester's completion of key's testing at head with verdict, its handoff
-// record handoff and returnTo, the step a fail names (0 for none).
+// testerReports is the tester's completion of key's testing at head with no verdict, its handoff
+// record handoff and returnTo, the step a fail names (0 for none). The check state of k1 at head
+// decides the step: it is applied first, yes where verdict is "pass" and no where it is "fail"
+// (testedAs), and the completion's serial 0 reaches the fence at once. A completion naming no
+// head has no state applied, since the move reads the states at the tested head alone.
 func testerReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, verdict, head, handoff string, returnTo int) {
 	t.Helper()
+	if head != "" {
+		testedAs(t, pool, engine, key, head, verdict == "pass")
+	}
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester,
-		Claim: claim.Token(treeRoleToken(t, key, claim.RoleTester)), Commit: head, Verdict: verdict, Summary: "tested " + verdict,
-		HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo})
+		Claim: claim.Token(treeRoleToken(t, key, claim.RoleTester)), Commit: head, Summary: "tested " + verdict,
+		HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo, StatesSerial: new(int64(0))})
 }
+
+// testerFailing is the line a task carries of k1 failing at the tested head, the check
+// testerReports fails (testingMove's sentence names each failing check by its String).
+var testerFailing = failingOf("k1", "no", "fail").String()
 
 // reviewerDecides is the reviewer's own review of pull request #42 at head in state
 // ("approved" or "changes_requested"), saying said, as the review App submits it.
@@ -258,10 +268,11 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 // A failure of one step of the join and the report of the other at one head return the work once,
 // after both reported, to the step before the join of the type implementation, whichever of them
 // reports first: the first report moves nothing, and the implementer's task holds both reports,
-// the tester's Handoff line and verdict and the review's verdict and reason. The return counts one
-// review round where the review requested changes, and none where only the tester failed. A
-// tester's returnTo names the earliest step, and the one return goes there. The architect is told
-// the end of each step of the join at that return, the tester's with its verdict.
+// the tester's Handoff line and, where its check failed, the check that does not pass, and the
+// review's verdict and reason. The return counts one review round where the review requested
+// changes, and none where only the tester failed. A tester's returnTo names the earliest step, and
+// the one return goes there. The architect is told the end of each step of the join at that
+// return, the tester's naming the check that does not pass where it failed.
 func TestOneReturnCarriesBothReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -325,12 +336,14 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 			task := starts[0].Task
 			for _, want := range []string{
 				"Handoff: test version 1 (dispatch handoff-read --issue " + root.Key + " --phase test --version 1)",
-				testerVerdictLabel + ": " + tc.tester + ".",
 				reviewerVerdictLabel + ": " + tc.review + " at head " + headOne + ".",
 			} {
 				if !strings.Contains(task, want) {
 					t.Fatalf("the returned task = %q, want it to hold %q", task, want)
 				}
+			}
+			if strings.Contains(task, testerFailing) != (tc.tester == "fail") {
+				t.Fatalf("the returned task = %q, want the failing check %q there exactly where the tester's check failed", task, testerFailing)
 			}
 			if wantReason := reasonLabel + ": " + said; strings.Contains(task, wantReason) != (tc.review == "changes_requested") {
 				t.Fatalf("the returned task = %q, want the review's reason %q there exactly where the review requested changes", task, wantReason)
@@ -358,10 +371,6 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 // pass of another head than the approved one moves nothing: the tester starts again on the
 // approved head, and the join moves on once its pass of that head comes. Either order of the two
 // reports is read alike: an approval of one head and a later pass of another moves nothing either.
-// A pass whose handoff record names no head is of the head its run started at, the implementer's
-// handoff commit: it joins an approval of that head, and once the pull request's head has moved
-// it is a pass of the head the pull request left, so the tester starts again on the head the
-// reviewer approved (TestAJoinedReportWithNoCommitIsOfTheHeadItsRunStartedAt follows that run).
 func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass and an approval of one head", func(t *testing.T) {
@@ -403,34 +412,6 @@ func TestAcceptanceStartsOnTheJointPass(t *testing.T) {
 
 		testerReports(t, pool, engine, root.Key, "pass", headOne, "test-2", 0)
 		assertAcceptingOn(t, pool, engine, root.Key, headOne)
-	})
-
-	t.Run("a pass that names no head, and an approval of the head its task named", func(t *testing.T) {
-		pool, engine, root := joinRoot(t)
-		implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
-		testerReports(t, pool, engine, root.Key, "pass", "", "test-1", 0)
-		reviewerDecides(t, pool, engine, "approved", headOne, "ship it")
-		assertAcceptingOn(t, pool, engine, root.Key, headOne)
-	})
-
-	t.Run("a pass that names no head, once the pull request's head has moved", func(t *testing.T) {
-		pool, engine, root := joinRoot(t)
-		implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-			Branch: claim.IssueBranch(root.Key), HeadSHA: headTwo, Failing: []string{}})
-		testerReports(t, pool, engine, root.Key, "pass", "", "test-1", 0)
-		reviewerDecides(t, pool, engine, "approved", headTwo, "ship it")
-
-		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
-			t.Fatalf("%s after a pass of the head its task named, %s, and an approval of %s stands in %s, want testing", root.Key, headOne, headTwo, got.Phase)
-		}
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
-		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headTwo) {
-			t.Fatalf("the tester's starts = %+v, want the last to start it again on %s", starts, headTwo)
-		}
-
-		testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
-		assertAcceptingOn(t, pool, engine, root.Key, headTwo)
 	})
 
 	t.Run("an approval of one head, and then a pass of another", func(t *testing.T) {
@@ -580,7 +561,7 @@ func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
 }
 
 // assertAcceptingOn fails unless key stands in accepting and its owner was told one acceptance
-// whose task names head as the head the review approved, with the tester's verdict.
+// whose task names head as the head the review approved, and no failing check of the tester's.
 func assertAcceptingOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, head string) {
 	t.Helper()
 	if got := issueOf(t, pool, engine, key); got.Phase != phase.Accepting {
@@ -590,10 +571,8 @@ func assertAcceptingOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, he
 	if len(notices) != 1 {
 		t.Fatalf("the owner-step notices = %+v, want one: the acceptance's start", notices)
 	}
-	for _, want := range []string{testerVerdictLabel + ": pass.", reviewerVerdictLabel + ": approved at head " + head + "."} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Fatalf("the acceptance's task = %q, want it to hold %q", notices[0].Reason, want)
-		}
+	if want := reviewerVerdictLabel + ": approved at head " + head + "."; !strings.Contains(notices[0].Reason, want) || strings.Contains(notices[0].Reason, testerFailing) {
+		t.Fatalf("the acceptance's task = %q, want it to hold %q and no failing check %q", notices[0].Reason, want, testerFailing)
 	}
 	if got, want := joinEndsTold(t, pool, key), []string{"tester testing pass", "reviewer reviewing "}; !slices.Equal(got, want) {
 		t.Fatalf("the architect was told the ends %q of the join's steps, want %q", got, want)
@@ -601,13 +580,21 @@ func assertAcceptingOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, he
 }
 
 // joinEndsTold is each phase-finished notice of key that names the tester or the reviewer, in the
-// order the daemon wrote them, as its role, its phase and its verdict.
+// order the daemon wrote them, as its role, its phase and, for the tester, its outcome: fail where
+// the notice names a check that does not pass at the head it names, else pass.
 func joinEndsTold(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var told []string
 	for _, notice := range noticesOf(t, pool, key, "phase-finished") {
+		outcome := ""
+		switch {
+		case notice.Role == claim.RoleTester && len(notice.Failing) > 0 && notice.Head != "":
+			outcome = "fail"
+		case notice.Role == claim.RoleTester && notice.WaitsFor == "":
+			outcome = "pass"
+		}
 		if notice.Role == claim.RoleTester || notice.Role == claim.RoleReviewer {
-			told = append(told, fmt.Sprintf("%s %s %s", notice.Role, notice.Phase, notice.Verdict))
+			told = append(told, fmt.Sprintf("%s %s %s", notice.Role, notice.Phase, outcome))
 		}
 	}
 	return told
@@ -689,7 +676,7 @@ func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
 	}
 	reports := []string{
 		"Handoff: test version 1 (dispatch handoff-read --issue " + root.Key + " --phase test --version 1)",
-		testerVerdictLabel + ": fail.",
+		testerFailing,
 		reviewerVerdictLabel + ": changes_requested at head " + headOne + ".",
 		reasonLabel + ": Name the rollback path.",
 	}
@@ -888,7 +875,6 @@ func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
 				}
 				for _, want := range []string{
 					"Handoff: test version 1",
-					testerVerdictLabel + ": pass.",
 					reviewerVerdictLabel + ": approved at head " + headOne + ".",
 				} {
 					if !strings.Contains(starts[0].Task, want) {
