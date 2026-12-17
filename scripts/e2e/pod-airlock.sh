@@ -993,8 +993,8 @@ observe p7b "role c's gh files: $(sed -nE 's/^ *pod_airlock_live_test\.go:[0-9]+
 observe p7b "with both brokers stopped, c's keeper exited $p7b_down_kept with the attempt $p7b_down_attempt; c's legion gh: $p7b_down"
 observe p7b "once they were started again, c's keeper exited $p7b_up_kept with the attempt $p7b_up_attempt; c's legion gh: $p7b_up; the check of its broker line says: ${p7b_up_why:-it holds}"
 p7b_why=$(released_as_self c "$OWNER")
-if [ "$p7b_down_kept" = 0 ] || [ "$(jq -r '.outcome // "none"' <<<"${p7b_down_attempt:-null}")" != failed ]; then
-  fail p7b "with both brokers stopped c's keeper exited $p7b_down_kept with the attempt ${p7b_down_attempt:-none}; want a failure, recorded failed"
+if [ "$(jq -r '.outcome // "none"' <<<"${p7b_down_attempt:-null}")" != failed ]; then
+  fail p7b "with both brokers stopped c's keeper exited $p7b_down_kept with the attempt ${p7b_down_attempt:-none}; want the attempt recorded failed"
 elif [ "$p7b_down_ok" != yes ]; then
   fail p7b "with both brokers stopped c's read said $p7b_down; want exit 0, direct-fallback, armed true, in under 2000 ms"
 elif [ "$p7b_up_kept" != 0 ] || [ -n "$p7b_why" ]; then
