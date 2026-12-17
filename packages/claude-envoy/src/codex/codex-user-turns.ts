@@ -38,7 +38,8 @@ import type { CodexInboxItem } from "./codex-inbox"
  *   left as it was.
  * - A person's Send or Aside is accepted through the step both other hosts take
  *   (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`), and the body Dispatch stored is put
- *   into the session as the person's own words (`deliver`, `./codex-delivery`).
+ *   into the session as the person's own words, with the Dispatch message it is
+ *   (`deliver`, `./codex-delivery`), which the session's inbox keeps for the live view.
  * - A `/` message is answered that it was not run, with the one reply every path posts
  *   (`codexCommandRefusal`): Codex runs no command it did not read from its own terminal.
  *
@@ -414,10 +415,19 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
         // The admission gate is for a new turn. A Send Codex already wrote or holds goes on to
         // the accept, whose recovery settles its receipt or expects its row (`handoff`). That is
         // read again after the admission check, which reads files and runs Codex, and once more
-        // under the attempt's owner before a refusal posts (`refuse`).
+        // under the attempt's owner before a refusal posts (`refuse`). A session with no Dispatch
+        // has nothing to accept with and no refusal to post, so a Send the gate would refuse
+        // stays the card it is (`acceptUserTurn`); a client that cannot be built is no proof of
+        // that, and the Send is refused.
         const reason = codexTook(key) ? undefined : await unavailable()
+        const refusing =
+          reason !== undefined &&
+          (await options.dispatch(ACCEPT_TIMEOUT_MS).then(
+            (client) => client !== undefined,
+            () => true,
+          ))
         check()
-        if (reason !== undefined && !codexTook(key)) {
+        if (reason !== undefined && refusing && !codexTook(key)) {
           return {
             handoff: async () => {
               check()

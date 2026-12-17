@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -60,6 +62,48 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "start /nonexistent/claude") {
 		t.Errorf("claude-bridge with no claude = %d %q", code, stderr.String())
+	}
+}
+
+// Where its shim named its parent and the flag still reads dumpable after the clear, the bridge
+// refuses to start, exit 1, naming what it read and its shim, and goes no further: it never starts
+// the Claude Code it was given, so it opens no journal and no session connection. The kernel never
+// refuses the clear, so dumpableAfterClearing stands for one that read 1. The control, the same
+// start where the flag reads 0, goes on to start that Claude Code and names its failure. A named
+// parent that is no pid refuses the start before any clear.
+func TestClaudeBridgeRefusesToStartWhenItCannotBecomeNotDumpable(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process and the package variable
+	// dumpableAfterClearing; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
+	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
+	previous := dumpableAfterClearing
+	t.Cleanup(func() { dumpableAfterClearing = previous })
+	shim := strconv.Itoa(os.Getppid())
+	for _, tc := range []struct {
+		name, parent string
+		reads, calls int
+		want, absent string
+	}{
+		{"the flag still reads 1", shim, 1, 1,
+			fmt.Sprintf("prctl(PR_GET_DUMPABLE) read 1 after prctl(PR_SET_DUMPABLE, 0) in process %d, whose parent %s is its shim, so the launcher would refuse its session connection", os.Getpid(), shim),
+			"start /nonexistent/claude"},
+		{"the flag reads 0", shim, 0, 1, "start /nonexistent/claude", "PR_GET_DUMPABLE"},
+		{"a parent that is no pid", "shim", 0, 0, shimwire.NotDumpableParentVariable + ` is "shim", not a pid`, "start /nonexistent/claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(shimwire.NotDumpableParentVariable, tc.parent)
+			calls := 0
+			dumpableAfterClearing = func() (int, error) {
+				calls++
+				return tc.reads, nil
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), tc.want) || strings.Contains(stderr.String(), tc.absent) || calls != tc.calls {
+				t.Errorf("claude-bridge = %d %q after %d clears; want exit 1 naming %q and not %q, after %d clears", code, stderr.String(), calls, tc.want, tc.absent, tc.calls)
+			}
+		})
 	}
 }
 

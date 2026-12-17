@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -243,7 +244,7 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 // It runs on a goroutine of its own, apart from the maintenance loop (RunMaintenanceSweep), so
 // neither that loop nor its send calls hold it up.
 func (s *server) runWriteReceipts(ctx context.Context, wake <-chan struct{}) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake: wake, MinGap: writeReceiptMinGap,
 		Pass: func(ctx context.Context) time.Time {

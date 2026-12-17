@@ -147,7 +147,6 @@ def images_targets():
             "check-ci-images.sh",
             "ci_images.py",
             "test-lib.sh",
-            "workflow_paths.py",
             "//:.github/ci-images.yaml",
             "//:.github/workflows/ci-image-build.yaml",
             "//:github_docker",
@@ -167,7 +166,6 @@ def images_targets():
             "ci_images.py",
             "mirror-ci-images.sh",
             "test-lib.sh",
-            "workflow_paths.py",
             "//:.github/ci-images.yaml",
             "//:.github/workflows/ci-image-build.yaml",
             "//:github_docker",
@@ -358,7 +356,6 @@ def images_targets():
         args = ["package"],
         data = [
             "ci_images.py",
-            "workflow_paths.py",
             "//:.github/ci-images.yaml",
             "//:.github/workflows/ci-image-build.yaml",
             "//:github_docker",

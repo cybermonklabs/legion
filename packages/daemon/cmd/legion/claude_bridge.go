@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -39,6 +41,10 @@ func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 
 func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	defer podLogs(stderr)()
+	if err := becomeNotDumpable(os.Getenv); err != nil {
+		printRefusal(stderr, "legion claude-bridge", err)
+		return 1
+	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer stop()
 	argv, err := afterDash(cmd, args)
@@ -104,6 +110,41 @@ func keepJournalInSessionTable(cfg *claudebridge.Config) error {
 	// A nil *JournalStore in the interface would read as a sink and panic at its first call.
 	if store != nil {
 		cfg.JournalSink = store
+	}
+	return nil
+}
+
+// becomeNotDumpable makes the bridge not dumpable where its shim named itself the bridge's parent
+// (shimwire.NotDumpableParentVariable), which a microVM pod's shim does for its agent's exec alone
+// (shimwire.PreloadedAgentEnv). A microVM guest has no Yama, so a process of the role, Claude Code
+// and every command it runs among them, could otherwise act as the bridge through ptrace access to
+// it and use its connection to the session database, and the launcher's session peer check refuses
+// the bridge's connections while it is dumpable (internal/launcher's requireNotDumpable). The
+// preload that makes Oh My Pi so is Bun's, which never runs in a Go program, so the bridge does it
+// itself, before anything else and so before its journal store's first connection. It reads the
+// flag back and refuses to start, naming what it read, rather than start and have every journal
+// batch refused. A named parent that is not this process's leaves it dumpable: such a bridge is no
+// shim's direct child, which is the one process the launcher admits. A value that is no pid is
+// refused. An exec makes a process dumpable again, so Claude Code, which the bridge execs, is.
+func becomeNotDumpable(getenv func(string) string) error {
+	named := getenv(shimwire.NotDumpableParentVariable)
+	if named == "" {
+		return nil
+	}
+	parent, err := strconv.Atoi(named)
+	if err != nil || parent < 1 {
+		return fmt.Errorf("%s is %q, not a pid", shimwire.NotDumpableParentVariable, named)
+	}
+	if parent != os.Getppid() {
+		return nil
+	}
+	dumpable, err := dumpableAfterClearing()
+	if err != nil {
+		return fmt.Errorf("make the bridge not dumpable before its session connection: %w", err)
+	}
+	if dumpable != 0 {
+		return fmt.Errorf("prctl(PR_GET_DUMPABLE) read %d after prctl(PR_SET_DUMPABLE, 0) in process %d, whose parent %d is its shim,"+
+			" so the launcher would refuse its session connection", dumpable, os.Getpid(), parent)
 	}
 	return nil
 }

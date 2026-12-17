@@ -54,7 +54,11 @@ import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-c
 import { type CodexInboxItem, inboxContext } from "../src/codex/codex-inbox"
 import { dispatchPrompt, hookContextEntry } from "../src/codex/codex-message-id"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
-import { callingThread, waitForResumedSession } from "../src/codex/codex-server"
+import {
+  callingThread,
+  codexDispatchClient,
+  waitForResumedSession,
+} from "../src/codex/codex-server"
 import {
   codexHome,
   codexPluginDataDirectory,
@@ -503,18 +507,30 @@ describe("the Codex live view", () => {
     let clock = 1_000
     const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
-    stream.expect("ship it", "message-1", { receipt: "legacy" })
-    stream.event({ at: 11, id: "u1", kind: "user", text: "ship it" })
+    stream.event({
+      at: 11,
+      dispatchMessageId: "message-1",
+      id: "u1",
+      kind: "user",
+      text: "ship it",
+    })
     stream.event({ at: 12, id: "a1", kind: "assistant", text: "on it" })
     stream.event({
       arguments: '{"cmd":"ls"}',
       at: 13,
       callId: "c1",
+      id: "c1",
       kind: "tool-call",
       name: "exec_command",
     })
     stream.event({ at: 14, callId: "c1", kind: "tool-result", output: "README.md" })
-    stream.delivered("mid-turn words", "message-2")
+    stream.event({
+      at: 15,
+      dispatchMessageId: "message-2",
+      id: "hook-message",
+      kind: "user",
+      text: "mid-turn words",
+    })
     control("watch")
     await Bun.sleep(10)
     control("replay", "_INBOX.1")
@@ -1157,7 +1173,15 @@ test("Codex queue and hook-taking do not confirm a native write; its native hook
         written.push(row)
       },
     })
-    stream.delivered("stored words", MESSAGE)
+    // The row the rollout's reader draws for the hook's message, named from the inbox's record of
+    // the context, is no native write.
+    stream.event({
+      kind: "user",
+      id: "inbox-wrapper:0",
+      at: 0,
+      dispatchMessageId: MESSAGE,
+      text: "stored words",
+    })
     expect(written).toEqual([])
     stream.event({
       kind: "hook-context",
@@ -1859,12 +1883,15 @@ test("a resumed Codex Send its redelivered frame refuses while a recovery pass c
 
 // Two frames of one refused Send: the second comes while the first's refusal is on its way. Each
 // refusal is one action on the attempt's owner, so the second waits, finds the attempt's outcome
-// held, and posts nothing.
+// held, and posts nothing. The gate builds the session's Dispatch client, the one the server
+// builds, only to tell this session from one with no Dispatch, whose Send stays its card: neither
+// frame sends that client a request.
 test("a Codex Send whose second frame comes while the first frame's refusal is on its way is refused once", async () => {
   const file = userTurnStateFile(directory, "frame-refusal-twice")
   const state = userTurnState(file, await readUserTurnState(file))
   const key = `${MESSAGE}#1`
   const replies: { body?: string; error?: string }[] = []
+  const requests: string[] = []
   const posting = Promise.withResolvers<void>()
   const posted = Promise.withResolvers<void>()
   const router = createCodexUserTurnRouter({
@@ -1872,9 +1899,15 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => false, held: () => false },
-    dispatch: async () => {
-      throw new Error("a refused Send asks Dispatch nothing")
-    },
+    dispatch: async (ms) =>
+      codexDispatchClient(
+        { enabled: true, url: "http://dispatch.test", credential: bearerCredential("secret") },
+        ms,
+        (async (input): Promise<Response> => {
+          requests.push(String(input))
+          throw new Error("a refused Send asks Dispatch nothing")
+        }) as typeof fetch,
+      ),
     reply: async (_delivery, result) => {
       replies.push(result)
       if (replies.length > 1) return undefined
@@ -1919,6 +1952,7 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
   await Promise.all([refusing, again])
   expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
   expect(state.receiptConfirmed(key)).toBe(true)
+  expect(requests).toEqual([])
 })
 
 // Between a Send's accept and the end of its queue call the frame owns the attempt's handoff: its
@@ -2276,14 +2310,13 @@ test("Codex transcript replay indexes every native receipt before any expectatio
   }
 })
 
-// The router expects an accepted Send's row with its write receipt (`unwritten`), and then the
-// server's `codex queue` call expects the same row again, as the framed prompt it queues, with a
-// view-only tag (`codexTakes`, the `legacy` expectation). A message holds one expectation, so
-// that later tag must not replace the receipt, or the row would confirm no write; nor may its
-// undo, which runs when the queue call fails, drop the receipt it never replaced. A tag the queue
-// set alone is withdrawn by its undo: a later unmarked row with its words is shown as no message,
-// where the same row of a tag still standing is shown as its message.
-test("a Codex queue's own tag of a Send neither replaces nor withdraws the router's write receipt, and its undo withdraws a tag of its own", async () => {
+// The router expects an accepted Send's row with its write receipt (`unwritten`), or, for a
+// legacy accept, with a tag alone (`legacy`). A row's tag is the inbox's record of the delivery,
+// which the rollout's reader puts on the row it names (`transcriptReader`), so a `legacy`
+// expectation keeps nothing: it neither replaces the receipt of its message, nor drops it by its
+// undo, which runs when the queue call fails, nor tags a row of its words. The marker a queued Send
+// is framed with is no part of its row's words.
+test("a legacy expectation of a Send neither replaces nor withdraws the router's write receipt, and tags no row", async () => {
   const nats = new FakeNats()
   const stream = startCodexAgentStream({ connection: nats, sessionId: "queued-tag" })
   const subject = agentStreamControlSubject("queued-tag")
@@ -2298,18 +2331,20 @@ test("a Codex queue's own tag of a Send neither replaces nor withdraws the route
     },
   } as const
   try {
-    // The queue's tag comes after the router's receipt: the marked row still confirms the write.
+    // The legacy expectation comes after the router's receipt: the marked row still confirms the
+    // write.
     stream.expect("stored words", MESSAGE, receipt)
     stream.expect(dispatchPrompt(MESSAGE, "stored words"), MESSAGE, { receipt: "legacy" })
     stream.event({
       kind: "user",
       id: "marked-row",
       at: 1,
+      dispatchMessageId: MESSAGE,
       text: dispatchPrompt(MESSAGE, "stored words"),
     })
     expect(written).toEqual(["marked-row"])
 
-    // The queue call failed and undid its tag, then Codex wrote the Send all the same.
+    // The queue call failed and undid its expectation, then Codex wrote the Send all the same.
     stream.expect("retried words", retried, receipt)
     const failedQueue = stream.expect(dispatchPrompt(retried, "retried words"), retried, {
       receipt: "legacy",
@@ -2319,17 +2354,18 @@ test("a Codex queue's own tag of a Send neither replaces nor withdraws the route
       kind: "user",
       id: "retried-row",
       at: 2,
+      dispatchMessageId: retried,
       text: dispatchPrompt(retried, "retried words"),
     })
     expect(written).toEqual(["marked-row", "retried-row"])
 
-    // Two tags alone, one undone before its row.
+    // Two legacy expectations alone, one undone before its row.
     stream.expect("kept words", kept, { receipt: "legacy" })
     const withdraw = stream.expect("withdrawn words", withdrawn, { receipt: "legacy" })
     withdraw()
     stream.event({ kind: "user", id: "kept-row", at: 3, text: "kept words" })
     stream.event({ kind: "user", id: "withdrawn-row", at: 4, text: "withdrawn words" })
-    // A tag alone has no write to confirm: neither row confirms anything.
+    // An expectation alone has no write to confirm: neither row confirms anything.
     expect(written).toEqual(["marked-row", "retried-row"])
     nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
     nats.emit(
@@ -2356,7 +2392,7 @@ test("a Codex queue's own tag of a Send neither replaces nor withdraws the route
     ).toEqual([
       ["stored words", MESSAGE],
       ["retried words", retried],
-      ["kept words", kept],
+      ["kept words", undefined],
       ["withdrawn words", undefined],
     ])
   } finally {

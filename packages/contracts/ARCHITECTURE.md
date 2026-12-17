@@ -22,6 +22,8 @@ The side that defines a shape holds its source; the other side is generated from
   The bridge copies claude-envoy's reading of the reminder Claude Code wraps a mid-turn input in (`claudeMidTurnMessage`, `packages/claude-envoy/src/claude-rows.ts`) the same way, as `midTurnMessage`, held to it by `fixtures/claude-mid-turn-message.json`, which claude-envoy's `tests/claude-rows.test.ts` and the bridge's `TestMidTurnMessageReadsTheContractsFixture` read.
   It also copies the reply texts claude-envoy posts (`MOVED_ACCEPTED_SEND_REPLY`, `NATIVE_WRITE_UNKNOWN_REPLY` and `GIVEN_UP_REPLIES`) and pi-shared's rule by which Dispatch's record leaves an attempt one that never reached the host (`handledAttemptOutcome`, `packages/pi-shared/src/accept-user-turn.ts`), as `movedAcceptedSendReply`, `cannotTellReply`, `givenUpReplies` and `unreached` in `heldreport.go`, held to them by `fixtures/handled-send-replies.json`, which claude-envoy's `tests/handled-send-replies.test.ts` and the bridge's `TestHeldSendRepliesReadTheContractsFixture` read.
 
+- The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 

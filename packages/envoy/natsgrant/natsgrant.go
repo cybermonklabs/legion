@@ -285,31 +285,28 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // bucket's stream, no direct get of any bucket, and none of the calls of the listener state bucket
 // (ListenerState) or of the last-seen bucket (LastSeen), which Listener holds and which include
 // those buckets' stream create, update and direct gets, so it cannot change any stream's
-// configuration - its subjects, its limits, or a republish. On nats-server 2.15.1 a holder of this
-// set could, though, delete any stream of its account, through two answers the server sends with
-// no body on whatever reply subject a client names, each needing no other client: a no_wait pull
-// on a consumer with nothing to deliver is answered a "404 No Messages" status, and a synchronous
-// ack an empty reply, so either aimed at $JS.API.STREAM.DELETE.<s> deletes stream <s> (the
-// consumer calls below, TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete). That reach is
-// availability only - no message of any project crosses it - and was accepted for day one until
-// the hub that renders this set ran nats-server 2.15.3. That is met: nats-server 2.15.3, which the
-// clustered hub runs, refuses every publish whose reply is under $JS., and the clustered hub is the
-// only hub the deployment renders this set on, so no deployed edge has the reach. The two routes
-// that would change a stream's configuration are both held off:
-//   - A republish carries the stored value to its destination with that value as its body, and a
-//     destination under $JS.API. is a request of the account's: on nats-server 2.15.1 an empty
-//     value republished to a stream delete deletes the stream, and a non-empty one is refused as
-//     that request's body; 2.15.3 suppresses a republish there
-//     (TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI).
+// configuration - its subjects, its limits, or a republish. Two answers the server sends with no
+// body on whatever reply subject a client names, each needing no other client, could still reach
+// the stream API: a no_wait pull on a consumer with nothing to deliver is answered a "404 No
+// Messages" status, and a synchronous ack an empty reply (the consumer calls below), so either
+// aimed at $JS.API.STREAM.DELETE.<s> would delete stream <s> on a server that took the publish.
+// That reach is availability only - no message of any project crosses it - and was accepted for
+// day one until the hub that renders this set ran nats-server 2.15.3, which refuses every publish
+// whose reply is under $JS. That is met: the clustered hub, the only hub the deployment renders
+// this set on, runs 2.15.4, which refuses it too
+// (TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete), so no deployed edge has the reach. The two
+// routes that would change a stream's configuration are both held off:
+//   - A republish carries the stored value to its destination with that value as its body, so a
+//     destination under $JS.API. would be a request of the account's; nats-server 2.15.4
+//     suppresses a republish there (TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI).
 //   - The stream itself answers a direct get, through the account's own JetStream client, on
-//     whatever reply subject the request names, with the stored value as the body. Aimed at
-//     $JS.API., nats-server 2.15.1's API takes that value as a request of the account's: a value
-//     written as a stream update changes that stream, and an empty one aimed at a delete deletes
-//     it; 2.15.3 refuses the request at its publish
+//     whatever reply subject the request names, with the stored value as the body, so a direct get
+//     aimed at $JS.API. would have the API take that value as a request of the account's;
+//     nats-server 2.15.4 refuses the request at its publish
 //     (TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI). So the edge reads each
 //     bucket with a stream message get (bus.WithStreamMessageReads), whose answer the JetStream API
-//     publishes; that answer, a stream info answer and a stored publish's acknowledgement, aimed the
-//     same way, take no action there in the same row.
+//     publishes as its own; in the same row that get, a stream info and a stored publish, each
+//     with its reply aimed at the API, are refused at their publish too.
 //
 // Its start reads the stream and refuses when it is missing, and finds each bucket it opens
 // (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
@@ -349,50 +346,53 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // its frames over its relay socket. It subscribes no role lane, so it
 // takes no share of any project's role messages: a shared listener resolves a role's holder and
 // forwards the message to the holder's agent subject, which the holder's session consumer
-// delivers. Its lists name no agent stream subject. nats-server (2.15.1 and 2.15.3) admits a
-// subscription to notifications.envoy.deliver.> under the allow entry
-// notifications.envoy.deliver.*, and delivers it a subject of two tokens past the prefix: no Envoy
-// program publishes one, since bus.DeliverSubject names a session by one token.
+// delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
+// to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
+// a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
+// sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
+// (TestTheEdgeGrantsConsumerCallsReachPastItsPublishList).
 //
 // What the lists do not hold back. TestTheEdgeGrantsConsumerCallsReachPastItsPublishList,
 // TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
 // TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt and
 // TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete pin these on the clustered hub's image
-// (testnats.HubImage), the last three on nats-server 2.15.1 (testnats.VMHubImage) as well until the
-// VM hub is removed; the bucket-stream consumer is read from the server's rule, not run:
+// (testnats.HubImage, nats-server 2.15.4); the bucket-stream consumer is read from the server's
+// rule, not run:
 //   - The session consumers' calls name the consumer by *, since each session's consumer is named
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own
 //     consumers: the edge can create, update (a create with the update action), delete, read and
 //     pull any consumer of the stream, every other listener's durable, Dispatch's and every
 //     session's consumer among them, and so take another listener's push deliveries.
-//   - nats-server checks a push consumer's deliver subject against no permission, only that the
-//     stream does not carry it, and delivers only where a client subscribes. A delivery is sent
-//     under the message's own stream subject, not the deliver subject: each subscription that
-//     matches the deliver subject receives it, and it reads as a message of the stream's subject.
-//     So through a consumer it creates, the edge can hand any message it stored, or any message of
-//     the stream, to any subscriber of any subject the stream does not carry: every project's role
-//     lanes and their exception lanes, any reply inbox, and the agent stream subjects. A deliver
-//     subject the stream carries is refused as a cycle. The JetStream API's import sees the stream
-//     subject, not $JS.API., so a delivery to a stream delete, purge or update, or to a bucket's
-//     stream delete, takes no action. A stream whose subjects take the deliver subject - another
-//     stream of the account, a key-value bucket's stream among them - stores the delivery under
-//     its stream subject, as a message of that stream and never as a key, and counts it toward
-//     that stream's limits. A consumer created with an idle heartbeat also sends its heartbeats,
-//     empty status messages with no stored subject, to the deliver subject: on nats-server 2.15.1
-//     a heartbeat aimed at a stream delete deletes that stream. Each of these push routes needs
-//     some other client to subscribe the deliver subject, since the edge subscribes none a stream
-//     takes and no $JS.API. subject, and no Envoy client subscribes one. nats-server 2.15.3
-//     refuses the create of a push consumer delivering under $JS.API., so on the clustered hub,
-//     the only hub that renders this set, none of these routes reaches the API.
+//   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
+//     the clustered hub runs, checks only that it is not reserved, which refuses one under
+//     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
+//     delivers only where a client subscribes. A delivery is sent under the message's own stream
+//     subject, not the deliver subject: each subscription that matches the deliver subject
+//     receives it, and it reads as a message of the stream's subject. So through a consumer it
+//     creates, the edge can hand any message it stored, or any message of the stream, to any
+//     subscriber of any subject the stream does not carry: every project's role lanes and their
+//     exception lanes, any reply inbox, and the agent stream subjects. A deliver subject the
+//     stream carries is refused as a cycle. A stream whose subjects take the deliver subject -
+//     another stream of the account, a key-value bucket's stream among them - stores the delivery
+//     under its stream subject, as a message of that stream and never as a key, and counts it
+//     toward that stream's limits. A consumer created with an idle heartbeat also sends its
+//     heartbeats, empty status messages with no stored subject, to the deliver subject, through
+//     the stream's own client, so a heartbeat aimed at a stream delete would be a request of the
+//     account's. Each of these push routes needs some other client to subscribe the deliver
+//     subject, since the edge subscribes none a stream takes and no $JS.API. subject, and no Envoy
+//     client subscribes one. A delivery or a heartbeat aimed under $JS.API. never reaches the API
+//     on the clustered hub, the only hub that renders this set, since 2.15.4 refuses the
+//     consumer's create (TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
+//     TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt).
 //   - The consumer calls the edge keeps also answer two requests directly, needing no subscriber:
 //     a no_wait pull on a consumer with nothing to deliver
 //     (CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*) is answered a "404 No Messages" status, and a
 //     synchronous ack ($JS.ACK.ENVOY_NOTIFICATIONS.*.>) an empty reply. The server sends each with
-//     no body on whatever reply subject the requester names, so on nats-server 2.15.1 one aimed at
-//     $JS.API.STREAM.DELETE.<s> deletes stream <s>, with no other client
-//     (TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete). nats-server 2.15.3, which the
-//     clustered hub runs, refuses that publish, naming its reply.
+//     no body on whatever reply subject the requester names, so one aimed at
+//     $JS.API.STREAM.DELETE.<s> would delete stream <s> with no other client on a server that took
+//     the publish. nats-server 2.15.4, which the clustered hub runs, refuses that publish,
+//     naming its reply (TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete).
 //   - Its KV calls include a consumer on each bucket's stream (CONSUMER.CREATE.KV_<bucket>.>),
 //     and that stream does not carry the notification subjects, so such a consumer can deliver a
 //     bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and takeover
@@ -1051,7 +1051,7 @@ const OSSVFindDurable = "ossv-find-builder"
 // consumer delete, and publishes nothing outside the JetStream API. As every grant that holds a
 // JetStream API request, it can have the server publish a JetStream answer on a reply subject of
 // its choosing, a pull's messages among them: nats-server v2.15.1 checks a pull's reply subject
-// against no permission (server/consumer.go:4604-4622, processNextMsgReq), and 2.15.3, which the
+// against no permission (server/consumer.go:4604-4622, processNextMsgReq), and 2.15.4, which the
 // clustered hub runs, refuses only one under $JS. (Edge's comment). So, as Daemon's can, a pull's
 // notifications sent to a reply subject that a stream captures are stored in that stream, under
 // their own subjects (operatorReleased's comment). Subscribe: its own inbox prefix alone
@@ -1075,7 +1075,7 @@ func OSSVFind() Permissions {
 // filter subject, whose filters are in the request's body, and it also updates a durable that
 // exists. A create carries any filter subject in its body, and a push consumer's deliver subject
 // of the creator's choosing, which nats-server checks against no permission: v2.15.1 only that it
-// is literal, valid and no cycle with the stream (server/consumer.go:815-825), and 2.15.3, which
+// is literal, valid and no cycle with the stream (server/consumer.go:815-825), and 2.15.4, which
 // the clustered hub runs, also refuses one under $JS.API. (Edge's comment). NATS authorizes
 // subjects alone, so a holder can read every message of the stream that a filter it names admits,
 // as the comments on Operator and JSRead say of a create. While the durable is absent, a holder

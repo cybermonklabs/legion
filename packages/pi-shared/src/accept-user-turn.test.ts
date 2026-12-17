@@ -8,6 +8,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
+  MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import {
@@ -30,7 +31,6 @@ import {
   type UserTurnReservations,
   type UserTurnWithdrawals,
 } from "./accept-user-turn";
-import { MOVED_ACCEPTED_SEND_REPLY } from "./dispatch-user-turn";
 
 const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;

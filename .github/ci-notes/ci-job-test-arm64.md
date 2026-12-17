@@ -11,7 +11,7 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's two host-go readers, `//packages/envoy/infra:go_vet_darwin` or `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary; `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's two host-go readers, `//packages/envoy/infra:go_vet_darwin` or `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
@@ -39,7 +39,7 @@ Uncovered host, browser-payload, Docker/kernel and test-owned service dependenci
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
 `LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
-`ordinary` refuses a runtime.bazelrc whose SHA-256 is not the one `service` recorded, and runs with that frozen configuration.
+Both ordinary and fresh execution use this same frozen configuration.
 
 ## Execution, evidence and verdict
 
@@ -47,13 +47,13 @@ The service step makes the file read-only and records its SHA-256 in `leg/runtim
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json`, into the directory the leg uploads, since bazel-testlogs is outside it.
+`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
-A leg that runs no `bazel test` writes no ledger.
+A leg that runs no `bazel test` writes no ledger, and the daily pair's run from nothing keeps its own under `fresh/go-test-events/`.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
 Only a complete PASS for every requested label succeeds.
@@ -193,3 +193,12 @@ In CI run 48235630830 at 1aa3c1a3, on the smaller covers of that time (each targ
 In Kubernetes Jobs at seed 2471, on covers of 303,921 Claude Code, 23,245 Codex and 72,261 Oh My Pi orders, they took 1.44% to 2.18%.
 Oh My Pi's launcher prints those lines for the whole shard, from the times its batches' reports give their rows, and then the batches' total time beside their rows' time.
 Claude Code's and Codex's scripts retain their 8-minute single named-test guard; Oh My Pi's script retains each order's 60 s row guard (the comment on test:orders:pi in packages/pi-envoy/package.json).
+
+## The daily pair: the cacheable tests again from nothing
+
+On a run that owes the daily pair (the scheduled run of main, or a dispatch with `daily-comparison`), each leg runs `daily` after its ordinary run: its daily set (its tests not tagged `external` and not withheld) again from nothing, in an output base of their own with no cache, as [The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache) says.
+Before starting it, the leg verifies that runtime.bazelrc still has the SHA-256 frozen by `service`.
+It compares the ordinary and the fresh BEPs with `bazel-cache daily` once.
+A leg whose daily set is empty writes `leg/daily/empty` and invokes neither the fresh run nor the comparator.
+When a daily pair is owed, the leg requires a complete PASS from both BEPs, a run from nothing no cache served (`leg/fresh/cache-hits.txt` empty) and comparator status 0.
+The artifact holds `ordinary/`, `fresh/` and `daily/` together so the comparison can be read from the actual executions, and the `daily-report` job reads every leg's.

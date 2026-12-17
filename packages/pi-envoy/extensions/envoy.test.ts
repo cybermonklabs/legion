@@ -32,11 +32,14 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_TTL_MS,
+  type AgentStreamFrame,
   type AgentStreamInterruptAnswer,
+  type AgentStreamReplay,
   type AgentStreamTurnFrame,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   canonicalTopic,
+  capAgentStreamText,
   type Envelope,
   EnvelopeSchema,
   githubDefaultBranchWorkflowSubject,
@@ -48,7 +51,7 @@ import {
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
-import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
+import { MOVED_ACCEPTED_SEND_REPLY, SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
@@ -90,13 +93,12 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
   INTERRUPTED_COMMAND_REPLY,
-  MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   requestedWriteReceipts,
   WRITE_RESERVATION_ENTRY,
 } from "@legion/pi-shared/dispatch-user-turn";
-import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
+import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
   ContextUsage,
@@ -109,6 +111,7 @@ import {
   onEnvoyRoleRegained,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -136,6 +139,7 @@ import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { NATIVE_WRITE_RECEIPT_ENTRY, NativeWriteReceipts } from "../src/native-write-receipts";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { MESSAGE_TAKEN_ENTRY, messageTaken, sessionTakes } from "../src/untaken-messages";
 import { contextTimeout } from "../test/context-timer";
@@ -308,12 +312,12 @@ function expectedDirectSendTiming(body: unknown) {
 
 /**
  * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
- * session its delivery frame: no issue, the person as the event's actor, `attempt` (1 unless
- * given) in `mode`. `actor` is who the frame claims sent it and `body` what it claims the message
- * says, which any publisher on the subject can write. `bodyTruncated` says the event carries the
- * body's first part alone, so the session reads the message whole before it renders it
- * (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent subject
- * unless a row names the lane the listener forwarded the frame from.
+ * session its delivery frame: no issue unless `issueKey` names one, the person as the event's actor,
+ * `attempt` (1 unless given) in `mode`. `actor` is who the frame claims sent it and `body` what it
+ * claims the message says, which any publisher on the subject can write. `bodyTruncated` says the
+ * event carries the body's first part alone, so the session reads the message whole before it
+ * renders it (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent
+ * subject unless a row names the lane the listener forwarded the frame from.
  */
 function directDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
@@ -324,6 +328,7 @@ function directDispatchEnvelope(
     readonly body?: string;
     readonly bodyTruncated?: boolean;
     readonly broadcastID?: string;
+    readonly issueKey?: string;
     readonly messageID?: string;
     readonly sessionID?: string;
     readonly topic?: string;
@@ -331,6 +336,7 @@ function directDispatchEnvelope(
 ): string {
   const actor = frame.actor ?? { id: "alice", kind: "user" };
   const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const issueKey = frame.issueKey ?? null;
   return JSON.stringify({
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
@@ -338,7 +344,7 @@ function directDispatchEnvelope(
     payload: JSON.stringify({
       event: {
         actor,
-        issue_key: null,
+        issue_key: issueKey,
         payload: {
           author: actor,
           body,
@@ -348,7 +354,7 @@ function directDispatchEnvelope(
           deliveries: [],
           id: frame.messageID ?? DIRECT_MESSAGE_ID,
           in_reply_to: null,
-          issue_key: null,
+          issue_key: issueKey,
           target: `session:${frame.sessionID ?? "ses_delivery"}`,
         },
         type: "message.created",
@@ -459,6 +465,7 @@ async function bootDirectSession(
     ) => Response | undefined | Promise<Response | undefined>;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[] | ((appended: readonly unknown[]) => readonly unknown[]);
+    readonly appendEntry?: TestPi["appendEntry"];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
      *  delivery reads, or the read of a message the event carried in part (`wholeCarriedBody`),
      *  which the fixture otherwise refuses. A row whose host moves inside such a read answers it
@@ -480,6 +487,7 @@ async function bootDirectSession(
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
     readonly abort?: SessionContext["abort"];
+    readonly mode?: "rpc" | "tui";
     readonly withdrawQueued?: SessionContext["withdrawQueued"];
     readonly sessionID?: string;
     /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
@@ -612,6 +620,7 @@ async function bootDirectSession(
   const run = options.sendUserInput;
   await envoyExtension({
     ...fixture.pi,
+    appendEntry: options.appendEntry ?? fixture.pi.appendEntry,
     sendMessage: (message: Parameters<TestPi["sendMessage"]>[0], sendOptions: unknown) => {
       options.beforeSend?.(message.content);
       recordedWhenDelivered.push(handledRecords());
@@ -645,6 +654,7 @@ async function bootDirectSession(
     {
       ...base,
       setInterval: (callback) => intervals.push(callback),
+      ...(options.mode !== undefined && { mode: options.mode }),
       ...(options.idle !== undefined && { isIdle: options.idle }),
       ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
@@ -660,6 +670,15 @@ async function bootDirectSession(
           typeof options.branch === "function"
             ? options.branch(fixture.entries)
             : (options.branch ?? [...prior, ...fixture.entries]),
+        ...(options.appendEntry !== undefined && {
+          getLeafId: () =>
+            transcriptEntryId(
+              (typeof options.branch === "function"
+                ? options.branch(fixture.entries)
+                : options.branch
+              )?.at(-1)
+            ) ?? null,
+        }),
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
@@ -3038,7 +3057,7 @@ describe("the live view's stop", () => {
     await until("the Stop's error reply", () => replies.length > 0);
     await actOnAttempt(key, () => undefined);
     expect(replies).toEqual([{ ...stopWithdrewReply, path: `/api/v1/messages/${restored}/reply` }]);
-    expect(relayAnswers(inbox)).toEqual(["received", "nak"]);
+    expect(relayAnswers(inbox)).toEqual(["received", "refused:other", "nak"]);
     expect(accepts).toHaveLength(100);
   });
 
@@ -4995,7 +5014,11 @@ describe("the live view's stop", () => {
         expect(replies).toEqual([]);
       } else {
         await settled("the held Send's error reply", replied(1));
-        expect(relayAnswers(`${slug}-queued-claim`)).toEqual(["received", "nak"]);
+        expect(relayAnswers(`${slug}-queued-claim`)).toEqual([
+          "received",
+          "refused:claim_release",
+          "nak",
+        ]);
         expect(stopEntries(fixture)).toEqual([heldEntry]);
         expect(replies).toEqual([stopWithdrewReply]);
       }
@@ -20543,6 +20566,14 @@ describe("envoy OMP extension", () => {
   // source from the caller - so the session takes it only once Dispatch records the one
   // acceptance of that attempt, and injects what Dispatch's answer says was stored.
   describe("a person's direct message", () => {
+    /** The words the session sent on a frame's reply subject, in order. */
+    const relayed = (subject: string): string[] =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    /** A frame's answers once the session released its delivery claim: the refusal's class just
+     *  before the `nak` that sends the frame again. */
+    const CLAIM_RELEASED = ["received", "refused:claim_release", "nak"];
     test("is accepted with Dispatch and arrives as the user's own turn, recorded first, with nothing posted", async () => {
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");
@@ -21545,7 +21576,7 @@ describe("envoy OMP extension", () => {
         natsState.onPublish = (subject) => {
           if (subject !== inbox) return;
           const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-          if (reply !== "received") answered.resolve(reply);
+          if (reply === "done" || reply === "nak") answered.resolve(reply);
         };
         const disposition = await onTestClock(
           () => {
@@ -21558,6 +21589,7 @@ describe("envoy OMP extension", () => {
           () => host.accepts.length > 0
         );
         expect(disposition).toBe("nak");
+        expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
         expect(host.accepts).toHaveLength(attempts);
         expect(new Set(host.accepts.map((accept) => accept.key)).size).toBe(1);
         expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
@@ -21580,12 +21612,13 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
       original.agent.push(frame, inbox);
       expect(await settled("the committed acceptance to remain deferred", answered.promise)).toBe(
         "nak"
       );
+      expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(original.accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
       ]);
@@ -21612,12 +21645,13 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== unavailableInbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") unavailableAnswer.resolve(reply);
+        if (reply === "done" || reply === "nak") unavailableAnswer.resolve(reply);
       };
       unavailable.agent.push(frame, unavailableInbox);
       expect(
         await settled("recovery to defer while its token is refused", unavailableAnswer.promise)
       ).toBe("nak");
+      expect(relayed(unavailableInbox)).toEqual(CLAIM_RELEASED);
       expect(unavailable.sends).toEqual([]);
       expect(requestedWriteReceipts(unavailable.context.sessionManager.getEntries())).toContain(
         handledAttemptKey(DIRECT_MESSAGE_ID, 1)
@@ -21704,7 +21738,7 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
       const frame = directDispatchEnvelope(
         "steer",
@@ -21718,6 +21752,7 @@ describe("envoy OMP extension", () => {
         () => original.accepts.length > 0
       );
       expect(disposition).toBe("nak");
+      expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(original.accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
@@ -21905,7 +21940,7 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
 
       expect(
@@ -21917,6 +21952,7 @@ describe("envoy OMP extension", () => {
           () => accepts.length > 0
         )
       ).toBe("nak");
+      expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
       expect(requestedWriteReceipts(context.sessionManager.getEntries())).toContain(
         handledAttemptKey(DIRECT_MESSAGE_ID, 1)
       );
@@ -21976,19 +22012,21 @@ describe("envoy OMP extension", () => {
       const answers = new Map<string, (reply: string) => void>();
       natsState.onPublish = (subject) => {
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answers.get(subject)?.(reply);
+        if (reply === "done" || reply === "nak") answers.get(subject)?.(reply);
       };
+      const inbox = (sequence: number) => `_INBOX.unresolved-before-later-send.${sequence}`;
       const deliver = (sequence: number, raw: string) => {
-        const inbox = `_INBOX.unresolved-before-later-send.${sequence}`;
         const answer = Promise.withResolvers<string>();
-        answers.set(inbox, answer.resolve);
-        host.agent.push(raw, inbox);
+        answers.set(inbox(sequence), answer.resolve);
+        host.agent.push(raw, inbox(sequence));
         return settled(`frame ${sequence} to settle without holding later Sends`, answer.promise);
       };
 
       expect(await deliver(1, first)).toBe("nak");
+      expect(relayed(inbox(1))).toEqual(CLAIM_RELEASED);
       for (const sequence of [2, 3]) {
         expect(await deliver(sequence, first)).toBe("nak");
+        expect(relayed(inbox(sequence))).toEqual(CLAIM_RELEASED);
         expect(host.sends).toEqual([]);
         expect(host.fixture.deliveries).toEqual([]);
         expect(requestedWriteReceipts(host.context.sessionManager.getEntries())).toContain(
@@ -22152,10 +22190,6 @@ describe("envoy OMP extension", () => {
         });
         return () => append.mockRestore();
       };
-      const relayed = (subject: string): string[] =>
-        natsState.published
-          .filter((published) => published.subject === subject)
-          .map(({ data }) => new TextDecoder().decode(data));
       /** Dispatch's recovery route, which refuses every recovery with `code`, recording the message
        *  each one named in `recoveries`. */
       function recoveryRefused(recoveries: string[], code: string) {
@@ -22193,7 +22227,7 @@ describe("envoy OMP extension", () => {
               () => relayed(inbox).includes("nak") || first.fixture.deliveries.length > 0
             );
             expect(first.fixture.deliveries).toEqual([]);
-            expect(relayed(inbox)).toEqual(["received", "nak"]);
+            expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
           }
         } finally {
           takeAgain();
@@ -22250,7 +22284,7 @@ describe("envoy OMP extension", () => {
             () => relayed(inbox).includes("nak") || session.fixture.deliveries.length > 0
           );
           expect(session.fixture.deliveries).toEqual([]);
-          expect(relayed(inbox)).toEqual(["received", "nak"]);
+          expect(relayed(inbox)).toEqual(CLAIM_RELEASED);
         } finally {
           takeAgain();
         }
@@ -22412,10 +22446,10 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // The live view draws the Envoy cards the session displays from its stream, and a person's
-    // Dispatch message from Dispatch's store. So a card that delivers a Dispatch message to the
-    // session names that message in its `details`, and the stream leaves the card out; every
-    // other card is streamed as the terminal shows it.
+    // A displayed Dispatch delivery keeps its producer identity and transcript position, and is the
+    // message's tagged card, whoever wrote it, as Claude Code and Codex publish one: the heading
+    // naming who wrote it, then its body, each a part of its own, and its sender. The view checks
+    // the body against the stored message rather than drawing a second Send.
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
@@ -22423,10 +22457,16 @@ describe("envoy OMP extension", () => {
         .filter((frame) => frame.kind === "message");
 
     /** Hands the session `envelope` while a viewer watches, and writes the card it shows as the
-     *  host does, through `message_start` and `message_end`. */
-    async function writeCard(query: string, envelope: string) {
+     *  host does, through `message_start` and `message_end`; `dispatch` answers the read of a
+     *  body the event carried in part. */
+    async function writeCard(
+      query: string,
+      envelope: string,
+      dispatch?: (url: URL) => Response | undefined
+    ) {
       const { agent, context, delivered, fixture } = await bootDirectSession(query, {
         accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
+        ...(dispatch === undefined ? {} : { dispatch }),
       });
       natsState.controls
         .get("agentstream.ses_delivery.control")
@@ -22441,23 +22481,119 @@ describe("envoy OMP extension", () => {
       return card;
     }
 
-    for (const [name, envelope, messageID] of [
+    for (const [name, envelope, messageID, body, sender] of [
       [
-        "an issue message to the session",
+        "a person's issue message to the session",
         targetedDispatchEnvelope("steer", "card-stream-issue"),
         "11111111-1111-4111-8111-111111111111",
+        "Delivery steer card-stream-issue",
+        "alice · CORE-1",
       ],
       [
         "a person's direct message Dispatch did not accept as a turn",
         directDispatchEnvelope("steer", "card-stream-direct"),
         DIRECT_MESSAGE_ID,
+        DIRECT_MESSAGE_BODY,
+        "alice",
+      ],
+      [
+        "another session's message",
+        directDispatchEnvelope("steer", "card-stream-session", {
+          actor: { id: "ses_architect", kind: "session" },
+        }),
+        DIRECT_MESSAGE_ID,
+        DIRECT_MESSAGE_BODY,
+        "session:ses_arch…",
+      ],
+      [
+        "an issue's message",
+        directDispatchEnvelope("steer", "card-stream-system", {
+          actor: { id: "legion", kind: "system" },
+          issueKey: "CORE-1",
+        }),
+        DIRECT_MESSAGE_ID,
+        DIRECT_MESSAGE_BODY,
+        "legion · CORE-1",
       ],
     ] as const) {
-      test(`${name} keeps its card, which names the message, out of the live stream`, async () => {
+      test(`${name} streams its card as the message's tagged card, heading then body, in its place`, async () => {
         const card = await writeCard(`card-stream-${name}`, envelope);
 
         expect(card.details).toMatchObject({ dispatchMessageId: messageID });
-        expect(cardFrames()).toEqual([]);
+        const frames = cardFrames();
+        expect(frames).toHaveLength(2);
+        expect(new Set(frames.map((frame) => frame.message.id)).size).toBe(1);
+        expect(frames[1]?.message).toMatchObject({
+          at: 10,
+          dispatchMessageId: messageID,
+          parts: [
+            { text: `Envoy message from ${sender}:`, type: "text" },
+            { text: body, type: "text" },
+          ],
+          role: "user",
+          sender,
+          streaming: false,
+        });
+      });
+    }
+
+    // A body the event carried in part is read whole before the card is rendered, so the card
+    // holds the stored body, and an edit since as a note of its own; a read that fails leaves the
+    // card the part the event carried, still tagged, with the note that says so as a part of its
+    // own.
+    for (const [name, answer, parts] of [
+      [
+        "read whole",
+        () =>
+          response({
+            message: { body: "Where is the dashboard, and who owns it?", id: DIRECT_MESSAGE_ID },
+            replies: [],
+          }),
+        [{ text: "Where is the dashboard, and who owns it?", type: "text" }],
+      ],
+      [
+        "read whole after an edit",
+        () =>
+          response({
+            message: {
+              body: "Where is the dashboard, and who owns it?",
+              edited_at: "2026-09-30T01:00:00Z",
+              id: DIRECT_MESSAGE_ID,
+            },
+            replies: [],
+          }),
+        [
+          { text: "Where is the dashboard, and who owns it?", type: "text" },
+          { text: "body_note: edited 2026-09-30T01:00:00Z", type: "text" },
+        ],
+      ],
+      [
+        "whose whole read fails",
+        () => new Response(JSON.stringify({ code: "INTERNAL", error: "down" }), { status: 500 }),
+        [
+          { text: "Where is the", type: "text" },
+          {
+            text: `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DIRECT_MESSAGE_ID}`,
+            type: "text",
+          },
+        ],
+      ],
+    ] as const) {
+      test(`a cut Send's card ${name} is the message's tagged card`, async () => {
+        await writeCard(
+          `card-stream-cut-${name}`,
+          directDispatchEnvelope("steer", `card-stream-cut-${name}`, {
+            body: "Where is the",
+            bodyTruncated: true,
+          }),
+          (url) => (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}` ? answer() : undefined)
+        );
+
+        expect(cardFrames().at(-1)?.message).toMatchObject({
+          dispatchMessageId: DIRECT_MESSAGE_ID,
+          parts: [{ text: "Envoy message from alice:", type: "text" }, ...parts],
+          sender: "alice",
+        });
       });
     }
 
@@ -26534,7 +26670,7 @@ describe("envoy OMP extension", () => {
 
     /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
      *  history, and the settings, context and command frames of its tail. */
-    const replayedFrames = async (inbox: string): Promise<readonly { kind: string }[]> => {
+    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       const answered = Promise.withResolvers<void>();
@@ -26544,11 +26680,875 @@ describe("envoy OMP extension", () => {
       control.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
       await answered.promise;
       const published = natsState.published.findLast((each) => each.subject === inbox);
-      const replay: { readonly frames: readonly { kind: string }[] } = JSON.parse(
-        new TextDecoder().decode(published?.data)
-      );
+      const replay: AgentStreamReplay = JSON.parse(new TextDecoder().decode(published?.data));
       return replay.frames;
     };
+
+    test("replays background and plug-in events once before their answer, including after resume", async () => {
+      const at = 10;
+      const timestamp = new Date(at).toISOString();
+      const branch: unknown[] = [];
+      const boot = (suffix: string) =>
+        bootDirectSession(`conversation-event-${suffix}`, { branch, entries: branch });
+      const { context, fixture } = await boot("live");
+      await attachViewer();
+
+      for (const item of [
+        {
+          content: [
+            { type: "text", text: "Background job finished." },
+            { type: "image", data: "private image bytes" },
+          ],
+          customType: "async-result",
+          details: {
+            jobs: [{ jobId: "job", schema: { credential: "private details" } }],
+            meta: { source: { type: "report", value: "background job delivery" } },
+          },
+          id: "21c4a3d5",
+        },
+        {
+          content: "The workspace was recreated.",
+          customType: "legion-workspace-recreated",
+          id: "1a503345",
+        },
+        {
+          content: "The tool roster changed.",
+          customType: "tool-roster-notice",
+          id: "99327c11",
+        },
+        {
+          content: "Keep the guest's <fixture> and &lt; literally.",
+          customType: "collab-prompt",
+          details: { from: "FixtureCollaborator" },
+          id: "3c5e6d7a",
+        },
+        {
+          content: "This message was too large for the guest.",
+          customType: "collab-entry-too-large",
+          id: "3c5e6d7b",
+        },
+        {
+          content: "The workflow has completed.",
+          customType: "legion-watched-workflows",
+          id: "3c5e6d7c",
+        },
+        {
+          attribution: "agent",
+          content: "private prompt change content",
+          customType: "system-prompt-change",
+          details: {
+            modelKey: "private prompt provider",
+            epoch: "private prompt epoch",
+            changes: [
+              {
+                kind: "tag",
+                name: "private prompt section name",
+                ordinal: 1,
+                change: "changed",
+                text: "private prompt section text",
+              },
+            ],
+          },
+          display: false,
+          id: "3c5e6d7d",
+        },
+        {
+          attribution: "agent",
+          content: "",
+          customType: "additional-tools",
+          details: {
+            modelKey: "private tools provider",
+            epoch: "private tools epoch",
+            tools: [
+              {
+                name: "zebra_tool",
+                description: "private tool description",
+                parameters: { type: "object", properties: { "private tool parameter": {} } },
+              },
+              null,
+              { name: 42 },
+              {
+                name: "alpha_tool",
+                description: "private second tool description",
+                parameters: { type: "object" },
+              },
+            ],
+          },
+          display: false,
+          id: "3c5e6d7e",
+          // The journal puts this after the prompt change despite its earlier timestamp.
+          time: at - 1,
+        },
+      ]) {
+        const { id, time = at, ...custom } = item;
+        const input = { display: true, ...custom };
+        const live = { ...input, role: "custom", timestamp: time };
+        await fixture.handlers.get("message_start")?.({ message: live }, context);
+        branch.push({
+          ...input,
+          id,
+          timestamp: new Date(time).toISOString(),
+          type: "custom_message",
+        });
+        await fixture.handlers.get("message_end")?.({ message: structuredClone(live) }, context);
+      }
+
+      const developer = {
+        content: "Developer context entered the conversation.",
+        role: "developer",
+        timestamp: at,
+      };
+      branch.push(
+        {
+          content: "A hidden notice entered the conversation.",
+          customType: "envoy-message",
+          display: false,
+          id: "c1269466",
+          timestamp,
+          type: "custom_message",
+        },
+        {
+          content: "A delivered message entered the conversation.",
+          customType: "envoy-message",
+          details: { dispatchMessageId: "already-stored" },
+          display: true,
+          id: "73859dcf",
+          timestamp,
+          type: "custom_message",
+        },
+        { id: "11e8e2c3", message: developer, timestamp, type: "message" },
+        {
+          id: "5eed0001",
+          message: {
+            content: "Migrated hook context entered the conversation.",
+            customType: "legacy-hook",
+            display: false,
+            role: "custom",
+            timestamp: at,
+          },
+          timestamp,
+          type: "message",
+        },
+        {
+          customType: "envoy-answers-sent",
+          data: { after: "developer@10", blocks: [sessionAnswersFailureLine("unavailable")] },
+          id: "75936617",
+          timestamp,
+          type: "custom",
+        },
+        {
+          content: "private system instruction, flat record",
+          customType: "instruction-section-notice",
+          display: false,
+          id: "04637df1",
+          timestamp,
+          type: "custom_message",
+        },
+        {
+          id: "04637df2",
+          message: {
+            content: "private system instruction, nested message",
+            customType: "instruction-section-notice",
+            display: true,
+            role: "custom",
+            timestamp: at,
+          },
+          timestamp,
+          type: "message",
+        },
+        {
+          id: "04637df3",
+          message: { content: "private system prompt", role: "system", timestamp: at },
+          timestamp,
+          type: "message",
+        },
+        {
+          customType: "system-prompt",
+          data: {
+            modelKey: "private stored prompt provider",
+            digest: "private stored prompt digest",
+            blocks: ["private stored prompt"],
+          },
+          id: "04637df4",
+          timestamp,
+          type: "custom",
+        },
+        {
+          customType: "system-prompt-digest",
+          data: "private prompt digest",
+          id: "04637df5",
+          timestamp,
+          type: "custom",
+        },
+        {
+          customType: "openai-responses-prefix",
+          data: {
+            modelKey: "private prefix provider",
+            epoch: "private prefix epoch",
+            toolNames: ["private prefix tool"],
+            removed: [],
+          },
+          id: "04637df6",
+          timestamp,
+          type: "custom",
+        }
+      );
+      await fixture.handlers.get("context")?.({ messages: [developer] }, context);
+
+      const answer = { content: "Acknowledged.", role: "assistant", timestamp: at };
+      branch.push({ id: "9e3bdb07", message: answer, timestamp, type: "message" });
+      await fixture.handlers.get("message_end")?.({ message: answer }, context);
+
+      const conversation = (frames: readonly AgentStreamFrame[]) =>
+        frames.flatMap((frame) =>
+          frame.kind === "message" && frame.message.id !== "e:omp:dispatch-first"
+            ? [[frame.message.id, frame.message.parts.map((part) => "text" in part && part.text)]]
+            : []
+        );
+      const expected = [
+        ["e:omp:21c4a3d5", ["Oh My Pi background result:", "Background job finished.", "[image]"]],
+        ["e:omp:1a503345", ["Legion workspace notice:", "The workspace was recreated."]],
+        ["e:omp:99327c11", ["Oh My Pi tool roster notice:", "The tool roster changed."]],
+        [
+          "e:omp:3c5e6d7a",
+          ["FixtureCollaborator:", "Keep the guest's <fixture> and &lt; literally."],
+        ],
+        ["e:omp:3c5e6d7b", ["Oh My Pi runtime:", "This message was too large for the guest."]],
+        ["e:omp:3c5e6d7c", ["Legion watched workflows:", "The workflow has completed."]],
+        ["e:omp:3c5e6d7d", ["Oh My Pi runtime:", "The system prompt changed."]],
+        ["e:omp:3c5e6d7e", ["Oh My Pi runtime:", "Added tools: zebra_tool, alpha_tool."]],
+        ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],
+        // A displayed delivery keeps its producer identity and transcript position.
+        [
+          "c10:already-stored",
+          ["Envoy message:\n\n```\nA delivered message entered the conversation.\n```"],
+        ],
+        [
+          "e:omp:11e8e2c3",
+          ["Oh My Pi developer context:", "Developer context entered the conversation."],
+        ],
+        [
+          "e:omp:5eed0001",
+          ["Oh My Pi plug-in or hook context:", "Migrated hook context entered the conversation."],
+        ],
+        [
+          "e:omp:75936617",
+          ["Envoy Dispatch answers context:", sessionAnswersFailureLine("unavailable")],
+        ],
+        ["a10", ["Acknowledged."]],
+      ];
+      const expectConversation = (frames: readonly AgentStreamFrame[]) => {
+        expect(conversation(frames)).toEqual(expected);
+        expect(JSON.stringify(frames)).not.toContain("private ");
+      };
+      const liveFrames = natsState.published
+        .filter((item) => item.subject === framesSubject)
+        .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      expectConversation(liveFrames);
+      expectConversation(await replayedFrames("inbox-conversation-live"));
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      await boot("resumed");
+      await attachViewer();
+      expectConversation(await replayedFrames("inbox-conversation-resumed"));
+    });
+
+    const managedOriginRecord = {
+      customType: "legion-managed-session",
+      data: { session_id: "ses_delivery" },
+      id: "managed",
+      type: "custom",
+    };
+    const journalUser = (id: string, message: { readonly timestamp: number }) => ({
+      id,
+      message,
+      timestamp: new Date(message.timestamp).toISOString(),
+      type: "message",
+    });
+    const originRows = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) => {
+        if (frame.kind !== "message") return [];
+        const { dispatchMessageId, id, parts } = frame.message;
+        return [[id, parts.map((part) => "text" in part && part.text), dispatchMessageId ?? null]];
+      });
+    const liveOriginFrames = () =>
+      natsState.published
+        .filter((item) => item.subject === framesSubject)
+        .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+    const liveOriginRows = () => originRows(liveOriginFrames());
+
+    test("journals prewalk and Vibe admissions once in native order live and after restart", async () => {
+      const trunk = { id: "runtime-root", type: "custom", customType: "host-marker" };
+      const branch: unknown[] = [trunk];
+      const entries = [...branch];
+      const append = (entry: unknown) => {
+        branch.push(entry);
+        entries.push(entry);
+      };
+      let listener: ((event: { type: string; message: unknown }) => void) | undefined;
+      const native = {
+        sessionManager: { getSessionId: () => "ses_delivery" },
+        subscribe(next: typeof listener) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+      };
+      testAgentRoster().push({ id: "Main", kind: "main", session: native, sessionFile: null });
+      const boot = (suffix: string) =>
+        bootDirectSession(`runtime-context-${suffix}`, {
+          appendEntry: (customType, data) =>
+            append({
+              type: "custom",
+              customType,
+              data: structuredClone(data),
+              id: `runtime-custom-${entries.length}`,
+              parentId: transcriptEntryId(branch.at(-1)),
+              timestamp: new Date(40).toISOString(),
+            }),
+          branch,
+          entries,
+          mode: "rpc",
+        });
+      const { context, fixture } = await boot("live");
+      await attachViewer();
+      const nativeEnd = (message: unknown) => listener?.({ type: "message_end", message });
+      const notifyEnd = (message: unknown) =>
+        fixture.handlers.get("message_end")?.({ message: structuredClone(message) }, context);
+      const vibe = "Vibe context. ".repeat(45);
+      const oversizedPrewalk = "Prewalk plan. ".repeat(1_300);
+      const prewalk = capAgentStreamText(oversizedPrewalk, AGENT_STREAM_LIMITS.partChars);
+      const expected: unknown[] = [];
+      const expectedRecords: unknown[] = [];
+      for (const step of [1, 2]) {
+        // These timestamps decrease across turns and the notes have identical Vibe text.
+        const timestamp = 20 - step;
+        const v = {
+          role: "custom",
+          customType: "vibe-mode-context",
+          content: vibe,
+          timestamp,
+          attribution: "agent",
+          display: false,
+          details: { example: "private Vibe details" },
+          systemPrompt: "private system prompt",
+        };
+        const p = {
+          ...v,
+          customType: "prewalk-plan",
+          content: oversizedPrewalk,
+        };
+        const user = { role: "user", content: `Question ${step}`, timestamp: timestamp + 5 };
+        const answer = { role: "assistant", content: `Answer ${step}`, timestamp };
+        const userEntry = journalUser(`runtime-user-${step}`, user);
+        nativeEnd(v);
+        const vibeId = transcriptEntryId(branch.at(-1));
+        const vibeRow = [`e:omp:${vibeId}`, ["Oh My Pi runtime:", vibe], null];
+        nativeEnd(user);
+        if (step === 1) append(userEntry);
+        nativeEnd(p);
+        const prewalkId = transcriptEntryId(branch.at(-1));
+        const notification = notifyEnd(v);
+        if (step === 2) {
+          // This extension notification sees the runtime record but not the user write ahead of
+          // prewalk in native order. Vibe can appear; the prewalk row has to wait for that write.
+          expect(liveOriginRows()).toEqual([...expected, vibeRow]);
+          append(userEntry);
+        }
+        await notification;
+        await notifyEnd(user);
+        await notifyEnd(p);
+        nativeEnd(answer);
+        append(journalUser(`runtime-answer-${step}`, answer));
+        await notifyEnd(answer);
+        expected.push(
+          vibeRow,
+          [`u${user.timestamp}`, [user.content], null],
+          [`e:omp:${prewalkId}`, ["Oh My Pi runtime:", prewalk], null],
+          [`a${timestamp}`, [answer.content], null]
+        );
+        expectedRecords.push(
+          { kind: "vibe-mode-context", text: vibe },
+          {
+            kind: "prewalk-plan",
+            text: prewalk,
+            ...(step === 2 && { after: expect.any(String) }),
+          }
+        );
+      }
+
+      const hidden = {
+        role: "custom",
+        customType: "instruction-section-notice",
+        attribution: "agent",
+        display: false,
+        content: "private copied system prompt",
+        timestamp: 5,
+      };
+      nativeEnd(hidden);
+      const journalTime = new Date(hidden.timestamp).toISOString();
+      append({
+        type: "custom_message",
+        customType: hidden.customType,
+        content: hidden.content,
+        id: "runtime-hidden",
+        timestamp: journalTime,
+      });
+      // The host's idle Vibe send can append a regular hidden record without emitting an event.
+      append({
+        type: "custom_message",
+        customType: "vibe-mode-context",
+        content: "An idle Vibe notice.",
+        display: false,
+        id: "runtime-idle",
+        timestamp: journalTime,
+      });
+      await notifyEnd(hidden);
+      expected.push(["e:omp:runtime-idle", ["Oh My Pi runtime:", "An idle Vibe notice."], null]);
+
+      const records = entries.filter(
+        (entry): entry is BranchEntry =>
+          entry !== null &&
+          typeof entry === "object" &&
+          "type" in entry &&
+          "customType" in entry &&
+          entry.type === "custom" &&
+          entry.customType === RUNTIME_CONTEXT_ENTRY
+      );
+      expect(records.map((entry) => entry.data)).toEqual(expectedRecords);
+      expect(JSON.stringify(records)).not.toContain("private ");
+      expect(liveOriginRows()).toEqual(expected);
+      const replay = await replayedFrames("inbox-runtime-context-live");
+      expect(originRows(replay)).toEqual(expected);
+      expect(JSON.stringify(replay)).not.toContain("private ");
+
+      const original = structuredClone(branch);
+      branch.splice(0, branch.length, trunk);
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(originRows(await replayedFrames("inbox-runtime-context-other-branch"))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      branch.splice(0, branch.length, ...original);
+      await boot("resumed");
+      await attachViewer();
+      const resumed = await replayedFrames("inbox-runtime-context-resumed");
+      expect(originRows(resumed)).toEqual(expected);
+      expect(JSON.stringify(resumed)).not.toContain("private ");
+    });
+
+    test("controller start origin replays the committed event beside terminal input and a verified Dispatch Send", async () => {
+      const branch: unknown[] = [];
+      const words = "Take the assigned review.";
+      const { agent, context, delivered, fixture } = await bootDirectSession(
+        "controller-start-origin",
+        {
+          accept: acceptOnce(words),
+          branch,
+          entries: branch,
+          mode: "tui",
+          sendUserInput: async () => ({ handled: "prompt" }),
+        }
+      );
+      await attachViewer();
+      agent.push(directDispatchEnvelope("steer", "controller-start-origin-send"));
+      await delivered(1);
+
+      // Even a pending raw Send with the same words cannot claim a tagged controller start.
+      const session = context.sessionManager.getSessionId();
+      noteInjectedUserTurn(session, words, NEXT_MESSAGE_ID);
+      const start = { content: words, role: "user", tag: CONTROLLER_START_TAG, timestamp: 101 };
+      await fixture.handlers.get("input")?.({ source: "extension", text: words }, context);
+      await fixture.handlers.get("message_start")?.({ message: start }, context);
+      expect(liveOriginRows()).toEqual([]);
+      const ended = fixture.handlers.get("message_end")?.(
+        { message: structuredClone(start) },
+        context
+      );
+      branch.push(journalUser("controller-start", structuredClone(start)));
+      await ended;
+      expect(matchInjectedUserTurn(session, { content: words, role: "user", timestamp: 100 })).toBe(
+        NEXT_MESSAGE_ID
+      );
+
+      const user = { content: words, role: "user", timestamp: 102 };
+      const send = { ...user, tag: DIRECT_MESSAGE_ID, timestamp: 103 };
+      for (const [id, message] of [
+        ["typed", user],
+        ["send", send],
+      ] as const) {
+        await fixture.handlers.get("message_start")?.({ message }, context);
+        branch.push(journalUser(id, structuredClone(message)));
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+
+      const expected = [
+        ["e:omp:controller-start", ["Legion controller:", words], null],
+        ["u102", [words], null],
+        [`u103:${DIRECT_MESSAGE_ID}`, [words], DIRECT_MESSAGE_ID],
+      ];
+      const live = liveOriginFrames();
+      const replay = await replayedFrames("inbox-controller-start-origin-live");
+      expect(originRows(live)).toEqual(expected);
+      expect(originRows(replay)).toEqual(expected);
+      const startFrame = (frames: readonly AgentStreamFrame[]) =>
+        frames.find(
+          (frame) => frame.kind === "message" && frame.message.id === "e:omp:controller-start"
+        );
+      expect(startFrame(live)).toMatchObject({
+        kind: "message",
+        message: { at: start.timestamp, streaming: false },
+      });
+      // Only the live send carries `publishedAt`.
+      expect(startFrame(replay)).toEqual({ ...startFrame(live), publishedAt: undefined });
+
+      const handled = fixture.entries.filter(
+        (entry) => entry.customType === "envoy-dispatch-handled-attempt"
+      );
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      // A different host mode with no managed-session, origin, or startup marks.
+      await bootDirectSession("controller-start-origin-resumed", {
+        branch,
+        entries: [...branch, ...handled],
+        mode: "rpc",
+      });
+      await attachViewer();
+      const resumed = await replayedFrames("inbox-controller-start-origin-resumed");
+      expect(originRows(resumed)).toEqual(expected);
+      expect(JSON.stringify([live, replay, resumed])).not.toContain(CONTROLLER_START_TAG);
+    });
+
+    test("daemon origin separates native RPC from a verified Dispatch Send with identical words", async () => {
+      const branch: unknown[] = [managedOriginRecord];
+      const words = "Take the assigned review.";
+      const { accepts, agent, context, delivered, fixture } = await bootDirectSession(
+        "daemon-origin-rpc",
+        {
+          accept: acceptOnce(words),
+          branch,
+          entries: branch,
+          mode: "rpc",
+          sendUserInput: async () => ({ handled: "prompt" }),
+        }
+      );
+      await attachViewer();
+      const input = fixture.handlers.get("input");
+      // An extension input that never produced a message cannot lend its source to the daemon.
+      await input?.({ source: "extension", text: "/model" }, context);
+      await input?.({ source: "rpc", text: "/model" }, context); // local command: no turn
+      await input?.({ source: "rpc", text: "Withdrawn before admission." }, context);
+      await input?.({ source: "rpc", text: words }, context);
+      agent.push(directDispatchEnvelope("steer", "daemon-origin-send"));
+      await delivered(1);
+      expect(accepts).toHaveLength(1);
+      await input?.({ source: "extension", text: words }, context);
+
+      const daemon = { attribution: "user", content: words, role: "user", timestamp: 101 };
+      const send = { ...daemon, tag: DIRECT_MESSAGE_ID };
+      await fixture.handlers.get("message_start")?.({ message: daemon }, context);
+      expect(liveOriginRows()).toEqual([]);
+      // The notification can arrive before persistence and is not the journal's object.
+      const ended = fixture.handlers.get("message_end")?.(
+        { message: structuredClone(daemon) },
+        context
+      );
+      branch.push(journalUser("daemon-turn", structuredClone(daemon)));
+      await ended;
+      await fixture.handlers.get("message_start")?.({ message: send }, context);
+      branch.push(journalUser("dispatch-turn", structuredClone(send)));
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(send) }, context);
+
+      const expected = [
+        ["e:omp:daemon-turn", ["Legion daemon:", words], null],
+        [`u101:${DIRECT_MESSAGE_ID}`, [words], DIRECT_MESSAGE_ID],
+      ];
+      expect(liveOriginRows()).toEqual(expected);
+      expect(originRows(await replayedFrames("inbox-daemon-origin-live"))).toEqual(expected);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === "envoy-user-turn-origin")
+      ).toEqual([
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "daemon-turn", origin: "legion-daemon" },
+          type: "custom",
+        },
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "dispatch-turn", origin: "dispatch" },
+          type: "custom",
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([]);
+      const entries = context.sessionManager.getEntries();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      await bootDirectSession("daemon-origin-tui-resumed", { branch, entries, mode: "tui" });
+      await attachViewer();
+      expect(originRows(await replayedFrames("inbox-daemon-origin-tui-resumed"))).toEqual(expected);
+    });
+
+    test("legacy managed terminal restores ordinary turns and keeps stamps in RPC", async () => {
+      const legacyStart = { content: "Take the assigned review.", role: "user", timestamp: 9 };
+      const older = { content: "An old terminal prompt.", role: "user", timestamp: 10 };
+      const legacySend = {
+        content: "A previously verified Send.",
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 11,
+      };
+      const taggedStart = { ...legacyStart, tag: CONTROLLER_START_TAG, timestamp: 12 };
+      const branch: unknown[] = [
+        managedOriginRecord,
+        journalUser("legacy-start", legacyStart),
+        journalUser("legacy-turn", older),
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          id: "legacy-attempt",
+          type: "custom",
+        },
+        journalUser("legacy-send", legacySend),
+        journalUser("tagged-start", taggedStart),
+      ];
+      const { context, fixture } = await bootDirectSession("legacy-managed-terminal", {
+        branch,
+        entries: branch,
+        mode: "tui",
+      });
+      await attachViewer();
+      const sendRow = [`u11:${DIRECT_MESSAGE_ID}`, [legacySend.content], DIRECT_MESSAGE_ID];
+      const startRow = ["e:omp:tagged-start", ["Legion controller:", taggedStart.content], null];
+      const terminalRows = [
+        ["u9", [legacyStart.content], null],
+        ["u10", [older.content], null],
+        sendRow,
+        startRow,
+      ];
+      expect(originRows(await replayedFrames("inbox-legacy-terminal"))).toEqual(terminalRows);
+      const typed = { content: "I typed this.", role: "user", timestamp: 20 };
+      await fixture.handlers.get("input")?.(
+        { source: "interactive", text: typed.content },
+        context
+      );
+      branch.push(journalUser("typed-turn", structuredClone(typed)));
+      // A watcher can read a new terminal journal entry before the notification reaches Envoy.
+      const typedRow = ["u20", [typed.content], null];
+      expect(originRows(await replayedFrames("inbox-terminal-before-end"))).toEqual([
+        ...terminalRows,
+        typedRow,
+      ]);
+      await fixture.handlers.get("message_start")?.({ message: typed }, context);
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(typed) }, context);
+      const skill = {
+        attribution: "user",
+        content: "Expanded skill context is not the typed command.",
+        customType: "skill-prompt",
+        details: { prompt: "/skill:demo" },
+        display: true,
+        role: "custom",
+        timestamp: 30,
+      };
+      await fixture.handlers.get("input")?.(
+        { source: "interactive", text: skill.details.prompt },
+        context
+      );
+      await fixture.handlers.get("message_start")?.({ message: skill }, context);
+      branch.push({
+        attribution: skill.attribution,
+        content: skill.content,
+        customType: skill.customType,
+        details: skill.details,
+        display: skill.display,
+        id: "typed-skill",
+        timestamp: new Date(skill.timestamp).toISOString(),
+        type: "custom_message",
+      });
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(skill) }, context);
+      const skillRow = ["u:omp:typed-skill", [skill.details.prompt], null];
+      expect(liveOriginRows()).toEqual([typedRow, skillRow]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === "envoy-user-turn-origin")
+      ).toEqual([
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "typed-turn", origin: "interactive" },
+          type: "custom",
+        },
+        {
+          customType: "envoy-user-turn-origin",
+          data: { message_entry_id: "typed-skill", origin: "interactive" },
+          type: "custom",
+        },
+      ]);
+      const entries = context.sessionManager.getEntries();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      await bootDirectSession("legacy-managed-terminal-in-rpc", { branch, entries, mode: "rpc" });
+      await attachViewer();
+      const resumed = originRows(await replayedFrames("inbox-legacy-managed-terminal-in-rpc"));
+      expect(resumed).toEqual([
+        ["e:omp:legacy-start", ["Legion daemon:", legacyStart.content], null],
+        ["e:omp:legacy-turn", ["Legion daemon:", older.content], null],
+        sendRow,
+        startRow,
+        typedRow,
+        skillRow,
+      ]);
+      expect(JSON.stringify(resumed)).not.toContain(skill.content);
+    });
+
+    test("daemon origin does not reclassify an unrelated RPC host", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("daemon-origin-unmanaged-rpc", {
+        branch,
+        entries: branch,
+        mode: "rpc",
+      });
+      await attachViewer();
+      const message = { content: "Ordinary RPC prompt.", role: "user", timestamp: 101 };
+      await fixture.handlers.get("input")?.({ source: "rpc", text: message.content }, context);
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      branch.push(journalUser("ordinary-rpc", message));
+      await fixture.handlers.get("message_end")?.({ message }, context);
+
+      const expected = [["u101", [message.content], null]];
+      expect(liveOriginRows()).toEqual(expected);
+      expect(originRows(await replayedFrames("inbox-daemon-origin-unmanaged"))).toEqual(expected);
+      expect(fixture.entries).toContainEqual({
+        customType: "envoy-user-turn-origin",
+        data: { message_entry_id: "ordinary-rpc", origin: "rpc" },
+        type: "custom",
+      });
+    });
+
+    test("replays idle context in journal order, not command completion order", async () => {
+      const timestamp = (at: number) => new Date(at).toISOString();
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("idle-conversation-events", {
+        branch,
+        entries: branch,
+      });
+      await attachViewer();
+      branch.push({
+        customType: "date-cwd-reminder",
+        data: { reminder: "private working directory" },
+        id: "reminder",
+        timestamp: timestamp(100),
+        type: "custom",
+      });
+      branch.push({
+        id: "envoy-card",
+        message: {
+          content: "Card body",
+          customType: "envoy-message",
+          details: { event_id: "fixture" },
+          display: true,
+          role: "custom",
+          timestamp: 90,
+        },
+        timestamp: timestamp(110),
+        type: "message",
+      });
+      branch.push(
+        {
+          id: "included-shell",
+          message: { excludeFromContext: false, role: "bashExecution", timestamp: 10 },
+          timestamp: timestamp(95),
+          type: "message",
+        },
+        {
+          id: "excluded-shell",
+          message: { excludeFromContext: true, role: "bashExecution", timestamp: 102 },
+          timestamp: timestamp(102),
+          type: "message",
+        }
+      );
+      const replay = await replayedFrames("inbox-idle-conversation");
+      const conversation = replay.flatMap((frame) => {
+        if (frame.kind !== "message") return [];
+        const first = frame.message.parts[0];
+        return [[frame.message.at, first?.type === "text" && first.text.split("\n", 1)[0]]];
+      });
+      expect(conversation).toEqual([
+        [100, "Oh My Pi date and directory reminder:"],
+        [101, "Envoy message:"],
+        [102, "Oh My Pi shell execution:"],
+      ]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("selecting another branch replaces the watched and replayed conversation", async () => {
+      const entry = (id: string, text: string) => ({
+        content: text,
+        customType: "async-result",
+        display: true,
+        id,
+        timestamp: new Date(100).toISOString(),
+        type: "custom_message",
+      });
+      const root = entry("root", "Common branch");
+      const abandoned = entry("abandoned", "Abandoned branch");
+      const retained = entry("selected", "Selected branch");
+      const branch = [root, abandoned];
+      const { context, fixture } = await bootDirectSession("selected-conversation-branch", {
+        abort: () => undefined,
+        branch,
+        entries: [root, abandoned, retained],
+        contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),
+        idle: () => false,
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      await attachViewer();
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("turn_start")?.({}, context);
+      const headerKinds: readonly AgentStreamFrame["kind"][] = [
+        "turn",
+        "settings",
+        "context",
+        "commands",
+      ];
+      const before = (await replayedFrames("inbox-before-branch-selection")).filter((frame) =>
+        headerKinds.includes(frame.kind)
+      );
+      expect(before.map((frame) => frame.kind)).toEqual(headerKinds);
+      expect(before[0]).toMatchObject({ running: true, stoppable: true });
+      const publications = liveFrames().length;
+      await fixture.handlers.get("session_tree")?.({ newLeafId: abandoned.id }, context);
+      expect(
+        liveFrames()
+          .slice(publications)
+          .some((frame) => frame.kind === "conversation-cleared")
+      ).toBe(false);
+
+      branch.splice(1, 1, retained);
+      await fixture.handlers.get("session_tree")?.({ newLeafId: retained.id }, context);
+      await fixture.handlers.get("message_update")?.(
+        {
+          message: {
+            content: "A late draft from the abandoned branch",
+            role: "assistant",
+            timestamp: 99,
+          },
+        },
+        context
+      );
+      const selected = liveFrames()
+        .slice(publications)
+        .filter((frame) => frame.kind === "conversation-cleared" || frame.kind === "message");
+      expect(
+        selected.map((frame) => (frame.kind === "message" ? frame.message.id : frame.kind))
+      ).toEqual(["conversation-cleared", "e:omp:root", "e:omp:selected"]);
+      const replay = await replayedFrames("inbox-selected-branch");
+      expect(
+        replay.filter((frame) => frame.kind === "conversation-cleared" || frame.kind === "message")
+      ).toEqual(selected);
+      expect(replay.filter((frame) => headerKinds.includes(frame.kind))).toEqual(before);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
 
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {

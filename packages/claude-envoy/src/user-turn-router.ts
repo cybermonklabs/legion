@@ -555,11 +555,10 @@ export function answerBtw(
  *  is what the row will say, the Dispatch message that row is, and the attempt it was handed as
  *  (`handledAttemptKey`). Until the row arrives, the session holds the Send that attempt's frame
  *  handed it, as the mod holds a prompt Claude Code has not written yet. A `/` message has no
- *  such row - the only row it writes is the one Claude Code echoes the command it ran in, which
- *  the live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). In a Legion pane,
- *  `uuid` is the row id the bridge writes the line under (`inboxLineUUID`): only a row of that id,
- *  or of the id the bridge handed the line over again under (`lineOf`), is this Send's write,
- *  whatever another row says. */
+ *  such row: Claude Code echoes the command it ran in a row of the run's own (`runsCommandRow`).
+ *  In a Legion pane, `uuid` is the row id the bridge writes the line under (`inboxLineUUID`): only
+ *  a row of that id, or of the id the bridge handed the line over again under (`lineOf`), is this
+ *  Send's write, whatever another row says. */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
@@ -2341,10 +2340,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /**
    * A person's pick of a model, which is their own `/model` message. Nothing of the run is
-   * expected back as a row: Claude Code echoes the command it ran - `/model haiku` for the
-   * `/model anthropic/haiku` the person sent, measured live on 2.1.310 - and the
-   * live view draws no row of a run of this session's at all, so their own line reaches the
-   * page as the message Dispatch stored and nothing beside it.
+   * expected back as a row of theirs (`runsCommandRow`), so their own line reaches the page as
+   * the message Dispatch stored.
    *
    * Which names a session can use is Claude Code's to say, and it says so before any turn.
    */
@@ -2425,8 +2422,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         options.effortPicked(inForce)
         said = thinkingPicked(inForce)
       } else {
-        // The person sees this command once, as the message Dispatch stored: the row Claude
-        // Code echoes the run in is drawn nowhere (`pickModel`), so no row is expected for it.
+        // The person sees this command as the message Dispatch stored: the row Claude Code
+        // echoes the run in is the run's own (`runsCommandRow`), so no row is expected for it.
         const output = await session.runCommand(name, value, body)
         if (
           name === "effort" &&
@@ -2789,6 +2786,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (event.kind !== "append") return
       const line = lineOf(event.uuid)
       if (event.message.type === "user") takeUserRow(line)
+      // A row its writer names as a Dispatch message is that message: the prompt the composer
+      // took for a person's Send, and the card a person's Send arrived as, which the mod stamps
+      // in a terminal session and the pane's inbox names in a pane, from the card's delivery
+      // and never from its words (`../hooks/mod-protocol.ts`, `ModEvent`'s `dispatchMessageId`).
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
         return

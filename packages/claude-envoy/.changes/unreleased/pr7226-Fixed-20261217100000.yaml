@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The live view, its reload and history no longer stop at a row whose parent Claude Code's
+  transcript lacks, or whose parent the chain has already walked. They go on from the row closest before it in time, at most 5 s earlier, as
+  Claude Code does when it resumes the conversation. So a later Send whose parent a lost write
+  took (the turn's closing row, which Claude Code never printed) no longer hides the rows the
+  Legion bridge wrote back, or any row before them.
+time: 2026-12-17T10:00:00Z
+custom:
+  Issue: pr7226

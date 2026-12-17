@@ -239,7 +239,6 @@ process.exit = (code) => {
  *  sweep and what it settled have run. */
 function serverDelivery(options: CodexAdmission) {
   const queued: string[] = []
-  const taken: string[] = []
   const warnings: string[] = []
   const delivery = createCodexDelivery({
     inboxDirectory: (sessionId) => codexInboxDirectory(options.stateDirectory, sessionId),
@@ -256,7 +255,6 @@ function serverDelivery(options: CodexAdmission) {
         messageId,
         line,
       ),
-    taken: (item) => taken.push(item.content),
     warn: (text) => warnings.push(text),
   })
   // A session that has not ended answers `sessionResumed` with one sweep, its turn still running.
@@ -264,7 +262,7 @@ function serverDelivery(options: CodexAdmission) {
     await delivery.sessionResumed()
     await settled()
   }
-  return { delivery, sweep, queued, taken, warnings }
+  return { delivery, sweep, queued, warnings }
 }
 
 function inboxLines(inbox: string, directory: string): string[] {
@@ -587,20 +585,20 @@ async function sendDuringTurn(
 test("a Send whose PostToolUse hook was killed after it took the line and before its completion record is offered again while Codex runs, and reaches the session once", async () => {
   const options = setup()
   const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
-  const { delivery, sweep, queued, taken, warnings } = serverDelivery(options)
+  const { delivery, sweep, queued, warnings } = serverDelivery(options)
   const send = await sendDuringTurn(delivery, inbox, "m")
   const killed = await toolHookStoppedAt(options, "flushed")
   try {
     expect(inboxLines(inbox, "taken")).toEqual([send.name])
     // While the hook runs, the server's sweep settles nothing, and the hook's claim holds.
     await sweep()
-    expect({ outcome: send.outcome(), taken }).toEqual({ outcome: undefined, taken: [] })
+    expect(send.outcome()).toBeUndefined()
     expect(admissionHeld(options, "m")).toBe(true)
     await killed.kill()
     expect(admissionHeld(options, "m")).toBe(false)
     await sweep()
     expect(inboxLines(inbox, "waiting")).toEqual([send.name])
-    expect({ outcome: send.outcome(), taken }).toEqual({ outcome: undefined, taken: [] })
+    expect(send.outcome()).toBeUndefined()
     const next = await runToolHook(options, options.transcriptPath, () => {
       expect(admissionHeld(options, "m")).toBe(true)
     })
@@ -612,9 +610,8 @@ test("a Send whose PostToolUse hook was killed after it took the line and before
     await delivery.turnEnded()
     expect(inboxLines(inbox, "taken")).toEqual([send.name])
     expect(await runToolHook(options)).toEqual({ stdout: "", stderr: "" })
-    expect({ outcome: send.outcome(), taken, queued, warnings }).toEqual({
+    expect({ outcome: send.outcome(), queued, warnings }).toEqual({
       outcome: "delivered",
-      taken: ["words"],
       queued: [],
       warnings: [],
     })
@@ -629,7 +626,7 @@ test("a Send whose PostToolUse hook was killed after it took the line and before
 test("a Send whose PostToolUse hook died after its completion record is not offered again", async () => {
   const options = setup()
   const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
-  const { delivery, sweep, queued, taken, warnings } = serverDelivery(options)
+  const { delivery, sweep, queued, warnings } = serverDelivery(options)
   const send = await sendDuringTurn(delivery, inbox, "m")
   const killed = await toolHookStoppedAt(options, "exiting")
   try {
@@ -646,7 +643,7 @@ test("a Send whose PostToolUse hook died after its completion record is not offe
     }
     expect(admissionHeld(options, "m")).toBe(true)
     await sweep()
-    expect({ outcome: send.outcome(), taken }).toEqual({ outcome: "delivered", taken: ["words"] })
+    expect(send.outcome()).toBe("delivered")
     expect(inboxLines(inbox, "taken")).toEqual([send.name])
     expect(inboxLines(inbox, "waiting")).toEqual([])
     expect(await runToolHook(options)).toEqual({ stdout: "", stderr: "" })

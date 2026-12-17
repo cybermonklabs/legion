@@ -2,7 +2,7 @@
  * What a person's message from Dispatch's Agents page becomes in a Claude Code session: the
  * session's own user turn, a command, a pick or a side turn, and the card every refusal keeps.
  */
-import { afterEach, expect, jest, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises"
@@ -37,10 +37,7 @@ import {
   MOVED_COMMAND_REFUSAL,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
@@ -90,6 +87,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
 
 // The accept step's records of open accepts and settled unaccepted paths are this process's, and
@@ -98,7 +96,16 @@ afterEach(resetUserTurnAcceptsForTests)
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
-const admissionHome = temporaryDirectory("admission-")
+/** The base of the admission rows' mod sockets, made where a socket under it stays inside the
+ *  product's bound (`modSocketScratch`): under a long TMPDIR a bare temporary directory leaves
+ *  the session no socket path at all. */
+let admissionHome: string | undefined
+beforeAll(async () => {
+  admissionHome = await modSocketScratch("admission-")
+})
+afterAll(async () => {
+  if (admissionHome !== undefined) await rm(admissionHome, { recursive: true, force: true })
+})
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 /** The row id a guarded Legion bridge writes MESSAGE's attempt 1 under (`inboxAttemptUUID`):
  *  MESSAGE with its low 31 bits XORed with the attempt. Fixed here, apart from the code that makes

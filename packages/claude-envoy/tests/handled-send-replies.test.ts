@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import type { MessageRead } from "@legion/contracts"
+import { type MessageRead, MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { handledAttemptOutcome } from "@legion/pi-shared/accept-user-turn"
-import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/pi-shared/dispatch-user-turn"
 import fixture from "../../contracts/fixtures/handled-send-replies.json"
 import { GIVEN_UP_REPLIES, NATIVE_WRITE_UNKNOWN_REPLY } from "../src/user-turn-router"
 

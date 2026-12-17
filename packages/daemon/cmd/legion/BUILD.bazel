@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "claims.go",
         "claude_bridge.go",
+        "claude_bridge_dumpable_linux.go",
+        "claude_bridge_dumpable_other.go",
         "claude_bridge_held.go",
         "cli.go",
         "config_reference.go",
@@ -335,6 +337,7 @@ go_test(
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",

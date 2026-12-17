@@ -53,6 +53,7 @@ import {
 import type { ChannelConnection } from "../channel-topics"
 import { configuredValue, pluginDataDirectory } from "../claude-session"
 import {
+  type ChannelNotifier,
   type ChannelSession,
   type ChannelToolRuntime,
   channelToolDefinitions,
@@ -82,7 +83,8 @@ import {
   readNativeConfigLayers,
 } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
-import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import { followRollout } from "./codex-history"
+import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -123,11 +125,9 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import {
   findTranscript,
-  followTranscript,
   latestTurnCwd,
   type TranscriptFollower,
   transcriptCaughtUp,
-  transcriptEvents,
 } from "./codex-transcript"
 import { type CodexUserTurnRouter, createCodexUserTurnRouter } from "./codex-user-turns"
 
@@ -210,6 +210,39 @@ export function codexDispatchClient(
     deadlineMs: ms,
     userAgent: CODEX_ENVOY_USER_AGENT,
   })
+}
+
+/** The Dispatch client this Codex session acts through, read from the session's Dispatch settings
+ *  at each use and bounded to `ms`, or undefined while nothing configures Dispatch: the router
+ *  accepts a person's message through it, and the channel reads a card's cut body whole through
+ *  it (`ChannelSessionOptions.dispatch`). */
+export function codexSessionDispatch(
+  configFile: SessionConfigFile,
+  cwd: string,
+): (ms: number) => Promise<DispatchClient | undefined> {
+  return async (ms) => {
+    const active = activeDispatchSettings(
+      (await sessionDispatchSettings(configFile, process.env, { cwd })).dispatch,
+    )
+    return active === null ? undefined : codexDispatchClient(active, ms)
+  }
+}
+
+/** Where the channel writes a Codex session's cards: the session's inbox (`deliver`), each naming
+ *  the Dispatch message it delivers as `cardDispatchMessageId`, which tags the card's row on the
+ *  live view without changing the inbox's wording. */
+export function codexCardNotifier(
+  deliver: (item: CodexInboxItem) => Promise<void>,
+): ChannelNotifier {
+  return {
+    notification: ({ content, eventId, dispatchMessageId, take }) =>
+      deliver({
+        content,
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
+        ...(take === undefined ? {} : { take }),
+      }),
+  }
 }
 
 /**
@@ -1398,7 +1431,6 @@ function startCodexThreadRuntime(
      *  state and waiting lines, the live view, and the transcript followed. The Envoy session code
      *  follows the hand-off file the hook wrote beside the record on its own. */
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
-    let moving: Promise<void> = Promise.resolve()
     // Watched from now, so a `/new` while the session starts is seen, and read once at once, so an
     // end marked between the bind's own read and this watch is seen too.
     if (legacy !== undefined)
@@ -1479,7 +1511,6 @@ function startCodexThreadRuntime(
      *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
-    await takes.restore(bound.session_id)
     let following: string | undefined
     /** The session's router once its channel session made it, which hears each turn's end. */
     let userTurns: CodexUserTurnRouter | undefined
@@ -1490,8 +1521,6 @@ function startCodexThreadRuntime(
         const signal = AbortSignal.any([stopping.signal, timer.signal])
         const read = async (): Promise<() => boolean> => {
           for (;;) {
-            const move = moving
-            await move
             signal.throwIfAborted()
             if (following !== record.session_id) {
               moveTo(record)
@@ -1500,15 +1529,12 @@ function startCodexThreadRuntime(
             const current = follower
             const target = record
             const bindingCurrent = (): boolean =>
-              move === moving &&
-              current === follower &&
-              target === record &&
-              following === target.session_id
+              current === follower && target === record && following === target.session_id
             await current?.read(signal)
             if (legacy === undefined) await requireActive()
             signal.throwIfAborted()
-            // A /new may stop the old read while restoring the next session's takes. Classify
-            // only after that move and a fresh read of its follower, under the same bound.
+            // A /new may replace the follower while this one reads. Classify only after a fresh
+            // read of the follower of the session the record names now, under the same bound.
             if (bindingCurrent()) return bindingCurrent
           }
         }
@@ -1536,15 +1562,9 @@ function startCodexThreadRuntime(
           )
         }
         if (follower === undefined && transcript !== null) {
-          follow(transcript, target.session_id)
+          follow(target.session_id, transcript)
         }
-        // The queue's own tag of the Send's row is view-only (`legacy`): it never replaces the
-        // write receipt the router expected the Send with at its handoff.
-        await takes.queue(command(), target.session_id, item, transcript, (text, messageId) =>
-          record === target && following === target.session_id
-            ? stream?.expect(text, messageId, { receipt: "legacy" })
-            : undefined,
-        )
+        await takes.queue(command(), target.session_id, item, transcript)
       },
       sessionId: runningSession,
       nativeRow: async (sessionId, messageId) => {
@@ -1555,7 +1575,6 @@ function startCodexThreadRuntime(
             : await findTranscript(target.codex_home, sessionId)
         return transcript !== null && nativeMessageRows(transcript).has(messageId)
       },
-      taken: (item) => stream?.delivered(item.content, item.dispatchMessageId),
       hookTake: (sessionId, messageId, line) =>
         hookTakeState({ stateDirectory, sessionId }, messageId, line),
       warn,
@@ -1569,40 +1588,36 @@ function startCodexThreadRuntime(
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
-    /** Reads the transcript of the session now bound into the delivery's turn state and the live
-     *  view, from its first line; a `/new` starts this again on the new session's transcript. */
-    const follow = (path: string | null, thread: string): void => {
+    /** Reads the transcript of the session `sessionId` into the delivery's turn state, the takes
+     *  and the live view, from its first line, naming each row it delivered from that session's
+     *  own inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
+     *  the new session's transcript and inbox. */
+    const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
-      following = thread
+      following = sessionId
       if (path === null) return
-      follower = followTranscript(
-        path,
-        (line, byteStart) => {
-          for (const event of transcriptEvents(line)) {
-            takes.observe(thread, event, byteStart)
-            if (event.kind === "turn-started") codexDelivery.turnStarted()
-            else if (event.kind === "turn-ended") {
-              userTurns?.turnEnded()
-              void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
-            }
-            stream?.event(event)
+      follower = followRollout({
+        inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        onEvent: (event) => {
+          takes.observe(event)
+          if (event.kind === "turn-started") codexDelivery.turnStarted()
+          else if (event.kind === "turn-ended") {
+            userTurns?.turnEnded()
+            void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
           }
         },
-        { warn },
-      )
+        path,
+        stream,
+        warn,
+      })
     }
 
     moveTo = (next) => {
-      moving = takes.restore(next.session_id).then(() => {
-        if (stopping.signal.aborted || record.session_id !== next.session_id) return
-        stream?.rebind(next.session_id)
-        follow(next.transcript_path, next.session_id)
-        void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
-      })
-      void moving.catch((error: unknown) =>
-        warn(`could not restore queued takes — ${messageFor(error)}`),
-      )
+      if (stopping.signal.aborted) return
+      stream?.rebind(next.session_id)
+      follow(next.session_id, next.transcript_path)
+      void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
 
     await requireActive()
@@ -1675,7 +1690,7 @@ function startCodexThreadRuntime(
           : { admitted: (next: string) => admission.admitted(next) }),
       })
       // Learn the turn state before accepting forwarded deliveries through the listener.
-      follow(bound.transcript_path, bound.session_id)
+      follow(bound.session_id, bound.transcript_path)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
@@ -1692,12 +1707,14 @@ function startCodexThreadRuntime(
         }
         await requireActive()
       }
+      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd)
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,
         clientInstanceID,
         configFile,
         connection,
+        dispatch: sessionDispatch,
         ...(legacy === undefined ? {} : { handoffPid: codexPid }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
@@ -1705,9 +1722,7 @@ function startCodexThreadRuntime(
         ...(dialled.reportOutagesTo === undefined
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
-        notifier: {
-          notification: ({ content, eventId, take }) => deliver({ content, eventId, take }),
-        },
+        notifier: codexCardNotifier(deliver),
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
         // The server's own reply below freezes the reply's actor, so the one handed here is unused.
@@ -1718,13 +1733,7 @@ function startCodexThreadRuntime(
               return askSideQuestion(command(), id.id, question)
             },
             deliver,
-            dispatch: async (ms) => {
-              const active = activeDispatchSettings(
-                (await sessionDispatchSettings(configFile, process.env, { cwd: bound.cwd }))
-                  .dispatch,
-              )
-              return active === null ? undefined : codexDispatchClient(active, ms)
-            },
+            dispatch: sessionDispatch,
             expect: (text, messageId, receipt) => stream?.expect(text, messageId, receipt),
             taken,
             // Freeze the reply's actor before a credential lookup can move the live identity.
@@ -1786,7 +1795,7 @@ function startCodexThreadRuntime(
       await requireActive()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (following === undefined) follow(bound.transcript_path, bound.session_id)
+    if (following === undefined) follow(bound.session_id, bound.transcript_path)
 
     ready = true
     // A `/new` the record watcher saw while the session was starting.
