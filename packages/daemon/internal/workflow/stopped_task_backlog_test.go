@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -145,9 +146,14 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 	// The conversion's save fails, as it does while the pod holds unpushed work, and a person moves
 	// the issue to todo, as the save's failure notice asks: the pause ends before its save, and its
 	// stopped step, whose claim the daemon's rule still holds suspended, starts again where it
-	// stands, as the conversion's reason tells the person. Its control: the end of a saving pause
-	// starting nothing (returnFromBacklog), under which no start is queued and the task stands
-	// running with no worker until the next boot.
+	// stands, as the conversion's reason tells the person. The daemon applies each Dispatch event
+	// through the engine and then admission (admit/handlers.go), which records the event's status
+	// (admit's recordObservation): when the todo reaches the engine, the record still shows the
+	// backlog of Dispatch's event, so the owners are read with the issue as the todo leaves it. The
+	// stub here records nothing, so the test writes the backlog event's observation as admission
+	// would. Its control: the owners read from the record as it stands at the todo, the issue out of
+	// the workflow at backlog, under which no start is queued and the task stands running with no
+	// worker until the next boot.
 	t.Run("a todo after a failed save starts the stopped step again", func(t *testing.T) {
 		pool, engine, now := seed(t)
 		if moved := convert(t, pool, engine); !reflect.DeepEqual(moved, []string{key}) {
@@ -160,11 +166,20 @@ func TestTheFirstBootMovesAnIssueWhoseTaskAReleaseBeforeStoppedToBacklog(t *test
 		if result := apply("backlog-echo", echo); result.Refusal != nil {
 			t.Fatalf("Dispatch's event of the backlog was refused: %+v", result.Refusal)
 		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			store := record.NewStore()
+			observed, err := store.Issue(t.Context(), tx, key)
+			if err != nil || observed == nil {
+				t.Fatalf("read %s after Dispatch's event of the backlog: %+v, %v", key, observed, err)
+			}
+			observed.Status, observed.DispatchStatus, observed.LastDispatchSeq = record.BacklogStatus, record.BacklogStatus, echo.Seq
+			return recordtest.WriteIssue(t.Context(), tx, store, *observed)
+		})
 		if result := apply("save-failed", intake.BacklogSaveFailed{Issue: key, Generation: 1, Failure: "the working copy holds unpushed work"}); result.Refusal != nil {
 			t.Fatalf("the failed save was refused: %+v", result.Refusal)
 		}
-		if issue := storedIssue(t, pool, key); !issue.SavingForBacklog() {
-			t.Fatalf("the premise: %s after the failed save holds the pause %+v, want one still saving", key, issue.Backlog)
+		if issue := storedIssue(t, pool, key); !issue.SavingForBacklog() || issue.Status != record.BacklogStatus {
+			t.Fatalf("the premise: %s after the failed save holds the pause %+v at status %q, want one still saving at backlog", key, issue.Backlog, issue.Status)
 		}
 		todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
 			Title: "a task its owner stopped", Rank: "U"}

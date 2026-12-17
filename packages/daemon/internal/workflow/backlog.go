@@ -176,6 +176,11 @@ func (e *Engine) backlogReleased(ctx context.Context, tx pgx.Tx, fact intake.Bac
 // issue the first boot moved to backlog (BacklogStoppedTasks), stands so while its save fails. A
 // saved pause stands in the line (record.Waiting), whose promotion resumes it at once on the slot
 // it still holds, or on the slot admission gives it.
+//
+// Admission records the todo's status only after the engine applies it (admit/handlers.go, admit's
+// recordObservation), so the record still holds the backlog Dispatch showed for the pause, which
+// is out of the workflow. The owners are read with the issue as the todo leaves it: at todo, with
+// its pause ended.
 func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !issue.SavingForBacklog() {
 		e.logOnCommit(ctx, "workflow: a todo brings the paused issue back into the line", "issue", issue.Key, "holds_slot", issue.PauseHoldsSlot())
@@ -185,7 +190,16 @@ func (e *Engine) returnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.
 	if err := e.store.EndBacklogPause(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	owners, err := e.suspendedPhaseOwners(ctx, tx)
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i := range issues {
+		if issues[i].Key == issue.Key {
+			issues[i].Status = "todo"
+		}
+	}
+	owners, err := e.suspendedPhaseOwnersOf(ctx, tx, issues)
 	if err != nil {
 		return err
 	}
