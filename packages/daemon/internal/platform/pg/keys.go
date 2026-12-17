@@ -54,6 +54,11 @@ var keyTable = []Key{
 	// The migration lock's number is arbitrary and fixed: all daemons must agree.
 	{&keyData{id: 9, name: "migrate", label: "migrate", form: oneFixed, namespace: "1208001", scope: transaction, mode: exclusive, sql: takeMigrate}},
 	{&keyData{id: 10, name: "leader", label: "leader", form: twoKey, namespace: "1208002", scope: transaction, mode: sharedAndExclusive, sql: takeLeader}},
+	// The session key store.Store.BuildClaimIndexes holds on its own connection while it builds,
+	// so two builders never race on one index of claims and one never drops the INVALID index
+	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
+	// hashtext gives, and distinct from the migration lock.
+	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
 }
 
 var (
@@ -67,6 +72,7 @@ var (
 	KeyDaemon             = keyTable[7]
 	KeyMigrate            = keyTable[8]
 	KeyLeader             = keyTable[9]
+	KeyClaimIndexBuild    = keyTable[10]
 )
 
 // Keys returns a copy of the complete registry.

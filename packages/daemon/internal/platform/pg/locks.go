@@ -14,20 +14,22 @@ type Querier interface {
 }
 
 const (
-	takeApplyFact     = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
-	takeGiveUp        = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
-	takeLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
-	takeCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
-	takeHookPrompts   = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
-	takePause         = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
-	takeMigrate       = `select pg_advisory_xact_lock(1208001)`
-	takeLeader        = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
-	takeEachLifecycle = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
-	takeEachCatchUp   = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
-	tryMergeRead      = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
-	unlockMergeRead   = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
-	tryDaemon         = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
-	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+	takeApplyFact         = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
+	takeGiveUp            = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
+	takeLifecycle         = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
+	takeCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
+	takeHookPrompts       = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
+	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
+	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
+	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
+	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
+	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
+	unlockMergeRead       = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
+	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
+	unlockDaemon          = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+	tryClaimIndexBuild    = `select pg_try_advisory_lock(4849322681856246872)`
+	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
@@ -86,11 +88,17 @@ func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 }
 
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
-	if key != KeyMergeRead {
+	var sql string
+	switch key {
+	case KeyMergeRead:
+		sql = tryMergeRead
+	case KeyClaimIndexBuild:
+		sql = tryClaimIndexBuild
+	default:
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
 	}
 	var took bool
-	err := q.QueryRow(ctx, tryMergeRead, params...).Scan(&took)
+	err := q.QueryRow(ctx, sql, params...).Scan(&took)
 	return took, err
 }
 
@@ -101,6 +109,8 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 		sql = unlockMergeRead
 	case KeyDaemon:
 		sql = unlockDaemon
+	case KeyClaimIndexBuild:
+		sql = unlockClaimIndexBuild
 	default:
 		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
 	}
