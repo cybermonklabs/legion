@@ -1786,13 +1786,13 @@ func TestAppliedCloseFinishesAfterRetroEvenIfRootParks(t *testing.T) {
 	recordTheStatusAMoveShows(t, h.pool, "LEGION-208", "backlog")
 	mark := lastOutboxID(t, h.pool)
 	h.after(pods.RetroWakeWindow + time.Minute)
-	result, err := intake.ApplyFact(context.Background(), h.pool, "outbox", h.id, h.due, h.engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(h.pool), "outbox", h.id, h.due, h.engine, admissionStub{})
 	if err != nil || result.Unspent {
 		t.Fatalf("the persisted retros-ended close after the park = %+v, %v, want it applied", result, err)
 	}
 	h.person(t, "LEGION-208", "done")
 	recordTheStatusAMoveShows(t, h.pool, "LEGION-208", "done")
-	result, err = intake.ApplyFact(context.Background(), h.pool, "outbox", CloseTreeEventID("LEGION-208", 1),
+	result, err = intake.ApplyFact(context.Background(), countedFixturePool(h.pool), "outbox", CloseTreeEventID("LEGION-208", 1),
 		intake.CloseTree{Issue: "LEGION-208", Generation: 1}, h.engine, admissionStub{})
 	if err != nil || !result.Duplicate {
 		t.Fatalf("the original close after the second done = %+v, %v, want the already-applied event", result, err)
@@ -2657,7 +2657,7 @@ func TestADoneRootParkedBeforeItsTreesCloseStopsItsWokenArchitect(t *testing.T) 
 				t.Fatalf("a-person's backlog on %s was refused: %+v", root, result.Refusal)
 			}
 			recordTheStatusAMoveShows(t, h.pool, root, "backlog")
-			result, err := intake.ApplyFact(context.Background(), h.pool, "outbox", CloseTreeEventID(root, 1),
+			result, err := intake.ApplyFact(context.Background(), countedFixturePool(h.pool), "outbox", CloseTreeEventID(root, 1),
 				intake.CloseTree{Issue: root, Generation: 1}, h.engine, admissionStub{})
 			if err != nil || !result.Unspent {
 				t.Fatalf("the tree's close once the root is parked = %+v, %v; want it unspent", result, err)
