@@ -40,7 +40,7 @@ import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
-import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
+import type { HarnessListener } from "./harness-listeners";
 import {
   pgBinVariable,
   pgImageVariable,
@@ -489,9 +489,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
         // The stack's throwaway GitHub-link client secret, which the fake GitHub checks each token
         // request against and e2e/run-server.sh hands every Dispatch process of the stack as its
-        // DISPATCH_GITHUB_LINK_CLIENT_SECRET (e2e/fake-github-oauth.ts). A row that starts a
-        // Dispatch pair of its own reads it from the stack's record (e2e/iap-pair.ts). It is no
-        // deployment's secret, and no line below prints it.
+        // DISPATCH_GITHUB_LINK_CLIENT_SECRET (e2e/fake-github-oauth.ts). It is no deployment's
+        // secret, and no line below prints it.
         own.DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET = randomBytes(32).toString("base64url");
         // An events run's throwaway webhook secret, which the real listener verifies each
         // delivery with and a row signs each delivery it posts with (e2e/github-events.ts).
@@ -504,10 +503,6 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           const serverLogs = join(runDir, `worker-${index}`, "server-log");
           mkdirSync(serverLogs, { recursive: true });
           own.DISPATCH_E2E_SERVER_LOG_DIR = serverLogs;
-          // The run's one cookie and sealing key (e2e/harness-listeners.ts), which Dispatch A and
-          // B get as their DISPATCH_SIGNING_KEY: a row that starts processes of its own over this
-          // stack's database (e2e/iap-pair.ts's shared mode) takes it from here.
-          own.DISPATCH_E2E_SIGNING_KEY = harnessSigningKey;
         }
         harness = await startHarness({
           env: own,

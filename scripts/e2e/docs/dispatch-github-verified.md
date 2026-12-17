@@ -73,8 +73,8 @@ At the Dispatch commit it builds what CI's browser jobs run:
 - the dashboard, `bun run build:web` in `packages/dispatch`, the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
 
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`, each with cgo off by a `CGO_ENABLED=0` line with `-ldflags='-s -w'`, as `//packages/envoy:dispatch_e2e_binaries` and `//packages/envoy:dispatch_e2e_verified_github_binaries` build them:
-  `dispatch`, `dev-oidc-issuer` and `natsd` with `go build`; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.
-  A commit without it predates `e2e/run-github-listener.sh`'s provisioning of the stack's bus, and the run builds none there.
+  `dispatch`, `dev-oidc-issuer` and `natsd` with `go build`; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch` where the commit holds `cmd/dispatch/iap_fixture_entry_test.go`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.
+  A commit without `fixturebuckets` predates `e2e/run-github-listener.sh`'s provisioning of the stack's bus, and the run builds none there.
 
 - the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
@@ -125,7 +125,7 @@ The list's step fails when the list selects no row.
 The run's step fails unless Playwright exits 0 and its report counts as many expected rows as the list did, with no unexpected, flaky or skipped row.
 Each spec runs under its check's profile:
 
-- verified, the two-process OIDC profile: `DISPATCH_E2E_PROCESSES=2`, `DISPATCH_E2E_SIGNIN=oidc` and the verified binaries as `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_IAP_SERVER_BIN`, `DISPATCH_E2E_ISSUER_BIN` and `DISPATCH_E2E_BROKER_BIN_DIR` (for `natsd`), with the listener as `DISPATCH_E2E_LISTENER_BIN`
+- verified, the two-process OIDC profile: `DISPATCH_E2E_PROCESSES=2`, `DISPATCH_E2E_SIGNIN=oidc` and the verified binaries as `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_ISSUER_BIN` and `DISPATCH_E2E_BROKER_BIN_DIR` (for `natsd`), and `DISPATCH_E2E_IAP_SERVER_BIN` where the run built `dispatch-iap-e2e`, with the listener as `DISPATCH_E2E_LISTENER_BIN`
 
 - cache, the verified profile with `DISPATCH_E2E_GITHUB_EVENTS=1`, under which the harness gives both Dispatch processes the stack's own JetStream and starts the listener on it
 
@@ -150,7 +150,7 @@ The steps, by check:
   `go-githuboauth`, `go test -count=1 -v ./internal/dispatch/githuboauth/`;
   `go-routes`, `go test -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
   `go-cmd-dispatch`, `go test -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/`;
-  `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
+  `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names where the commit's spec has those rows
 
 - `c-snippet-events`
 

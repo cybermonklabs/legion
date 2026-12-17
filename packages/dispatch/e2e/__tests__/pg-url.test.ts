@@ -1,35 +1,15 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { mkdirSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { socketUrl } from "../harness-postgres";
-import { databaseAddress, splitDatabaseUrl, withDatabase, withTcpAddress } from "../pg-url";
+import { databaseAddress, splitDatabaseUrl, withTcpAddress } from "../pg-url";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-/** The directory the libpq socket row's sink listens in, under the row's own: its space and `+`
- *  are what `socketUrl` must encode and libpq must decode back to the path. */
-const socketDirectory = "socket +dir";
-/** The sink's socket file in it, the one libpq dials for the URL's port. */
-const sinkSocket = ".s.PGSQL.5432";
-/** The rows' directories go under TMPDIR when the sink's socket path fits there and under /tmp
- *  otherwise, which says so (`socketRoot`): `socketUrl` refuses a path past the 107 bytes a socket
- *  path holds on Linux, as libpq does (`socketPathRefusal`), and a directory holding a comma, and a
- *  TMPDIR can be long or hold one. The maker names a directory <prefix>-XXXXXX; the socket goes
- *  under one made with no suffix. */
-const prefix = "pg-url";
-const scratch = temporaryDirectories(prefix, {
-  root: socketRoot("pg-url.test.ts's libpq sink", (root) =>
-    root.includes(",")
-      ? `${root} holds a comma, which socketUrl refuses`
-      : socketPathRefusal(join(root, `${prefix}-XXXXXX`, socketDirectory, sinkSocket))
-  ),
-});
+const scratch = temporaryDirectories("pg-url");
 const psql = hostTool("psql");
 const noPsql = psql === null;
 if (noPsql) {
@@ -41,33 +21,6 @@ const options = "sslmode=disable&application_name=a%3Db+c&options=-c%20statement
 const routeOverrides =
   "host=%2Fsocket%20directory&ho%73t=%2Fother&port=5432&po%72t=5433&" +
   "hostaddr=192.0.2.1&host%61ddr=192.0.2.2";
-
-for (const hosts of ["", "db.example.test:5439", "[::1]:5439"]) {
-  test(`a database change preserves identity and options (${hosts || "socket"})`, () => {
-    const query = hosts === "" ? `host=%2Fsocket%20%2Bdir&port=5433&${options}` : options;
-    const url = `postgresql://${credentials}@${hosts}/old%20db?${query}`;
-    expect(withDatabase(url, "pair db/+%?")).toBe(
-      `postgresql://${credentials}@${hosts}/pair%20db%2F%2B%25%3F?${query}`
-    );
-    expect(splitDatabaseUrl(withDatabase(url, "postgres")).password).toBe("not-a-secret@/%");
-  });
-}
-
-test("a new database replaces every query dbname override without changing other bytes", () => {
-  expect(
-    withDatabase(
-      `postgres://${credentials}@/old?dbname=wrong&host=%2Fs&db%6Eame=other&${options}`,
-      "own"
-    )
-  ).toBe(`postgres://${credentials}@/own?host=%2Fs&${options}`);
-  expect(withDatabase("postgres://user@/old?dbname=wrong", "postgres")).toBe(
-    "postgres://user@/postgres"
-  );
-  expect(withDatabase("postgres://user@db.test", "postgres")).toBe(
-    "postgres://user@db.test/postgres"
-  );
-  expect(() => withDatabase("postgres://user@db.test/old", "")).toThrow("needs a database name");
-});
 
 test("the upstream socket is the query host's literal directory and query port", () => {
   const url = socketUrl("tester", "dispatch", "/socket +directory");
@@ -130,21 +83,20 @@ const corpus = (await Bun.file(
   refused: { url: string; fault: string }[];
 };
 test.each(corpus.accepted)("rewriting keeps the corpus password: $url", ({ url, password }) => {
-  for (const rewritten of [withDatabase(url, "own"), withTcpAddress(url, "127.0.0.1", 5434)]) {
-    expect(splitDatabaseUrl(rewritten).password).toBe(password ?? undefined);
-  }
+  expect(splitDatabaseUrl(withTcpAddress(url, "127.0.0.1", 5434)).password).toBe(
+    password ?? undefined
+  );
 });
 test.each(corpus.refused)("rewriting keeps the shared corpus refusal: $url", ({ url, fault }) => {
   const message = `refused a Postgres URL: ${fault} (the URL is not printed)`;
   expect(() => databaseAddress(url)).toThrow(message);
-  expect(() => withDatabase(url, "own")).toThrow(message);
   expect(() => withTcpAddress(url, "127.0.0.1", 5434)).toThrow(message);
 });
 
-/** A connection destination, not a PostgreSQL substitute: libpq's own parser must reach this
- *  socket and send the named user/database/options. End at startup, before authentication or
- *  queries; a real PostgreSQL run of the pair and relay is still required. */
-async function startupSink(path?: string) {
+/** A connection destination on a loopback TCP port, not a PostgreSQL substitute: libpq's own
+ *  parser must reach it and send the named user/database/options. End at startup, before
+ *  authentication or queries; a real PostgreSQL run of the relay is still required. */
+async function startupSink() {
   const startups: Record<string, string>[] = [];
   const clients: Socket[] = [];
   const server = createServer((client) => {
@@ -172,8 +124,7 @@ async function startupSink(path?: string) {
       }
     });
   });
-  if (path === undefined) server.listen(0, "127.0.0.1");
-  else server.listen(path);
+  server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return {
     startups,
@@ -210,38 +161,6 @@ async function connectLibpq(url: string) {
   // The destination closes after startup, so libpq must fail there, not hang waiting for a DB.
   expect(result.code).not.toBe(0);
   return result;
-}
-
-for (const transport of ["socket", "tcp"] as const) {
-  test.skipIf(noPsql)(
-    `libpq reaches the ${transport} destination with the changed database and encoded names`,
-    async () => {
-      const directory = join(scratch(), socketDirectory);
-      mkdirSync(directory);
-      const sink = await startupSink(
-        transport === "socket" ? join(directory, sinkSocket) : undefined
-      );
-      try {
-        const url =
-          transport === "socket"
-            ? socketUrl(credentials, "old%20db", directory)
-            : `postgres://${credentials}@127.0.0.1:${sink.port}/old%20db?sslmode=disable`;
-        await connectLibpq(
-          withDatabase(`${url}&dbname=wrong&application_name=a%3Db`, "pair db/+%?")
-        );
-        expect(sink.startups).toEqual([
-          expect.objectContaining({
-            user: "test user",
-            database: "pair db/+%?",
-            application_name: "a=b",
-          }),
-        ]);
-      } finally {
-        await sink.stop();
-      }
-    },
-    rowLimit("short")
-  );
 }
 
 for (const transport of ["socket", "tcp"] as const) {

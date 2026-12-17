@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
-const runServer = module("run-server.sh");
 const runGithubListener = module("run-github-listener.sh");
 
 function run(argv: string[], env: Record<string, string>) {
@@ -292,37 +291,6 @@ describe("run-github-listener.sh", () => {
         rmSync(bare.dir, { force: true, recursive: true });
         rmSync(failing.dir, { force: true, recursive: true });
       }
-    },
-    rowLimit("short", "short")
-  );
-});
-
-describe("DISPATCH_E2E_IDENTITY=iap", () => {
-  const base = {
-    DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
-    DISPATCH_E2E_PORT: "9031",
-    DISPATCH_E2E_PROCESSES: "2",
-    FAKE_BROKER_PORT: "9032",
-    FAKE_ENVOY_PORT: "9033",
-    FAKE_GITHUB_PORT: "9034",
-  };
-  test(
-    "run-server.sh refuses the IAP pair beside OIDC sign-in, and without its fixture entry",
-    async () => {
-      const beside = await run(["bash", runServer], {
-        ...base,
-        DISPATCH_E2E_IDENTITY: "iap",
-        DISPATCH_E2E_SIGNIN: "oidc",
-      });
-      expect(beside.code).toBe(2);
-      expect(beside.stderr).toContain(
-        "DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy"
-      );
-      const entryless = await run(["bash", runServer], { ...base, DISPATCH_E2E_IDENTITY: "iap" });
-      expect(entryless.code).not.toBe(0);
-      expect(entryless.stderr).toContain(
-        "DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry"
-      );
     },
     rowLimit("short", "short")
   );

@@ -329,9 +329,6 @@ go_test(
     # declared files made a git repository of one commit (source_tree_git, testcheckout), not from
     # the live checkout.
     tools = ["source_tree_git"],  # keep
-    # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
-    # the browser suite's signed-IAP server.
-    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

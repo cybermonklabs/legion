@@ -524,8 +524,8 @@ async function tablesMatching(forms: readonly string[]): Promise<string[]> {
 }
 
 /** The log files the stack's Dispatch processes copied their output into (e2e/run-server.sh,
- *  DISPATCH_E2E_SERVER_LOG_DIR), the IAP pair's included, that hold any of `tokens` in any of its
- *  `tokenForms`. The directory must exist and hold a log: a scan of no log proves nothing. */
+ *  DISPATCH_E2E_SERVER_LOG_DIR) that hold any of `tokens` in any of its `tokenForms`. The
+ *  directory must exist and hold a log: a scan of no log proves nothing. */
 export function logsHoldingTokens(tokens: readonly string[]): string[] {
   const dir = stackValue(process.env, "DISPATCH_E2E_SERVER_LOG_DIR") ?? "";
   if (dir === "" || !existsSync(dir)) {

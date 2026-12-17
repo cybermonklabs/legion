@@ -126,7 +126,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
 
 // refuseRemovedSettings names the first removed setting env still sets, and what replaced it.
-// resolveBootConfig runs it before it reads anything else.
+// resolveBootConfig runs it before it reads anything else but DISPATCH_IDENTITY's refusal of IAP.
 func refuseRemovedSettings(env settingValues) error {
 	for _, removed := range removedSettings {
 		if env.get(removed.Name) != "" {

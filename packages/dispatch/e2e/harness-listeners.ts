@@ -77,18 +77,11 @@ const dispatchServer = {
 // servers hands its own to them.
 const clientSecret = randomBytes(32).toString("base64url");
 
-/** The one key both Dispatch processes of a two-process run sign cookies with (the dev sign-in
- *  shared key, or under DISPATCH_E2E_SIGNIN=oidc DISPATCH_SIGNING_KEY), generated once per
- *  importer: only the process that starts the servers hands its own to them, and the stack pool
- *  (e2e/harness-pool.ts) records that process's value in the stack's manifest under OIDC, so a row
- *  that starts more processes over the stack's database signs and seals with the same key. */
-export const harnessSigningKey = randomBytes(32).toString("base64url");
-
 function dispatchListeners(): HarnessListener[] {
   if (harnessProcessCount === 1) {
     return [{ ...dispatchServer, id: "dispatch", key: "dispatch", name: "the Dispatch server" }];
   }
-  const sharedKey = harnessSigningKey;
+  const sharedKey = randomBytes(32).toString("base64url");
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
   // Fixture RUM settings only while both servers are this tree's: a release's server named by
   // DISPATCH_E2E_BINARY_B may not take the intake override with dev sign-in, and the OIDC test
