@@ -3,8 +3,13 @@
 package main
 
 import (
+	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -130,4 +135,87 @@ func TestALeaseWhoseBucketIsDeletedOpensItAgainAndHoldsTheLease(t *testing.T) {
 		record, err := decodeLeaseRecord(entry.Value())
 		return err == nil && l.Holding() && record.Holder == "pod-deleted" && !record.Released
 	})
+}
+
+// reopening reports whether l has a reopen of its bucket running (lease.bucketLost).
+func reopening(l *lease) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.reopening
+}
+
+// electingKV is the listener state bucket whose reads, once electing is set, each answer no
+// responders, as a read sent while the bucket's stream elects a leader can. A write is left as it
+// is: the bucket handle sends a write no stream took again while the stream stands (bus.KeyValue).
+type electingKV struct {
+	natsgo.KeyValue
+	electing atomic.Bool
+}
+
+func (k *electingKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if k.electing.Load() {
+		return nil, natsgo.ErrNoResponders
+	}
+	return k.KeyValue.Get(key)
+}
+
+// A read answered with no responders, and a write with no stream, mean that the bucket's stream is
+// gone, or that it is electing a leader, as a member's restart or a lost leader makes it. Only a
+// gone stream needs the bucket opened again, so the lease reads the stream before it reopens: while
+// the stream stands nothing is opened again and no reopen is logged, and the lease's calls go on
+// through the handle it holds. Once the stream is deleted, the same answers have it open the bucket
+// again. Before, every such answer started a reopen, so an election logged a reopen of a bucket
+// that was never lost.
+func TestALeaseWhoseBucketAnswersNoResponderWhileItsStreamStandsDoesNotOpenItAgain(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	electing := &electingKV{KeyValue: kv.Legacy()}
+	electing.electing.Store(true)
+	var logs lockedBuffer
+	l := newLease(bus.NewKeyValue(electing, kv.WatchHandle(), kv.Streams()), leaseTestMachine, "pod-electing", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs))
+	var reopens atomic.Int32
+	l.SetReopen(func(context.Context) (bus.KeyValue, error) {
+		reopens.Add(1)
+		return kv, nil
+	})
+	l.Start(t.Context())
+	t.Cleanup(func() { _ = l.Release(context.Background()) })
+
+	awaitLeaseLogged(t, "pod-electing to note its failed read", 5*time.Second, &logs, func() bool {
+		return strings.Contains(logs.String(), "listener lease state unavailable")
+	})
+	awaitLeaseLogged(t, "the read of the bucket's stream to end", 5*time.Second, &logs, func() bool { return !reopening(l) })
+	if n := reopens.Load(); n != 0 || strings.Contains(logs.String(), "listener lease bucket reopen") {
+		t.Fatalf("the bucket was opened again %d times while its stream stood; the lease logged:\n%s", n, logs.String())
+	}
+
+	dropListenerState(t, kv)
+	awaitLeaseLogged(t, "pod-electing to open its bucket again once its stream is gone", 10*time.Second, &logs, func() bool {
+		return reopens.Load() > 0
+	})
+}
+
+// A reopen dials the lease's closed connection again under the lease's run (lease.SetReopen,
+// dialLease), so a Release ends a redial that is still trying, and the reopen logs no failed try
+// for it. Here the server is down, so each try of the redial is refused. Before, the redial ran with
+// no context: bus.Dial's ten tries, a second apart and up to five seconds each, ran on for as long
+// as a minute past the Release, and a server back inside them got a connection nothing used or
+// closed.
+func TestAReleaseEndsTheRedialOfItsLeasesClosedConnection(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	var logs lockedBuffer
+	l := startOwnLease(t, []string{uri}, "pod-released", &logs)
+	server.Stop(t)
+	l.bucket().Streams().Conn().Close()
+	awaitLeaseLogged(t, "pod-released to dial its closed connection again", 10*time.Second, &logs, func() bool { return reopening(l) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// The release's write fails on the closed connection, which is no part of this row.
+	_ = l.Release(ctx)
+	awaitLeaseLogged(t, "the redial to end with the release", 2*time.Second, &logs, func() bool { return !reopening(l) })
+	if tries := linesIn(logs.String(), leaseBucketReopenFailedLine, map[string]any{}); len(tries) != 0 {
+		t.Fatalf("the reopen logged %v for a try the release ended:\n%s", tries, logs.String())
+	}
 }

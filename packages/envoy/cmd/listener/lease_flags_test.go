@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // stale_binding is set by a holder that subscribed beside a push binding it did not wait out;
@@ -199,5 +201,101 @@ func TestLeaseAGracefulReleaseCarriesUnsettled(t *testing.T) {
 	}
 	if record, _ := readLease(t, kv); record.Holder != "pod-b" || !record.Unsettled {
 		t.Fatalf("record after pod-b's acquisition = %+v, want pod-b's, unsettled", record.leaseFields)
+	}
+}
+
+// dropListenerState deletes the listener state bucket's stream under kv, as an operator's delete
+// or a store lost with its server drops it.
+func dropListenerState(t *testing.T, kv bus.KeyValue) {
+	t.Helper()
+	js, err := kv.Conn().JetStream()
+	if err != nil {
+		t.Fatalf("JetStream beside the lease: %v", err)
+	}
+	if err := js.DeleteStream("KV_" + bus.ListenerStateBucket); err != nil {
+		t.Fatalf("delete the listener state bucket: %v", err)
+	}
+}
+
+// remakeListenerState makes the listener state bucket again under kv, empty, as the reopen of the
+// first pod to find it gone does (lease.reopenBucket, openListenerState).
+func remakeListenerState(t *testing.T, kv bus.KeyValue) {
+	t.Helper()
+	if _, err := openListenerState(t.Context(), kv.Conn(), 1, listenerStateRequestWait); err != nil {
+		t.Fatalf("make the listener state bucket again: %v", err)
+	}
+}
+
+// A listener state bucket whose stream is deleted while the pods run, and made again empty by the
+// reopen of the first pod to find it gone, holds no record while the holder's term still runs: the
+// holder's next renewal finds its record gone and it steps down, dropping what it had in hand, which
+// the durable sends again only at its ack wait. The pod that takes the absent record must settle,
+// holding what it receives until those messages are in its hands, or it delivers newer messages
+// before them and a session's order breaks. So a pod that has read or written a record of the key,
+// or seen the bucket's stream answer no call, takes an absent record as one carrying unsettled: the
+// old holder after its step-down, a standby that read the holder's record whether or not it saw the
+// bucket gone, and a pod that saw the bucket gone before it read any record. A pod that has done
+// neither takes an absent record at once, as a machine's first pod does. Before, every pod took an
+// absent record at once.
+func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		settle bool
+		// lose drops the bucket and makes it again around pod-a, the holder, and returns the pod
+		// whose next round finds the record absent.
+		lose func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease
+	}{
+		{name: "the holder after its renewal found its record gone", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease {
+			dropListenerState(t, kv)
+			clock.advance(leaseRenewEvery)
+			a.step()
+			remakeListenerState(t, kv)
+			clock.advance(leaseRenewEvery)
+			a.step()
+			if a.Holding() {
+				t.Fatalf("pod-a still holds after its renewal on the bucket made again: %+v", a.Status())
+			}
+			return a
+		}},
+		{name: "a standby that read the holder's record and missed the bucket's loss", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, _ *lease) *lease {
+			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+			b.step()
+			dropListenerState(t, kv)
+			remakeListenerState(t, kv)
+			return b
+		}},
+		{name: "a pod that saw the bucket gone before it read any record", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, _ *lease) *lease {
+			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+			dropListenerState(t, kv)
+			b.step()
+			remakeListenerState(t, kv)
+			return b
+		}},
+		{name: "a pod that neither read a record nor saw the bucket gone", lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, _ *lease) *lease {
+			dropListenerState(t, kv)
+			remakeListenerState(t, kv)
+			return testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			clock := newFakeLeaseClock()
+			a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+			a.step()
+			if !a.Holding() {
+				t.Fatalf("pod-a did not take the lease: %+v", a.Status())
+			}
+			taker := row.lose(t, kv, clock, a)
+			taker.step()
+			status := taker.Status()
+			if !status.Holding || status.How != leaseTakenAbsent || status.Settle != row.settle {
+				t.Fatalf("status = %+v, want holding, taken from an absent record, settle %v", status, row.settle)
+			}
+			if record, _ := readLease(t, kv); record.Unsettled != row.settle {
+				t.Fatalf("record = %+v, want unsettled %v", record.leaseFields, row.settle)
+			}
+		})
 	}
 }

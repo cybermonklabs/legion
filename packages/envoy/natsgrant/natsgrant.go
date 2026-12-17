@@ -72,12 +72,13 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     stored message at a time and can create, change or delete nothing; SessionPattern does not
 //     hold it, so no session reads the stream's stored messages itself and each takes its own from
 //     the consumer its listener relays. $JS.API.STREAM.NAMES is answered by the meta leader alone
-//     from its applied assignments: a bucket write (bus.KeyValue, writtenOn and writtenWithin) and
-//     a stored publish (bus.Client.sendStored) read it after a stream-not-found answer to
-//     STREAM.INFO so a lagging assigned member is distinguished from a deleted stream. Every set
-//     built on listenerGrant holds it — Listener, ListenerHost, WebhookListener,
-//     WebhookListenerHost, Edge, Dispatch, and Host (the host user its listener shares with
-//     sessions) — and no session-only or daemon set does;
+//     from its applied assignments: a bucket write (bus.KeyValue, writtenOn and writtenWithin), a
+//     stored publish (bus.Client.sendStored) and the delivery lease before it opens its bucket
+//     again (bus.KeyValue.StreamGone, from cmd/listener's lease.reopenBucket) read it after a
+//     stream-not-found answer to STREAM.INFO so a lagging assigned member is distinguished from a
+//     deleted stream. Every set built on listenerGrant holds it — Listener, ListenerHost,
+//     WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host (the host user its listener
+//     shares with sessions) — and no session-only or daemon set does;
 //   - for each bucket of bus.ListenerBuckets in turn (the buckets the listener's keeper raises),
 //     the calls nats.go's KV makes and the raise a start sends (KVWrite): the bucket's stream
 //     info, create and update, direct and stream message gets, writes to its keys, its watchers'
@@ -521,12 +522,13 @@ func KVRecordStore(bucket string) []string {
 
 // ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
-// wider than its call. The listener of this build opens the bucket once a process, on its lease's
-// connection (cmd/listener/lease_bucket.go, openListenerState): at main's start. The lease
-// (main.go, openDeliveryLease) uses that handle. Once the open succeeds, main adds the bucket to the
-// bus client's keeper (bus.Client.KeepBucket), which raises its stream through the main client's
-// own JetStream context. The lease makes the key calls on its key alone; a later listener build
-// will make those on the other two key families.
+// wider than its call. The listener of this build opens the bucket on its lease's connection
+// (cmd/listener/lease_bucket.go, openListenerState): at main's start, and again when the lease
+// finds the bucket's stream gone or its connection closed for good (cmd/listener/lease.go,
+// lease.reopenBucket). The lease (main.go, openDeliveryLease) uses that handle. Once the open
+// succeeds, main adds the bucket to the bus client's keeper (bus.Client.KeepBucket), which raises
+// its stream through the main client's own JetStream context. The lease makes the key calls on its
+// key alone; a later listener build will make those on the other two key families.
 // Below, <u> is the machine's durable (bus.ListenerDurable) as the bucket's keys spell it
 // (bus.ListenerLeaseKey): each byte other than '-', '/', '_', '=', a letter or a digit, each '.'
 // and the '%' of each of the durable's escapes among them, is written as '/' and two upper-case
@@ -542,8 +544,10 @@ func KVRecordStore(bucket string) []string {
 //     open (internal/bus/kv.go, wrapKeyValue), the age raise's read (bus.RaiseMaxAge, from
 //     openListenerState), an update's read-back (internal/bus/stream.go, updateStream) and the
 //     keeper's read of the bucket it raises (kv_ensure.go, readBucketStream, from
-//     internal/bus/keeper.go, bus.Client.keepBuckets): nats.go's (*js).StreamInfo in jsm.go and
-//     jetstream's (*jetStream).Stream in jetstream/jetstream.go.
+//     internal/bus/keeper.go, bus.Client.keepBuckets), and the read of whether the stream is gone
+//     (bus.KeyValue.StreamGone) by a write no stream took (internal/bus/kv_refusals.go, sentAgainOn)
+//     and by the lease before it opens the bucket again (lease.reopenBucket): nats.go's
+//     (*js).StreamInfo in jsm.go and jetstream's (*jetStream).Stream in jetstream/jetstream.go.
 //   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
 //     kv_create.go, createBucketStream, from ensureKeyValue's createBucket, from
 //     openListenerState's bus.EnsureKeyValue): nats.go's AddStream in jsm.go.

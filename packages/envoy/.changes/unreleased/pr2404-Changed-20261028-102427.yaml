@@ -47,7 +47,10 @@ body: |-
     the `envoy_listener` bucket is deleted while the pods run, the lease opens the bucket again, on
     a connection dialled again where the old one closed, and logs `listener lease bucket
     reopened`; a failed try logs `listener lease bucket reopen failed; retrying` and is tried again
-    after 1 s, the wait doubling up to 30 s.
+    after 1 s, the wait doubling up to 30 s. A bucket whose stream only elects a leader is not
+    opened again. A pod that finds the lease record absent after it has seen a record, or seen the
+    bucket deleted, settles as it does over a dead holder. The start dials the lease's connection
+    again when nats.go closes it for good during the start, and waits out a refused credential.
     `packages/envoy/cmd/listener/README.md` describes the run model.
 time: 2026-10-28T10:24:27.185064233Z
 custom:

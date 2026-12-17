@@ -278,6 +278,42 @@ func TestALeaseTakeWhoseReadBackLagsHoldsTheLease(t *testing.T) {
 	}
 }
 
+// A take whose read back is still behind at readBack's last read is not held, and the standby reads
+// the record again a standby poll later. A read at once would come from the same lagging copy, find
+// the record from before the take, write over it, lose the compare-and-set to its own take, and go
+// round again with no wait for as long as the copy lags. Before, the round after such a take came at
+// once.
+func TestALeaseTakeWhoseReadBackStaysBehindReadsAgainAfterAStandbyPoll(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		released bool
+	}{
+		{name: "no record after its create"},
+		{name: "a lower revision after its update", released: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			if row.released {
+				putLease(t, kv, `{"holder":"pod-b","boot":"fedcba9876543210","released":true}`)
+			}
+			lagging := &laggingCopyKV{KeyValue: kv.Legacy(), lags: leaseReadBackTries}
+			a := testLease(bus.NewKeyValue(lagging, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+
+			if wait := a.step(); wait != leaseStandbyPoll {
+				t.Fatalf("step after a take whose read back stayed behind waits %s, want the standby poll %s", wait, leaseStandbyPoll)
+			}
+			if status := a.Status(); status.Holding || status.Term != 0 {
+				t.Fatalf("status = %+v, want not holding, no term", status)
+			}
+			if stale := lagging.staleReads(); stale != leaseReadBackTries {
+				t.Fatalf("the copy answered %d reads from before the take, want %d: the row's lag never outlasted the read back", stale, leaseReadBackTries)
+			}
+		})
+	}
+}
+
 // failingRenewalKV is the listener state bucket whose writes, once fail is set, each run on stall
 // and then fail as a request no answer came to does: a renewal that hangs and times out.
 type failingRenewalKV struct {

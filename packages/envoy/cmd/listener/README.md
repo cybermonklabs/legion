@@ -59,7 +59,10 @@ a field this build does not know is kept across every rewrite.
 | `leaseReceiveLost` | 3 s | How long this pod's receive connection may be down before the holder stops renewing and releases the record ("Take-over" below). |
 
 A standby takes an absent record with a create, a released one at once, and an unreleased one only once the TTL has passed; no wall clocks are compared.
+An absent record that a pod finds after it has read or written a record of the key, or after a call of its found the bucket's stream gone, went with that stream, deleted and made again empty, while its holder's term ran on, so the pod takes it as one carrying `unsettled` and settles ("Take-over" below): that holder steps down at its next renewal, dropping what it had in hand, which comes back only at its ack wait.
+A machine's first pod, which has done neither, takes an absent record at once.
 A take reads its write back by key, a direct get that any copy of the bucket may answer: a read of a lower revision, or of no record just after the take's own create, came from a copy behind the stream's leader and is read again, up to five reads 50 ms apart (`lease.readBack`), and only a revision above the take's own counts the take lost.
+A take whose copy is still behind at the fifth read is not held, and the standby reads the record again a poll later, not at once, since that same copy would answer the read.
 A holder whose renewal finds its record taken (a compare-and-set conflict) steps down and unsubscribes.
 The holder receives with a core subscription on the durable's deliver subject, never `nats.Bind`, and handles a message only while it holds the lease:
 one received while it does not (the moment before an unsubscribe lands, or a subscription nats.go sent again after a reconnect in place) is dropped with no ack and no NAK, and the durable redelivers it to the holder after its ack wait.
@@ -73,7 +76,10 @@ The lease judges that signal once a round, for the holder's release and the stan
 
 The lease's own connection takes the rules of the listener's other connections: it declares a link that goes silent lost two to three seconds in and reconnects (`bus.WithSilentCutDetection`), so a holder whose lease link alone is cut renews again within seconds (`dialLease`).
 When nats.go closes it for good, as it does after an nkey refused twice in a row, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
+A read answered with no responders, or a write with no stream, can mean a stream electing a leader as well as a gone one, so the lease first reads whether the stream is gone (`bus.KeyValue.StreamGone`) and opens nothing while it stands.
 A try that fails logs `listener lease bucket reopen failed; retrying` at WARN, at ERROR when the NATS grant refuses the bucket, and is tried again after 1 s, the wait doubling up to 30 s.
+A reopen, its dial included, runs under the lease's run, so a graceful stop's release ends it with no line logged.
+The start dials the connection again too when nats.go closes it for good while the start's open of the bucket is still failing, and waits a refusal of the credential out as it does a first dial's.
 
 The term's connection is compared with the bus client's own (`bus.Client.ConnectedConn`), not with the receive loop's copy of it:
 a run of the reconnect hooks stops at the first hook that fails and main registers the KV rewatch hook ahead of the receive loop's (`durableReceiver.reconnected`), so a rewatch that keeps failing leaves the loop's copy naming the connection the client replaced - the same closed connection the term is subscribed on, which read against each other said this pod was receiving while it delivered nothing.
@@ -252,7 +258,7 @@ This section is the one statement of that rule; the code and the other guides po
 
 ### A NATS that does not answer keeps the pod up, and the start waits for it
 
-  A dial no server answers, a server that ends the handshake because the connect's CONNECT came after its `auth_timeout` (`nats: Authentication Timeout`), a request no server answers, an edge listener's read of the stream that drew no answer, a connection that closed under a step (the stream's ensure finding it closed as it reads the server's version among them), and a step the start's hang guard ends (36 s for one open of the stream or of a bucket, `bus.EnsureKeyValue`) are tried again every 2 s (`startRetry`, `natsConnectionError`) with a WARN, for as long as NATS takes:
+  A dial no server answers, a server that ends the handshake because the connect's CONNECT came after its `auth_timeout` (`nats: Authentication Timeout`), a request no server answers, an edge listener's read of the stream that drew no answer, a connection that closed under a step (the stream's ensure finding it closed as it reads the server's version among them), a request sent while nats.go reconnects the connection (`bus: NATS is reconnecting`, `bus.ErrReconnecting`), and a step the start's hang guard ends (36 s for one open of the stream or of a bucket, `bus.EnsureKeyValue`) are tried again every 2 s (`startRetry`, `natsConnectionError`) with a WARN, for as long as NATS takes:
   `NATS connect failed; retrying`, `<store> open failed; retrying`, `spent-proof bucket open failed; retrying`, `listener state bucket open failed; retrying`, and, once the ten dials of the session consumers' or the role lane's connection found no server, `session consumer connection failed; retrying` and `role lane connection failed; retrying`.
 
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once, since the start installs no handler for either until `/v1` serves.

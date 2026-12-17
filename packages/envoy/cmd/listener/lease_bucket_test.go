@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -122,6 +125,69 @@ func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	conn.Close()
 	if _, err := openListenerState(t.Context(), conn, 1, 500*time.Millisecond); err == nil || errors.Is(err, errListenerStateRefused) {
 		t.Fatalf("open on a closed connection: %v, want a connection error that is not the refusal", err)
+	}
+}
+
+// A reopen of the bucket the NATS grant refuses logs each try at ERROR, the later ones as well as
+// the first: every try sends its refused request again, which the server refuses with a violation of
+// its own, and nats.go records each violation as a new last error (bus.SameError), so the open of
+// each try reads the refusal across it (openListenerState). The row has the grant lose the bucket
+// and the lease's connection close, and its reopen, built as main builds it (openDeliveryLease),
+// dial the connection again and open the bucket on it, refused at two tries in a row.
+func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", "$JS.API.>", "$KV.envoy_listener.>")
+	var mu sync.Mutex
+	var dialled []*natsgo.Conn
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range dialled {
+			conn.Close()
+		}
+	})
+	dial := func() (*natsgo.Conn, error) {
+		conn, err := bus.Dial("envoy-listener-lease pod-refused", []string{grant.URL}, testnats.SeedOnly(seed))
+		if err == nil {
+			mu.Lock()
+			dialled = append(dialled, conn)
+			mu.Unlock()
+		}
+		return conn, err
+	}
+	conn, err := dial()
+	if err != nil {
+		t.Fatalf("dial the lease's connection: %v", err)
+	}
+	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the bucket under the grant: %v", err)
+	}
+	var logs lockedBuffer
+	l := newLease(kv, leaseTestMachine, "pod-refused", productionLeaseConfig(), time.Now, logging.NewWithWriter(leaseTestMachine, &logs))
+	first := conn
+	l.SetReopen(func(ctx context.Context) (bus.KeyValue, error) {
+		if conn.IsClosed() {
+			redialled, err := dial()
+			if err != nil {
+				return bus.KeyValue{}, err
+			}
+			conn = redialled
+		}
+		return openListenerState(ctx, conn, 1, listenerStateRequestWait)
+	})
+	l.Start(t.Context())
+	awaitLeaseLogged(t, "pod-refused to hold the lease", 10*time.Second, &logs, l.Holding)
+
+	grant.Grant(t, "_INBOX.>", "$JS.API.INFO")
+	first.Close()
+	refused := func() []map[string]any { return linesIn(logs.String(), leaseBucketReopenFailedLine, map[string]any{}) }
+	awaitLeaseLogged(t, "two reopen tries the grant refused", time.Minute, &logs, func() bool { return len(refused()) >= 2 })
+	for i, try := range refused() {
+		if try["level"] != "ERROR" || !strings.Contains(fmt.Sprint(try["error"]), "lacks the grant for KV bucket "+bus.ListenerStateBucket) {
+			t.Fatalf("reopen try %d = %v, want an ERROR naming the missing grant; the lease logged:\n%s", i+1, try, logs.String())
+		}
 	}
 }
 
