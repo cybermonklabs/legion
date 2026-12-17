@@ -1276,30 +1276,34 @@ func (r *leftRun) subtest(t *testing.T, name string, run func(t *testing.T) *lef
 
 // renew makes PgBouncer close the server connection of the pool leftset, on which the case before
 // left what it left, so that the next case gets a new backend, which holds nothing of it: RECONNECT
-// on the admin console marks it, and PgBouncer closes it with a Terminate rather than hand it out
-// again ("obsolete connection", find_server in src/objects.c at pgbouncer_1_25_2). It answers what
-// is wrong, "" for nothing: a client of the pool must then reach a new backend, and the old one
-// must be gone from pg_stat_activity.
+// on the admin console marks it, and the next query of a client of the pool makes PgBouncer close
+// it with a Terminate rather than hand it out again ("obsolete connection", find_server in
+// src/objects.c at pgbouncer_1_25_2). That client signs in before the RECONNECT: one that signs in
+// after it waits for a new server connection, which PgBouncer then hands out first, and the marked
+// one stays open until PgBouncer's maintenance pass, up to a third of a second later
+// (check_unused_servers in src/janitor.c). It answers what is wrong, "" for nothing: a client of the
+// pool must then reach a new backend, and the old one must be gone from pg_stat_activity.
 func (r *leftRun) renew(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
-	backend := func() (uint32, error) {
-		conn, err := pgx.Connect(ctx, r.server.pooled)
-		if err != nil {
-			return 0, err
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		pid, _, err := backendReads(ctx, conn, "")
-		return pid, err
+	before, err := pgx.Connect(ctx, r.server.pooled)
+	if err != nil {
+		return fmt.Sprintf("connect the client of the pool that reads its server connection before RECONNECT: %v", err)
 	}
-	old, err := backend()
+	old, _, err := backendReads(ctx, before, "")
+	_ = before.Close(ctx)
 	if err != nil {
 		return fmt.Sprintf("read the pool's server connection before RECONNECT: %v", err)
 	}
+	after, err := pgx.Connect(ctx, r.server.pooled)
+	if err != nil {
+		return fmt.Sprintf("connect the client of the pool that reads its server connection after RECONNECT: %v", err)
+	}
+	defer func() { _ = after.Close(ctx) }()
 	if _, err := r.console.Exec(ctx, "RECONNECT "+poolSet); err != nil {
 		return fmt.Sprintf("RECONNECT %s on PgBouncer's admin console: %v", poolSet, err)
 	}
-	renewed, err := backend()
+	renewed, _, err := backendReads(ctx, after, "")
 	switch {
 	case err != nil:
 		return fmt.Sprintf("read the pool's server connection after RECONNECT: %v", err)
