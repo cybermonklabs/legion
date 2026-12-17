@@ -226,8 +226,10 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 	if lines := r.logged("outbox close read finishes after its failed read: nothing reads its issue's checks now", closeReadLeftIssue); len(lines) != 1 {
 		t.Fatalf("logged %v, want one line saying the row finished after its failed read:\n%s", lines, r.logs.String())
 	}
-	if issue := recordOf(t, r.pool, r.records, closeReadLeftIssue); issue.Phase != phase.Done || issue.Status != "backlog" {
-		t.Fatalf("the issue stands at %s, %s; want done, backlog: the person's move took it out of the workflow", issue.Phase, issue.Status)
+	// The rig runs no admission, which writes the record's status after the engine's leave, so the
+	// leave shows in the record's phase.
+	if issue := recordOf(t, r.pool, r.records, closeReadLeftIssue); issue.Phase != phase.Done || record.InWorkflow(issue) {
+		t.Fatalf("the issue stands at %s, %s; want done, out of the workflow: the person's move took it out", issue.Phase, issue.Status)
 	}
 }
 

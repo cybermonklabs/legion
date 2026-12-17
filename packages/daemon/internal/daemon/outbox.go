@@ -1189,10 +1189,10 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 }
 
 // readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)
-// rather than fault.BackoffMost's minute: the read of an issue's checks, which costs Dispatch its
+// rather than fault.BackoffMost's 64 s: the read of an issue's checks, which costs Dispatch its
 // GitHub listing of the issue's results, and the read of a linked pull request, a GitHub call of
-// its own. Retried each minute, a route that fails for hours spends that budget every minute with
-// nothing gained. Each still reads at once on an event that changes what it waits for: a waiting
+// its own. Retried every 64 s, a route that fails for hours spends that budget about once a minute
+// with nothing gained. Each still reads at once on an event that changes what it waits for: a waiting
 // close read is made due (workflow's askCloseReadAt), and each ask of a link read queues a fresh
 // row, which starts at one second.
 var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
