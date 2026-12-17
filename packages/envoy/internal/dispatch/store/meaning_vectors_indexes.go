@@ -22,14 +22,21 @@ const (
 
 var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
 
+// MeaningVectorGraphSuffix ends the name of a partition's graph: the HNSW index of
+// meaning_vectors_p_<project> is meaning_vectors_p_<project>_hnsw. Every reader that finds a
+// graph by its partition's name, in Go or in SQL (`<partition> || '` + MeaningVectorGraphSuffix +
+// `'`), builds the name with it.
+const MeaningVectorGraphSuffix = "_hnsw"
+
 // meaningVectorPartitionAwaitsGraph is true while a project's partition of meaning_vectors still
-// lacks a readable graph: no index named after it with _hnsw that is valid, ready and live.
+// lacks a readable graph: no index named after it (MeaningVectorGraphSuffix) that is valid, ready
+// and live.
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
-			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
+			where x.relnamespace = c.relnamespace and x.relname = c.relname || '` + MeaningVectorGraphSuffix + `' and i.indrelid = c.oid
 			  and ` + searchIndexReadable + `))`
 
 // meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
@@ -96,7 +103,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 		from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '`+MeaningVectorGraphSuffix+`'
 		left join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 		order by pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0), c.relname`)
@@ -139,7 +146,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	}
 	locking := s.IndexBuildLocking()
 	for _, part := range partitions {
-		name := part + "_hnsw"
+		name := part + MeaningVectorGraphSuffix
 		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)
 		outlived = result.outlived
 		if err != nil {

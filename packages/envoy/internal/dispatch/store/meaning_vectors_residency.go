@@ -83,7 +83,7 @@ const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
   join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-  join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+  join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + MeaningVectorGraphSuffix + `'
   join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
   left join lateral (select array_agg(d.id order by d.id) as ids, array_agg(d.xid) as xids,
                             max(d.xid::text::numeric)::text as through, min(d.marked_at) as since
