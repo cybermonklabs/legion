@@ -1092,8 +1092,9 @@ class EmptyLegs(unittest.TestCase):
                         return [step.get("name") or step.get("uses") for step in steps]
                     self.assertEqual([name for name in names if name not in named(wanted)], [])
                     self.assertEqual([name for name in names if name in named(unwanted)], [])
-        # No test leg installs Oh My Pi (prepare lays it out from Bazel's repository), Claude Code or
-        # Codex (declared tools of the tests that run them, bazel/tools/defs.bzl).
+        # No test leg installs Oh My Pi (ci-leg.sh omp lays it out from Bazel's repository, in a
+        # step of its own), Claude Code or Codex (declared tools of the tests that run them,
+        # bazel/tools/defs.bzl).
         for job in TEST_JOBS:
             for action in ("install-omp", "install-claude-code", "install-codex"):
                 with self.subTest(job=job, action=action):
