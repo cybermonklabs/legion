@@ -6,11 +6,11 @@ import (
 )
 
 // TestNoIndexIsRetiredYet: this release retires no index, so a recurring rebuild may rebuild every
-// index it finds. The control swaps in a list of one, which this serial test may do since it
-// changes a package variable: IndexRetired then answers true for that index's schema-qualified name
-// alone, and RetiredIndexes lists it, so the empty answers above come from the empty list and not
-// from a reader that never says yes.
+// index it finds. The control swaps in a list of one: IndexRetired then answers true for that
+// index's schema-qualified name alone, and RetiredIndexes lists it, so the empty answers above come
+// from the empty list and not from a reader that never says yes.
 func TestNoIndexIsRetiredYet(t *testing.T) {
+	// Not parallel: its control swaps retiredIndexes, a package variable every other test reads through IndexRetired.
 	if got := RetiredIndexes(); len(got) != 0 {
 		t.Errorf("RetiredIndexes() = %q, want none", got)
 	}
