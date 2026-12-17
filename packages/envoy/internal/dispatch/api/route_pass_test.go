@@ -1,0 +1,676 @@
+//go:build !race
+
+// The route pass: a static reading of every GET route the router mounts, held to a ledger
+// (testdata/route_pass.tsv). It loads this package from source with the declared go
+// (golang.org/x/tools/go/packages), builds it and every package of the module it imports to SSA,
+// and walks each route's handler. It runs in api_route_pass_test alone, in the plain build: the
+// race build would slow the type checker several times over and the load holds the module's
+// syntax, so the file carries `//go:build !race` and no race target compiles it.
+
+package api
+
+import (
+	"fmt"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/ssa/ssautil"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testcheckout"
+)
+
+// routePassLedger is the ledger the pass is held to: one row per GET route the router mounts, by
+// its pattern, with the rows it reads as the route survey classed them (reads), whether the pass
+// finds the route checked (checked), and the part of a checked route's answer a reviewed reading
+// found leaking, with its evidence (leak).
+const routePassLedger = "testdata/route_pass.tsv"
+
+// routePassHeader is the ledger's first line.
+const routePassHeader = "pattern\treads\tchecked\tleak"
+
+// routePassReads are the classes a ledger row's reads may name: a project's rows (P), a session's
+// or a person's own rows (S), a repository's (G), the rows of other routes a read of several
+// records runs (M), and no project data (D).
+var routePassReads = []string{"P", "S", "G", "M", "D"}
+
+// routePassViewerSinks are the functions a handler that holds its answer to its caller's viewer
+// reaches: the viewer's resolution, the credential's cover, the viewer as a statement's argument,
+// and the person rule's SQL. Every exported function of access whose name ends in Clause is one
+// too (routePass.sinkFunctions); access.ProjectClause stands here so that enumeration is shown to
+// find it. They are written as values so that a rename fails the build rather than blind the
+// pass.
+var routePassViewerSinks = []any{
+	access.Resolve,
+	access.RecordedViewer,
+	access.CredentialCovers,
+	access.VisibilityArgument,
+	access.ProjectClause,
+	store.PersonSeesProjectSQL,
+}
+
+// routePassTable is a table name a statement's text reads or writes, after from, join, update or
+// into, schema-qualified or not.
+var routePassTable = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:only\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)`)
+
+// TestTheRoutePassPairIsTheLedgers computes, for each GET route, whether it is checked: its
+// handler reaches a viewer sink (routePassViewerSinks), the route passes withinSeenDocument, it is
+// classed sightPath, or every table of a class other than N its handler reads has a live policy
+// (store.RowSecurityClassLive), which a route that reads no such table meets. The walk does not
+// enter the caller's resolution ((*server).optionalActor): it reads a credential's row
+// (agent_tokens, class W), which authenticates the caller and is no project's row, and every
+// authenticated route reaches it. The test fails where a route's checked differs from the ledger's,
+// where the count of routes that read project rows with no check rises past the ledger's, and where
+// a route and a ledger row do not pair up, and it logs the pair: that count, and the checked routes
+// whose ledger row names a leak over every checked route.
+func TestTheRoutePassPairIsTheLedgers(t *testing.T) {
+	t.Parallel()
+	pass := loadRoutePass(t)
+	ledger := readRoutePassLedger(t)
+
+	var computed []routePassRow
+	var faults []string
+	for _, route := range (&server{}).routes() {
+		if route.Method != http.MethodGet {
+			continue
+		}
+		row, err := pass.row(route)
+		if err != nil {
+			faults = append(faults, err.Error())
+			continue
+		}
+		computed = append(computed, row)
+	}
+	if len(faults) > 0 {
+		t.Fatalf("the route pass cannot walk %d GET routes:\n%s", len(faults), strings.Join(faults, "\n"))
+	}
+	writeRoutePassComputed(t, computed)
+
+	unchecked, checked, leaking := 0, 0, 0
+	seen := map[string]bool{}
+	for _, row := range computed {
+		seen[row.pattern] = true
+		held, ok := ledger[row.pattern]
+		if row.checked {
+			checked++
+			if held.leak != "" {
+				leaking++
+			}
+		} else {
+			unchecked++
+		}
+		switch {
+		case !ok:
+			t.Errorf("GET %s is mounted and the ledger holds no row for it; the pass reads it checked=%s (%s)", row.pattern, yesNo(row.checked), row.why)
+		case held.checked != row.checked:
+			t.Errorf("GET %s: the ledger says checked=%s and the pass reads checked=%s (%s); tables %s; sinks %s",
+				row.pattern, yesNo(held.checked), yesNo(row.checked), row.why, row.tableList(), row.sinkList())
+		}
+	}
+	ledgerUnchecked := 0
+	for pattern, held := range ledger {
+		if !held.checked {
+			ledgerUnchecked++
+		}
+		if !seen[pattern] {
+			t.Errorf("the ledger holds a row for GET %s, which the router does not mount", pattern)
+		}
+	}
+	t.Logf("route pass pair: GET routes reading project rows with no check: %d; checked routes leaking part of their answer: %d of %d",
+		unchecked, leaking, checked)
+	if unchecked > ledgerUnchecked {
+		t.Errorf("GET routes reading project rows with no check rose from the ledger's %d to %d", ledgerUnchecked, unchecked)
+	}
+}
+
+// routePassRow is one GET route as the pass reads it, or as the ledger holds it: its pattern,
+// whether it is checked and why, the classed tables its handler reads, each with the function whose
+// constant names it, and the viewer sinks it reaches, each with the function that reaches it.
+type routePassRow struct {
+	pattern string
+	reads   string
+	checked bool
+	leak    string
+	why     string
+	handler string
+	tables  map[string]string
+	sinks   map[string]string
+}
+
+func yesNo(value bool) string {
+	if value {
+		return "yes"
+	}
+	return "no"
+}
+
+// tableList is the row's tables, each with its class and the function whose constant names it.
+func (row routePassRow) tableList() string {
+	names := slices.Sorted(maps.Keys(row.tables))
+	listed := make([]string, len(names))
+	for index, name := range names {
+		listed[index] = fmt.Sprintf("%s:%s<-%s", name, store.RowSecurityClasses[name].Class, row.tables[name])
+	}
+	return "[" + strings.Join(listed, " ") + "]"
+}
+
+// sinkList is the row's viewer sinks, each with the function that reaches it.
+func (row routePassRow) sinkList() string {
+	names := slices.Sorted(maps.Keys(row.sinks))
+	listed := make([]string, len(names))
+	for index, name := range names {
+		listed[index] = name + "<-" + row.sinks[name]
+	}
+	return "[" + strings.Join(listed, " ") + "]"
+}
+
+// readRoutePassLedger reads the ledger, by pattern, failing on a malformed or repeated row.
+func readRoutePassLedger(t *testing.T) map[string]routePassRow {
+	t.Helper()
+	text, err := os.ReadFile(routePassLedger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+	if len(lines) == 0 || lines[0] != routePassHeader {
+		t.Fatalf("%s: its first line is not %q", routePassLedger, routePassHeader)
+	}
+	ledger := map[string]routePassRow{}
+	for number, line := range lines[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 {
+			t.Fatalf("%s:%d: %d fields, not 4", routePassLedger, number+2, len(fields))
+		}
+		row := routePassRow{pattern: fields[0], reads: fields[1], leak: fields[3]}
+		switch fields[2] {
+		case "yes":
+			row.checked = true
+		case "no":
+		default:
+			t.Fatalf("%s:%d: checked is %q, not yes or no", routePassLedger, number+2, fields[2])
+		}
+		if !slices.Contains(routePassReads, row.reads) {
+			t.Fatalf("%s:%d: reads is %q, not one of %v", routePassLedger, number+2, row.reads, routePassReads)
+		}
+		if !row.checked && row.leak != "" {
+			t.Fatalf("%s:%d: GET %s is unchecked and names a leak; a leak is a part of a checked route's answer", routePassLedger, number+2, row.pattern)
+		}
+		if _, repeated := ledger[row.pattern]; repeated {
+			t.Fatalf("%s:%d: GET %s has a row already", routePassLedger, number+2, row.pattern)
+		}
+		ledger[row.pattern] = row
+	}
+	return ledger
+}
+
+// writeRoutePassComputed writes the rows the pass computed, with each row's handler, reason,
+// tables and sinks, into the test's undeclared outputs, where a run's artifact keeps them for the
+// change that moves a route to read.
+func writeRoutePassComputed(t *testing.T, rows []routePassRow) {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return
+	}
+	var text strings.Builder
+	text.WriteString("pattern\tchecked\twhy\thandler\ttables\tsinks\n")
+	for _, row := range rows {
+		fmt.Fprintf(&text, "%s\t%s\t%s\t%s\t%s\t%s\n", row.pattern, yesNo(row.checked), row.why, row.handler, row.tableList(), row.sinkList())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "route_pass_computed.tsv"), []byte(text.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// routePass is this package's program in SSA form, and what the walk of each handler reads off
+// it, each function's and each package-level variable's part computed once. One goroutine walks
+// it.
+type routePass struct {
+	prog   *ssa.Program
+	api    *ssa.Package
+	server *types.Named
+	sinks  map[*ssa.Function]string
+	// callerResolution is (*server).optionalActor, the caller's resolution, which no walk enters.
+	callerResolution *ssa.Function
+
+	nodes   map[*ssa.Function]*routePassNode
+	globals map[*ssa.Global]*routePassNode
+	inits   map[*ssa.Package]map[*ssa.Global][]ssa.Instruction
+}
+
+// routePassNode is one function's part of a walk, or one package-level variable's: the functions
+// it calls or takes as a value, the viewer sinks among them, the classed tables its string
+// constants name, and the package-level variables it reads. A variable's part is what its package's
+// initializer does to compute its value (routePass.globalNode).
+type routePassNode struct {
+	next    []*ssa.Function
+	sinks   []string
+	tables  []string
+	globals []*ssa.Global
+}
+
+// routePassModulePrefix is the import path prefix of the module's packages: the walk follows calls
+// within them and no further.
+const routePassModulePrefix = "github.com/sjawhar/envoy/"
+
+// loadRoutePass loads this package and every package it imports from source with the declared
+// go, in the checkout's directory of this package (testcheckout), and builds the module's
+// packages to SSA.
+func loadRoutePass(t *testing.T) *routePass {
+	t.Helper()
+	config := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo,
+		Dir: testcheckout.Dir(t),
+		Env: append(os.Environ(), "CGO_ENABLED=0"),
+	}
+	loaded, err := packages.Load(config, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var faults []string
+	packages.Visit(loaded, nil, func(pkg *packages.Package) {
+		for _, fault := range pkg.Errors {
+			faults = append(faults, pkg.PkgPath+": "+fault.Error())
+		}
+	})
+	if len(faults) > 0 {
+		t.Fatalf("the route pass could not type-check the source it reads:\n%s", strings.Join(faults, "\n"))
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("the route pass loaded %d packages for this directory, not 1", len(loaded))
+	}
+	prog, initial := ssautil.AllPackages(loaded, 0)
+	var wait sync.WaitGroup
+	for _, pkg := range prog.AllPackages() {
+		if strings.HasPrefix(pkg.Pkg.Path()+"/", routePassModulePrefix) {
+			wait.Go(pkg.Build)
+		}
+	}
+	wait.Wait()
+	pass := &routePass{
+		prog:    prog,
+		api:     initial[0],
+		nodes:   map[*ssa.Function]*routePassNode{},
+		globals: map[*ssa.Global]*routePassNode{},
+		inits:   map[*ssa.Package]map[*ssa.Global][]ssa.Instruction{},
+	}
+	named, ok := pass.api.Pkg.Scope().Lookup("server").Type().(*types.Named)
+	if !ok {
+		t.Fatal("the route pass finds no type server in the package it loaded")
+	}
+	pass.server = named
+	pass.sinks = pass.sinkFunctions(t)
+	pass.callerResolution, err = pass.method("optionalActor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pass
+}
+
+// sinkFunctions is each viewer sink of the program, by its function: those routePassViewerSinks
+// names, and every exported package-level function of access whose name ends in Clause.
+func (pass *routePass) sinkFunctions(t *testing.T) map[*ssa.Function]string {
+	t.Helper()
+	sinks := map[*ssa.Function]string{}
+	var accessPkg *ssa.Package
+	for _, value := range routePassViewerSinks {
+		full := runtime.FuncForPC(reflect.ValueOf(value).Pointer()).Name()
+		dot := strings.LastIndex(full, ".")
+		path, name := full[:dot], full[dot+1:]
+		pkg := pass.prog.ImportedPackage(path)
+		if pkg == nil || pkg.Func(name) == nil {
+			t.Fatalf("the route pass finds no %s in the program it loaded", full)
+		}
+		sinks[pkg.Func(name)] = pkg.Pkg.Name() + "." + name
+		if name == "ProjectClause" {
+			accessPkg = pkg
+		}
+	}
+	clauses := 0
+	for name, member := range accessPkg.Members {
+		fn, ok := member.(*ssa.Function)
+		if ok && fn.Signature.Recv() == nil && token.IsExported(name) && strings.HasSuffix(name, "Clause") {
+			sinks[fn] = "access." + name
+			clauses++
+		}
+	}
+	if clauses < 2 {
+		t.Fatalf("the route pass finds %d exported Clause functions in access; its enumeration reads none but the one it names", clauses)
+	}
+	return sinks
+}
+
+// row is route as the pass reads it.
+func (pass *routePass) row(route apiRoute) (routePassRow, error) {
+	handler, err := pass.handlerOf(route)
+	if err != nil {
+		return routePassRow{}, err
+	}
+	row := routePassRow{pattern: route.Pattern, handler: handler.String(), tables: map[string]string{}, sinks: map[string]string{}}
+	pass.walk(handler, pass.callerResolution, row.tables, row.sinks)
+	row.checked, row.why = routePassVerdict(route, row.tables, row.sinks)
+	return row, nil
+}
+
+// routePassVerdict is whether route, whose handler reads tables and reaches sinks, is checked, and
+// why.
+func routePassVerdict(route apiRoute, tables, sinks map[string]string) (bool, string) {
+	var notLive []string
+	readsProjectRows := false
+	for name := range tables {
+		class := store.RowSecurityClasses[name].Class
+		if class == store.RowSecurityNone {
+			continue
+		}
+		readsProjectRows = true
+		if !store.RowSecurityClassLive[class] {
+			notLive = append(notLive, name)
+		}
+	}
+	slices.Sort(notLive)
+	switch {
+	case len(sinks) > 0:
+		return true, "reaches " + strings.Join(slices.Sorted(maps.Keys(sinks)), " ")
+	case routePassDocumentGate(route):
+		return true, "passes withinSeenDocument"
+	case route.Sight == sightPath:
+		return true, "is classed sightPath"
+	case !readsProjectRows:
+		return true, "reads no table of a class other than N"
+	case len(notLive) == 0:
+		return true, "reads only tables whose class has a live policy"
+	}
+	return false, "reads " + strings.Join(notLive, " ") + ", whose class has no live policy, and reaches no check"
+}
+
+// routePassDocumentGate reports whether withinSeenDocument holds route: it answers the handler it
+// is handed unchanged on every other route.
+func routePassDocumentGate(route apiRoute) bool {
+	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	held := (&server{}).withinSeenDocument(route, handler)
+	return reflect.ValueOf(held).Pointer() != reflect.ValueOf(handler).Pointer()
+}
+
+// handlerOf is the SSA function of the method of *server that serves route: a route file's
+// declaration names it as a method expression, (*server).getIssue, and a row binds it as a method
+// value, s.getIssueV2, whose function the runtime names with the suffix -fm.
+func (pass *routePass) handlerOf(route apiRoute) (*ssa.Function, error) {
+	name := route.Method + " " + route.Pattern
+	var handler any = route.Handler
+	if !route.columns {
+		declaration, ok := declaredRoute(name)
+		if !ok {
+			return nil, fmt.Errorf("%s: no route file declares it", name)
+		}
+		handler = declaration.Handler
+	}
+	fn := runtime.FuncForPC(reflect.ValueOf(handler).Pointer())
+	if fn == nil {
+		return nil, fmt.Errorf("%s: the runtime names no function for its handler", name)
+	}
+	prefix := reflect.TypeFor[server]().PkgPath() + ".(*server)."
+	method, ok := strings.CutPrefix(fn.Name(), prefix)
+	if !ok {
+		return nil, fmt.Errorf("%s: its handler %s is no method of *server", name, fn.Name())
+	}
+	ssaFn, err := pass.method(strings.TrimSuffix(method, "-fm"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return ssaFn, nil
+}
+
+// method is the SSA function of the method of *server named name.
+func (pass *routePass) method(name string) (*ssa.Function, error) {
+	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(pass.server), false, pass.api.Pkg, name)
+	declared, ok := object.(*types.Func)
+	if !ok {
+		return nil, fmt.Errorf("the loaded package has no method (*server).%s", name)
+	}
+	fn := pass.prog.FuncValue(declared)
+	if fn == nil || len(fn.Blocks) == 0 {
+		return nil, fmt.Errorf("(*server).%s has no SSA body", name)
+	}
+	return fn, nil
+}
+
+// walk follows root through every function it calls statically or takes as a value (a method
+// value, a closure, a function handed to another), within the module's packages, and through every
+// package-level variable such a function reads, and records each classed table a string constant
+// names and each viewer sink reached, with the function that names or reaches it. It does not walk
+// into a sink, whose own statements are the check, nor into stop.
+func (pass *routePass) walk(root, stop *ssa.Function, tables, sinks map[string]string) {
+	seenFns := map[*ssa.Function]bool{root: true, stop: true}
+	seenGlobals := map[*ssa.Global]bool{}
+	type step struct {
+		node *routePassNode
+		at   string
+	}
+	queue := []step{{pass.node(root), root.String()}}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, table := range current.node.tables {
+			if _, held := tables[table]; !held {
+				tables[table] = current.at
+			}
+		}
+		for _, sink := range current.node.sinks {
+			if _, held := sinks[sink]; !held {
+				sinks[sink] = current.at
+			}
+		}
+		for _, fn := range current.node.next {
+			if !seenFns[fn] {
+				seenFns[fn] = true
+				queue = append(queue, step{pass.node(fn), fn.String()})
+			}
+		}
+		for _, global := range current.node.globals {
+			if !seenGlobals[global] {
+				seenGlobals[global] = true
+				queue = append(queue, step{pass.globalNode(global), global.String()})
+			}
+		}
+	}
+}
+
+// follows reports whether the walk reads fn's body: a function of the module's packages, or a
+// wrapper the builder made (a bound method, a thunk, an instance of a generic function), whose
+// package it leaves unset.
+func routePassFollows(fn *ssa.Function) bool {
+	if fn.Pkg == nil {
+		return fn.Synthetic != ""
+	}
+	return strings.HasPrefix(fn.Pkg.Pkg.Path()+"/", routePassModulePrefix)
+}
+
+// node is fn's part of a walk, computed once.
+func (pass *routePass) node(fn *ssa.Function) *routePassNode {
+	if node, ok := pass.nodes[fn]; ok {
+		return node
+	}
+	node := &routePassNode{}
+	pass.nodes[fn] = node
+	if routePassFollows(fn) {
+		if len(fn.Blocks) == 0 && fn.Origin() != nil {
+			node.next = append(node.next, fn.Origin())
+		}
+		var instructions []ssa.Instruction
+		for _, block := range fn.Blocks {
+			instructions = append(instructions, block.Instrs...)
+		}
+		pass.read(node, instructions)
+	}
+	return node
+}
+
+// read adds to node what instructions call, take as a value, name in a string constant and read
+// of a package-level variable.
+func (pass *routePass) read(node *routePassNode, instructions []ssa.Instruction) {
+	var operands []*ssa.Value
+	tables := map[string]bool{}
+	for _, instruction := range instructions {
+		if call, ok := instruction.(ssa.CallInstruction); ok {
+			if callee := call.Common().StaticCallee(); callee != nil {
+				pass.reach(node, callee)
+			}
+		}
+		operands = instruction.Operands(operands[:0])
+		for _, operand := range operands {
+			switch value := (*operand).(type) {
+			case *ssa.Function:
+				pass.reach(node, value)
+			case *ssa.Const:
+				if value.Value != nil && value.Value.Kind() == constant.String {
+					for _, match := range routePassTable.FindAllStringSubmatch(constant.StringVal(value.Value), -1) {
+						name := strings.ToLower(match[1])
+						if _, classed := store.RowSecurityClasses[name]; classed && !tables[name] {
+							tables[name] = true
+							node.tables = append(node.tables, name)
+						}
+					}
+				}
+			case *ssa.Global:
+				if value.Pkg != nil && strings.HasPrefix(value.Pkg.Pkg.Path()+"/", routePassModulePrefix) && !slices.Contains(node.globals, value) {
+					node.globals = append(node.globals, value)
+				}
+			}
+		}
+	}
+}
+
+// reach adds fn to node: as a sink where it is one, else as a function the walk goes on to.
+func (pass *routePass) reach(node *routePassNode, fn *ssa.Function) {
+	if sink, ok := pass.sinks[fn]; ok {
+		if !slices.Contains(node.sinks, sink) {
+			node.sinks = append(node.sinks, sink)
+		}
+		return
+	}
+	if !slices.Contains(node.next, fn) {
+		node.next = append(node.next, fn)
+	}
+}
+
+// globalNode is a package-level variable's part of a walk: what its package's initializer does to
+// compute its value. That is every instruction of the package's init functions that stores into
+// the variable, every instruction whose value such an instruction reads (back to the constants and
+// calls a value is made of), and every instruction that fills an aggregate so made (a field or an
+// element stored, a map entry set, a call handed it), so a statement assembled at initialization
+// from constants and access clauses, `"select … from issues i where " + access.ProjectClause(…)`,
+// and a table of statements, are read where a handler reads the variable.
+func (pass *routePass) globalNode(global *ssa.Global) *routePassNode {
+	if node, ok := pass.globals[global]; ok {
+		return node
+	}
+	node := &routePassNode{}
+	pass.globals[global] = node
+	if global.Pkg != nil {
+		users := pass.initUsers(global.Pkg)
+		taken := map[ssa.Instruction]bool{}
+		related := map[ssa.Value]bool{}
+		var take func(ssa.Instruction)
+		var relate func(ssa.Value)
+		relate = func(value ssa.Value) {
+			if value == nil || related[value] {
+				return
+			}
+			related[value] = true
+			if instruction, ok := value.(ssa.Instruction); ok {
+				take(instruction)
+			}
+			var referrers []ssa.Instruction
+			if other, ok := value.(*ssa.Global); ok {
+				referrers = users[other]
+			} else if refs := value.Referrers(); refs != nil {
+				referrers = *refs
+			}
+			for _, referrer := range referrers {
+				switch user := referrer.(type) {
+				case *ssa.Store:
+					if user.Addr == value {
+						take(user)
+					}
+				case *ssa.MapUpdate:
+					if user.Map == value {
+						take(user)
+					}
+				case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Slice:
+					take(referrer)
+					relate(referrer.(ssa.Value))
+				case ssa.CallInstruction:
+					take(referrer)
+				}
+			}
+		}
+		take = func(instruction ssa.Instruction) {
+			if taken[instruction] {
+				return
+			}
+			taken[instruction] = true
+			var operands []*ssa.Value
+			for _, operand := range instruction.Operands(operands) {
+				if *operand == nil {
+					continue
+				}
+				if _, isGlobal := (*operand).(*ssa.Global); isGlobal && *operand != global {
+					continue
+				}
+				relate(*operand)
+			}
+		}
+		relate(global)
+		instructions := make([]ssa.Instruction, 0, len(taken))
+		for instruction := range taken {
+			instructions = append(instructions, instruction)
+		}
+		pass.read(node, instructions)
+		node.globals = slices.DeleteFunc(node.globals, func(other *ssa.Global) bool { return other == global })
+	}
+	return node
+}
+
+// initUsers is, for each package-level variable of pkg, the instructions of pkg's init functions
+// that name it, read once per package.
+func (pass *routePass) initUsers(pkg *ssa.Package) map[*ssa.Global][]ssa.Instruction {
+	if users, ok := pass.inits[pkg]; ok {
+		return users
+	}
+	users := map[*ssa.Global][]ssa.Instruction{}
+	var operands []*ssa.Value
+	for name, member := range pkg.Members {
+		fn, ok := member.(*ssa.Function)
+		if !ok || (name != "init" && !strings.HasPrefix(name, "init#")) {
+			continue
+		}
+		for _, block := range fn.Blocks {
+			for _, instruction := range block.Instrs {
+				operands = instruction.Operands(operands[:0])
+				for _, operand := range operands {
+					if global, ok := (*operand).(*ssa.Global); ok {
+						users[global] = append(users[global], instruction)
+					}
+				}
+			}
+		}
+	}
+	pass.inits[pkg] = users
+	return users
+}
