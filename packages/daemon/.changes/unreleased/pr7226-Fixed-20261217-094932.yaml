@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Send that Claude Code has written to its session's transcript reads taken within about a second even while the model's answer stalls. Once Claude Code has started the Send, shown by its started state or by its first model request through the capture after the hand-over, the Claude Code bridge reads the transcript for the Send's own row about once a second while its step is open, and takes the Send when it finds that row; a Send whose client takes receipts is still answered taken only once a sync covers the row. Before, the bridge took such a Send only at Claude Code's echo, which comes with the answer's first assistant line, so a stalled answer left the Send waiting for as long as the stall lasted.

@@ -473,6 +473,10 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.running.Done()
 	request := c.requests.Add(1)
+	auxiliary := captureAuxiliary(r.Method, r.URL.Path)
+	if !auxiliary {
+		c.holds.requested()
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	out := r.Clone(ctx)
@@ -512,7 +516,7 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, client.Reader)
 		cancel()
 	}()
-	reply := &captureReply{request: request, auxiliary: captureAuxiliary(r.Method, r.URL.Path)}
+	reply := &captureReply{request: request, auxiliary: auxiliary}
 	c.relay(ctx, conn, reply, r.Method, c.keepsBody(r.Method, r.URL.Path), resp)
 	c.reportUnrecorded(reply)
 }
@@ -759,13 +763,15 @@ func (c *capture) durable(record *JournalRecord, appended *bool, since *uint64) 
 }
 
 // captureHolds is what the capture tells the bridge's loop of the answers it holds back: pending,
-// those whose batch it has not made durable yet, and failing, those of them an append failed for.
-// Each change wakes the loop on changed, which keeps one wake at most, so the capture never waits
-// on the loop, and the loop reads the newest counts (read). hold, fail and release of a nil one do
-// nothing.
+// those whose batch it has not made durable yet, and failing, those of them an append failed for;
+// and models, the count of model requests it has taken, which shows the loop that Claude Code runs
+// a turn (modelRequested). Each change wakes the loop on changed, which keeps one wake at most, so
+// the capture never waits on the loop, and the loop reads the newest counts (read, modelRequests).
+// hold, fail, release and requested of a nil one do nothing.
 type captureHolds struct {
 	mu               sync.Mutex
 	pending, failing int
+	models           uint64
 	changed          chan struct{}
 }
 
@@ -797,6 +803,22 @@ func (h *captureHolds) add(pending, failing int) {
 	h.pending += pending
 	h.failing += failing
 	h.mu.Unlock()
+	h.notify()
+}
+
+// requested counts a model request the capture has taken, as it arrives, before the provider
+// answers it.
+func (h *captureHolds) requested() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.models++
+	h.mu.Unlock()
+	h.notify()
+}
+
+func (h *captureHolds) notify() {
 	select {
 	case h.changed <- struct{}{}:
 	default:
@@ -808,6 +830,16 @@ func (h *captureHolds) read() (held, failed bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.pending > 0, h.failing > 0
+}
+
+// modelRequests is how many model requests the capture has taken, 0 for a nil one.
+func (h *captureHolds) modelRequests() uint64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.models
 }
 
 // wake is what the loop waits on for a change of the counts, nil for a nil one.

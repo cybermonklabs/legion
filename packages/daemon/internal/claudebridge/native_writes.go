@@ -143,7 +143,9 @@ func (b *bridge) readNative() {
 // (awaitsRead): at once where this read succeeded or a stop waits that no read has reached, and
 // rereadDelay later on the bridge's clock where this read failed (readAgain); a delivery kept to
 // be written (delivery.rewrite), and a queued delivery with a native UUID while no snapshot is
-// loaded, is one that waits so. Then the queue goes on.
+// loaded, is one that waits so. Where none waits so but the open step's frame still waits for its
+// row (seeking), the next read starts rereadDelay later; a read that succeeded first takes that
+// frame where the reads have found its row (takeSought). Then the queue goes on.
 func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	b.reading = nil
 	if snapshot.err == nil {
@@ -179,6 +181,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.decideLate()
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
 		b.transcriptEvidence(snapshot.written, snapshot.dropped)
+		b.takeSought()
 	} else {
 		b.log.Printf("the read of the native transcript failed after %v: %v", snapshot.took, snapshot.err)
 		b.readFailure = snapshot.err
@@ -247,11 +250,13 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	}
 	unreached := slices.ContainsFunc(b.settling, func(p *turnStop) bool { return p.readFrom > snapshot.read })
 	switch {
-	case b.reading != nil || !b.awaitsRead():
-	case snapshot.err == nil || unreached:
+	case b.reading != nil:
+	case b.awaitsRead() && (snapshot.err == nil || unreached):
 		b.readNative()
-	case b.retryRead == nil:
+	case b.awaitsRead() && b.retryRead == nil:
 		b.log.Printf("the native transcript is read again in %v", rereadDelay)
+		b.retryRead = b.cfg.clock().After(rereadDelay)
+	case b.seeking() && b.retryRead == nil:
 		b.retryRead = b.cfg.clock().After(rereadDelay)
 	}
 	b.startQueued()
@@ -364,21 +369,27 @@ func (b *bridge) settleWaiting(uuid string, answer func(delivery)) {
 	}
 }
 
-// readAgain starts the read that a failed one put off by rereadDelay (reconciled), where a
-// delivery or a stop still waits for one (awaitsRead) and none is under way.
+// readAgain starts the read that an earlier one, or the open step's frame known started (seekRow),
+// put off by rereadDelay, where a delivery or a stop still waits for one (awaitsRead), or that
+// frame still waits for its row (seeking), and none is under way. Where one is under way for such
+// a frame, the next starts once it ends (readWanted): the one under way may have started before
+// Claude Code wrote the row.
 func (b *bridge) readAgain() {
 	b.retryRead = nil
-	if b.reading == nil && b.awaitsRead() {
+	switch {
+	case b.reading == nil && (b.awaitsRead() || b.seeking()):
 		b.readNative()
+	case b.reading != nil && b.seeking():
+		b.readWanted = true
 	}
 }
 
 // awaitsRead is whether a delivery or a stop waits for a read of the native transcript: one in
 // unechoed, a stop in settling that waits for the transcript (awaitsTranscript), a frame that
-// became undecided since the last read started (readWanted), while no snapshot is loaded a queued
-// delivery with a native UUID (deliver), or an open journal beside a snapshot that a read made
-// while it was shut loaded without the restored rows, since no frame is handed over before a read
-// loads them (sendable).
+// became undecided, or the gap of a seeking frame that passed, since the last read started
+// (readWanted), while no snapshot is loaded a queued delivery with a native UUID (deliver), or an
+// open journal beside a snapshot that a read made while it was shut loaded without the restored
+// rows, since no frame is handed over before a read loads them (sendable).
 func (b *bridge) awaitsRead() bool {
 	return len(b.unechoed) > 0 || slices.ContainsFunc(b.settling, b.awaitsTranscript) || b.readWanted ||
 		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" }) ||
