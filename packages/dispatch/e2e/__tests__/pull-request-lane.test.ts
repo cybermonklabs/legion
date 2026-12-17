@@ -28,6 +28,7 @@ import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/shard-
 import {
   clockSpecNames,
   type ListedRow,
+  loadSpecNames,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
@@ -208,6 +209,7 @@ function groupLaneFaults(
 const stepSpecs = readFileSync(new URL("../browser-step-specs.bzl", import.meta.url), "utf8");
 const clockSpecs = starlarkList(stepSpecs, "E2E_CLOCK_SPECS");
 const otherStepSpecs = starlarkList(stepSpecs, "E2E_OTHER_STEP_SPECS");
+const loadSpecs = starlarkList(stepSpecs, "E2E_LOAD_SPECS");
 const e2eDir = fileURLToPath(new URL("..", import.meta.url));
 /** The spec groups' union, as packages/dispatch/BUILD.bazel globs it: every spec file but the
  *  step targets' (e2e/browser-step-specs.bzl) and the two-process files. */
@@ -217,6 +219,7 @@ const groupedSpecs = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })]
     (path) =>
       !path.endsWith(".multiprocess.e2e.ts") &&
       !clockSpecs.includes(path) &&
+      !loadSpecs.includes(path) &&
       !otherStepSpecs.includes(path)
   )
   .sort();
@@ -225,6 +228,10 @@ const filesOf = (rows: readonly ListedRow[]) =>
 
 test("the clock specs the spec groups leave to the alone targets are configurations.ts's", () => {
   expect([...clockSpecs].sort()).toEqual(clockSpecNames.map((name) => `e2e/${name}.e2e.ts`).sort());
+});
+
+test("the page-load specs the spec groups leave to the load targets are configurations.ts's", () => {
+  expect([...loadSpecs].sort()).toEqual(loadSpecNames.map((name) => `e2e/${name}.e2e.ts`).sort());
 });
 
 test(

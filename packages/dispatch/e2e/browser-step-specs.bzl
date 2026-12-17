@@ -16,6 +16,12 @@ E2E_CLOCK_SPECS = [
     "e2e/selection-in-view-cost.e2e.ts",
 ]
 
+# The page-load file the two load targets run, each in its own project (configurations.ts's
+# loadSpecNames): e2e_chromium_load and e2e_iphone_load. No parallel or clock project selects it.
+E2E_LOAD_SPECS = [
+    "e2e/issue-page-load.e2e.ts",
+]
+
 # The other files the lanes' parallel projects leave out (e2e/playwright.config.ts's testIgnore of
 # chromium, iphone, webkit and firefox): the bus file, the ask card's pictures (run only where
 # their project is named), the verified GitHub snippet file (the OIDC two-process profile), the
