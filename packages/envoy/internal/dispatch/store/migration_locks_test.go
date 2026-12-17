@@ -554,8 +554,8 @@ func rowSecurityTableOf(sql string) string {
 //     (<columns>) [on delete … | on update …] not valid`, groups 3 the columns, 4 the parent's
 //     schema, 5 the parent and 6 its columns.
 var (
-	keyAddColumn = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+column\s+` +
-		rowSecurityIdentifier + `\s+(?:text\s*\[\s*\]|text\s+not\s+null\s+default\s+'deployment'|text)$`)
+	keyAddColumn = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+column\s+(` +
+		rowSecurityIdentifier + `)\s+(?:(text\s*\[\s*\])|(text\s+not\s+null\s+default\s+'deployment')|text)$`)
 	keyTrigger = regexp.MustCompile(`(?is)^create\s+trigger\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+before\s+insert(?:\s+or\s+update\s+of\s+` +
 		rowSecurityIdentifier + `(?:\s*,\s*` + rowSecurityIdentifier + `)*)?\s+on\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier +
 		`)\s+for\s+each\s+row\s+execute\s+function\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s*\(\s*(?:'[a-z0-9_]+'(?:\s*,\s*'[a-z0-9_]+')*)?\s*\)$`)
@@ -577,15 +577,29 @@ var keyForeignKeyTargets = map[string]string{
 	"agent_sessions":       "id, project_key",
 }
 
+// keyDeploymentOwned is each table whose every row is the deployment's, and whose owner column a
+// key migration may therefore add as `text not null default 'deployment'`: the release before it
+// inserts no other owner (plan v195, "How every slice runs", item 15). On every other table such
+// a default would give a row a key no parent gave it.
+var keyDeploymentOwned = map[string]bool{"route_roster": true, "priority_nodes": true}
+
 // keyStatementOf reads statement as a statement of a key migration: the table it acts on, whether it
 // adds a column, and, where it is no such statement, why not.
 func keyStatementOf(statement string) (table string, addsColumn bool, problem string) {
 	inPublic := func(schema string) bool { return schema == "" || foldedIdentifier(schema) == "public" }
 	if match := keyAddColumn.FindStringSubmatch(statement); match != nil {
-		if !inPublic(match[1]) {
+		table, column := foldedIdentifier(match[2]), foldedIdentifier(match[3])
+		deploymentDefault := match[5] != ""
+		switch {
+		case !inPublic(match[1]):
 			return "", false, "it adds a column to a table of schema " + foldedIdentifier(match[1])
+		case deploymentDefault && !keyDeploymentOwned[table]:
+			return "", false, "it adds " + column + " with the default 'deployment' to " + table +
+				", which is no table whose every row is the deployment's (route_roster, priority_nodes): a column with a default rewrites no row here, but a key with a value the release before did not write is a key no parent gives"
+		case deploymentDefault && column != "owner":
+			return "", false, "it adds " + column + ", not owner, with the default 'deployment'"
 		}
-		return foldedIdentifier(match[2]), true, ""
+		return table, true, ""
 	}
 	if match := keyTrigger.FindStringSubmatch(statement); match != nil {
 		table = foldedIdentifier(match[4])

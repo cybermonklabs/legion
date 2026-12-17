@@ -188,28 +188,31 @@ const agentSessionsFill = `
 // that of the issue targetColumn names: the parent read dispatch_keys_from_issue makes. keyset is
 // the table's primary key as keyFills writes it.
 //
-// The census counts a row whose issue exists and whose key is not that issue's. A row whose issue
-// is gone, which only a table main gives no foreign key to issues can hold (issue_sessions,
-// search_coverage_issues and the three beside them, where a row may outlive its issue), holds no
-// key and nothing can key it, so the census leaves it out rather than counting a row no fill can
-// ever reach; the trigger keys every row written from the key migration on, and the fill keys
-// every stored row whose issue stands.
+// The census counts a row whose key is not its issue's, and a row whose issue is gone, which holds
+// no key and which the fill cannot key. Only a table main gives no foreign key to issues can hold
+// such a row (embedding_issue_sources, issue_sessions, issue_task_progress_rules,
+// search_coverage_issues, search_text_versions_spec, each of whose rows may outlive its issue), and
+// no release of Dispatch deletes an issue, so one is a database somebody repaired by hand or
+// restored. The census names it rather than passing over it: a count that left it out would read
+// zero while a row no policy can admit stands, and the flip slice's guard, which raises where a
+// row's key and owner are both null, would refuse the boot on it.
 func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn string) keyFill {
 	set := `project_key = i.project_key`
 	join := `join public.issues i on i.key = b.` + issueColumn
 	unfilled := `t.project_key is null`
 	census := `select count(*) from public.` + table + ` t
-			join public.issues i on i.key = t.` + issueColumn + `
-			where t.project_key is distinct from i.project_key`
+			left join public.issues i on i.key = t.` + issueColumn + `
+			where i.key is null or t.project_key is distinct from i.project_key`
 	carried := []string{issueColumn}
 	if targetColumn != "" {
 		set += `, target_project_key = j.project_key`
 		join += ` join public.issues j on j.key = b.` + targetColumn
 		unfilled += ` and t.target_project_key is null`
 		census = `select count(*) from public.` + table + ` t
-			join public.issues i on i.key = t.` + issueColumn + `
-			join public.issues j on j.key = t.` + targetColumn + `
-			where t.project_key is distinct from i.project_key or t.target_project_key is distinct from j.project_key`
+			left join public.issues i on i.key = t.` + issueColumn + `
+			left join public.issues j on j.key = t.` + targetColumn + `
+			where i.key is null or j.key is null
+				or t.project_key is distinct from i.project_key or t.target_project_key is distinct from j.project_key`
 		carried = append(carried, targetColumn)
 	}
 	return keyFill{

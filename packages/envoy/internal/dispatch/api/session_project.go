@@ -2,25 +2,34 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgconn"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// sessionProjectEntryBytes is what the memory of recorded sessions charges each entry: its key,
-// a session id, a project key and the token's list, with room for the entry itself.
+// sessionProjectEntryBytes is what the memory of recorded sessions charges each entry: its key, a
+// session id, and its value, the state that session's row was last written with.
 const sessionProjectEntryBytes = 256
 
 // sessionProjectMemoryBytes bounds the memory of recorded sessions to about 4,096 of them, more
-// than the sessions one process serves at once, so a session's later requests write nothing.
+// than the sessions one process serves at once, so a session's later requests on one token write
+// nothing.
 const sessionProjectMemoryBytes = 4096 * sessionProjectEntryBytes
 
-// newSessionProjectMemory is an empty memory of the sessions recordSessionProject wrote.
+// sessionProjectWriteTimeout bounds how long a request waits for the row to be written. The write
+// is bookkeeping, not the request's work: a request holds no lock on the session's row, and the
+// only other writers of it are another process's request for the same session and the key fill's
+// batch, which holds a row for at most one batch (store.keyFillSettings, lock_timeout 500 ms). So
+// a wait is short; where it is not, the request goes on without the row and the next request
+// writes it, rather than spending the caller's lifetime on bookkeeping.
+const sessionProjectWriteTimeout = 2 * time.Second
+
+// newSessionProjectMemory is an empty memory of the sessions recordSessionProject wrote, by
+// session: the value is the state the row was last written with, so a token that writes another
+// state writes again, and one that writes the state the row holds does not.
 func newSessionProjectMemory() *bytelru.Cache[string, string] {
 	return bytelru.New[string, string](sessionProjectMemoryBytes)
 }
@@ -52,13 +61,15 @@ const recordSessionProjectQuery = `
 
 // recordSessionProject writes the session's own row for actor, a session a proven broker token
 // names (brokerTokenActor): the one project its token holds it to, and its token's list. A process
-// remembers each session, project and list it wrote, so a session's later requests on the same
-// token write nothing; a new token with another list writes again, and its list replaces the
-// row's. A write that fails is logged, and the request it rides on is answered as it would be
-// without it: one Postgres refused for the row it names (a constraint, class 23, such as a project
-// no project row holds) is remembered as written, since it would be refused again, and any other
-// failure is remembered as nothing, so the next request tries again. A token naming a project
-// other than the one the row keeps is logged, and the row keeps its first.
+// remembers, for each session, the state it last wrote that session's row with, so a request on
+// the same token writes nothing, and a token whose project or list differs from that state writes
+// again, whether its list is wider or narrower than the one before.
+//
+// A write that fails writes no memory, so the next request tries again: a refusal is not always
+// permanent (a token can name a project before Dispatch holds its row, which the foreign key
+// refuses until that project exists). The request it rides on is answered without it, and waits
+// for it at most sessionProjectWriteTimeout. A token naming a project other than the one the row
+// keeps is logged, and the row keeps its first.
 func (s *server) recordSessionProject(ctx context.Context, actor model.Actor) {
 	credential := actor.Credential
 	if s.deps.Store == nil || credential == nil || credential.Session == "" {
@@ -75,27 +86,20 @@ func (s *server) recordSessionProject(ctx context.Context, actor model.Actor) {
 	if listed == nil {
 		listed = []string{}
 	}
-	key := strings.Join([]string{credential.Session, project, person, strings.Join(listed, ",")}, "\x00")
+	state := strings.Join([]string{project, person, strings.Join(listed, "\x00")}, "\x01")
 	if s.sessionProjects != nil {
-		if _, written := s.sessionProjects.Get(key); written {
+		if written, held := s.sessionProjects.Get(credential.Session); held && written == state {
 			return
 		}
 	}
-	remember := func() {
-		if s.sessionProjects != nil {
-			s.sessionProjects.PutSize(key, "", int64(max(len(key), sessionProjectEntryBytes)))
-		}
-	}
+	writeCtx, done := context.WithTimeout(ctx, sessionProjectWriteTimeout)
+	defer done()
 	var held, kept *string
-	if err := s.deps.Store.Pool.QueryRow(ctx, recordSessionProjectQuery, credential.Session, project, listed, person).
+	if err := s.deps.Store.Pool.QueryRow(writeCtx, recordSessionProjectQuery, credential.Session, project, listed, person).
 		Scan(&held, &kept); err != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		slog.Warn("dispatch: the session's own project was not recorded", "session_id", credential.Session, "error", err)
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23") {
-			remember()
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: the session's own project was not recorded; the next request writes it",
+				"session_id", credential.Session, "error", err)
 		}
 		return
 	}
@@ -103,5 +107,12 @@ func (s *server) recordSessionProject(ctx context.Context, actor model.Actor) {
 		slog.Warn("dispatch: a session's token names a project other than the one the session keeps; the session keeps its first",
 			"session_id", credential.Session, "token_project", *held, "session_project", *kept)
 	}
-	remember()
+	if s.sessionProjects != nil {
+		// The memory holds one entry per session, so the state a later token writes replaces the
+		// one before: bytelru keeps the value a key already holds (Cache.PutSize), so the entry is
+		// removed first. A token that changes a session's state is rare, and nothing else reads
+		// this memory.
+		s.sessionProjects.DeleteFunc(func(session string) bool { return session == credential.Session })
+		s.sessionProjects.PutSize(credential.Session, state, int64(max(len(credential.Session)+len(state), sessionProjectEntryBytes)))
+	}
 }

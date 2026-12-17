@@ -106,6 +106,30 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 		t.Errorf("a new token's list wrote listed %v at %v, want %v at a new time", row.listed, row.at, []string{brokerTestProject, "SOLO"})
 	}
 
+	// A later token whose list is the one an earlier token wrote still writes: the memory holds
+	// one state per session, the newest, not every state the session ever had.
+	rig.broker.Says("narrowed-token", liveNamedToken(caller.jkt))
+	presentWhoami(t, rig, caller, "narrowed-token")
+	if row, _ := readSessionRow(t, rig.database, brokerTestSession); !slices.Equal(row.listed, []string{brokerTestProject}) {
+		t.Errorf("a token listing one project after one listing two left the session's listed projects %v, want the newest token's list [%s]",
+			row.listed, brokerTestProject)
+	}
+
+	// A token naming a project Dispatch does not hold is refused by the row's foreign key, and the
+	// refusal is not remembered: once the project exists, the next request writes the row.
+	unknown := liveNamedToken(caller.jkt)
+	unknown.Session, unknown.Projects = "ses_late_project", []string{"LATE"}
+	rig.broker.Says("late-token", unknown)
+	presentWhoami(t, rig, caller, "late-token")
+	if _, ok := readSessionRow(t, rig.database, "ses_late_project"); ok {
+		t.Errorf("a token naming the project LATE, which no project row holds, wrote a row for ses_late_project")
+	}
+	seedSessionProjects(t, rig.database, "LATE")
+	presentWhoami(t, rig, caller, "late-token")
+	if row, ok := readSessionRow(t, rig.database, "ses_late_project"); !ok || row.project == nil || *row.project != "LATE" {
+		t.Errorf("after LATE was made, ses_late_project holds %v (a row: %t), want LATE: a refused write is not remembered as written", row.project, ok)
+	}
+
 	for _, member := range []struct {
 		person, session string
 		limited         bool
@@ -152,7 +176,11 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	if projects[brokerTestSession] != brokerTestProject {
 		t.Errorf("GET /api/v1/agents answers %s's project as %v, want %s", brokerTestSession, projects[brokerTestSession], brokerTestProject)
 	}
-	if project, held := projects["ses_no_project"]; held && project != nil {
+	project, listed := projects["ses_no_project"]
+	switch {
+	case !listed:
+		t.Errorf("GET /api/v1/agents lists no row for ses_no_project, so its project reads absent for want of a row, which is no reading of a session of no project")
+	case project != nil:
 		t.Errorf("GET /api/v1/agents answers a session of no project with the project %v, want none", project)
 	}
 }
