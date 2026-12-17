@@ -37,6 +37,55 @@ func requiredEnqueueIdentity(pr pullRequest) bool {
 	return pr.Head != "" && check != nil && check.ID > 0 && check.Name == "merge-bot" && check.HeadSHA == pr.Head && check.App.ID == queueWriterAppID
 }
 
+// scratchMergeQueueRuleset reads the scratch repository's one merge-queue ruleset, refused unless
+// its queue settings are ruleset 12331919's. It answers what it found, also with an error, so a
+// record keeps it.
+func (c *apiClient) scratchMergeQueueRuleset(ctx context.Context, repo string) (ruleset, error) {
+	var found ruleset
+	summaries, err := pageList[struct {
+		ID int64 `json:"id"`
+	}](ctx, c, "/repos/"+repo+"/rulesets", "")
+	if err != nil {
+		return found, err
+	}
+	for _, summary := range summaries {
+		var rules ruleset
+		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", repo, summary.ID), &rules); err != nil {
+			return found, err
+		}
+		for _, rule := range rules.Rules {
+			if rule.Type == "merge_queue" {
+				if found.ID != 0 {
+					return found, fmt.Errorf("scratch repository has multiple merge queue rulesets")
+				}
+				found = rules
+				settings := checkMergeQueueSettings(rules)
+				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
+					return found, fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
+				}
+			}
+		}
+	}
+	if found.ID == 0 {
+		return found, fmt.Errorf("scratch repository has no merge queue ruleset")
+	}
+	return found, nil
+}
+
+// requireMainDefault refuses a scratch repository whose default branch is not main.
+func (c *apiClient) requireMainDefault(ctx context.Context, repo string) error {
+	var meta struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := c.get(ctx, "/repos/"+repo, &meta); err != nil {
+		return err
+	}
+	if meta.DefaultBranch != "main" {
+		return fmt.Errorf("scratch repository default branch must be main")
+	}
+	return nil
+}
+
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
 	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
 		return fmt.Errorf("github-groups refuses the production repository")
@@ -47,41 +96,12 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *github
 	r.Repo = o.repo
 	r.Entries = o.entries
 	r.LastGroupDiffers = o.lastGroupDiffers
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+o.repo+"/rulesets", "")
-	if err != nil {
+	var err error
+	if r.Ruleset, err = c.scratchMergeQueueRuleset(ctx, o.repo); err != nil {
 		return err
 	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, summary.ID), &rules); err != nil {
-			return err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type == "merge_queue" {
-				if r.Ruleset.ID != 0 {
-					return fmt.Errorf("scratch repository has multiple merge queue rulesets")
-				}
-				r.Ruleset = rules
-				settings := checkMergeQueueSettings(rules)
-				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-					return fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-				}
-			}
-		}
-	}
-	if r.Ruleset.ID == 0 {
-		return fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	var repo struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo, &repo); err != nil {
+	if err := c.requireMainDefault(ctx, o.repo); err != nil {
 		return err
-	}
-	if repo.DefaultBranch != "main" {
-		return fmt.Errorf("scratch repository default branch must be main")
 	}
 	var ref struct {
 		Object struct {
@@ -358,7 +378,15 @@ func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, e
 	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
-func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, []int, error) {
+// queuedEntry is one entry of the merge queue and the head commit of its merge group, empty while
+// GitHub has not built it.
+type queuedEntry struct {
+	Number int    `json:"number"`
+	Group  string `json:"group,omitempty"`
+}
+
+// mergeQueueEntries reads the merge queue whole, in queue order. An empty queue is an empty list.
+func (c *apiClient) mergeQueueEntries(ctx context.Context, repo string) ([]queuedEntry, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	type queueNode struct {
 		Head *struct {
@@ -382,32 +410,48 @@ func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([
 		} `json:"repository"`
 	}
 	if err := c.graphql(ctx, `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{headCommit{oid} position pullRequest{number}}}}}}`, map[string]any{"owner": owner, "name": name}, &response); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if response.Repository.Queue == nil {
-		return nil, nil, fmt.Errorf("scratch merge queue is unreadable")
+		return nil, fmt.Errorf("scratch merge queue is unreadable")
 	}
 	if response.Repository.Queue.Entries.PageInfo.Next {
-		return nil, nil, fmt.Errorf("scratch merge queue exceeds one page")
+		return nil, fmt.Errorf("scratch merge queue exceeds one page")
 	}
 	nodes := response.Repository.Queue.Entries.Nodes
 	if nodes == nil {
-		return nil, nil, fmt.Errorf("scratch merge queue entry list is unreadable")
+		return nil, fmt.Errorf("scratch merge queue entry list is unreadable")
 	}
 	slices.SortFunc(nodes, func(a, b queueNode) int {
 		return a.Position - b.Position
 	})
+	entries := make([]queuedEntry, 0, len(nodes))
+	for _, node := range nodes {
+		entry := queuedEntry{Number: node.PR.Number}
+		if node.Head != nil {
+			entry.Group = node.Head.OID
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, []int, error) {
+	entries, err := c.mergeQueueEntries(ctx, repo)
+	if err != nil {
+		return nil, nil, err
+	}
 	var groups []measuredGroup
 	var members []int
-	for _, node := range nodes {
-		members = append(members, node.PR.Number)
-		if node.Head == nil || node.Head.OID == "" {
+	for _, entry := range entries {
+		members = append(members, entry.Number)
+		if entry.Group == "" {
 			continue
 		}
-		if len(groups) > 0 && groups[len(groups)-1].HeadSHA == node.Head.OID {
+		if len(groups) > 0 && groups[len(groups)-1].HeadSHA == entry.Group {
 			groups[len(groups)-1].Members = slices.Clone(members)
 		} else {
-			groups = append(groups, measuredGroup{HeadSHA: node.Head.OID, Members: slices.Clone(members)})
+			groups = append(groups, measuredGroup{HeadSHA: entry.Group, Members: slices.Clone(members)})
 		}
 	}
 	return groups, members, nil
