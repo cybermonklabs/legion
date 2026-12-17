@@ -1,9 +1,9 @@
 /**
  * The row of each keyed write of `DispatchClient` (each POST and PATCH): what the method's callers
- * read of its 2xx answer, which `#writePayload` checks before any caller reads it. Dispatch answers a
- * write's 2xx only after the write committed, so a 2xx that names the call's key back and is not
- * this row is a landing whose answer was lost (`ANSWER_LOST`), never a failure of the call. A 2xx
- * that names no key back is no answer of the call's, whatever it holds.
+ * read of its 2xx answer, which `#writePayload` reads through the row before any caller reads it.
+ * Dispatch answers a write's 2xx only after the write committed, so a 2xx that names the call's
+ * key back and is not this row is a landing whose answer was lost (`ANSWER_LOST`), never a failure
+ * of the call. A 2xx that names no key back is no answer of the call's, whatever it holds.
  *
  * A row names only members a caller reads, and each in the form the route answers it in the
  * OpenAPI document the server generates (`packages/contracts/schemas/dispatch-openapi.json`):
@@ -11,7 +11,9 @@
  * caller reads only behind a guard of its own (`??`, `=== undefined`, an explicit refusal) is
  * named as optional: its absence is what that caller already handles, and a row stricter than
  * Dispatch's true answer would turn a good answer into `ANSWER_LOST`. A row keeps every member it
- * does not name, at every depth (`z.looseObject`), and the caller reads the answer as it came.
+ * does not name, at every depth (`z.looseObject`), and the caller reads the answer as the row reads
+ * it: each member as it came, but a reason a later Dispatch adds, which `readReason` reads as
+ * `UNKNOWN_REASON`.
  * `__tests__/dispatch-write-rows.test.ts` drives every method against the least and the most
  * answer its route declares, and holds every row to that rule.
  *
@@ -24,10 +26,12 @@
  * answer: the answer types are generated from the OpenAPI document as TypeScript types alone.
  */
 import {
+  type AcceptedMessageDelivery,
   ArchitectureSourceSchema,
   artifactFields,
   askFields,
   commentFields,
+  DeliveryTakeSchema,
   ExternalLinkSchema,
   InboundActorSchema,
   issueFields,
@@ -35,6 +39,7 @@ import {
   messageFields,
   readReason,
   SessionHeldReasonSchema,
+  type SessionHeldResponse,
   versionFields,
 } from "@legion/contracts";
 import { z } from "zod";
@@ -210,8 +215,10 @@ const uploadedDocument = {
   issue_key: artifactFields.issue_key.optional(),
 };
 
-/** The person or session a review or a retraction names, as `actorText` reads it. */
-const actor = InboundActorSchema;
+/** The person or session a review or a retraction names, as `actorText` reads it, in the payload's
+ *  form (`InboundActorSchema`), which drops a member it does not name: here it keeps it, as every
+ *  row does. */
+const actor = z.looseObject(InboundActorSchema.shape);
 
 /** The rows of the POSTs that store nothing, each marked where `WRITE_ROWS` holds it
  *  (`storesNothing`), the one place the flag is kept: Dispatch's parse and render of a text
@@ -282,13 +289,17 @@ const updatedIssue = writeObject({
 /** The members of an issue update's answer the blocker commands read beside the issue's own. */
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
+/** What a session knew of a take (`taken`), in the payload's form (`DeliveryTakeSchema`), which
+ *  drops a member it does not name: here it keeps it, as every row does. */
+const deliveryTake = z.looseObject(DeliveryTakeSchema.shape);
+
 const acceptedDelivery = writeObject({
   message_id: z.string(),
   body: z.string(),
   delivery: z.string(),
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
-  taken: messageDeliveryFields.taken,
+  taken: deliveryTake.nullable().optional(),
   handoff: messageDeliveryFields.handoff,
   handed_over_at: messageDeliveryFields.handed_over_at,
   held_reason: messageDeliveryFields.held_reason,
@@ -296,6 +307,16 @@ const acceptedDelivery = writeObject({
   answered: z.boolean().optional(),
   reply_id: messageDeliveryFields.reply_id.optional(),
 });
+
+/** An attempt as the accept, recover, write-receipt, handoff and held-report writes hand it to
+ *  their callers: Dispatch's answer (`AcceptedMessageDelivery`) with each member the row reads
+ *  through `readReason` in the form the row reads it, so a reason a later Dispatch adds reads as
+ *  `UNKNOWN_REASON`, which the answer's generated type does not name. */
+export type AcceptedDeliveryAnswer = Omit<
+  AcceptedMessageDelivery,
+  "held_reason" | "handoff" | "taken"
+> &
+  Pick<z.output<typeof acceptedDelivery>, "held_reason" | "handoff" | "taken">;
 
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
@@ -621,3 +642,9 @@ export const WRITE_ROWS = {
       .nullable(),
   }),
 } satisfies Record<string, z.ZodType>;
+
+/** A session's held report as `setSessionHeld` hands it to its caller: Dispatch's answer
+ *  (`SessionHeldResponse`) with `held_reason` in the form the row reads it, so a reason a later
+ *  Dispatch adds reads as `UNKNOWN_REASON`, which the answer's generated type does not name. */
+export type SessionHeldAnswer = Omit<SessionHeldResponse, "held_reason"> &
+  Pick<z.output<typeof WRITE_ROWS.setSessionHeld>, "held_reason">;

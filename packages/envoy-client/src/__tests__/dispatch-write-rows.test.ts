@@ -554,29 +554,30 @@ function noAnswer(
 }
 
 /** Each path inside `schema` at which an object refuses a member it does not name (a
- *  `z.strictObject`, whose catchall is `never`), against the rule that a row keeps each one. A
- *  kind it does not open is refused, naming it: it could hold such an object. */
-function strictPaths(schema: z.core.$ZodType, at: string): string[] {
+ *  `z.strictObject`, whose catchall is `never`) or drops it from what the call answers (a
+ *  `z.object`, which has no catchall), against the rule that a row keeps each one. A kind it does
+ *  not open is refused, naming it: it could hold such an object. */
+function closedPaths(schema: z.core.$ZodType, at: string): string[] {
   // `$ZodTypes` is zod's union of its own types, which a switch on the definition's type narrows.
   const def = (schema as z.core.$ZodTypes)._zod.def;
   switch (def.type) {
     case "object":
       return [
-        ...(def.catchall?._zod.def.type === "never" ? [at] : []),
+        ...(def.catchall === undefined || def.catchall._zod.def.type === "never" ? [at] : []),
         ...Object.entries(def.shape).flatMap(([name, member]) =>
-          strictPaths(member, `${at}.${name}`)
+          closedPaths(member, `${at}.${name}`)
         ),
       ];
     case "array":
-      return strictPaths(def.element, `${at}[]`);
+      return closedPaths(def.element, `${at}[]`);
     case "union":
-      return def.options.flatMap((option) => strictPaths(option, at));
+      return def.options.flatMap((option) => closedPaths(option, at));
     case "intersection":
-      return [...strictPaths(def.left, at), ...strictPaths(def.right, at)];
+      return [...closedPaths(def.left, at), ...closedPaths(def.right, at)];
     case "record":
-      return strictPaths(def.valueType, `${at}{}`);
+      return closedPaths(def.valueType, `${at}{}`);
     case "pipe":
-      return [...strictPaths(def.in, at), ...strictPaths(def.out, at)];
+      return [...closedPaths(def.in, at), ...closedPaths(def.out, at)];
     case "optional":
     case "nullable":
     case "readonly":
@@ -584,7 +585,7 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
     case "default":
     case "prefault":
     case "catch":
-      return strictPaths(def.innerType, at);
+      return closedPaths(def.innerType, at);
     // A value that holds no member holds no closed object.
     case "string":
     case "number":
@@ -603,7 +604,7 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
     case "transform":
       return [];
     default:
-      throw new Error(`strictPaths opens no ${def.type} schema (${at})`);
+      throw new Error(`closedPaths opens no ${def.type} schema (${at})`);
   }
 }
 
@@ -649,10 +650,11 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   // A newer Dispatch may answer a member the row does not name, at any depth, and an older client
-  // must still read the answer as its own: a row that refused it would print a landing.
-  test("no row refuses a member it does not name, at any depth", () => {
-    const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
-    expect(strict).toEqual([]);
+  // must still read the answer as its own and hand it on whole: a row that refused it would print
+  // a landing, and one that dropped it would keep it from the caller.
+  test("no row refuses or drops a member it does not name, at any depth", () => {
+    const closed = Object.entries(WRITE_ROWS).flatMap(([method, row]) => closedPaths(row, method));
+    expect(closed).toEqual([]);
   });
 
   test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
@@ -703,9 +705,12 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       ["tuple", z.tuple([z.strictObject({ id: z.string() })])],
       ["lazy", z.lazy(() => z.strictObject({ id: z.string() }))],
     ] as const) {
-      expect(() => strictPaths(schema, "row"), kind).toThrow(`opens no ${kind} schema (row)`);
+      expect(() => closedPaths(schema, "row"), kind).toThrow(`opens no ${kind} schema (row)`);
     }
-    expect(strictPaths(z.looseObject({ id: z.string(), n: z.number().int() }), "row")).toEqual([]);
+    expect(closedPaths(z.looseObject({ id: z.string(), n: z.number().int() }), "row")).toEqual([]);
+    expect(
+      closedPaths(z.looseObject({ by: z.object({ id: z.string() }) }).optional(), "row")
+    ).toEqual(["row.by"]);
   });
 
   test("an issue update whose advance and link carry a member the row does not name is its answer", async () => {

@@ -7,6 +7,7 @@ import {
   type ItemBlocks,
   type Sleep,
   sleep,
+  UNKNOWN_REASON,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -3694,13 +3695,13 @@ test("session output holds decode through drain and clear, and an attempt answer
   expect(drained.held_count).toBe(1);
   expect((await client.setSessionHeld("session-1", { actor, count: 0 })).held_reason).toBeNull();
   // A session-only reason is no attempt's, so an attempt answer naming it reads it as a reason
-  // the client does not know: the answer stays readable, and the caller gets it as it came.
+  // the client does not know: the answer stays readable, and the caller gets it as unknown.
   const attempt = await client.setMessageDeliveryHeld("message", 1, {
     actor,
     held: true,
     reason: "record_unsaved",
   });
-  expect<unknown>(attempt.held_reason).toBe("output_unsaved");
+  expect(attempt.held_reason).toBe(UNKNOWN_REASON);
   expect(requests).toHaveLength(4);
 });
 
@@ -3748,7 +3749,7 @@ test("held writes carry the undecided input on an attempt and output with messag
     held: true,
     reason: "undecided_input",
   });
-  expect<unknown>(combined.held_reason).toBe("output_and_messages");
+  expect(combined.held_reason).toBe(UNKNOWN_REASON);
   expect(requests.map(requestBody)).toEqual([
     { actor, held: true, reason: "undecided_input" },
     { actor, count: 3, reason: "undecided_input" },
@@ -3757,10 +3758,11 @@ test("held writes carry the undecided input on an attempt and output with messag
   ]);
 });
 
-// A held or reply reason a later Dispatch adds leaves the accept, recover, written and held-report
-// answers readable, as `readReason` leaves the delivery event. Control: the closed enums answer
-// each with the lost-answer error.
-test("delivery answers carrying a reason the client does not know stay readable", async () => {
+// A held reason a later Dispatch adds leaves the accept, recover, written, handoff and held-report
+// answers readable, and each answer hands the caller the reason as `readReason` reads it,
+// UNKNOWN_REASON, as the delivery event does. Controls: the closed enums answer each with the
+// lost-answer error, and the answer as it came hands the caller the later Dispatch's word.
+test("delivery answers carrying a held reason the client does not know read it as unknown", async () => {
   const later = {
     message_id: "message",
     body: "stored",
@@ -3770,6 +3772,7 @@ test("delivery answers carrying a reason the client does not know stay readable"
     answered: false,
   };
   const { fetchImpl } = fakeFetch([
+    jsonResponse(later),
     jsonResponse(later),
     jsonResponse(later),
     jsonResponse(later),
@@ -3785,21 +3788,23 @@ test("delivery answers carrying a reason the client does not know stay readable"
     await client.acceptMessageDelivery("message", 1, { actor }),
     await client.recoverMessageDelivery("message", 1, { actor }),
     await client.confirmMessageDeliveryWritten("message", 1, { actor }),
+    await client.recordMessageDeliveryHandoff("message", 1, { actor }),
     await client.setMessageDeliveryHeld("message", 1, {
       actor,
       held: true,
       reason: "record_unsaved",
     }),
   ]) {
-    expect<unknown>(answer).toMatchObject({
-      body: "stored",
-      held_reason: "held_by_a_later_dispatch",
-    });
+    expect<unknown>(answer).toEqual({ ...later, held_reason: UNKNOWN_REASON });
   }
   const session = await client.setSessionHeld("session-1", {
     actor,
     count: 1,
     reason: "record_unsaved",
   });
-  expect(session.held_count).toBe(1);
+  expect(session).toEqual({
+    session_id: "session-1",
+    held_count: 1,
+    held_reason: UNKNOWN_REASON,
+  });
 });

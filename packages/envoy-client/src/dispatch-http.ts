@@ -1,6 +1,5 @@
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
   ActorInput,
@@ -171,7 +170,13 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import {
+  type AcceptedDeliveryAnswer,
+  type IssueNeedsAnswer,
+  rowStores,
+  type SessionHeldAnswer,
+  WRITE_ROWS,
+} from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -188,6 +193,7 @@ export type {
   CredentialSession,
   DispatchServiceErrorShape,
 } from "@legion/contracts";
+export type { AcceptedDeliveryAnswer, SessionHeldAnswer } from "./dispatch-write-rows";
 
 /** The owner and the name of a repository written `owner/name`, refused in any other form. */
 function ownerAndName(repo: string): [string, string] {
@@ -3414,7 +3420,7 @@ export class DispatchClient {
           }
         | undefined;
     } = {}
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedDeliveryAnswer> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
@@ -3444,7 +3450,7 @@ export class DispatchClient {
     attempt: number,
     input: { readonly actor: Actor },
     options: { readonly beforeFirstSend?: (() => void) | undefined } = {}
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedDeliveryAnswer> {
     return this.#write(
       "POST",
       ["api", "v2", "messages", id, "deliveries", String(attempt), "recover"],
@@ -3461,7 +3467,7 @@ export class DispatchClient {
     id: string,
     attempt: number,
     input: { readonly actor: Actor; readonly taken?: DeliveryTake }
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedDeliveryAnswer> {
     return this.#write(
       "POST",
       ["api", "v2", "messages", id, "deliveries", String(attempt), "write-receipts"],
@@ -3478,7 +3484,7 @@ export class DispatchClient {
     id: string,
     attempt: number,
     input: { readonly actor: Actor }
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedDeliveryAnswer> {
     return this.#write(
       "POST",
       ["api", "v2", "messages", id, "deliveries", String(attempt), "handoffs"],
@@ -3491,7 +3497,7 @@ export class DispatchClient {
     id: string,
     attempt: number,
     input: { readonly actor: Actor; readonly held: boolean; readonly reason?: DeliveryHeldReason }
-  ): Promise<AcceptedMessageDelivery> {
+  ): Promise<AcceptedDeliveryAnswer> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "held-reports"],
@@ -3503,11 +3509,7 @@ export class DispatchClient {
   async setSessionHeld(
     sessionId: string,
     input: { readonly actor: Actor; readonly count: number; readonly reason?: SessionHeldReason }
-  ): Promise<{
-    readonly session_id: string;
-    readonly held_count: number;
-    readonly held_reason: SessionHeldReason | null;
-  }> {
+  ): Promise<SessionHeldAnswer> {
     return this.#write(
       "POST",
       ["api", "v1", "agents", sessionId, "held-reports"],
@@ -4199,8 +4201,9 @@ export class DispatchClient {
    * its answer, or its `409 IDEMPOTENCY_KEY_COMMITTED`, is a `DispatchAnswerMissingError`; its
    * bodiless 204 or 205 the table settled on is its answer, "", as `#payloadOf` reads one, while
    * on a route that stores, such an answer gives no row and is a landing whose answer was lost.
-   * The row is the answer as it came, so a caller reads every member Dispatch sent, the ones the
-   * check names among them. Any other refusal is read as `#payloadOf` reads it, a gateway's page
+   * The caller reads the answer as the row reads it: the row keeps every member Dispatch sent, at
+   * every depth, and reads a reason a later Dispatch adds as `UNKNOWN_REASON` (`readReason`), as
+   * the contracts' readers do. Any other refusal is read as `#payloadOf` reads it, a gateway's page
    * to a route that stores nothing with a read's advice.
    */
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
@@ -4235,7 +4238,7 @@ export class DispatchClient {
         answer.text,
         parsed.error
       );
-    return value as T;
+    return parsed.data as T;
   }
 
   /**

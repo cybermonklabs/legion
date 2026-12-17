@@ -1,4 +1,4 @@
-import type { AcceptedMessageDelivery, MessageRead } from "@legion/contracts";
+import type { MessageRead } from "@legion/contracts";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
@@ -13,6 +13,7 @@ import {
   type RenderInboundResult,
 } from "@legion/envoy-client/delivery";
 import {
+  type AcceptedDeliveryAnswer,
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
@@ -358,7 +359,7 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
 
 /** A server outcome takes precedence over independent receipt evidence, including legacy replies. */
 function classifyUserTurnReceipt(
-  answer: AcceptedMessageDelivery
+  answer: AcceptedDeliveryAnswer
 ): AcceptedUserTurnDelivery["receipt"] {
   if (answer.answered === true || answer.reply_id != null) return "settled";
   if (answer.write_receipt == null) return "legacy";
@@ -543,7 +544,7 @@ export function resetUserTurnAcceptsForTests(): void {
 }
 
 function acceptedDelivery(
-  answer: AcceptedMessageDelivery,
+  answer: AcceptedDeliveryAnswer,
   delivery: DispatchDelivery,
   dispatch: () => Promise<DispatchClient | undefined>,
   actorId: string
@@ -589,10 +590,10 @@ export async function settleReservation(
 /** What the recovery of one reserved attempt came to (`recoverAttempt`). */
 type AttemptRecovery =
   /** Dispatch recovered this session's acceptance of the attempt. */
-  | { readonly outcome: "recovered"; readonly answer: AcceptedMessageDelivery }
+  | { readonly outcome: "recovered"; readonly answer: AcceptedDeliveryAnswer }
   /** The unaccepted path's ordinary accept answered. Its caller adds the attempt to
    *  `unacceptedPathsTaken` once it has handled the answer. */
-  | { readonly outcome: "unaccepted"; readonly answer: AcceptedMessageDelivery }
+  | { readonly outcome: "unaccepted"; readonly answer: AcceptedDeliveryAnswer }
   /** Dispatch refused the recovery or the unaccepted path's accept for good (`error`), and the
    *  reservation is retired, or `retireFailure` says why it could not be: the refusal stays final
    *  either way, so a frame keeps its card, or settles as withdrawn where a Stop withdrew the
@@ -1101,7 +1102,7 @@ async function freshUserTurn(
   // A session with no Dispatch has nothing to accept with, and says nothing.
   if (client === undefined) return keptCard(options, delivery, key);
   let recipientMoved = false;
-  let answer: AcceptedMessageDelivery;
+  let answer: AcceptedDeliveryAnswer;
   const { frame } = options;
   const elapsedMs =
     frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
@@ -1173,7 +1174,7 @@ async function handledTurn(
     return undefined;
   }
   if (client === undefined) return undefined;
-  let answer: AcceptedMessageDelivery;
+  let answer: AcceptedDeliveryAnswer;
   try {
     answer = await client.recoverMessageDelivery(
       delivery.id,
@@ -1418,7 +1419,7 @@ async function answeredTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
-  answer: AcceptedMessageDelivery
+  answer: AcceptedDeliveryAnswer
 ): Promise<AcceptedUserTurnDelivery> {
   const accepted = acceptedDelivery(answer, delivery, options.dispatch, options.actorId);
   if (accepted === undefined) {

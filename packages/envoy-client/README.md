@@ -1190,6 +1190,8 @@ It is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry.
 An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing.
 A non-storing keyed route instead reports `DispatchAnswerMissingError`.
 A 2xx without the matching key cannot settle a storing write.
+A keyed write hands its caller the body as its row reads it: every member as it came, at every depth, but a reason a newer server adds, which `readReason` reads as `unknown`.
+The delivery attempt writes and `setSessionHeld` declare that form (`AcceptedDeliveryAnswer`, `SessionHeldAnswer`): Dispatch's generated answer type, with each member their row reads through `readReason` typed as the row reads it, `unknown` included.
 
 Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.

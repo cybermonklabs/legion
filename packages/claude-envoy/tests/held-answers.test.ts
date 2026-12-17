@@ -23,6 +23,7 @@ import {
 } from "@legion/contracts"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -161,19 +162,36 @@ function attemptAnswer(arm: Arm, written: boolean): AcceptedMessageDelivery {
   }
 }
 
-/** Dispatch for one arm: a real `DispatchClient` over a fetch that records each request and answers
- *  each delivery route with `attemptAnswer`. */
+/** `body` without the accept's timing (`envoy_stored_at`, `plugin_receipt_to_accept_ms`), which
+ *  Dispatch only logs, and which differs from run to run. */
+function withoutTiming(body: string): string {
+  if (body === "") return body
+  const {
+    envoy_stored_at: _storedAt,
+    plugin_receipt_to_accept_ms: _elapsed,
+    ...sent
+  } = JSON.parse(body) as Record<string, unknown>
+  return JSON.stringify(sent)
+}
+
+/** Dispatch for one arm: a real `DispatchClient` over a fetch that records each request, its body
+ *  without the accept's timing, and answers each delivery route with `attemptAnswer`, a `/recover`
+ *  only once `holdRecovery`'s release, where one was asked for, is called. */
 function dispatchStandIn(arm: Arm) {
   const requests: string[] = []
   let written = false
-  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  let recoveryHeld = Promise.resolve()
+  // The client takes a write's 2xx as its answer only where Dispatch names the write's
+  // Idempotency-Key back, which keyedLayer does as Dispatch's keyed-write layer does.
+  const fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
     const request =
       input instanceof Request
         ? input
         : new Request(input instanceof URL ? input.href : input, init)
     const target = new URL(request.url)
-    const body = request.method === "GET" ? "" : await request.text()
+    const body = request.method === "GET" ? "" : withoutTiming(await request.text())
     requests.push(`${request.method} ${target.pathname}${target.search} ${body}`)
+    if (target.pathname.endsWith("/recover")) await recoveryHeld
     if (target.pathname.endsWith("/write-receipts")) written = true
     if (request.method === "POST" && target.pathname.includes("/deliveries/1/")) {
       return Response.json(attemptAnswer(arm, written))
@@ -186,11 +204,16 @@ function dispatchStandIn(arm: Arm) {
   return {
     requests,
     client: new DispatchClient("https://dispatch.example", bearerCredential("token"), fetch),
+    holdRecovery: () => {
+      const held = Promise.withResolvers<void>()
+      recoveryHeld = held.promise
+      return held.resolve
+    },
   }
 }
 
-/** A `message.delivery` event of another message this session sent, as a frame on its subject,
- *  carrying `arm`'s held fields and reply reason. */
+/** A `message.delivery` event of another message this session sent, as Dispatch's outbox publishes
+ *  it on the session's subject, carrying `arm`'s held fields and reply reason. */
 function deliveryEventFrame(arm: Arm): string {
   const payload: MessageDeliveryEventPayload = {
     message_id: DELIVERED,
@@ -215,12 +238,10 @@ function deliveryEventFrame(arm: Arm): string {
     issued_at: 1_760_000_000_000,
     payload_summary: "A message this session sent",
     payload: JSON.stringify({
-      event: {
-        actor: { id: "dispatch", kind: "system" },
-        issue_key: null,
-        payload,
-        type: "message.delivery",
-      },
+      actor: { id: "dispatch", kind: "system" },
+      issue_key: null,
+      payload,
+      type: "message.delivery",
     }),
     trace_id: "trace-delivery",
   })
@@ -340,10 +361,19 @@ async function decisions(arm: Arm): Promise<Decisions> {
     resetUserTurnAcceptsForTests()
   }
   const opened = bridge.receipts.length
+  const releaseRecovery = dispatch.holdRecovery()
   const second = await pane(directory, dispatch.client, takes)
   try {
     await until("the reopened receipts connection", () => bridge.receipts.length > opened)
-    await second.router().recover()
+    // The restarted pane recovers on its own start. A recovery asked for while that pass runs
+    // joins it, and one asked for after it is a pass of its own, so the pass is held at its
+    // `/recover` until this one has joined it: the pane asks Dispatch once, whatever the timing.
+    await until("the restarted pane's own recovery", () =>
+      dispatch.requests.some((request) => request.includes("/recover")),
+    )
+    const recovered = second.router().recover()
+    releaseRecovery()
+    await recovered
     await bridge.settle()
     await until("the write receipt", () =>
       dispatch.requests.some((request) => request.includes("/write-receipts")),
@@ -361,8 +391,13 @@ async function decisions(arm: Arm): Promise<Decisions> {
       seq: 2,
       reply: "_INBOX.event",
     })
-    await until("the delivery event's frame answered", () =>
-      second.nats.repliesOn("_INBOX.event").length > 0 ? true : undefined,
+    // The relay answers `received` before the session works on the frame, and `done` once the
+    // bridge has answered the card's line.
+    await until("the bridge's line of the delivery event", () =>
+      bridge.lines.some((line) => line.content?.includes(DELIVERED) === true),
+    )
+    await until("the delivery event's frame settled", () =>
+      second.nats.repliesOn("_INBOX.event").some((body) => body === "done" || body === "nak"),
     )
     return {
       requests: dispatch.requests,
@@ -391,7 +426,7 @@ async function decisions(arm: Arm): Promise<Decisions> {
 }
 
 /** `got` with the contents of the delivery event's line read as one text, so two arms whose card
- *  prints a reason differently still compare every other decision. */
+ *  prints the event's held or reply reason differently still compare every other decision. */
 function withoutEventText(got: Decisions): Decisions {
   return {
     ...got,
@@ -403,12 +438,22 @@ function withoutEventText(got: Decisions): Decisions {
   }
 }
 
+/** That the bridge was handed the delivery event's card, and that the card read the frame as that
+ *  event. */
+function expectEventRead(got: Decisions): void {
+  const card = got.lines.find((line) => line.content?.includes(DELIVERED) === true)?.content
+  expect(card).toContain("message.delivery")
+  expect(card).not.toContain("unrecognised")
+}
+
 // M1, the plugin's arm: the accept, recover and written answers carry the held fields a session's
 // report set, as Dispatch answers them for a held Send, or carry none: the plugin's recovery,
 // resume and retry decisions, each call it makes to Dispatch with its body, each line it hands the
-// bridge, each answer to the relay and its turn file, are the same.
+// bridge, each answer to the relay and its turn file, are the same. The delivery event's card
+// prints the event's own held reason, so its text alone is left out of the comparison.
 test("the held fields of Dispatch's accept, recover and written answers change none of the plugin's decisions", async () => {
   const plain = await decisions(NO_REPORT)
+  expectEventRead(plain)
   for (const held_reason of [
     "record_unsaved",
     "behind_undecided",
@@ -416,7 +461,9 @@ test("the held fields of Dispatch's accept, recover and written answers change n
     "awaiting_take",
   ] as const) {
     for (const held_at of ["2026-12-16T00:00:00Z", "2026-12-18T00:00:00Z"]) {
-      expect(await decisions({ held: { held_reason, held_at } })).toEqual(plain)
+      const got = await decisions({ held: { held_reason, held_at } })
+      expectEventRead(got)
+      expect(withoutEventText(got)).toEqual(withoutEventText(plain))
     }
   }
   expect(plain.requests.map((request) => request.split(" ")[1]?.split("?")[0])).toEqual([
@@ -446,12 +493,13 @@ test("a reason this release does not know is read as unknown and acted on as wit
     await read.recoverMessageDelivery(MESSAGE, 1, actor),
     await read.confirmMessageDeliveryWritten(MESSAGE, 1, actor),
   ]
-  expect(answers.map((answer): string | null | undefined => answer.held_reason)).toEqual([
+  expect(answers.map((answer) => answer.held_reason)).toEqual([
     UNKNOWN_REASON,
     UNKNOWN_REASON,
     UNKNOWN_REASON,
   ])
   const got = await decisions(newer)
+  expectEventRead(got)
   expect(withoutEventText(got)).toEqual(withoutEventText(await decisions(NO_REPORT)))
   expect(got.lines.filter((line) => line.content?.includes(NEWER_REASON) === true)).toEqual([])
 })
