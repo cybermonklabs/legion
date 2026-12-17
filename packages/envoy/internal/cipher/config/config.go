@@ -185,10 +185,10 @@ type Config struct {
 	// no decision; access-review reaches GET /v1/grant-log alone, which answers every audit row of a
 	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
 	// nothing, release no secret value and write no row; and legion-daemond, the Legion daemons'
-	// service, and answer-loop-proof, the CI run that proves the answer loop, each reach the App
-	// operations that read the App and its installations alone (BROKER_GITHUB_APP_OPERATIONS binds
-	// each to its App). Dispatch's server is deliberately not given the grant log: it already holds
-	// approval authority over every person's secrets, and the review is a reader, so the two stay
+	// service, reaches the App operations that read the App and its installations alone
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
+	// given the grant log: it already holds approval authority over every person's secrets, and the
+	// review is a reader, so the two stay
 	// separate names and separate accounts. A name the broker does not know refuses the boot naming
 	// it and the names it knows, so a typo never quietly produces a caller that reaches nothing, and
 	// a new caller is a deliberate edit to the broker's own table (api.AccountFor). A listed caller
@@ -721,8 +721,8 @@ type Config struct {
 	// /v1/github/app-operations makes its operations as, and the repositories each account's
 	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
 	// <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456. The caller is
-	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch,
-	// legion-daemond or answer-loop-proof, each named once. The secret is the stored github-app
+	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch or
+	// legion-daemond, each named once. The secret is the stored github-app
 	// secret the operations are signed as, by its agent-secret name, never a profile's; the App id
 	// is the App that secret's value must name, a run of digits, so a value rewritten to name
 	// another App makes no operation (503 APP_BINDING_MISMATCH). These are the

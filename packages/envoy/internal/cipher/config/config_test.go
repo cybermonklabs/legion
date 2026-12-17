@@ -325,15 +325,14 @@ func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
 	}
 
 	e := validEnv()
-	e["BROKER_GITHUB_APP_OPERATIONS"] = " dispatch=WIDGETS_APP:123456\tlegion-daemond=WIDGETS_APP:123456\nanswer-loop-proof=github.widgets:123456\n"
+	e["BROKER_GITHUB_APP_OPERATIONS"] = " dispatch=WIDGETS_APP:123456\tlegion-daemond=github.widgets:123456\n"
 	cfg, err = Load(env(e))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]appops.Binding{
-		"dispatch":          {Source: "WIDGETS_APP", AppID: "123456"},
-		"legion-daemond":    {Source: "WIDGETS_APP", AppID: "123456"},
-		"answer-loop-proof": {Source: "github.widgets", AppID: "123456"},
+		"dispatch":       {Source: "WIDGETS_APP", AppID: "123456"},
+		"legion-daemond": {Source: "github.widgets", AppID: "123456"},
 	}
 	if !maps.Equal(cfg.AppOperations, want) {
 		t.Fatalf("AppOperations = %v, want %v", cfg.AppOperations, want)

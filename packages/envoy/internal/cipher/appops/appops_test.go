@@ -35,15 +35,15 @@ func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 		`{"name": "REFUSED_READ", "source": "REFUSED_APP", "github": {"accounts": ["stranger"], "permissions": {"metadata": "read"}}}`,
 	))
 	executor := &appops.Executor{Store: store, Bindings: map[string]appops.Binding{
-		"dispatch":          {Source: "LEGION_APP", AppID: "123456"},
-		"legion-daemond":    {Source: "OWN_APP", AppID: "123456"},
-		"answer-loop-proof": {Source: "MISSING_APP", AppID: "123456"},
-		"other-app":         {Source: "LEGION_APP", AppID: "654321"},
-		"plain":             {Source: "PLAIN_TOKEN", AppID: "123456"},
-		"refused":           {Source: "REFUSED_APP", AppID: "123456"},
+		"dispatch":       {Source: "LEGION_APP", AppID: "123456"},
+		"legion-daemond": {Source: "OWN_APP", AppID: "123456"},
+		"missing":        {Source: "MISSING_APP", AppID: "123456"},
+		"other-app":      {Source: "LEGION_APP", AppID: "654321"},
+		"plain":          {Source: "PLAIN_TOKEN", AppID: "123456"},
+		"refused":        {Source: "REFUSED_APP", AppID: "123456"},
 	}}
 	want := []string{
-		"answer-loop-proof=MISSING_APP:123456: the policy serves MISSING_APP as no github-app secret",
+		"missing=MISSING_APP:123456: the policy serves MISSING_APP as no github-app secret",
 		"other-app=LEGION_APP:654321: LEGION_APP names App 123456, not the binding's",
 		"plain=PLAIN_TOKEN:123456: the policy serves PLAIN_TOKEN as no github-app secret",
 		"refused=REFUSED_APP:123456: the policy serves REFUSED_APP as no github-app secret",

@@ -157,10 +157,10 @@ func TestAppOperationsBootCheckGivesUpOnAStalledStoreAndSaysSo(t *testing.T) {
 
 // TestAppOperationsNameEachBoundAccountWithNoRepositoryScope: an account whose caller
 // BROKER_GITHUB_APP_OPERATIONS binds, and so may make getRepositoryInstallation, and that
-// BROKER_GITHUB_APP_REPOSITORIES gives no list, is named by its account, in order: here one
-// daemon account and Dispatch's. The scoped daemon account, the listener, whose caller makes no
-// App operation, and the proof, whose caller no binding names, are not. Named revert: name no
-// account, and the unscoped daemon goes unseen.
+// BROKER_GITHUB_APP_REPOSITORIES gives no list, is named by its account: here one daemon account.
+// The scoped daemon account, the listener, whose caller makes no App operation, and Dispatch,
+// whose caller no binding names here, are not. Named revert: name no account, and the unscoped
+// daemon goes unseen.
 func TestAppOperationsNameEachBoundAccountWithNoRepositoryScope(t *testing.T) {
 	t.Parallel()
 	scoped := ciphertest.Caller(t, "legion-daemond")
@@ -171,12 +171,11 @@ func TestAppOperationsNameEachBoundAccountWithNoRepositoryScope(t *testing.T) {
 			{Kind: kubernetes.Kind, Address: "system:serviceaccount:legion-acme:legion-daemon"}:         scoped,
 			{Kind: kubernetes.Kind, Address: "system:serviceaccount:legion-widgets:legion-daemon"}:      ciphertest.Caller(t, "legion-daemond"),
 			{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-dispatch"}:       ciphertest.Caller(t, "dispatch"),
-			{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-answer-loop"}:    ciphertest.Caller(t, "answer-loop-proof"),
 			{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-envoy-listener"}: ciphertest.Caller(t, "listener"),
 		},
-		AppOperations: map[string]appops.Binding{"legion-daemond": bound, "dispatch": bound},
+		AppOperations: map[string]appops.Binding{"legion-daemond": bound},
 	}
-	want := []string{"system:serviceaccount:example-ns:example-dispatch", "system:serviceaccount:legion-widgets:legion-daemon"}
+	want := []string{"system:serviceaccount:legion-widgets:legion-daemon"}
 	if got := unscopedAppAccounts(cfg); !slices.Equal(got, want) {
 		t.Fatalf("unscopedAppAccounts = %q, want %q", got, want)
 	}

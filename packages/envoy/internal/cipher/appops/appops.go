@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// Reads are the operations that read the App and its installations, which the daemons and the
-// answer-loop proof may name: GET /app, GET /app/installations, GET /app/installations/{id} and
+// Reads are the operations that read the App and its installations, which the daemons may name:
+// GET /app, GET /app/installations, GET /app/installations/{id} and
 // GET /repos/{owner}/{repo}/installation.
 var Reads = []string{
 	wire.AppOperationGetApp,
