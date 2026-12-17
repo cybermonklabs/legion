@@ -132,7 +132,7 @@ Records are `<move>.json` under each row's output directory.
 
 ## Inbox thread parity
 
-`e2e/inbox-thread-parity.e2e.ts` records the ten Inbox thread kinds against a real stack.
+`e2e/inbox-thread-parity.e2e.ts` seeds the twelve press kinds (`SEED_KINDS`, `e2e/inbox-thread-parity-seed.ts`) and records the eleven whose base completes an open (`PARITY_KINDS`, every kind but `retired-decision`) against a real stack.
 Its seed extends the small open-press fixture with SQL-only legacy reply edges and rows, direct `answers`, nested and equal-time replies, deleted intermediate posts, block replies, read folds and unread marks.
 Its browser rows also record closed-owner actions, isolated readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and the base's 75%-visible, 1,000 ms read dwell.
 The Inbox does not render a reply-block excerpt in the base.
@@ -580,8 +580,9 @@ A reference that changes an already drawn turn is rejected; it admits no ancesto
 
 For each negative control, run the comparison with `--control=<name> <output.json>` after the two input paths.
 This writes the faulty candidate snapshot and must exit 1.
-The names are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`, `missing-action`, `forbidden-action`, `mount-read`, and `wrong-read-set`.
-Each control changes only its named evidence; the unit tests run all nine without a browser.
+The names are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`, `missing-action`, `forbidden-action`, `mount-read`, `wrong-read-set` and `failed-read`.
+`missing-action`, `forbidden-action`, `mount-read`, `wrong-read-set` and `failed-read` also take a kind, `--control=<name>:<kind>`, and then change that kind's record alone.
+Each control changes only its named evidence; the unit tests run all ten without a browser.
 Use the base-derived expected candidate for controls before a candidate recording exists; that generated input is control data, never candidate evidence.
 
 ```bash
