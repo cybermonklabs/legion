@@ -20,24 +20,29 @@ import (
 // control- record was made with --last-group-differs and a no-wait- record with --no-wait.
 func checkStackFixture(t *testing.T, tc fixtureCase) {
 	t.Helper()
-	args := []string{"github-stack", "--from-file", filepath.Join("testdata", "github-stack", tc.name+".json")}
+	var args []string
 	if strings.HasPrefix(tc.name, "control-") {
 		args = append(args, "--last-group-differs")
 	}
 	if strings.HasPrefix(tc.name, "no-wait-") {
 		args = append(args, "--no-wait")
 	}
+	checkStackReplay(t, filepath.Join("testdata", "github-stack", tc.name+".json"), args, tc.code, tc.fault)
+}
+
+func checkStackReplay(t *testing.T, path string, flags []string, code int, fault string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), args, &stdout, &stderr)
+	got := run(t.Context(), append([]string{"github-stack", "--from-file", path}, flags...), &stdout, &stderr)
 	text := stdout.String() + stderr.String()
-	if code != tc.code {
-		t.Fatalf("exit = %d, want %d: %s", code, tc.code, text)
+	if got != code {
+		t.Fatalf("exit = %d, want %d: %s", got, code, text)
 	}
-	if tc.fault != "" && !strings.Contains(text, tc.fault) {
-		t.Errorf("output does not name %q: %s", tc.fault, text)
+	if fault != "" && !strings.Contains(text, fault) {
+		t.Errorf("output does not name %q: %s", fault, text)
 	}
-	if (tc.code == 0) != strings.Contains(text, "PASS") {
-		t.Errorf("exit %d and PASS disagree: %s", tc.code, text)
+	if (code == 0) != strings.Contains(text, "PASS") {
+		t.Errorf("exit %d and PASS disagree: %s", code, text)
 	}
 }
 
@@ -59,6 +64,175 @@ func TestGithubStackFromFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			checkStackFixture(t, tc)
+		})
+	}
+}
+
+// stackAt is a time of the recorded runs' day, 2026-12-17, in UTC.
+func stackAt(clock string) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, "2026-12-17T"+clock+"Z")
+	if err != nil {
+		panic(err)
+	}
+	return at
+}
+
+// stackMergedAt sets the layers' merge times, then the plain pull request's.
+func stackMergedAt(r *githubStackRecord, clocks ...string) {
+	for i, clock := range clocks {
+		at := stackAt(clock)
+		if i < len(r.Stack) {
+			r.Stack[i].MergedAt = &at
+		} else {
+			r.Plain.MergedAt = &at
+		}
+	}
+}
+
+// stackRequestRefused records a merge-async answer that carries no merge request.
+func stackRequestRefused(call *mergeAsyncCall, status int, message string) {
+	call.HTTPStatus, call.Message = status, message
+	call.Status, call.UUID, call.Result, call.ResultMessage = "", "", "", ""
+}
+
+// Each case is pass.json with one change, so the rule it names is the only one that can decide it.
+func TestGithubStackFromChangedPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(r *githubStackRecord)
+		flags  []string
+		code   int
+		fault  string
+	}{
+		{"the last merge 5m01s after the last entry", func(r *githubStackRecord) {
+			stackMergedAt(r, "10:06:08", "10:06:09", "10:06:10", "10:06:11")
+		}, nil, 1, "5m1s from the last entry to the merge"},
+		{"the last merge 4m59s after the last entry", func(r *githubStackRecord) {
+			stackMergedAt(r, "10:06:06", "10:06:07", "10:06:08", "10:06:09")
+		}, nil, 0, ""},
+		{"merge-async at layer 2's head", func(r *githubStackRecord) { r.MergeAsync.SHA = "head-2" }, nil, 1, "not the top layer #3 at its tested head head-3 with merge_queue"},
+		{"merge-async with merge_action merge", func(r *githubStackRecord) { r.MergeAsync.MergeAction = "merge" }, nil, 1, "not the top layer #3 at its tested head head-3 with merge_queue"},
+		{"an earlier merge group passes at the tested tree", func(r *githubStackRecord) {
+			r.Groups[2].Tree, r.Groups[2].CheckConclusion = "tested-tree", "success"
+		}, nil, 1, "merge-bot passes only the group of every entry"},
+		{"layers out of order in a read before an in-order one", func(r *githubStackRecord) {
+			r.QueueReads = slices.Insert(r.QueueReads, 2, queueOrder{At: stackAt("10:01:05"), Entries: []int{2, 1, 3}})
+		}, nil, 1, "out of stack order"},
+		{"layer 2 queued before layer 1", func(r *githubStackRecord) {
+			r.QueueReads = slices.Insert(r.QueueReads, 2, queueOrder{At: stackAt("10:01:05"), Entries: []int{2}})
+		}, nil, 1, "out of stack order"},
+		{"the stack queued before the call", func(r *githubStackRecord) { r.QueueReads[0].Entries = []int{1, 2, 3} }, nil, 1, "before the merge-async call"},
+		{"the plain pull request queued before its entry", func(r *githubStackRecord) { r.QueueReads[2].Entries = []int{1, 2, 3, 4} }, nil, 1, "before the run entered it"},
+		{"no queue read before the call", func(r *githubStackRecord) { r.QueueReads = r.QueueReads[1:] }, nil, 3, "no queue read before the merge-async call"},
+		{"queue entries with no time", func(r *githubStackRecord) {
+			for i := range r.Timeline {
+				r.Timeline[i].At = time.Time{}
+			}
+		}, nil, 3, "AddedToMergeQueueEvent with no time"},
+		{"queue reads with no time", func(r *githubStackRecord) {
+			for i := range r.QueueReads {
+				r.QueueReads[i].At = time.Time{}
+			}
+		}, nil, 3, "has no time"},
+		{"an empty merge-async record", func(r *githubStackRecord) { r.MergeAsync = &mergeAsyncCall{} }, nil, 3, "made no merge-async call"},
+		{"merge-async with no answer time", func(r *githubStackRecord) { r.MergeAsync.AnsweredAt = time.Time{} }, nil, 3, "no call or answer time"},
+		{"merge-async with no call time", func(r *githubStackRecord) { r.MergeAsync.CalledAt = time.Time{} }, nil, 3, "no call or answer time"},
+		{"the plain pull request's entry with no time", func(r *githubStackRecord) { r.PlainEnteredAt = &time.Time{} }, nil, 3, "entry has no time"},
+		{"a merge with no time", func(r *githubStackRecord) { r.Stack[0].MergedAt = &time.Time{} }, nil, 3, "merge with no time"},
+		{"merges that are the layers' own heads", func(r *githubStackRecord) {
+			for i := range r.Stack {
+				r.Stack[i].MergeCommitSHA = r.Stack[i].Head
+				r.MergeCommits[i].SHA = r.Stack[i].Head
+				if i > 0 {
+					r.MergeCommits[i].Parents = []string{r.Stack[i-1].Head}
+				}
+			}
+			r.MergeCommits[3].Parents = []string{r.Stack[2].Head}
+		}, nil, 1, "its own head"},
+		{"main's tree after the last merge is not the tested tree", func(r *githubStackRecord) { r.MergeCommits[3].Tree = "other-tree" }, nil, 1, "not the tested tree"},
+		{"main's last merge commit has no tree", func(r *githubStackRecord) { r.MergeCommits[3].Tree = "" }, nil, 3, "records no tree"},
+		{"the pushed stack's call refused for a rate limit", func(r *githubStackRecord) {
+			stackRequestRefused(r.Pushed.MergeAsync, http.StatusTooManyRequests, "API rate limit exceeded")
+		}, nil, 3, "GitHub did not judge the stack"},
+		{"the pushed stack's call refused for a permission", func(r *githubStackRecord) {
+			stackRequestRefused(r.Pushed.MergeAsync, http.StatusForbidden, "Resource not accessible by integration")
+		}, nil, 3, "GitHub did not judge the stack"},
+		{"the first call refused for a rate limit", func(r *githubStackRecord) {
+			stackRequestRefused(r.MergeAsync, http.StatusTooManyRequests, "API rate limit exceeded")
+		}, nil, 3, "GitHub did not judge the stack"},
+		{"GitHub merged the pushed stack", func(r *githubStackRecord) {
+			r.Pushed.MergeAsync.Result, r.Pushed.MergeAsync.ResultMessage = "merged", ""
+		}, nil, 1, "result is merged"},
+		{"the pushed stack enqueued and never seen queued", func(r *githubStackRecord) {
+			r.Pushed.MergeAsync.Result, r.Pushed.MergeAsync.ResultMessage = "enqueued", ""
+		}, nil, 3, "no queue read showed its layers queued"},
+		{"the pushed stack's layer 2 at its old head at the end", func(r *githubStackRecord) { r.Pushed.Final[1].Head = "head-6" }, nil, 3, "not the pushed commit"},
+		{"the pushed stack's final state of other pull requests", func(r *githubStackRecord) {
+			for i := range r.Pushed.Final {
+				r.Pushed.Final[i].Number += 100
+			}
+		}, nil, 3, "not its layers"},
+		{"layer 2 pushed before its tests", func(r *githubStackRecord) { r.Pushed.PushedAt = stackAt("10:03:02") }, nil, 3, "after its tests"},
+		{"layer 2's tests unrecorded", func(r *githubStackRecord) { r.Pushed.TestedChecks = nil }, nil, 3, "no passed pr-title check"},
+		{"replayed with --layers 4", func(*githubStackRecord) {}, []string{"--layers", "4"}, 1, "does not match --layers"},
+		{"a record of cybermonklabs/legion", func(r *githubStackRecord) { r.Repo = "CyberMonkLabs/Legion" }, nil, 1, "not a scratch repository"},
+		{"a record that names no repository", func(r *githubStackRecord) { r.Repo = "" }, nil, 3, "names no repository"},
+		{"a disabled ruleset", func(r *githubStackRecord) { r.Ruleset.Enforcement = "disabled" }, nil, 1, "enforcement is disabled"},
+		{"a ruleset that only evaluates", func(r *githubStackRecord) { r.Ruleset.Enforcement = "evaluate" }, nil, 1, "enforcement is evaluate"},
+		{"a ruleset that records no enforcement", func(r *githubStackRecord) { r.Ruleset.Enforcement = "" }, nil, 3, "records no enforcement"},
+		{"the pushed stack's request still pending", func(r *githubStackRecord) {
+			r.Pushed.MergeAsync.Result, r.Pushed.MergeAsync.ResultMessage = "pending", ""
+		}, nil, 3, "never ended"},
+		{"a pushed layer still queued at the end", func(r *githubStackRecord) { r.Pushed.FinalQueue = []int{5} }, nil, 3, "still queued"},
+		{"a layer merged before the last merge group passed", func(r *githubStackRecord) {
+			stackMergedAt(r, "10:01:22")
+		}, nil, 1, "merged before the last merge group passed"},
+		{"the final merge group out of order", func(r *githubStackRecord) { r.Groups[3].Members = []int{1, 2, 4, 3} }, nil, 1, "not the stack in stack order"},
+		{"no AddedToMergeQueueEvent for the plain pull request", func(r *githubStackRecord) { r.Timeline = r.Timeline[:3] }, nil, 3, "#4 has no AddedToMergeQueueEvent"},
+		{"the stack shown queued 5m01s after the answer", func(r *githubStackRecord) {
+			r.QueueReads[2] = queueOrder{At: stackAt("10:06:01.400"), Entries: []int{1, 2, 3}}
+			r.QueueReads[3] = queueOrder{At: stackAt("10:06:07"), Entries: []int{1, 2, 3, 4}}
+			entered := stackAt("10:06:02")
+			r.PlainEnteredAt = &entered
+			r.Timeline[3].At = stackAt("10:06:03")
+			for i := range r.Groups {
+				r.Groups[i].CheckAt = stackAt(fmt.Sprintf("10:06:2%d", i))
+			}
+			stackMergedAt(r, "10:06:40", "10:06:41", "10:06:42", "10:06:43")
+		}, nil, 1, "5m1s after the merge-async answer"},
+		{"the last merge group not at the tested tree", func(r *githubStackRecord) {
+			r.Groups[3].Tree, r.Groups[3].CheckConclusion = "other-tree", "failure"
+		}, nil, 1, "did not pass at the tested tree"},
+		{"GitHub failed the stack's merge request", func(r *githubStackRecord) { r.MergeAsync.Result = "failed" }, nil, 1, "refused or failed"},
+		{"the plain pull request never entered", func(r *githubStackRecord) {
+			r.PlainEnteredAt = nil
+			r.QueueReads[3].Entries = []int{1, 2, 3}
+		}, nil, 1, "never entered"},
+		{"replayed with --no-wait", func(*githubStackRecord) {}, []string{"--no-wait"}, 1, "does not match --no-wait"},
+		{"replayed with --last-group-differs", func(*githubStackRecord) {}, []string{"--last-group-differs"}, 1, "does not match --last-group-differs"},
+		{"the ruleset does not require merge-bot", func(r *githubStackRecord) {
+			r.Ruleset.Rules[0].Parameters.RequiredChecks = r.Ruleset.Rules[0].Parameters.RequiredChecks[:1]
+		}, nil, 1, "does not require merge-bot"},
+		{"two final merge groups", func(r *githubStackRecord) {
+			r.Groups = slices.Insert(r.Groups, 3, measuredGroup{HeadSHA: "group-4a", Tree: "part-4a", Members: []int{1, 2, 3, 4}, CheckConclusion: "failure", CheckAt: stackAt("10:01:22.500")})
+		}, nil, 1, "multiple final merge groups"},
+		{"a pushed layer without its stack object", func(r *githubStackRecord) { r.Pushed.Stack[1].Stack = nil }, nil, 3, "pushed stack layer #6 has no stack object"},
+		{"the pushed stack's merge-async at layer 2's head", func(r *githubStackRecord) { r.Pushed.MergeAsync.SHA = "head-6" }, nil, 1, "the pushed stack's merge-async named #7 at head-6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[githubStackRecord](t, "github-stack", "pass")
+			tc.change(&r)
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "changed.json")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkStackReplay(t, path, tc.flags, tc.code, tc.fault)
 		})
 	}
 }
@@ -140,10 +314,12 @@ type stackStandIn struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	onlyTop       bool // queue only the requested layer
-	outOfOrder    bool // queue the stack's top two layers swapped
-	enqueueBroken bool // queue a stack that lost its linear history instead of failing it
-	noStack       int  // a pull request answered without its stack object
+	onlyTop       bool   // queue only the requested layer
+	outOfOrder    bool   // queue the stack's top two layers swapped
+	enqueueBroken bool   // queue a stack that lost its linear history instead of failing it
+	failFirst     bool   // fail the first stack's merge request
+	noStack       int    // a pull request answered without its stack object
+	fullName      string // the name GitHub answers for acme/spike, as for a renamed repository
 
 	commits   map[string]standCommit
 	trees     map[string][]string // tree id to its sorted paths
@@ -159,6 +335,7 @@ type stackStandIn struct {
 	reads     int // queue reads
 	changedAt int // the read count when the queue last changed; groups show from the next read
 
+	requests    []string // every request, as its method and path
 	asyncCalls  []int
 	enqueued    []int
 	dequeued    []int
@@ -272,7 +449,7 @@ func (s *stackStandIn) post(sha, conclusion string, at time.Time) {
 	for i, n := range members {
 		merged := at.Add(time.Duration(i+1) * time.Second)
 		squash := fmt.Sprintf("squash-%d", n)
-		s.commits[squash] = standCommit{tree: s.commits[s.prs[n].head].tree, parents: []string{s.main}}
+		s.commits[squash] = standCommit{tree: s.treeOf(append(slices.Clone(s.trees[s.commits[s.main].tree]), s.trees[s.commits[s.prs[n].head].tree]...)), parents: []string{s.main}}
 		s.main = squash
 		s.prs[n].merged, s.prs[n].squash = &merged, squash
 	}
@@ -286,6 +463,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.requests = append(s.requests, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -296,7 +474,11 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 		case r.URL.Path == "/graphql":
 			s.graphql(w, body)
 		case path == "":
-			answer(map[string]string{"default_branch": "main"})
+			name := s.fullName
+			if name == "" {
+				name = "acme/spike"
+			}
+			answer(map[string]string{"full_name": name, "default_branch": "main"})
 		case path == "/rulesets":
 			answer([]map[string]int{{"id": 12331919}})
 		case path == "/rulesets/12331919":
@@ -382,7 +564,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				http.Error(w, `{"status":"failed","details":{"message":"not a stack layer at that head"}}`, http.StatusUnprocessableEntity)
 				return
 			}
-			broken := false
+			broken := s.failFirst && len(s.asyncs) == 0
 			for k := 1; k <= i; k++ {
 				broken = broken || !slices.Contains(s.commits[s.prs[layers[k]].head].parents, s.prs[layers[k-1]].head)
 			}
@@ -407,7 +589,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			answer(map[string]any{"id": 1, "name": body["name"], "head_sha": sha, "conclusion": body["conclusion"], "completed_at": at, "app": map[string]int64{"id": queueWriterAppID}})
 		case strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
 			sha := strings.TrimSuffix(strings.TrimPrefix(path, "/commits/"), "/check-runs")
-			answer(map[string]any{"total_count": 1, "check_runs": []map[string]any{{"id": 2, "name": "pr-title", "head_sha": sha, "status": "completed", "conclusion": "success", "app": map[string]int64{"id": 15368}}}})
+			answer(map[string]any{"total_count": 1, "check_runs": []map[string]any{{"id": 2, "name": "pr-title", "head_sha": sha, "status": "completed", "conclusion": "success", "completed_at": time.Now().UTC(), "app": map[string]int64{"id": 15368}}}})
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
@@ -593,4 +775,26 @@ func TestGithubStackStandIn(t *testing.T) {
 			t.Fatalf("pushed stack: %d merge groups posted, merged %v %v %v", posted, s.prs[5].merged, s.prs[6].merged, s.prs[7].merged)
 		}
 	})
+	t.Run("a failed stack request under --no-wait fails without waiting for the queue", func(t *testing.T) {
+		fastStackBounds(t)
+		s := newStackStandIn(t)
+		s.failFirst = true
+		code, out, replay := runStackAgainst(t, s, "--no-wait")
+		if code != 1 || replay != 1 || !strings.Contains(out, "refused or failed") || !slices.Contains(s.dequeued, 4) {
+			t.Fatalf("live exit %d, replay exit %d, dequeued %v: %s", code, replay, s.dequeued, out)
+		}
+	})
+	// GitHub answers a renamed repository's old name with the repository it now names, and re-sends
+	// a write there, so the run must refuse by the name GitHub answers before it reads anything else.
+	for label, name := range map[string]string{"the production repository": "cybermonklabs/legion", "another repository": "acme/renamed"} {
+		t.Run("a --repo that GitHub answers as "+label+" is refused before any other request", func(t *testing.T) {
+			fastStackBounds(t)
+			s := newStackStandIn(t)
+			s.fullName = name
+			code, out, _ := runStackAgainst(t, s)
+			if code != 3 || !strings.Contains(out, "not a scratch repository") || !slices.Equal(s.requests, []string{"GET /repos/acme/spike"}) {
+				t.Fatalf("live exit %d, requests %v: %s", code, s.requests, out)
+			}
+		})
+	}
 }

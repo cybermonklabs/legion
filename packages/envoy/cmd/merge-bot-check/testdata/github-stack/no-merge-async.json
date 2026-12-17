@@ -5,6 +5,7 @@
   "no_wait": false,
   "ruleset": {
     "id": 12331919,
+    "enforcement": "active",
     "bypass_actors": [],
     "rules": [
       {
@@ -139,6 +140,10 @@
   "merge_async": null,
   "queue_reads": [
     {
+      "at": "2026-12-17T10:00:59.800Z",
+      "entries": []
+    },
+    {
       "at": "2026-12-17T10:01:03Z",
       "entries": []
     },
@@ -216,18 +221,22 @@
   "merge_commits": [
     {
       "sha": "squash-1",
+      "tree": "main-1",
       "parents": ["base"]
     },
     {
       "sha": "squash-2",
+      "tree": "main-2",
       "parents": ["squash-1"]
     },
     {
       "sha": "squash-3",
+      "tree": "main-3",
       "parents": ["squash-2"]
     },
     {
       "sha": "squash-4",
+      "tree": "tested-tree",
       "parents": ["squash-3"]
     }
   ],
@@ -310,6 +319,19 @@
       }
     ],
     "tested_tree": "pushed-tested-tree",
+    "tested_checks": [
+      {
+        "id": 206,
+        "name": "pr-title",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-17T10:03:40Z",
+        "head_sha": "head-6",
+        "app": {
+          "id": 15368
+        }
+      }
+    ],
     "pushed_head": "head-6-pushed",
     "pushed_at": "2026-12-17T10:04:00Z",
     "merge_async": {

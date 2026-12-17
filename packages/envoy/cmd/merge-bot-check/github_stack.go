@@ -70,17 +70,22 @@ type queueOrder struct {
 
 type mergeCommit struct {
 	SHA     string   `json:"sha"`
+	Tree    string   `json:"tree"`
 	Parents []string `json:"parents"`
 }
 
 // pushedStackRecord is the second case: a stack whose layer 2 gets a commit after its tests, then
 // entered at its top layer's tested head.
 type pushedStackRecord struct {
-	Stack      []stackLayer    `json:"stack"`
-	TestedTree string          `json:"tested_tree"`
-	PushedHead string          `json:"pushed_head"`
-	PushedAt   time.Time       `json:"pushed_at"`
-	MergeAsync *mergeAsyncCall `json:"merge_async"`
+	Stack      []stackLayer `json:"stack"`
+	TestedTree string       `json:"tested_tree"`
+	// TestedChecks are layer 2's check runs at its tested head, read once its required checks passed.
+	TestedChecks []checkRun      `json:"tested_checks"`
+	PushedHead   string          `json:"pushed_head"`
+	PushedAt     time.Time       `json:"pushed_at"`
+	MergeAsync   *mergeAsyncCall `json:"merge_async"`
+	// QueueReads are the queue reads after GitHub enqueued the stack.
+	QueueReads []queueOrder    `json:"queue_reads"`
 	Groups     []measuredGroup `json:"groups"`
 	// FinalQueue is the queue read after the request ended. Nil means unread.
 	FinalQueue []int `json:"final_queue"`
