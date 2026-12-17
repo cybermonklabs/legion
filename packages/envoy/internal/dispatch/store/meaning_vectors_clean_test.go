@@ -199,8 +199,10 @@ func TestACleanLeavesAPartitionAnotherProcessIsCleaning(t *testing.T) {
 // against VACUUM, so the clean's partition VACUUM waits. While it waits, the pool has nothing to
 // lend (an acquire bounded at 500 ms fails), and pg_stat_activity, read on a connection of the
 // test's own, lists two of the store's connections. Once the lock is released the clean answers
-// MeaningVectorCleaned, which it can read only from its connection's notices, and the pool lends a
-// connection again: the control that the clean worked on the connection it took.
+// MeaningVectorCleaned, which it can read only from its connection's notices; no session named for
+// the pass is left in the database, so the clean's connection did not go back to the pool with its
+// name; and the pool lends a connection again: the control that the clean worked on the connection
+// it took.
 func TestACleanHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	t.Parallel()
 	const budget = 2
@@ -276,6 +278,22 @@ func TestACleanHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	}
 	if got := <-cleaned; got.err != nil || got.clean.Outcome != MeaningVectorCleaned {
 		t.Fatalf("control: once the lock was released the clean answered %+v, %v; want MeaningVectorCleaned", got.clean, got.err)
+	}
+	// The clean's connection carries the pass's session name, which the owner repair's wait leaves
+	// out, so it must not go back to the pool: once its backend ends, no session of that name is
+	// left in the database.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		var named int
+		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and application_name = $1`, MeaningVectorPassApplicationName).Scan(&named); err != nil {
+			t.Fatal(err)
+		}
+		if named == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the clean %d sessions named %q are left in the database: its connection went back to the pool", named, MeaningVectorPassApplicationName)
+		}
 	}
 	bounded, cancel = context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

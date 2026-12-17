@@ -683,8 +683,9 @@ func unlockMigrations(conn *pgxpool.Conn) {
 // the store's clock: it guards a transport that has failed, which no test waits out, and on a fake
 // clock that a test never moves it would bound nothing, as pgmigrate's lock watch says of the
 // bound on the close of its own connection. Its callers: a failed lock, whose connection may hold
-// the key (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes), and
-// freeKeyThenClose, which ends a connection that held a key once it has tried to free it.
+// the key (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes), freeKeyThenClose,
+// which ends a connection that held a key once it has tried to free it, and
+// CleanMeaningVectorPartition, whose connection keeps the clean's session name and bounds.
 func (s *Store) closeAndDrop(ctx context.Context, pooled *pgxpool.Conn) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
 	defer cancel()
