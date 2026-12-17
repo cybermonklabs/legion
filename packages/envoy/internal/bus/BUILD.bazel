@@ -165,6 +165,7 @@ go_test(
         "kv_catchup_test.go",
         "kv_create_missing_test.go",
         "kv_create_test.go",
+        "kv_default_wait_test.go",
         "kv_delete_at_read_test.go",
         "kv_delete_within_test.go",
         "kv_denied_test.go",

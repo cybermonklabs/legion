@@ -906,9 +906,10 @@ func boundScaledTo(bound, budget time.Duration) time.Duration {
 // in a build whose budget is shorter (shortBudgetListenerBinary), whose clients keep the bus's own
 // waits. listenerDialOptions hands them to every bus client the listener connects (after
 // natsStart.options' storeRequestWaitBuild wait, so they win in the alone rigs). They reach the
-// waits bus.WithRequestWait names, and neither a JetStream context a package opens on the client's
-// connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a deadline
-// the bus arms from bus.RequestTimeout itself.
+// waits bus.WithRequestWait names, the default of each jetstream handle the bus opens on the
+// client's connection among them (bus.WithJetStreamDefaultTimeout), and neither a JetStream
+// context a package opens on that connection with a MaxWait of its own (store.Open,
+// session.OpenSessionRegistry) nor a deadline the bus arms from bus.RequestTimeout itself.
 func listenerRequestWaitOptions() []bus.ConnectOption {
 	if listenerSendRequestBudget <= sendRequestBudget {
 		return nil

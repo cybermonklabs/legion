@@ -91,7 +91,7 @@ type connectOpts struct {
 	// zero or less for RequestTimeout.
 	bucketReadTimeout time.Duration
 	// jetStreamDefaultTimeout is WithJetStreamDefaultTimeout's default timeout of the jetstream
-	// handles the bus opens on the client's connection, zero or less for nats.go's own.
+	// handles the bus opens on the client's connection, zero or less for the client's request wait.
 	jetStreamDefaultTimeout time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
@@ -560,7 +560,10 @@ func WithReconnectWait(d time.Duration) DialOption {
 // shares, which the bus bounds whatever its callers' ctx (sendStreamRead; streamReadWait,
 // sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. It also bounds the create
 // of each watcher of a KV handle on the client's connection (KeyValue.WatchKeys and
-// WatchFilteredKeys), in place of nats.go's own five seconds, on the client's clock (WithClock),
+// WatchFilteredKeys), in place of nats.go's own five seconds, on the client's clock (WithClock).
+// It is the default timeout of each jetstream handle the bus opens on the client's connection too,
+// where WithJetStreamDefaultTimeout set none (jetStreamOptions): the bound of a call through such
+// a handle whose context names no deadline, on the wall clock.
 // and ends nothing once the create has returned (watchWithin). 0, the default, keeps the
 // bus's waits. A deadline the bus arms itself from RequestTimeout is no such wait: it runs on the
 // client's clock (WithClock). A request the test expects to go unanswered may take the short value,
@@ -1014,7 +1017,7 @@ type Client struct {
 	// client connects and never changed.
 	bucketReadTimeout time.Duration
 	// jetStreamDefaultTimeout is WithJetStreamDefaultTimeout's default timeout of each jetstream
-	// handle the bus opens on the client's connection, zero or less for nats.go's own, read through
+	// handle the bus opens on the client's connection, zero or less for the client's request wait, read through
 	// jetStreamOptions. It is set before the client connects and never changed.
 	jetStreamDefaultTimeout time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
