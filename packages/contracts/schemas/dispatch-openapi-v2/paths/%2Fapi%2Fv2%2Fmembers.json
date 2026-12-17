@@ -80,8 +80,7 @@
       "min_limit": 1
     },
     "x-oauth-scopes": [
-      "person",
-      "approve"
+      "person"
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,

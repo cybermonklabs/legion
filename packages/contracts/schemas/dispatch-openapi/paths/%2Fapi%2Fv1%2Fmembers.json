@@ -72,8 +72,7 @@
     },
     "x-auth": "any",
     "x-oauth-scopes": [
-      "person",
-      "approve"
+      "person"
     ]
   }
 }

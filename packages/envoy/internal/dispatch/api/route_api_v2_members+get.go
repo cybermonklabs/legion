@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:       pageQuery{},
 		List:        listBounds{Default: maxMemberPage, Max: maxMemberPage},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[model.Member]{}},
-		OAuthScopes: v2SettlesScope,
+		OAuthScopes: v2PersonScope,
 		Resource:    "members", Kind: kindCollection, Key: "{email}",
 		Refusals: listRefusals(adminRequiredRefusal),
 	}
