@@ -1,21 +1,22 @@
 name: CI (approved head)
 
 # A pull request's run of ci.yaml runs its test jobs only while an approving review stands on it
-# (ci.yaml's targets job, `targets.py gate`): a head pushed before the approval ran pr-title and
-# targets and posted no ci-ok. When an approving review comes, this workflow re-runs that run of
-# the pull request's current head, whose new attempt reads the approval and tests the head; its
-# event stays pull_request, so its ci-ok is the head's under the same check name, workflow and
-# event. A later push tests at once, since the repository keeps an approval through pushes. A
-# dismissal re-runs nothing.
+# (ci.yaml's gate job, gate.py): a head pushed before the approval ran gate, targets and pr-title
+# and posted no ci-ok. When an approving review comes, this workflow re-runs that run of the pull
+# request's current head (cancelling it first where it has not ended), whose new attempt reads the
+# approval and tests the head; its event stays pull_request, so its ci-ok is the head's under the
+# same check name, workflow and event. A later push tests at once, since the repository keeps an
+# approval through pushes. A dismissal re-runs nothing. Where its job fails, a re-run of that job
+# starts the tests.
 # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
 on:
   pull_request_review:
     types: [submitted]
 
-# Keyed by the pull request and its head, as ci.yaml's runs are, and never cancelled: a second
-# approval of the same head waits for the first and then finds the head tested or under test.
+# One at a time for a pull request, never cancelled: a second approval, of this head or another,
+# waits for the first and then finds the head tested or under test.
 concurrency:
-  group: ci-approved-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  group: ci-approved-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 permissions: {}
@@ -26,10 +27,10 @@ jobs:
   start-tests:
     if: github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 75
     env:
-      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # pull-requests: read for the pull request's read; actions: write for the one re-run.
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    # pull-requests: read for the pull request's read; actions: write to cancel and re-run one run.
     permissions:
       contents: read
       pull-requests: read
