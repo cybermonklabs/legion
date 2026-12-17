@@ -610,20 +610,19 @@ async function deletions(
       "table_header_row",
     ]);
 
-    // Each page sends its deletion; what either page writes after it is held from then on.
-    // Each transport numbers its own page's frames, so each page's hold starts after its own
-    // deletion: one threshold for both lets a repair of the page whose numbers run lower through.
-    const repairsAfter = (deletion: DocumentFrame) => (frame: DocumentFrame) =>
-      (frame.sync === "update" || frame.sync === "step2") && frame.index > deletion.index;
-    const answered = async (page: OnePage, deletion: DocumentFrame) =>
-      expect
+    // Each page sends its deletion and goes on holding what it writes after it. The second page
+    // receives the first deletion before it sends its own, and its editor's repair of the merged
+    // table is written then, after its deletion: a release of all it holds would send that too.
+    const sendDeletion = async (page: OnePage, deletion: DocumentFrame) => {
+      await page.transport.sendHeldClientFrames((frame) => frame.index <= deletion.index);
+      await expect
         .poll(() => answerStatus(page.transport, deletion.socket, deletion), {
           message: `the server answered the deletion from ${page.process}`,
           timeout: 30_000,
         })
         .toBe(1);
-    await first.transport.releaseClientFrames(repairsAfter(deletionOne));
-    await answered(first, deletionOne);
+    };
+    await sendDeletion(first, deletionOne);
     await expect
       .poll(
         async () => {
@@ -636,8 +635,7 @@ async function deletions(
         }
       )
       .toEqual(["table_header_row", "table_row"]);
-    await second.transport.releaseClientFrames(repairsAfter(deletionTwo));
-    await answered(second, deletionTwo);
+    await sendDeletion(second, deletionTwo);
     // Each page's editor builds the merged table, a header row with no body row, as it stands
     // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in
     // packages/proof-editor's `src/table-repair.ts`) then inserts a body row of empty cells after
