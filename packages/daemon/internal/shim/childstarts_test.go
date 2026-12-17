@@ -36,19 +36,20 @@ var shimHeldStarts = map[string]struct {
 // The shim's process — `legion worker-shim`, the subreaper of what it starts under --reap-orphans
 // (Config.ReapOrphans) — reaps every exited child its guard does not hold, so every child that
 // process starts and waits for itself must start through that guard (subreaper.Guard's Start, or
-// its Starter wherever code takes a procgroup.Starter): Oh My Pi, the secrets keygen and renewer,
-// every command the daemon asks for and the warm-up's codegraph. This check walks the call graph
-// from shim.Run, and from workspace.WarmCodegraphIndex, which `legion worker-shim` hands the shim
-// as Config.WarmCodegraph (cmd/legion's TestTheWorkerShimWarmsWithTheWorkspacesWarmUp holds it to
-// that function), since a function stored in a field the walk does not follow from the store; it
-// fails on every start it reaches that shimHeldStarts does not hold, naming the call site and a
-// path to it. A start through procgroup.NoReaper counts as such a start.
+// its Starter wherever code takes a procgroup.Starter): Oh My Pi, the secrets keygen, renewer and
+// gh-airlock keeper, every command the daemon asks for and the warm-up's codegraph. This check
+// walks the call graph from shim.Run, and from workspace.WarmCodegraphIndex, which `legion
+// worker-shim` hands the shim as Config.WarmCodegraph (cmd/legion's
+// TestTheWorkerShimWarmsWithTheWorkspacesWarmUp holds it to that function), since a function
+// stored in a field the walk does not follow from the store; it fails on every start it reaches
+// that shimHeldStarts does not hold, naming the call site and a path to it. A start through
+// procgroup.NoReaper counts as such a start.
 //
 // It cannot pass by reading nothing: its control plants a start where each of the shim's children
 // starts, as it would be with the guard left out, and must see each one named: Oh My Pi's spawn,
-// the keygen's run, the renewer's start inside the goroutine that keeps it, procgroup.NoReaper
-// given to the commands the daemon asks for in place of the guard's starter, and the warm-up's
-// codegraph run in the workspace package, which only the second root reaches.
+// the keygen's run, the renewer's and the keeper's start inside the goroutine that keeps each,
+// procgroup.NoReaper given to the commands the daemon asks for in place of the guard's starter,
+// and the warm-up's codegraph run in the workspace package, which only the second root reaches.
 func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 	t.Run("this tree", func(t *testing.T) {
 		sites := map[string][]startwalk.Start{}
@@ -84,7 +85,7 @@ func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 		for _, want := range []struct{ what, caller string }{
 			{"Oh My Pi's spawn with a bare cmd.Start", "(*" + shimPackage + ".shim).spawnOnce"},
 			{"the keygen's run with a bare cmd.Run", "(*" + shimPackage + ".shim).identity"},
-			{"the renewer's start with a bare cmd.Start, in the goroutine that keeps it", "(*" + shimPackage + ".shim).startRenewer$1"},
+			{"the renewer's and the keeper's start with a bare cmd.Start, in the goroutine that keeps each", "(*" + shimPackage + ".shim).restarting$1"},
 			{"procgroup.NoReaper in place of the guard's starter", "github.com/sjawhar/legion/daemon/internal/procgroup.NoReaper"},
 			{"the warm-up's codegraph run with a bare cmd.Run", workspacePackage + ".runCodegraph"},
 		} {
