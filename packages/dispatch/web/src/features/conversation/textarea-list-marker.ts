@@ -292,6 +292,15 @@ export function innerLead(text: string, start: number, head: ListMarker): string
   return `${quotes}${" ".repeat(head.indent + quoteSpace)}`;
 }
 
+/** Whether a footnote's label stands before the marker `head` reads on the line that starts at
+ *  `start`: a split at the start of that item keeps the label on its own line, with the new empty
+ *  item, and the split item's line takes the definition's indent in place of its own prefix. */
+export function labelBeforeMarker(text: string, start: number, head: ListMarker): boolean {
+  return sourceLine(text, start).pieces.some(
+    (piece) => piece.kind === "label" && piece.end <= head.at
+  );
+}
+
 /** A blank line inside the quotes of the line that starts at `start` that end by `prefixEnd`, as a
  *  marker (`ListMarker`) or `lineView` reads them: those quotes, with no blank after the last, and
  *  a line break. A list marker before a quote is written as spaces of its columns (`sourceLead`),

@@ -86,6 +86,11 @@ export function sibling(
   return siblings[siblings.indexOf(block) + step];
 }
 
+/** The first block that `holder` holds among `blocks`, a reading's. */
+export function firstIn(blocks: readonly ReadBlock[], holder: ReadBlock): ReadBlock | undefined {
+  return blocks.find((each) => each.holder === holder);
+}
+
 /** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
  *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
  *  opens with GFM's box (`taskBoxAt`) where GFM reads an item's task box (`opensTaskWords`); none

@@ -254,14 +254,22 @@ export function opensTaskWords(text: string, itemAt: number, at: number, end: nu
 /** The task's box that opens the words of `item`, whose marker `head` reads, on the line after a
  *  marker that nothing follows, where GFM reads it as the item's task box (`boxOpensBelow`): where
  *  it starts (`at`), its source with the blanks after it on its line (`box`), as `markerLineBox`
- *  gives a box on the marker line, and, where it ends its line, where GFM's words start on the next
- *  line (`opening`, `afterTaskBox`), as after a box alone on the marker line. GFM and the Proof
- *  editor read it as the item's task box. Undefined for any other item. */
+ *  gives a box on the marker line, where GFM's words start past it (`words`, `afterTaskBox`), and,
+ *  where the box ends its line, that same place on the next line (`opening`), as after a box alone
+ *  on the marker line. GFM and the Proof editor read it as the item's task box, and the editor's
+ *  caret has no place before those words. Undefined for any other item. */
 export function boxBelowMarker(
   text: string,
   item: Item,
   head: ListMarker
-): { readonly at: number; readonly box: string; readonly opening: number | undefined } | undefined {
+):
+  | {
+      readonly at: number;
+      readonly box: string;
+      readonly words: number;
+      readonly opening: number | undefined;
+    }
+  | undefined {
   const first = item.children[0];
   const at = first?.position?.start.offset;
   const end = first?.position?.end.offset;
@@ -269,8 +277,8 @@ export function boxBelowMarker(
   const lineEnd = lineEndAt(text, at);
   const blanks = /^[ \t]*/.exec(text.slice(at + TASK_BOX_WIDTH, lineEnd))?.[0] ?? "";
   const box = text.slice(at, at + TASK_BOX_WIDTH + blanks.length);
-  const opening = at + box.length < lineEnd ? undefined : afterTaskBox(text, at, end);
-  return { at, box, opening };
+  const words = afterTaskBox(text, at, end);
+  return { at, box, opening: at + box.length < lineEnd ? undefined : words, words };
 }
 
 /** Where the words of `item`, whose marker `head` reads, start past the task's box that opens
@@ -350,7 +358,7 @@ export function wordsSplitPlace(
 /** Where a list Tab puts `offset`, on the marker line whose marker `head` reads: as `itemPlace`
  *  reads it, but at the start of the words of `item`, the item `head` marks, where its marker line
  *  holds none and its first paragraph goes on past it (`openingWords`), past a task's box that
- *  opens them there (`wordsAfterBoxBelow`). If blanks follow an empty non-task item's marker, its
+ *  opens them there (`boxBelowMarker`). If blanks follow an empty non-task item's marker, its
  *  one place is one character past the marker: its content column after a space, or the column a
  *  tab reaches, a spelling the editor never writes. A bare marker keeps its end, where Tab writes
  *  the space the caret then goes past. */
@@ -363,7 +371,7 @@ export function wordsPlace(
   const words =
     item === undefined
       ? undefined
-      : (wordsAfterBoxBelow(text, item, head) ?? openingWords(text, item, head));
+      : (boxBelowMarker(text, item, head)?.words ?? openingWords(text, item, head));
   if (words !== undefined) return words;
   if (blankStart(head) && head.padding !== "") return head.tokenEnd + 1;
   return itemPlace(text, head, offset);
@@ -562,7 +570,7 @@ export interface NewlineItem {
  *  start of that paragraph, where the editor's caret enters the item, and the key acts as it does
  *  there, but for a caret at that line's end, which stands after a hard break the words open with,
  *  as at the end of any line a hard break ends. So does a caret on the line of a task's box that
- *  opens the item's words below such a marker line (`wordsAfterBoxBelow`), before those words. On
+ *  opens the item's words below such a marker line (`boxBelowMarker`), before those words. On
  *  a later line of one of its paragraphs, lazy or indented, a line that only looks like a marker
  *  included, on the first line of its first paragraph where its marker line holds nothing after
  *  the marker (`continuedLine`), and on the first line of a later paragraph that it holds right
@@ -589,7 +597,7 @@ export function newlineItem(text: string, caret: number): NewlineItem | undefine
     const first = held.item.children[0]?.position?.start.offset;
     const boxWords =
       first !== undefined && lineStart(text, first) === caretLine
-        ? wordsAfterBoxBelow(text, held.item, own.head)
+        ? boxBelowMarker(text, held.item, own.head)?.words
         : undefined;
     const opensWords =
       boxWords !== undefined && caret < boxWords && caret < lineEndAt(text, caretLine);

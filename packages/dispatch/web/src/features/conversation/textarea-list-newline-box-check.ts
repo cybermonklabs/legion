@@ -28,6 +28,7 @@ import {
   type BlockImages,
   blockImages,
   boxAlone,
+  firstIn,
   movedReading,
   placements,
   type ReadBlock,
@@ -276,11 +277,6 @@ function take(matched: Matched, block: ReadBlock): boolean {
   if (matched.taken.has(block)) return false;
   matched.taken.add(block);
   return true;
-}
-
-/** The first block that `holder` holds among `blocks`, a reading's. */
-function firstIn(blocks: readonly ReadBlock[], holder: ReadBlock): ReadBlock | undefined {
-  return blocks.find((each) => each.holder === holder);
 }
 
 /** Check 1 on `block`, the item a split names, whose holder's image `expected` holds: the split

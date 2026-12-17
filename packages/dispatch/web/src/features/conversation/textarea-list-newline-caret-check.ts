@@ -1,6 +1,12 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import { afterOpeners, codeBetween, splitMarks, trailingBreakAt } from "./textarea-list-inline";
-import { markerAt, markerToken, TASK_BOX_WIDTH, uncheckedBox } from "./textarea-list-marker";
+import {
+  labelBeforeMarker,
+  markerAt,
+  markerToken,
+  TASK_BOX_WIDTH,
+  uncheckedBox,
+} from "./textarea-list-marker";
 import type { Failure, FormReading, Named, SplitIntent } from "./textarea-list-newline-contract";
 import {
   markerLineBox,
@@ -8,7 +14,7 @@ import {
   newlineItem,
   wordsSplitPlace,
 } from "./textarea-list-place";
-import type { ReadBlock } from "./textarea-list-readback";
+import { firstIn, type ReadBlock } from "./textarea-list-readback";
 import { lineEndAt, lineStart } from "./textarea-list-reading";
 
 /** Where the newline key's contract (`checkedNewline`) puts the caret: the caret a form leaves,
@@ -19,7 +25,7 @@ import { lineEndAt, lineStart } from "./textarea-list-reading";
 /** What the caret's check reads of a form that check 1 matched to the intent (`boxReadsIntent`):
  *  the form (`FormReading`) and the images in it of the item a split names (`kept`) and of the item
  *  it adds (`added`). */
-export interface CaretForm extends FormReading {
+interface CaretForm extends FormReading {
   readonly kept: ReadBlock | undefined;
   readonly added: ReadBlock | undefined;
 }
@@ -31,7 +37,7 @@ export interface CaretForm extends FormReading {
  *  marker line where that line holds nothing past the marker. */
 function itemOpening(check: CaretForm, item: ReadBlock): number {
   const { after, leafOf, written } = check;
-  const first = after.find((each) => each.holder === item);
+  const first = firstIn(after, item);
   const end = lineEndAt(written, item.at);
   if (first === undefined || first.at > end) return end;
   if (first.kind !== "paragraph") return first.at;
@@ -51,7 +57,7 @@ function itemOpening(check: CaretForm, item: ReadBlock): number {
  *  The end of the box's line where the words do not go on past it. */
 function keptBoxCaret(check: CaretForm, item: ReadBlock): number {
   const { after, leafOf, written } = check;
-  const first = after.find((each) => each.holder === item);
+  const first = firstIn(after, item);
   const lineEnd = lineEndAt(written, first?.at ?? item.at);
   const node = first === undefined ? undefined : leafOf(first);
   if (first === undefined || node?.type !== "paragraph" || first.end <= lineEnd) return lineEnd;
@@ -81,13 +87,13 @@ function keptBoxCaret(check: CaretForm, item: ReadBlock): number {
  *  new item opens with no words. */
 function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): number | undefined {
   const { after, before, leafOf, names, text, written } = check;
-  const opening = after.find((each) => each.holder === fresh);
+  const opening = firstIn(after, fresh);
   const node = names.paragraph === undefined ? undefined : leafOf(names.paragraph);
   const own = opening === undefined ? undefined : leafOf(opening);
   if (opening === undefined || node?.type !== "paragraph" || own?.type !== "paragraph") {
     return undefined;
   }
-  const box = before.find((each) => each.holder === names.item);
+  const box = firstIn(before, names.item);
   let start = opening.at;
   if (split.box && box !== undefined) {
     const line = text.slice(box.at + TASK_BOX_WIDTH, lineEndAt(text, box.at));
@@ -188,9 +194,7 @@ export function intentFault(text: string, names: Named, caret: number): string |
   if (intent.kind !== "split") return undefined;
   const { head, lead } = located;
   const start = lineStart(text, head.at);
-  const labeled = sourceLine(text, start).pieces.some(
-    (piece) => piece.kind === "label" && piece.end <= head.at
-  );
+  const labeled = labelBeforeMarker(text, start, head);
   const leads = [lead.length, ...(intent.start && !labeled ? [head.at - start] : [])];
   if (intent.lead >= 0 && !leads.includes(intent.lead)) {
     return `the new marker's lead ${intent.lead} is none of ${leads.join(", ")}`;
