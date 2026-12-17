@@ -1037,8 +1037,7 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
 // harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
 // :3452 at B and H).
-var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
-	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
+var identifierDeliveryOwedSQL = `state = 'pending'`
 
 // identifierOwedDeliveriesQuery counts the attempts of table, comment_deliveries or
 // message_deliveries, that something running ends (identifierDeliveryOwedSQL).
