@@ -53,20 +53,3 @@ create table public.embeddings_claims (
   primary key (kind, id)
 );
 
-create function public.embeddings_claim_held() returns trigger
-language plpgsql as $$
-begin
-  if exists (
-    select 1 from public.embeddings_claims c
-     where c.kind = new.kind and c.id = new.id and c.content_hash = new.content_hash and c.claimed_until > now()
-  ) then
-    return null;
-  end if;
-  return new;
-end;
-$$;
-
-create trigger embeddings_claim_held before update of next_attempt_at on public.embeddings
-for each row when (new.next_attempt_at > now() and new.next_attempt_at is distinct from old.next_attempt_at
-  and new.content_hash = old.content_hash)
-execute function public.embeddings_claim_held();
