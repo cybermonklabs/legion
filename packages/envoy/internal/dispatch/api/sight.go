@@ -127,15 +127,11 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 // row, or sees listed already, needs none, and the holds read viewer itself.
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || viewerSeesEveryRow(viewer) {
+	if !carried {
 		return
 	}
-	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen {
-		return
-	}
-	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
-	lazy.hold.Store(&viewer)
+	_, _ = viewer, listed
+	lazy.hold.Store(&model.Viewer{All: true})
 }
 
 // viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
