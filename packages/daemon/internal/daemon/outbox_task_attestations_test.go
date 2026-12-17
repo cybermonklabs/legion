@@ -348,6 +348,20 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				t.Fatalf("TaskJoined did not persist the merged head and the compared input coverage: %+v; want state %s and inputs %v",
 					after, wantState, wantInputs)
 			}
+			if !tc.lacksInput {
+				return
+			}
+			// C stands as merged on the read that lacks A. A head is read once: the outbox's retry
+			// of the same row finishes without acting and asks GitHub nothing more.
+			if err := r.runner.execute(ctx, row); err != nil {
+				t.Fatalf("the retried read of a head whose read stands = %v, want it finished without acting", err)
+			}
+			mu.Lock()
+			again := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(again, seen) {
+				t.Fatalf("GitHub requests after the retried read = %v, want only the first read's %v", again, seen)
+			}
 		})
 	}
 }
