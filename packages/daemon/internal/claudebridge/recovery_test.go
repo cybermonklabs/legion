@@ -3797,7 +3797,7 @@ func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 	for i, r := range whole {
 		entries[i] = journalEntry{record: r}
 	}
-	kept, err := keptJournal(entries, func(a JournalAttempt) (bool, error) { return slices.Contains(taken, a.UUID), nil })
+	kept, _, err := keptJournal(entries, func(a JournalAttempt) (bool, error) { return slices.Contains(taken, a.UUID), nil })
 	if err != nil {
 		t.Fatal(err)
 	}

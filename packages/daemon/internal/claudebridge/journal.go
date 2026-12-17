@@ -4,10 +4,12 @@ package claudebridge
 // it decided about it, read again by the next bridge of the session. It is one file,
 // claudelaunch.JournalPath, created 0600 in a 0700 directory, of one JSON object per line:
 // {"seq":<n>,"kind":"<kind>","at":"<RFC 3339>", ...}, the fields of JournalRecord. seq rises by
-// one for each record appended, and a rewrite keeps each record's seq. A rewrite that drops the
-// newest record adds a checkpoint record, {"seq":<n>,"kind":"checkpoint","at":"<RFC 3339>"}, at
-// the next seq. The checkpoint stays while it is the newest line, so no seq the file or the
-// store ever took is used again. The file and the store hold one checkpoint at most.
+// one for each record appended, and a rewrite keeps each record it keeps byte for byte, under its
+// seq: the store refuses a line whose seq it holds with other bytes (JournalSink.Replace). A
+// rewrite that drops the newest record adds a checkpoint record,
+// {"seq":<n>,"kind":"checkpoint","at":"<RFC 3339>"}, at the next seq, unless it adds a newer line
+// of its own (Journal.withDropped). The checkpoint stays while it is the newest line, so no seq the
+// file or the store ever took is used again. The file and the store hold one checkpoint at most.
 //
 // OpenJournal reads the file and, given a JournalSink, the store's copy, and keeps each record
 // either holds: a missing file, or an older copy of it, comes back from the store. It sends the
@@ -96,9 +98,9 @@ import (
 // record, and OpenJournal resends file records past the store's last seq. The store skips a
 // record it holds already (same seq and bytes); every other seq must be above every seq it
 // holds. Load returns the lines it holds, in seq order. Replace atomically makes it hold exactly
-// lines, keeping each seq and byte; a failed Replace changes nothing. The journal calls Replace
-// before renaming its local file, so a crash or an ambiguous result then leaves the union of
-// the file and the store whole.
+// lines, in rising seq order, refusing a line whose seq it holds with other bytes; a failed Replace
+// changes nothing. The journal calls Replace before renaming its local file, so a crash or an
+// ambiguous result then leaves the union of the file and the store whole.
 type JournalSink interface {
 	Append(ctx context.Context, batch []byte) error
 	Load(ctx context.Context) ([]byte, error)
@@ -253,7 +255,9 @@ const (
 	// one matches no row by its words but those a restored_rows record holds (indexRestored). The
 	// newest one a rewrite keeps also carries Dropped, the event id of each hand-over of a line
 	// that names no Dispatch message which that rewrite or an earlier one dropped, while Envoy may
-	// still store a copy of its frame (keptJournal).
+	// still store a copy of its frame (keptJournal); where those ids change, the rewrite records
+	// that read again at the next seq, as its newest line, and drops the older record
+	// (Journal.withDropped).
 	JournalTranscriptRead JournalKind = "transcript_read"
 	// JournalRestoredRows is the rows of a bridge that kept no journal: Rows, the UUID of each row
 	// the first-start rule loaded at a start that no record named as a line's own, legacy or row
@@ -554,8 +558,8 @@ type JournalOptions struct {
 	// (JournalTranscriptRead), so a rewrite that drops records naming rows first records a read that
 	// covers those rows.
 	Mark func() (*JournalRecord, bool)
-	// Log is where the journal says that a rewrite left its file's new name unsynced; nil logs
-	// nothing.
+	// Log is where the journal says why a rewrite failed, its store's refusal among them, and that
+	// a rewrite left its file's new name unsynced; nil logs nothing.
 	Log *log.Logger
 
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
@@ -586,6 +590,9 @@ func openJournalFile(name string, flag int, perm os.FileMode) (journalFile, erro
 var (
 	ErrJournalNotWritten  = errors.New("the journal did not write the records")
 	ErrJournalUnconfirmed = errors.New("the journal's store has not confirmed the records")
+	// errRenameUnsynced is a rewrite's failure once its rename is done: the directory's sync after
+	// it failed (dirUnsynced), so the file holds the kept lines alone.
+	errRenameUnsynced = errors.New("sync the journal's directory after a rewrite")
 )
 
 const journalRewriteEvery = 256
@@ -689,7 +696,12 @@ func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
 		j.next = entries[len(entries)-1].record.Seq
 	}
 	j.next++
-	kept, _ := keptJournal(entries, j.holds)
+	kept, dropped, keptErr := keptJournal(entries, j.holds)
+	if keptErr == nil {
+		if kept, err = j.withDropped(kept, dropped); err != nil {
+			return nil, err
+		}
+	}
 	kept, err = j.withCheckpoint(entries, kept)
 	if err != nil {
 		return nil, err
@@ -863,15 +875,16 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // An observed_row record stays until holds answers that a read found, and a sync covered, the row
 // its RowUUID names, and while an open repair_owed record names that row (openRepairs); one that
 // names no row goes with its turn's deliveries.
-// The newest transcript_read record kept carries the event id of each hand-over this rewrite drops
-// of a line that names no Dispatch message, and each one an earlier transcript_read record carries,
-// while Envoy may still store a copy of its frame (droppedLive): such a copy comes with a later
-// stored time under the same event id, which then proves it no newer than its hand-over
-// (goesPastOwed). A line that names its message is judged by Dispatch's time of it, which a copy
-// keeps, so its hand-over leaves no id.
-func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
+// The second answer is the event id of each hand-over this rewrite drops of a line that names no
+// Dispatch message, and each one an earlier transcript_read record carries, while Envoy may still
+// store a copy of its frame (droppedLive), which the newest transcript_read record kept must
+// carry (Journal.withDropped): such a copy comes with a later stored time under the same event
+// id, which then proves it no newer than its hand-over (goesPastOwed). A line that names its
+// message is judged by Dispatch's time of it, which a copy keeps, so its hand-over leaves no id.
+// Every line kept is the line the journal holds.
+func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []JournalDropped, error) {
 	if holds == nil {
-		return entries, nil
+		return entries, nil, nil
 	}
 	_, waiting := receiptsOwed(entries)
 	decided, notTaken := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
@@ -913,7 +926,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	for _, a := range order {
 		held, err := holds(a)
 		if err != nil {
-			return entries, err
+			return entries, nil, err
 		}
 		over := held || decided[a] || message[a] != "" && withdrawn[message[a]]
 		settled[a] = (over || notTaken[a]) && !waiting[a]
@@ -928,7 +941,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 		held, err := holds(JournalAttempt{UUID: r.RowUUID})
 		if err != nil {
-			return entries, err
+			return entries, nil, err
 		}
 		rowHeld[r.RowUUID] = held
 	}
@@ -1002,14 +1015,9 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalTranscriptRead:
-			if i != newestRead {
-				continue
+			if i == newestRead {
+				kept = append(kept, entry)
 			}
-			read, err := withDropped(entry, liveDropped(dropped))
-			if err != nil {
-				return entries, err
-			}
-			kept = append(kept, read)
 		case JournalSyncFailed:
 			if barring[transcriptInode{dev: r.Dev, ino: r.Ino}] == i {
 				kept = append(kept, entry)
@@ -1027,7 +1035,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		}
 	}
-	return kept, nil
+	return kept, liveDropped(dropped), nil
 }
 
 // liveDropped is dropped less each hand-over whose frame Envoy can store no copy of any more
@@ -1062,23 +1070,29 @@ func droppedLive(d JournalDropped) bool {
 // TestTheDuplicateWindowIsTheContractsOwn holds this copy to the constant generated from it.
 const keptRoleWindowMax = 3 * time.Hour
 
-// withDropped is entry, the newest transcript_read record a rewrite keeps, carrying dropped as the
-// hand-overs whose event ids it keeps, or entry itself where it carries them already.
-func withDropped(entry journalEntry, dropped []JournalDropped) (journalEntry, error) {
-	if slices.EqualFunc(entry.record.Dropped, dropped, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) }) {
-		return entry, nil
+// withDropped is kept with its newest transcript_read record carrying dropped, the hand-overs whose
+// event ids the journal keeps (keptJournal). Where that record carries other ids, a new one at the
+// next seq, with its rows and its time, takes its place as kept's last line: the store refuses a
+// line whose seq it holds with other bytes (JournalSink.Replace), and the record a rewrite of the
+// journal's own keeps is the one it appended just before (JournalOptions.Mark). The new line
+// consumes its seq even where the rewrite then fails, as a checkpoint does (newEntry).
+func (j *Journal) withDropped(kept []journalEntry, dropped []JournalDropped) ([]journalEntry, error) {
+	newest := -1
+	for i, entry := range kept {
+		if entry.record.Kind == JournalTranscriptRead {
+			newest = i
+		}
 	}
-	record := entry.record
-	record.Dropped = dropped
-	line, err := json.Marshal(record)
+	if newest < 0 || slices.EqualFunc(kept[newest].record.Dropped, dropped, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) }) {
+		return kept, nil
+	}
+	read := kept[newest].record
+	read.Dropped = dropped
+	entry, err := j.newEntry(read)
 	if err != nil {
-		return journalEntry{}, err
+		return nil, err
 	}
-	entries, err := parseJournal(append(line, '\n'))
-	if err != nil {
-		return journalEntry{}, err
-	}
-	return entries[0], nil
+	return append(slices.Delete(slices.Clone(kept), newest, newest+1), entry), nil
 }
 
 // openRepairs reads the repairs entries hold: owing, the RowUUID each repair_owed record names
@@ -1233,15 +1247,26 @@ func (j *Journal) write() {
 			j.commit(appends)
 		}
 		for _, w := range rewrites {
-			w.done <- j.rewrite(w.holds)
+			err := j.rewrite(w.holds)
+			j.logRewrite(err)
+			w.done <- err
 		}
 		if j.appended >= j.rewriteEvery && j.unconfirmed == nil && j.readTranscript() {
-			// No caller waits on the journal's own rewrite, and appends answer this failure as
-			// any other ErrJournalNotWritten, so the journal says it here, once.
-			if err := j.rewrite(j.holds); err != nil && j.dirUnsynced {
-				j.log.Printf("the journal appends nothing until a sync of its directory succeeds, since a power loss may undo its rewrite's rename: %v", err)
-			}
+			j.logRewrite(j.rewrite(j.holds))
 		}
+	}
+}
+
+// logRewrite says why a rewrite failed, err being its failure: no caller waits on a rewrite of the
+// journal's own, so nothing else says it. A rewrite that renamed its file but could not sync the
+// directory is said once here, and each later append answers it as ErrJournalNotWritten.
+func (j *Journal) logRewrite(err error) {
+	switch {
+	case err == nil:
+	case errors.Is(err, errRenameUnsynced):
+		j.log.Printf("the journal appends nothing until a sync of its directory succeeds, since a power loss may undo its rewrite's rename: %v", err)
+	default:
+		j.log.Printf("a rewrite of the journal failed, and its file keeps every record: %v", err)
 	}
 }
 
@@ -1373,30 +1398,34 @@ func (j *Journal) rewrite(holds JournalHolds) error {
 		return fmt.Errorf("%w: a rewrite waits for the store", ErrJournalUnconfirmed)
 	}
 	j.appended = 0
-	kept, err := keptJournal(j.entries, holds)
+	kept, dropped, err := keptJournal(j.entries, holds)
 	if err != nil {
 		return fmt.Errorf("the journal kept every record: %w", err)
+	}
+	if kept, err = j.withDropped(kept, dropped); err != nil {
+		return err
 	}
 	if kept, err = j.withCheckpoint(j.entries, kept); err != nil {
 		return err
 	}
-	// Lines, not counts: a rewrite that drops no record still changes the kept transcript_read
-	// record where an id it keeps has passed droppedLive.
+	// Lines, not counts: a rewrite that drops no record still records the newest read again where
+	// an id it keeps has passed droppedLive (withDropped).
 	if slices.EqualFunc(kept, j.entries, func(k, e journalEntry) bool { return bytes.Equal(k.line, e.line) }) {
 		return nil
 	}
 	return j.replace(j.ctx, kept)
 }
 
-// withCheckpoint is kept plus the line that holds the journal's highest seq where kept lost it:
-// the checkpoint that is already the newest line, else a new one at the next seq. The new one
-// consumes its seq even where the rewrite then fails, since the store may have taken it.
+// withCheckpoint is kept plus the line that holds the journal's highest seq where kept holds no
+// line at or above it: the checkpoint that is already the newest line, else a new one at the next
+// seq. The new one consumes its seq even where the rewrite then fails, since the store may have
+// taken it.
 func (j *Journal) withCheckpoint(entries, kept []journalEntry) ([]journalEntry, error) {
 	if len(entries) == 0 {
 		return kept, nil
 	}
 	top := entries[len(entries)-1]
-	if len(kept) > 0 && kept[len(kept)-1].record.Seq == top.record.Seq {
+	if len(kept) > 0 && kept[len(kept)-1].record.Seq >= top.record.Seq {
 		return kept, nil
 	}
 	if top.record.Kind == JournalCheckpoint {
@@ -1409,10 +1438,14 @@ func (j *Journal) withCheckpoint(entries, kept []journalEntry) ([]journalEntry, 
 	return append(kept, checkpoint), nil
 }
 
-// newEntry is record as the journal's line at the next seq, at now. It consumes that seq even
-// where the line is never written, since the store may have taken it.
+// newEntry is record as the journal's line at the next seq, at record's own time or, where it
+// gives none, at now. It consumes that seq even where the line is never written, since the store
+// may have taken it.
 func (j *Journal) newEntry(record JournalRecord) (journalEntry, error) {
-	record.Seq, record.At = j.next, time.Now().UTC()
+	record.Seq = j.next
+	if record.At.IsZero() {
+		record.At = time.Now().UTC()
+	}
 	line, err := json.Marshal(record)
 	if err != nil {
 		return journalEntry{}, err
@@ -1469,7 +1502,7 @@ func (j *Journal) replace(ctx context.Context, entries []journalEntry) error {
 	j.mu.Unlock()
 	if err := j.syncDir(filepath.Dir(j.path)); err != nil {
 		j.dirUnsynced = true
-		return fmt.Errorf("sync the journal's directory after a rewrite: %w", err)
+		return fmt.Errorf("%w: %w", errRenameUnsynced, err)
 	}
 	j.dirUnsynced = false
 	return nil

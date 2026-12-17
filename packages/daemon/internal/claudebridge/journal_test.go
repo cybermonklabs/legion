@@ -1055,6 +1055,91 @@ func TestARewriteKeepsTheEventIDOfEachHandoverItDropsWhileEnvoyMayStoreItAgain(t
 	}
 }
 
+// The journal's own rewrites, each after the record of how far its read went (JournalOptions.Mark),
+// keep the event ids of the agent hand-overs they drop, and a lapsed one goes, in a journal kept in
+// a store, which refuses a line whose seq it holds with other bytes. Each rewrite keeps every kept
+// line byte for byte under its seq and records the newest read again at the next seq with the ids,
+// so after each the store holds exactly the file's lines, and no rewrite fails: the first drops an
+// agent's and a person's settled hand-overs, the second another agent's, the third no hand-over,
+// and only carries the ids onto its own read. A rewrite that writes the kept ids into the record it
+// keeps, under that record's seq, is refused by the store and drops nothing.
+func TestEveryRewriteLeavesTheStoreHoldingExactlyTheKeptLines(t *testing.T) {
+	t.Parallel()
+	fresh := JournalDropped{ID: "evt-fresh", At: time.Now().Add(-time.Hour).UTC()}
+	past := JournalDropped{ID: "evt-past", At: time.Now().Add(-deliveryDuplicateWindow - keptRoleWindowMax - time.Minute).UTC()}
+	sink := &journalStore{}
+	var logged bytes.Buffer
+	reads := 0
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, rewriteEvery: 4, Log: log.New(&logged, "", 0),
+		Holds: func(a JournalAttempt) (bool, error) { return !strings.HasPrefix(a.ID, "kept"), nil },
+		Mark: func() (*JournalRecord, bool) {
+			reads++
+			return &JournalRecord{Kind: JournalTranscriptRead, Rows: []string{fmt.Sprintf("row-%d", reads)}}, true
+		}}
+	j := journalOpen(t, opts)
+	handedOver := func(id string) time.Time {
+		t.Helper()
+		i := slices.IndexFunc(j.Records(), func(r JournalRecord) bool { return r.Kind == JournalHandover && r.ID == id })
+		if i < 0 {
+			t.Fatalf("the journal holds no hand-over of %s", id)
+		}
+		return j.Records()[i].At
+	}
+	rewritten := func(step string, frames, rows []string, want []JournalDropped) {
+		t.Helper()
+		if err := j.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := sink.Load(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		local, err := os.ReadFile(opts.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(stored, local) {
+			t.Fatalf("%s: the store holds\n%s\nthe file\n%s", step, stored, local)
+		}
+		file := journalRead(t, opts.Path)
+		var kept []string
+		for i, r := range file {
+			if i > 0 && r.Seq <= file[i-1].Seq {
+				t.Fatalf("%s: seq %d follows seq %d", step, r.Seq, file[i-1].Seq)
+			}
+			if i < len(file)-1 {
+				kept = append(kept, r.ID)
+			}
+		}
+		read := file[len(file)-1]
+		if !slices.Equal(kept, frames) || read.Kind != JournalTranscriptRead || !slices.Equal(read.Rows, rows) ||
+			!slices.EqualFunc(read.Dropped, want, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) }) {
+			t.Fatalf("%s: the file holds %+v, want the hand-overs %v and then the read of %v keeping %+v", step, file, frames, rows, want)
+		}
+		if strings.Contains(logged.String(), "rewrite of the journal failed") {
+			t.Fatalf("%s: a rewrite failed: %s", step, logged.String())
+		}
+	}
+
+	send := journalFrame("dispatch-1")
+	send.DispatchMessageID = "dispatch-1"
+	journalAppend(t, j, JournalRecord{Kind: JournalTranscriptRead, Rows: []string{"row-0"}, Dropped: []JournalDropped{past, fresh}},
+		journalFrame("evt-1"), journalRow(JournalTake, "evt-1"))
+	first := handedOver("evt-1")
+	journalAppend(t, j, send, journalRow(JournalTake, "dispatch-1"), journalFrame("kept-1"))
+	rewritten("the first rewrite", []string{"kept-1"}, []string{"row-1"}, []JournalDropped{fresh, {ID: "evt-1", At: first}})
+
+	journalAppend(t, j, journalFrame("evt-2"), journalRow(JournalTake, "evt-2"))
+	second := handedOver("evt-2")
+	journalAppend(t, j, journalFrame("kept-2"), journalFrame("kept-3"))
+	rewritten("the second rewrite", []string{"kept-1", "kept-2", "kept-3"}, []string{"row-2"},
+		[]JournalDropped{fresh, {ID: "evt-1", At: first}, {ID: "evt-2", At: second}})
+
+	journalAppend(t, j, journalFrame("kept-4"), journalFrame("kept-5"), journalFrame("kept-6"), journalFrame("kept-7"))
+	rewritten("a rewrite that drops no hand-over", []string{"kept-1", "kept-2", "kept-3", "kept-4", "kept-5", "kept-6", "kept-7"},
+		[]string{"row-3"}, []JournalDropped{fresh, {ID: "evt-1", At: first}, {ID: "evt-2", At: second}})
+}
+
 func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
@@ -1098,6 +1183,47 @@ func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
 	j = journalOpen(t, opts)
 	if got := journalKinds(sink.stored(t)); !reflect.DeepEqual(got, []JournalKind{JournalHandover, JournalOwed, JournalCheckpoint}) || len(journalRead(t, opts.Path)) != 3 {
 		t.Fatalf("the rewrite after the store came back left the store with %v", got)
+	}
+}
+
+// A rewrite of the journal's own that its store refuses drops nothing: the file keeps every line it
+// held, the store keeps its own, and both stay one copy of the journal. No caller waits on such a
+// rewrite, so the journal logs the refusal, once, with the store's own words; a later append goes
+// on at the next seq. A journal that says nothing of a refused rewrite hides a journal that has
+// stopped compacting.
+func TestARewriteTheStoreRefusesIsLoggedAndLeavesTheFileAsItWas(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the store refused the replace")
+	sink := &journalStore{}
+	var logged bytes.Buffer
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, rewriteEvery: 3, Log: log.New(&logged, "", 0),
+		Holds: func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }}
+	j := journalOpen(t, opts)
+	sink.mu.Lock()
+	sink.replaceFailure = refused
+	sink.mu.Unlock()
+	journalAppend(t, j, journalFrame("kept"), journalFrame("settled"), journalRow(JournalTake, "settled"))
+	if err := j.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(logged.String(), refused.Error()); n != 1 || !strings.Contains(logged.String(), "rewrite of the journal failed") {
+		t.Fatalf("the journal logged %q, want the refused rewrite once, with the store's words", logged.String())
+	}
+	local, err := os.ReadFile(opts.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := sink.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds := journalKinds(journalRead(t, opts.Path)); !bytes.Equal(local, stored) || !slices.Equal(kinds, []JournalKind{JournalHandover, JournalHandover, JournalTake}) {
+		t.Fatalf("after the refused rewrite the file holds %v and %q, the store %q; want the three records appended, in both", kinds, local, stored)
+	}
+	// The refused rewrite's checkpoint took seq 4, which the store may hold (newEntry).
+	journalAppend(t, j, journalFrame("after"))
+	if got := j.Records(); len(got) != 4 || got[3].ID != "after" || got[3].Seq != 5 {
+		t.Fatalf("records after the refused rewrite = %+v, want the later append at seq 5", got)
 	}
 }
 
@@ -1912,7 +2038,9 @@ func (fs *journalFiles) restore(t *testing.T) {
 
 // journalStore is the launcher's store as the journal relies on it: it holds each record once,
 // by seq; it skips a record it holds already, refusing one that differs, and refuses a record
-// whose seq is not above every seq it holds; Replace makes it hold exactly the lines given.
+// whose seq is not above every seq it holds; Replace makes it hold exactly the lines given, in
+// rising seq order, refusing a line whose seq it holds with other bytes, as
+// ompsessions.JournalStore does.
 type journalStore struct {
 	mu              sync.Mutex
 	held            map[uint64][]byte
@@ -1987,9 +2115,14 @@ func (s *journalStore) Replace(_ context.Context, data []byte) error {
 	if s.replaceFailure != nil && !s.replaceCommits {
 		return s.replaceFailure
 	}
-	lines, _, err := journalStoreLines(data)
+	lines, order, err := journalStoreLines(data)
 	if err != nil {
 		return err
+	}
+	for i := 1; i < len(order); i++ {
+		if order[i] <= order[i-1] {
+			return fmt.Errorf("replace put seq %d after seq %d", order[i], order[i-1])
+		}
 	}
 	for seq, line := range lines {
 		if held, ok := s.held[seq]; ok && !bytes.Equal(held, line) {
