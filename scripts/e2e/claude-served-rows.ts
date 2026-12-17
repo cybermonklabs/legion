@@ -9,6 +9,7 @@
 //   bun scripts/e2e/claude-served-rows.ts --check-rows [--rows <row>[,<row>…]]
 //   bun scripts/e2e/claude-served-rows.ts --control-rows <control>
 //   bun scripts/e2e/claude-served-rows.ts --stack <stack.json> --pins <pin>[,<pin>] [--rows <row>[,<row>…]]
+//       [--no-dispatch-proxy]
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -529,6 +530,7 @@ const stackPath = flag(args, "--stack");
 const pins = flag(args, "--pins")?.split(",");
 if (!stackPath || !pins) throw new Error("--stack and --pins are required");
 const rows = selected(args);
+const viaDispatchProxy = !args.includes("--no-dispatch-proxy");
 const stack = readStack(stackPath);
 const record = new RunRecord(join(stack.evidence, "proof.jsonl"));
 const provider = new Provider(join(stack.evidence, "provider.jsonl"));
@@ -573,7 +575,11 @@ record.emit({
   rows: rows.map((row) => ({ name: row.name, hooks: row.hooks })),
   departures: [
     "no daemon: claude-envoy offers no legion_phase_hook tool, so the role plugin's UserPromptSubmit and Stop hooks fail at once with 'Unsupported Envoy tool: legion_phase_hook' (exit 1, non-blocking); each row's hooks field says whether that timing matters to its claim",
+    viaDispatchProxy
+      ? "each session's bridge and claude-envoy server reach Dispatch through a Dispatch proxy of the session's own (served-rows-dispatch-proxy.ts), which DISPATCH_URL names"
+      : "--no-dispatch-proxy: each session reaches Dispatch directly",
   ],
+  dispatchProxy: viaDispatchProxy,
   provider: provider.url,
   store: store.port,
 });
@@ -590,7 +596,8 @@ try {
         provider,
         store,
         dispatch,
-        context
+        context,
+        viaDispatchProxy
       );
       const startedAt = Date.now();
       record.emit({ kind: "row-start", row: row.name, pin });
@@ -642,10 +649,10 @@ try {
 
 writeFileSync(
   join(stack.evidence, "report.json"),
-  `${JSON.stringify({ head: stack.head, control: stack.control, verdicts }, null, 2)}\n`
+  `${JSON.stringify({ head: stack.head, control: stack.control, dispatchProxy: viaDispatchProxy, verdicts }, null, 2)}\n`
 );
 const lines = [
-  `# Served rows at ${stack.head}${stack.control ? `, control ${stack.control}` : ""}`,
+  `# Served rows at ${stack.head}${stack.control ? `, control ${stack.control}` : ""}${viaDispatchProxy ? "" : ", no Dispatch proxy"}`,
   "",
   "| row | check | procedure | pin | verdict | failed on | seconds | hook timing matters |",
   "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |",

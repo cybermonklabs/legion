@@ -32,6 +32,14 @@ export interface Delivery {
   taken?: unknown;
 }
 
+/** A person's Send from the composer: the stored message's id, when Send was pressed and when the
+ *  POST's answer came. */
+export interface SentMessage {
+  id: string;
+  clickedAt: number;
+  answeredAt: number;
+}
+
 /** A row of the live view that shows a person's Send, as the page draws it now. */
 export interface RowState {
   testid: string | null;
@@ -194,7 +202,7 @@ export class LiveView {
    *  shows what they wrote and Send takes a press: Dispatch's Send swallows a press while it is
    *  refused or busy, and says so with `aria-disabled` (`components/RefusableButton.tsx`). One
    *  press: a press that posts nothing fails the row with why the click did not land. */
-  async send(body: string): Promise<{ id: string; clickedAt: number; answeredAt: number }> {
+  async send(body: string): Promise<SentMessage> {
     const composer = this.page.getByTestId("agent-composer");
     const box = composer.locator("textarea");
     const button = composer.getByRole("button", { name: "Send", exact: true });

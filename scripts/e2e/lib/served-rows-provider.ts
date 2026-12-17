@@ -35,6 +35,9 @@ export interface ProviderRequest {
   // Every token any user message of the request carries, with how often.
   context: Record<string, number>;
   toolResult: boolean;
+  // The newest user message is Claude Code's own notice of a background task it ran
+  // (`<task-notification>`): the request of the turn Claude Code starts by itself for that task.
+  taskNotice: boolean;
   plan?: Plan["kind"];
   answeredAt?: number;
   endedAt?: number;
@@ -114,6 +117,12 @@ export class Provider {
     return this.requests.filter((request) => request.main && (request.context[token] ?? 0) > 0);
   }
 
+  /** The conversation requests of the turns Claude Code started by itself for a background task
+   *  that finished. */
+  taskNotices(): ProviderRequest[] {
+    return this.requests.filter((request) => request.main && request.taskNotice);
+  }
+
   private write(event: object): void {
     appendFileSync(this.log, `${JSON.stringify({ at: Date.now(), ...event })}\n`);
   }
@@ -165,6 +174,7 @@ export class Provider {
       tokens: [...new Set(lastUser.match(TOKEN) ?? [])],
       context,
       toolResult,
+      taskNotice: lastUser.includes("<task-notification>"),
     };
     this.requests.push(record);
     this.write({ kind: "request", ...record });

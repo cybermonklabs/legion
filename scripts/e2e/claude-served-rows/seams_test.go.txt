@@ -155,7 +155,9 @@ func (t servedBearer) RoundTrip(request *http.Request) (*http.Response, error) {
 
 // TestServedRowsSeamBridge runs the bridge as `legion claude-bridge` does, over the claude command
 // line SERVED_ROWS_ARGV names (JSON), with the journal's store and held reports as the command
-// gives them, and the seams above on a control socket in SERVED_ROWS_SEAMS. Run by hand, it skips.
+// gives them, and the seams above on a control socket in SERVED_ROWS_SEAMS. SERVED_ROWS_MANAGED_DIR,
+// where set, is where the bridge reads managed settings, since the account that runs the rows
+// cannot write /etc/claude-code. Run by hand, it skips.
 func TestServedRowsSeamBridge(t *testing.T) {
 	dir := os.Getenv("SERVED_ROWS_SEAMS")
 	if dir == "" {
@@ -164,6 +166,9 @@ func TestServedRowsSeamBridge(t *testing.T) {
 	var argv []string
 	if err := json.Unmarshal([]byte(os.Getenv("SERVED_ROWS_ARGV")), &argv); err != nil {
 		t.Fatal(err)
+	}
+	if managed := os.Getenv("SERVED_ROWS_MANAGED_DIR"); managed != "" {
+		managedSettingsDir = managed
 	}
 	cfg, err := Configure(argv, os.Environ())
 	if err != nil {

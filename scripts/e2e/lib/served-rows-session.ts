@@ -3,9 +3,10 @@
 // Environment), the claude-envoy server and the role plugins of the implementer, the session's
 // envoy.json naming the run's listener and Dispatch, the bridge's held reports on the agent
 // token (DISPATCH_URL, DISPATCH_TOKEN_FILE), and the journal in the session store through the
-// store proxy (OMP_SESSION_STORAGE=sql, OMP_SESSION_SQL_DSN_FILE). The driver stands where
-// `legion worker-shim` stands: it holds the bridge's stdin open and keeps its frames, and it
-// stamps each line of the bridge's stderr with the time it read it.
+// store proxy (OMP_SESSION_STORAGE=sql, OMP_SESSION_SQL_DSN_FILE). Its bridge and claude-envoy
+// server reach Dispatch through the session's own Dispatch proxy, which DISPATCH_URL names. The
+// driver stands where `legion worker-shim` stands: it holds the bridge's stdin open and keeps its
+// frames, and it stamps each line of the bridge's stderr with the time it read it.
 import {
   appendFileSync,
   chmodSync,
@@ -19,6 +20,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { type FileSink, SQL } from "bun";
+import { DispatchProxy, type SessionProcesses } from "./served-rows-dispatch-proxy";
 import {
   field,
   jsonLines,
@@ -35,16 +37,24 @@ export interface SessionOptions {
   pin: string;
   // The journal in the session store as well as its local file (the default), or in the file alone.
   store?: boolean;
-  // The capture on (the default), or off: project settings of the working directory and of its
-  // repository's root that name different ANTHROPIC_BASE_URLs, both the stand-in's, so the
-  // capture cannot start.
-  capture?: boolean;
+  // The capture on (the default), or off: `false`, project settings of the working directory and
+  // of its repository's root that name different ANTHROPIC_BASE_URLs, both the stand-in's, so the
+  // capture cannot start; `managed`, managed settings that set ANTHROPIC_BASE_URL, on the seam
+  // bridge, which reads them from the session's own directory (SERVED_ROWS_MANAGED_DIR) since the
+  // run cannot write /etc/claude-code. Claude Code calls the stand-in its environment names, as it
+  // would the one managed settings name.
+  capture?: boolean | "managed";
   // The seam bridge (TestServedRowsSeamBridge) in place of the release one, naming the seam the row
   // uses, for a fault local to the bridge's own files; with a rewrite every `rewriteEvery` appends.
   seam?: { name: string; rewriteEvery?: number };
   // A Stop hook of the project's settings that runs this long, as a pod's Stop hooks wait on the
   // daemon: Claude Code reads no input until its Stop hooks have run.
   stopHookSeconds?: number;
+  // A UserPromptSubmit hook of the project's settings, beside Legion's own (the person's hook, as
+  // the crash rig's install_check_hook and install_refusing_hook put it): it records each prompt it
+  // runs on, and refuses, holds or slows a prompt holding words the row names in its directory
+  // (served-rows-held-kit.ts, promptHook).
+  promptHook?: boolean;
 }
 
 type SeamName = "journal" | "rewrite" | "transcript";
@@ -124,6 +134,53 @@ function owned(pid: number): OwnedProcess | undefined {
   return start === undefined ? undefined : { pid, start };
 }
 
+/** The prompt hook's script (python3, as the crash rig's hooks): it records its start on each
+ *  prompt; refuses (exit 2) a prompt that holds the words of a file `refuse-<words>` of its
+ *  directory, as many times as the file says, and removes the file at the last; sleeps the
+ *  seconds a file `slow-<words>` says; and holds a prompt while a file `hold-<words>` exists, two
+ *  minutes at most. */
+function promptHookScript(directory: string, runs: string): string {
+  return `import json, os, sys, time
+directory = ${JSON.stringify(directory)}
+runs = ${JSON.stringify(runs)}
+prompt = json.load(sys.stdin).get('prompt') or ''
+pid = os.getpid()
+
+def record(event):
+    with open(runs, 'a') as out:
+        out.write(json.dumps(dict(event=event, at=int(time.time() * 1000), pid=pid, prompt=prompt[:300])) + '\\n')
+
+record('start')
+for name in sorted(os.listdir(directory)):
+    kind, _, words = name.partition('-')
+    if not words or words not in prompt:
+        continue
+    path = os.path.join(directory, name)
+    try:
+        with open(path) as given:
+            value = given.read().strip()
+    except OSError:
+        continue
+    if kind == 'refuse':
+        left = int(value or '1')
+        if left <= 1:
+            os.unlink(path)
+        else:
+            with open(path, 'w') as rest:
+                rest.write(str(left - 1))
+        record('refused')
+        sys.stderr.write('the served rows prompt hook refuses this prompt\\n')
+        sys.exit(2)
+    if kind == 'slow':
+        time.sleep(float(value or '0'))
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline and any(
+        n.startswith('hold-') and n[len('hold-'):] in prompt for n in os.listdir(directory)):
+    time.sleep(0.05)
+record('end')
+`;
+}
+
 export class Session {
   readonly id: string;
   readonly dir: string;
@@ -135,6 +192,9 @@ export class Session {
   readonly stderr: StderrLine[] = [];
   bridge: OwnedProcess | undefined;
   generation = 0;
+  // The session's door to Dispatch, which the row starts before the session's first launch; none
+  // in a run with --no-dispatch-proxy, where the session reaches Dispatch directly.
+  readonly dispatchProxy: DispatchProxy | undefined;
   private stdin: FileSink | undefined;
   private exited: Promise<number> | undefined;
   private providerUrl = "";
@@ -147,7 +207,8 @@ export class Session {
     private readonly store: StoreProxy,
     private readonly record: RunRecord,
     readonly options: SessionOptions,
-    readonly evidence: string
+    readonly evidence: string,
+    viaDispatchProxy: boolean
   ) {
     this.id = crypto.randomUUID();
     this.dir = join(stack.work, `s${++launches}`);
@@ -159,6 +220,18 @@ export class Session {
     this.pluginData = join(this.config, "envoy-plugin-data");
     for (const directory of [this.home, this.config, this.cwd, this.tmp])
       mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.dispatchProxy = viaDispatchProxy
+      ? new DispatchProxy(
+          stack.dispatch,
+          join(evidence, `dispatch-${this.id.slice(0, 8)}.jsonl`),
+          () => this.processes()
+        )
+      : undefined;
+  }
+
+  /** Where the session reaches Dispatch: its Dispatch proxy, or Dispatch itself without one. */
+  get dispatchUrl(): string {
+    return this.dispatchProxy?.url ?? this.stack.dispatch;
   }
 
   get claudeBinary(): string {
@@ -174,6 +247,21 @@ export class Session {
   /** Where the seam bridge keeps its control socket and seams.jsonl. */
   get seamDir(): string {
     return join(this.dir, "seams");
+  }
+
+  /** Where the prompt hook (`promptHook`) reads the words it refuses, holds or slows. */
+  get promptHookDir(): string {
+    return join(this.dir, "prompt-hook");
+  }
+
+  /** The prompt hook's record: a line as it starts on a prompt, as it refuses one, and as it ends. */
+  get promptHookRuns(): string {
+    return join(this.evidence, `prompt-hook-${this.id.slice(0, 8)}.jsonl`);
+  }
+
+  /** Where a managed capture's seam bridge reads managed settings. */
+  get managedDir(): string {
+    return join(this.dir, "managed");
   }
 
   /** Sets the seam bridge's seam `seam` (journal, rewrite or transcript) to `mode`. */
@@ -226,7 +314,9 @@ export class Session {
   }
 
   /** Writes the session's files: envoy.json, the MCP document the launch builder gave, the system
-   *  prompt and, with the capture off, the project setting that turns it off. */
+   *  prompt, the project settings the options name (the capture off, a Stop hook, the prompt
+   *  hook), and the managed settings of a managed capture. A session's Dispatch proxy must be
+   *  serving. */
   prepare(providerUrl: string): void {
     const read = (file: string) => readFileSync(file, "utf8").trim();
     writeFileSync(
@@ -239,7 +329,7 @@ export class Session {
         },
         dispatch: {
           enabled: true,
-          serverUrl: this.stack.dispatch,
+          serverUrl: this.dispatchUrl,
           token: read(this.stack.agentTokenFile),
         },
       }),
@@ -253,6 +343,9 @@ export class Session {
       join(this.dir, "prompt.md"),
       "You are the implementer of a Legion served-stack proof. Answer each message in one line.\n"
     );
+    // The working directory's project settings.
+    const settings: Record<string, unknown> = {};
+    const hooks: Record<string, unknown> = {};
     if (this.options.capture === false) {
       // The capture chains behind the last settings tier that names an ANTHROPIC_BASE_URL, so a
       // file in each of two tiers turns nothing off. Within one tier, the working directory's
@@ -264,28 +357,36 @@ export class Session {
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: this.home },
       });
       if (git.exitCode !== 0) throw new Error(`git init of ${this.dir} failed: ${git.stderr}`);
-      for (const [dir, url] of [
-        [this.cwd, providerUrl],
-        [this.dir, providerUrl.replace("127.0.0.1", "localhost")],
-      ] as const) {
-        mkdirSync(join(dir, ".claude"), { recursive: true });
-        writeFileSync(
-          join(dir, ".claude", "settings.json"),
-          JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } })
-        );
-      }
-    } else if (this.options.stopHookSeconds !== undefined) {
-      mkdirSync(join(this.cwd, ".claude"), { recursive: true });
+      mkdirSync(join(this.dir, ".claude"), { recursive: true });
       writeFileSync(
-        join(this.cwd, ".claude", "settings.json"),
+        join(this.dir, ".claude", "settings.json"),
         JSON.stringify({
-          hooks: {
-            Stop: [
-              { hooks: [{ type: "command", command: `sleep ${this.options.stopHookSeconds}` }] },
-            ],
-          },
+          env: { ANTHROPIC_BASE_URL: providerUrl.replace("127.0.0.1", "localhost") },
         })
       );
+      settings.env = { ANTHROPIC_BASE_URL: providerUrl };
+    }
+    if (this.options.capture === "managed") {
+      mkdirSync(this.managedDir, { recursive: true, mode: 0o700 });
+      writeFileSync(
+        join(this.managedDir, "managed-settings.json"),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: providerUrl } })
+      );
+    }
+    if (this.options.stopHookSeconds !== undefined)
+      hooks.Stop = [
+        { hooks: [{ type: "command", command: `sleep ${this.options.stopHookSeconds}` }] },
+      ];
+    if (this.options.promptHook) {
+      mkdirSync(this.promptHookDir, { recursive: true, mode: 0o700 });
+      const script = join(this.dir, "prompt-hook.py");
+      writeFileSync(script, promptHookScript(this.promptHookDir, this.promptHookRuns));
+      hooks.UserPromptSubmit = [{ hooks: [{ type: "command", command: `python3 ${script}` }] }];
+    }
+    if (Object.keys(hooks).length > 0) settings.hooks = hooks;
+    if (Object.keys(settings).length > 0) {
+      mkdirSync(join(this.cwd, ".claude"), { recursive: true });
+      writeFileSync(join(this.cwd, ".claude", "settings.json"), JSON.stringify(settings));
     }
     if (this.options.store !== false)
       this.store.writeDsnFile(this.stack.storeDsn, join(this.dir, "store.dsn"));
@@ -321,7 +422,7 @@ export class Session {
       CLAUDE_CONFIG_DIR: this.config,
       ENVOY_URL: this.stack.envoy,
       ENVOY_NATS_URL: this.stack.nats,
-      DISPATCH_URL: this.stack.dispatch,
+      DISPATCH_URL: this.dispatchUrl,
       DISPATCH_TOKEN_FILE: this.stack.agentTokenFile,
       ENVOY_TOKEN_FILE: this.stack.envoyTokenFile,
       OMP_SESSION_STORAGE: store ? "sql" : undefined,
@@ -394,7 +495,14 @@ export class Session {
     this.generation++;
     const generation = this.generation;
     const plan = this.launchPlan(resume);
-    const seam = this.options.seam;
+    const managed = this.options.capture === "managed";
+    // A managed capture needs the seam bridge, the one bridge whose managed settings' directory a
+    // run can name.
+    const seam: SessionOptions["seam"] =
+      this.options.seam ??
+      (managed
+        ? { name: "managed settings: SERVED_ROWS_MANAGED_DIR names the session's own" }
+        : undefined);
     // The seam bridge takes the claude command line after `legion claude-bridge --` as its own
     // SERVED_ROWS_ARGV, and everything else as the release bridge would.
     const command = seam
@@ -406,6 +514,7 @@ export class Session {
           SERVED_ROWS_ARGV: JSON.stringify(plan.argv.slice(plan.argv.indexOf("--") + 1)),
           SERVED_ROWS_SEAMS: this.seamDir,
           ...(seam.rewriteEvery ? { SERVED_ROWS_REWRITE_EVERY: String(seam.rewriteEvery) } : {}),
+          ...(managed ? { SERVED_ROWS_MANAGED_DIR: this.managedDir } : {}),
           SERVED_ROWS_SEAM_MODES: Object.entries(this.seamModes)
             .map(([name, mode]) => `${name}=${mode}`)
             .join(","),
@@ -476,6 +585,20 @@ export class Session {
     for (const pid of descendants(claude.pid))
       if (argv(pid).some((word) => word.endsWith("dist/envoy-channel.js"))) return owned(pid);
     return undefined;
+  }
+
+  /** The session's processes now: its bridge, Claude Code and claude-envoy server, and every live
+   *  process below the bridge, the bridge first. */
+  processes(): SessionProcesses {
+    const bridge = this.bridge && alive(this.bridge) ? this.bridge : undefined;
+    const claude = this.claude();
+    const plugin = this.plugin();
+    return {
+      ...(bridge ? { bridge } : {}),
+      ...(claude ? { claude } : {}),
+      ...(plugin ? { plugin } : {}),
+      tree: bridge ? [bridge.pid, ...descendants(bridge.pid)] : [],
+    };
   }
 
   /** The stderr lines of the bridge read at or after `since` that match `pattern`. */

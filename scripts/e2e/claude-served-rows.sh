@@ -12,13 +12,15 @@
 # sessions, the Messages stand-in, the TCP proxy in front of the session store and the browser.
 #
 #   bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins <pin>[,<pin>]]
-#       [--control <name>]
+#       [--control <name>] [--no-dispatch-proxy]
 #
 # --rows takes the driver's row names (`bun scripts/e2e/claude-served-rows.ts --list-rows`), every
 # row by default; --pins takes 2.1.310 and 2.1.311, both by default. --control <name> applies
 # scripts/e2e/claude-served-rows/controls/<name>.patch to the checkout before the builds and
 # reverts it at the end, and runs only the rows that control is the negative control of: such a
-# run must fail them, and the driver's report names the assertion each failed.
+# run must fail them, and the driver's report names the assertion each failed. --no-dispatch-proxy
+# has each session reach Dispatch directly, not through its Dispatch proxy, so a row's outcome
+# can be compared with and without the proxy.
 #
 # Needs Linux on x86-64, go, bun, git, jq, curl, psql, python3, tar, sha256sum and od, HTTPS to
 # registry.npmjs.org, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), where the run makes
@@ -42,15 +44,19 @@ for variable in $(compgen -e); do
   esac
 done
 
-usage() { printf 'usage: bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>...]] [--pins <pin>[,<pin>]] [--control <name>]\n'; }
+usage() { printf 'usage: bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>...]] [--pins <pin>[,<pin>]] [--control <name>] [--no-dispatch-proxy]\n'; }
 refuse() {
   printf 'claude-served-rows: %s\n' "$1" >&2
   exit 2
 }
-out='' rows='' pins='2.1.310,2.1.311' control=''
+out='' rows='' pins='2.1.310,2.1.311' control='' proxy_args=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --help) usage && exit 0 ;;
+    --no-dispatch-proxy)
+      proxy_args=(--no-dispatch-proxy)
+      shift
+      ;;
     --out | --rows | --pins | --control)
       [[ $# -ge 2 && -n $2 ]] || { usage >&2 && exit 2; }
       printf -v "${1#--}" '%s' "$2"
@@ -277,4 +283,4 @@ jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg hea
   >"$work/stack.json"
 jq 'del(.storeDsn)' "$work/stack.json" >"$evidence/stack.json"
 driver_status=0
-bun "$driver" --stack "$work/stack.json" --pins "$pins" "${row_args[@]}" || driver_status=$?
+bun "$driver" --stack "$work/stack.json" --pins "$pins" "${row_args[@]}" "${proxy_args[@]}" || driver_status=$?

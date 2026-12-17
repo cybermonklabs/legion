@@ -4,7 +4,7 @@ The served stack's rows of the Claude Code bridge: real Claude Code under the re
 Manual, never CI: it builds the whole stack, fetches Claude Code and drives Chromium, so it runs in a build Job.
 
 ```sh
-bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins 2.1.310,2.1.311] [--control <name>]
+bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins 2.1.310,2.1.311] [--control <name>] [--no-dispatch-proxy]
 ```
 
 ## The stack
@@ -14,7 +14,7 @@ It starts natsd, one Envoy listener on a port a keeper holds, and Dispatch, whic
 Every session beats every second, reads live for 10 s after its last beat and gone 30 s after it, and Dispatch's gone deadline of an accepted Send, one hour in production, is that horizon.
 
 `claude-served-rows.ts` runs the rows.
-It serves a Messages stand-in as every session's `ANTHROPIC_BASE_URL`, which answers from the plan a row sets for a token in a request's newest user text (at once, held until released, a tool call, or an answer of many megabytes) and records when each answer's bytes enter the response stream.
+It serves a Messages stand-in as every session's `ANTHROPIC_BASE_URL`, which answers from the plan a row sets for a token in a request's newest user text (at once, held until released, a tool call, a background tool call, or an answer of many megabytes) and records when each answer's bytes enter the response stream, and which requests are of a turn Claude Code started by itself for a background task that ended (`taskNotice`: the newest user text holds `<task-notification>`).
 It puts a TCP proxy in front of the session store, which forwards, closes every connection (the store stopped), or forwards nothing either way (the store blocked).
 It opens Chromium (Playwright's own, or `SERVED_ROWS_CHROMIUM`) as the person on each session's live view; a script on the page records when it first drew each run token.
 
@@ -23,6 +23,13 @@ A session's command line, environment and MCP document are what the head's daemo
 The pod is one that keeps its volume, since the stack runs no launcher whose committed save a default pod's bridge waits for.
 Each launch keeps every variable as built but those that name a pod path or a cluster address, which name the session's own directory or the stack's service, and leaves out the daemon's turn reports, the launcher's session save and the installed leak check (`LEGION_DAEMON_URL`, `LEGION_BOOT_TOKEN_FILE`, `LEGION_CLAUDE_SESSION_ID`, `LEGION_GH_PATH`, `PUBLIC_LEAK_CHECK`, `LEGION_LEAK_CHECKER_MANIFEST_SHA256`); `rows/<row>-<pin>/launch-<session>-<generation>.json` lists, per launch, each variable it changed, added or kept.
 The journal is in the session store as well as its local file (`OMP_SESSION_STORAGE=sql`), through the store proxy.
+
+Each session's bridge and claude-envoy server reach Dispatch through a proxy of the session's own ([`lib/served-rows-dispatch-proxy.ts`](../lib/served-rows-dispatch-proxy.ts)), which `DISPATCH_URL` names: the server reads that variable before envoy.json's `serverUrl`.
+The proxy passes bytes unchanged both ways, records each write request in `rows/<row>-<pin>/dispatch-<session>.jsonl` with the process that sent it, traced from the request's connection through `/proc/net/tcp` and each process's descriptors, and answers a request a row's rule matches as the rule says: refused with Dispatch's own error body, dropped with no answer, or held before or after Dispatch until the row releases it.
+`--no-dispatch-proxy` runs every session with Dispatch's own address instead, so a row's outcome can be compared with and without the proxy; the run record's `run-start` line and `report.json` say which.
+
+A session may carry a `Stop` hook of its project's settings that runs a set time, as a pod's Stop hooks wait on the daemon, and a `UserPromptSubmit` hook beside Legion's own that records each prompt it runs on and refuses, holds or slows a prompt holding words the row names.
+A managed capture (`capture: "managed"`) runs the seam bridge with `SERVED_ROWS_MANAGED_DIR` naming managed settings that set `ANTHROPIC_BASE_URL`, since the run cannot write `/etc/claude-code`.
 The driver stands where `legion worker-shim` stands: it holds the bridge's stdin open, keeps its frames, writes a prompt frame where a row needs a turn of the daemon's, and stamps each line of the bridge's stderr with the time it read it.
 With no daemon, claude-envoy offers no `legion_phase_hook` tool, so the role plugin's `UserPromptSubmit` and `Stop` hooks fail at once ("Unsupported Envoy tool: legion_phase_hook", exit 1, which Claude Code takes as a non-blocking error), where a pod's hooks take as long as the daemon's answer.
 The run record's `run-start` line names this departure, and each row says whether that timing matters to its claim (`hooks` in `report.json`, the last column of `report.md`).
@@ -30,6 +37,16 @@ The run record's `run-start` line names this departure, and each row says whethe
 A row whose fault is the bridge's own sync of its journal, of a rewrite of the journal, or of the transcript runs on the seam bridge in place of the release one: the `internal/claudebridge` test binary built with [`claude-served-rows/seams_test.go.txt`](../claude-served-rows/seams_test.go.txt) copied in for the build alone.
 Its `TestServedRowsSeamBridge` runs the bridge as `legion claude-bridge` does, over the same command line and environment, and fails or holds those syncs as the row sets them through a control socket; each act is in the session's `seams.jsonl`, and the launch record names the seam.
 A request that holds the rewrite seam also starts a rewrite of the journal at once, with the bridge's own holds (Config's `journalReady` seam gives the seam bridge the journal), so a row meets a rewrite in progress when it chooses, not when the journal's count of appends starts one.
+
+## The held kit
+
+[`lib/served-rows-held-kit.ts`](../lib/served-rows-held-kit.ts) holds the acts and readers c-held-status-view's rows share.
+An agent's message goes through the Envoy listener with envoy-client's own send, and the relay's notice of a frame it gave up comes from a real give-up: an agent's message whose prompt the prompt hook refuses three times.
+The claude-envoy server restarts while Claude Code and the bridge run on: the kit writes Claude Code's `mcp_reconnect` control request on its stdin, through a write end of that pipe opened by `/proc/<pid>/fd/0`, after it has killed the old server where a row kills it, at the bridge's settled or refused line before the server's acknowledgement, or while the server's reply post is held at the Dispatch proxy.
+A Send's card is read on the Agents page, the session's row opened, and its Inbox thread at `/?item=agent:<id>`.
+A session leaves the live list by a clean stop (its bridge's stdin closed), a suspension (its bridge sent SIGTERM, as the daemon stops a claim), or alone (its claude-envoy server stopped, so its beats stop while it runs), and resumes on the same session.
+A transcript is cut back to a snapshot after a crash, as the crash rig's restore does.
+Claude Code's own turn comes from a background Bash task whose description names the task's token, so the notice of its end, and with it the stand-in's plan for that turn, carries the token; the crash rig's `behind_own_turn` arrangement puts that turn ahead of the row's Sends.
 
 ## The rows
 

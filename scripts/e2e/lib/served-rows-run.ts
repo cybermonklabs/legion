@@ -1,9 +1,12 @@
 // What a served row runs with: the stack, the pin, the Messages stand-in, the store proxy,
-// Dispatch's records and the browser, and the sessions and live views it opens, which the run
-// ends and keeps the evidence of once the row is over.
+// Dispatch's records and the browser, and the sessions, live views and other pages it opens, which
+// the run ends and keeps the evidence of once the row is over.
 import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { BrowserContext } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type {
+  BrowserContext,
+  Page,
+} from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { Provider } from "./served-rows-provider";
 import { Session, type SessionOptions } from "./served-rows-session";
 import { type RunRecord, type Stack, token, waitFor } from "./served-rows-stack";
@@ -15,6 +18,7 @@ export class RowContext {
   readonly facts: Record<string, unknown> = {};
   private readonly sessions: Session[] = [];
   private readonly views: LiveView[] = [];
+  private readonly pages: Page[] = [];
 
   constructor(
     readonly stack: Stack,
@@ -25,7 +29,10 @@ export class RowContext {
     readonly provider: Provider,
     readonly store: StoreProxy,
     readonly dispatch: Dispatch,
-    private readonly browser: BrowserContext
+    private readonly browser: BrowserContext,
+    // Whether each session reaches Dispatch through a Dispatch proxy of its own (the default), or
+    // directly (--no-dispatch-proxy).
+    readonly viaDispatchProxy = true
   ) {}
 
   /** A fresh session on the row's pin, launched, live at the listener and listed by Dispatch. */
@@ -35,9 +42,11 @@ export class RowContext {
       this.store,
       this.record,
       { pin: this.pin, ...options },
-      this.dir
+      this.dir,
+      this.viaDispatchProxy
     );
     this.sessions.push(session);
+    await session.dispatchProxy?.start();
     session.prepare(this.provider.url);
     session.launch();
     await session.registered();
@@ -64,6 +73,14 @@ export class RowContext {
     this.views.push(view);
     await view.open(session.id);
     return view;
+  }
+
+  /** A page of its own as the person, beside the live views: Dispatch's other surfaces read a
+   *  Send there (served-rows-held-kit.ts, the card and the Inbox thread). */
+  async page(): Promise<Page> {
+    const page = await this.browser.newPage();
+    this.pages.push(page);
+    return page;
   }
 
   /** A fresh session and its live view, with an anchor Send answered, drawn and written, so its
@@ -115,9 +132,11 @@ export class RowContext {
    *  and store row), transcript, plugin data and the facts. */
   async finish(): Promise<void> {
     for (const view of this.views) await view.close().catch(() => {});
+    for (const page of this.pages) await page.close().catch(() => {});
     this.store.set("pass");
     for (const session of this.sessions) {
       await session.close().catch(() => {});
+      session.dispatchProxy?.stop();
       const keep = join(this.dir, `session-${session.id}`);
       mkdirSync(keep, { recursive: true });
       if (existsSync(session.journalPath)) {
