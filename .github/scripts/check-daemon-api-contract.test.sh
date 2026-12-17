@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
 # the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
-# under the group, which lint's base step hands the check as DAEMON_API_CONTRACT_BASE; a merge
-# group's run without it is refused, and the payload's base_sha, the head of the group ahead, is
-# never read) and a pull request's (the merge ref's first parent, fetched without blobs into a
-# checkout one commit deep, as CI's is); a base, a head or an event the check cannot read; and the
-# no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which the comparisons with a
-# base refuse nothing and the rules that read HEAD still refuse.
+# under the group, which ci.yaml's targets job finds and with-legion-base.sh hands the check as
+# DAEMON_API_CONTRACT_BASE; a merge group's run without it is refused, and the payload's base_sha,
+# the head of the group ahead, is never read) and a pull request's (the merge ref's first parent,
+# fetched without blobs into a checkout one commit deep, as CI's is); a base, a head or an event the
+# check cannot read; and the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which
+# the comparisons with a base refuse nothing and the rules that read HEAD still refuse.
 #
 # Each case builds a miniature repository under a temporary directory: a base commit holding two
 # numbered entries, one entry with its fixture, the frozen records, the state goldens, two
@@ -19,7 +19,7 @@
 # written into this file.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_daemon_api_contract_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -504,7 +504,7 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this merge group\" hands a merge group, and GITHUB_EVENT_NAME is unset")"
+check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base ci.yaml's targets job finds, and GITHUB_EVENT_NAME is unset")"
 
 # checkout <root> <commit> <name>: what actions/checkout makes of <commit> of the miniature, one
 # commit deep, with the real script linked in. The miniature serves a fetch without blobs and of
@@ -535,8 +535,9 @@ run_event() {
 # The queue builds the second group on the head of the first, which the second group's payload
 # names as its base_sha. Compared with it, the second group holds its own entry alone, a fragment,
 # and passes; the queue may then land the first entry's numbered entry on the second group's pass.
-# So a merge group's base is main's commit under the group, which lint's base step finds and hands
-# the check as DAEMON_API_CONTRACT_BASE, and the check never reads the payload's base_sha.
+# So a merge group's base is main's commit under the group, which ci.yaml's targets job finds and
+# with-legion-base.sh hands the check as DAEMON_API_CONTRACT_BASE, and the check never reads the
+# payload's base_sha.
 root=$(repository group-behind)
 base=$(git -C "$root" rev-parse base)
 git -C "$root" checkout -q -b gh-readonly-queue/main/pr-1-base
@@ -550,8 +551,8 @@ printf '{"merge_group":{"base_sha":"%s"}}\n' "$ahead" > "$root.json"
 echo "case: a merge group whose run names no DAEMON_API_CONTRACT_BASE is refused, its payload's base_sha, the head of the group ahead, unread"
 run_event "$root" merge_group
 check "exits 1" "$(is "$status" 1)"
-check "names lint's base step" \
-  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which the lint job's step \"Find main's commit under this merge group\" finds")"
+check "names where the base comes from" \
+  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands this check")"
 check "it does not compare with the head of the group ahead" "$(is "$(contains "$out" "($ahead)")" false)"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 

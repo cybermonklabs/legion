@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "capabilities.go",
         "claim_agent.go",
+        "claim_indexes.go",
         "claim_pod_replacement_hold.go",
         "claim_sessions.go",
         "claims.go",
@@ -106,8 +107,10 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testrollback",

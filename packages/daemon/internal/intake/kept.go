@@ -17,7 +17,9 @@ package intake
 //     (keepOrJudge, stateKinds);
 //   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
 //     delivered after the recording: a read recorder carries no checks and no reviews, and a
-//     dequeue only asks for a read of the merge queue;
+//     dequeue asks for a read of the merge queue or, a removal by the merge that reports the merge
+//     (PullRequestDequeued.Merge), applies that merge, which is final, so an older one changes
+//     nothing the recording could hold newer (a pull request recorded merged takes no merge again);
 //   - a review applies by its own content, with its body restored and its author's permission read
 //     as a recorded pull request's review is (ResolveReview), and those reads are made before the
 //     recorder's transaction (resolveKeptReviews), never inside it.

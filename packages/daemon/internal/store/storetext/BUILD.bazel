@@ -3,12 +3,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "storetext",
     srcs = [
+        "live_read.go",
+        "shown_claims.go",
         "storetext.go",
         "strings.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store/storetext",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/redact"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 go_test(

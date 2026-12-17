@@ -13,8 +13,8 @@
 # head, newer than the base the targets job chose and selected with.
 # On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
 # the base to the group's head for find-pr-payload.sh, through which the pr-title job checks each
-# one's text. dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts) reads the
-# base's clone baseline.
+# one's text. The clone gate (//packages/dispatch:check_clones, which runs
+# packages/dispatch/web/scripts/clone-gate.ts) reads the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
@@ -85,9 +85,8 @@
 # partial clone of origin: git stores the filter and applies it to each later fetch in the
 # checkout that names none, and a check that reads a file a filtered fetch left out makes git
 # fetch that file as it reads it. The deeper fetches that search for a merge base keep the files
-# in a checkout that is not yet a partial clone: the base they find is one of those commits, and
-# a check that reads the checkout's objects through objects/info/alternates, without its remote
-# (packages/dispatch/scripts/check-clones-ci.sh), reads the base's files with no fetch.
+# in a checkout that is not yet a partial clone: the base they find is one of those commits, and a
+# reader of its files then needs no fetch.
 #
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor | --hold <sha>].
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
