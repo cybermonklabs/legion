@@ -2751,7 +2751,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	switch {
 	case parameters.keywordsOnly:
 		run = s.runKeywordsOnly
-	case parameters.versions != nil && !parameters.kinds.hasMeaningArm():
+	case parameters.wordsAloneAtACut():
 		// A search at a cut has no document or comment meaning arm and no own-window leg, so such
 		// a set answers by its keyword statement, unmarked, with no slot or embedding call.
 		run = s.runKeywordsOnly
@@ -2772,7 +2772,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			if err := slots.waitForAnswerer(ctx); err != nil {
 				return displaymodel.SearchResponse{}, err
 			}
-		case parameters.versions == nil && !parameters.kinds.hasMeaningArm():
+		case !parameters.kinds.hasMeaningArm():
+			// A search of the present: wordsAloneAtACut took every search at a cut with no
+			// meaning arm before the embedder was considered.
 			if !slots.tryInteractive() {
 				held = false
 				run = s.runKeywordsOnly
@@ -3117,7 +3119,9 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 }
 
 // runKeywordsOnly runs the keyword statement for a request that asked for keywords alone
-// (keywords_only), naming that shape on the request line first (noteShape).
+// (keywords_only) and for a search at a cut whose kinds keep no meaning arm
+// (searchParameters.wordsAloneAtACut), naming the keyword shape on the request line first
+// (noteShape).
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
 	return s.runKeywordSearch(ctx, parameters, s.statementBound())
@@ -3125,8 +3129,9 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
 // At a cut it uses searchAsOfQuery, or searchAsOfKeywordQuery with q inlined for a full document
-// or comment search that runSearch routes here in place of a meaning statement. The caller has
-// already checked the query text or resolved its issue key. The text is trimmed and nonempty.
+// or comment search that runSearch routes here in place of a meaning statement
+// (searchParameters.wordsAloneAtACut). The caller has already checked the query text or resolved
+// its issue key. The text is trimmed and nonempty.
 //
 // The read transaction enforces bound and checks that its client is still connected.
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
@@ -3146,7 +3151,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
 	switch {
-	case parameters.versions != nil && !parameters.keywordsOnly && !parameters.kinds.hasMeaningArm():
+	case parameters.wordsAloneAtACut() && !parameters.keywordsOnly:
 		statement = searchAsOfKeywordQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds, true)
 	case parameters.versions != nil:
 		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)

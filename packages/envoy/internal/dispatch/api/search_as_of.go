@@ -637,10 +637,10 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
 }
 
-// searchAsOfKeywordQuery is searchAsOfQuery with q inlined where inline holds. A full document or
-// comment search at a cut, which main answered with a meaning statement that inlines q, inlines it
-// too: materialized, q hides the query's words from the planner, which then expects a few document
-// matches and probes artifacts once for each match. Other keyword searches keep their plans.
+// searchAsOfKeywordQuery is searchAsOfQuery with q inlined where inline holds, which a full
+// document or comment search at a cut asks for (searchParameters.wordsAloneAtACut): materialized,
+// q hides the query's words from the planner, which then expects a few document matches and probes
+// artifacts once for each match. Other keyword searches keep their plans.
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)

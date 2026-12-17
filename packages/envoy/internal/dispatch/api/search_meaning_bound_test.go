@@ -1507,10 +1507,12 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // meaning, and meaning naming the project, each with no filter, which ranks first, and narrowed by
 // its author, which reads whole. searchNoKind's six run through runSearch with that set and the
 // cut in their parameters and on their context, since no request names that set. Each search is
-// held to the one text it names, run once, and the test ends by requiring that each of the 176
+// held to the one text it names, run once, and the test ends by requiring that each of the 184
 // texts ran inside its bounded transaction. A set that names documents, comments or both and no
 // other kind, and searchNoKind, has no meaning arm at a cut, so its meaning searches run its
-// keyword statement under the keyword bound: those four sets build two texts each.
+// keyword statement with the query inlined, under the keyword bound: those four sets build four
+// texts each, the keyword statement and its inlined form, each ranking first and reading whole,
+// and the other 28 sets six each (28 × 6 + 4 × 4).
 func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}

@@ -4,10 +4,11 @@
 # each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against
 # one PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
 # them — the --base-commit argument, the sweep of what a pane exports, the teardown, the HTTP call,
-# the prerequisites, the build of both binaries (which the historical-search proof replaces with a
-# build of its own that stamps each commit), the reset of the database's `public` schema, the fake
-# Envoy and the start of a server — so a fix to the loopback guard or to the reset lands in one
-# place. Each proof keeps its own header, its own ports, its own seed and its own cases.
+# the prerequisites, the build of both binaries (stamped with their commits for the
+# historical-search proof, which reads each build's commit back), the reset of the database's
+# `public` schema, the fake Envoy and the start of a server — so a fix to the loopback guard or
+# to the reset lands in one place. Each proof keeps its own header, its own ports, its own seed
+# and its own cases.
 #
 # Each build presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
 # Envoy, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
@@ -228,9 +229,16 @@ two_builds_prerequisites() {
   note "base commit $base_sha"
 }
 
-# two_builds_build NAME makes the run's work directory, under TMPDIR and named for the proof, and
-# builds both binaries into it.
+# two_builds_build NAME [HEAD_SOURCE] makes the run's work directory, under TMPDIR and named for
+# the proof, and builds both binaries into it. With HEAD_SOURCE each binary is stamped with the
+# commit it is built from (-ldflags "-X main.buildCommit=<sha>"), as the image build stamps one, so
+# its /healthz and its registry row name that commit: the base with base_sha, and the head with
+# HEAD_SOURCE, built from this checkout, which the caller has checked is that commit and clean,
+# or from the base tree again where HEAD_SOURCE is base_sha (a control that serves the base source
+# as the head). Without it neither binary is stamped, and the registry names both processes one
+# build, `commit unstamped` (processes.Process.Build), as the proofs that pass none have always run.
 two_builds_build() {
+  local head_source=${2-} head_tree=$root base_flags=() head_flags=()
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
@@ -239,11 +247,16 @@ two_builds_build() {
   # working copy is never touched.
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  go -C "$work/base/packages/envoy" build -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  if [ -n "$head_source" ]; then
+    base_flags=(-ldflags "-X main.buildCommit=$base_sha")
+    head_flags=(-ldflags "-X main.buildCommit=$head_source")
+    [ "$head_source" != "$base_sha" ] || head_tree=$work/base
+  fi
+  go -C "$work/base/packages/envoy" build "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/dispatch-head" ./cmd/dispatch ||
-    fail "this checkout's ./cmd/dispatch did not build"
-  note "built the base build from $base_sha and this build from $root"
+  go -C "$head_tree/packages/envoy" build "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+    fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
+  note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
 }
 
 # two_builds_reset_database empties the database's public schema. Empty, migrations included: the
