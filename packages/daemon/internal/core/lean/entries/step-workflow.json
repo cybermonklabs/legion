@@ -1038,6 +1038,11 @@
       "test": "TestLean_Witnesses_EntryZeroRuns_settle_start_entry_zero_withdraws_nothing"
     },
     {
+      "name": "Workflow.Witnesses.EntryZeroRuns.stale_entry_beside_entry_zero_taken",
+      "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
+      "test": "TestLean_Witnesses_EntryZeroRuns_stale_entry_beside_entry_zero_taken"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"

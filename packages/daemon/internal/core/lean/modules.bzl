@@ -1106,6 +1106,7 @@ MODULES = {
     "Cores.Workflow.Witnesses.EntryZeroRuns": [
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.Proofs",
+        "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [

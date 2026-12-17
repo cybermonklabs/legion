@@ -1,6 +1,7 @@
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.Proofs
+import Cores.Workflow.StartAgentStep
 
 /-!
 # The table of the loader's entry-0 runs (LEGION 2026-12-17 11:08Z and 12:11Z, R20)
@@ -28,6 +29,12 @@ read of `head-c`; or on `Proofs.lean`'s `Witness` line, for a report.
   entry, so it ends the run and withdraws nothing, whether the start runs the run's entry again (the engine's
   `startAgainAt`, `NewSettleStartAgain` at entry 0) or starts a new entry (`NewSettleStart`): the relaunch's rule
   (`restartsEntry`, entry above 0) reads no entry-0 run.
+- `stale_entry_beside_entry_zero_taken`, the known limit LEGION kept at 13:10Z: rule 8 (`EntryDiffers`) compares
+  entries only where both are above 0, as Go's `record.EntriesDiffer` does, so a report naming an entry older than an
+  entry-0 current run is taken. On S2's stale-entry fixture (`StaleEntry.running`: `a` runs at place 2 and its
+  implementer's run there is entry 2), the late report of entry 1 is refused `HANDOFF_STALE_ENTRY` and the entry owed
+  again; where the later run there has entry 0 (a retro after a close), which the loader gives alone (12:11Z), the
+  same report is taken and moves `a` on. It documents the limit; it is no fault, since the rule is decided.
 -/
 
 namespace Workflow.Witnesses.EntryZeroRuns
@@ -120,6 +127,22 @@ theorem settle_start_entry_zero_withdraws_nothing :
     (relaunchOut.2.getD 0 default).step.result = ResultStopped ∧ freshOut = relaunchOut := by
   decide +kernel
 
+/-- `a`'s implementer run at place 2 whose start raised no entry, later than its entry-2 run there. -/
+def aRun0 : Run := { (default : Run) with task := "a", place := 2, role := Implementer, claim := "i", entry := 0 }
+
+/-- `StaleEntry.running` where the later run at `a`'s place and role has entry 0: the loader gives it alone. -/
+def staleBeside : State := { StaleEntry.running with runs := [Witness.run 1 Planner "p" 1, aRun0] }
+
+theorem stale_entry_beside_entry_zero_taken :
+    (step StaleEntry.running (NewReport 200 StaleEntry.late)).2.map (fun f => (f.kind, f.refuse.code)) =
+      [(EffectOweEntry, ""), (EffectOpen, ""), (EffectRefuse, "HANDOFF_STALE_ENTRY")] ∧
+    EntryZeroCurrent staleBeside (NewReport 200 StaleEntry.late) ∧
+    entryRun staleBeside.runs "a" 2 Implementer = (aRun0, true) ∧
+    (step staleBeside (NewReport 200 StaleEntry.late)).2.map (·.kind) =
+      [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
+    (step staleBeside (NewReport 200 StaleEntry.late)).1.tasks.map (·.«at») = [3] := by
+  decide +kernel
+
 /--
 info: 'Workflow.Witnesses.EntryZeroRuns.entry_zero_only_run_is_read' depends on axioms: [propext,
  Classical.choice,
@@ -150,5 +173,11 @@ info: 'Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothin
  Quot.sound]
 -/
 #guard_msgs in #print axioms settle_start_entry_zero_withdraws_nothing
+/--
+info: 'Workflow.Witnesses.EntryZeroRuns.stale_entry_beside_entry_zero_taken' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms stale_entry_beside_entry_zero_taken
 
 end Workflow.Witnesses.EntryZeroRuns

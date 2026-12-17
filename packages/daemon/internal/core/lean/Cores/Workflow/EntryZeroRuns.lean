@@ -55,7 +55,10 @@ Where else the copy reads an entry as above 0, and what an entry-0 current run d
   above 0, as Go's `record.EntriesDiffer` does for the completion route's entry fence (`intake.EntryFence`), the owed
   answer and the workflow. So where an entry-0 run is the later, current run, a report of the earlier run's positive
   entry is not fenced, and a report that names no entry (entry 0) is not fenced against a run of a positive entry.
-  Rule 8 stands as it is: whether to fence either case is LEGION's question of 12:11Z, still open.
+  Rule 8 stands as it is (LEGION 13:10Z): a report naming a positive entry older than an entry-0 current run, reachable
+  only after a retro after a close, is taken, a known limit (`Witnesses/EntryZeroRuns.lean`,
+  `stale_entry_beside_entry_zero_taken`), which becomes its own change across the shared `EntriesDiffer` only if
+  someone sees it happen.
 -/
 
 namespace Workflow
