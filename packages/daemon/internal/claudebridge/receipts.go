@@ -90,13 +90,14 @@ type receiptAck struct {
 }
 
 // receiptsWatch is one receipts connection: lines holds what the loop has for its writer, sent
-// each receipt the loop has handed it, unsynced and rehand whether its opening line lists
-// transcript_unread and rehand, and dropped is closed where its writer fell behind.
+// each receipt the loop has handed it, unsynced, rehand and handoff whether its opening line lists
+// transcript_unread, rehand and handoff, and dropped is closed where its writer fell behind.
 type receiptsWatch struct {
 	id               string
 	lines            chan receiptLine
 	sent             map[JournalReceipt]bool
 	unsynced, rehand bool
+	handoff          bool
 	dropped          chan struct{}
 	peerGone         chan struct{}
 }
@@ -167,6 +168,7 @@ func (b *bridge) addReceipts(w *receiptsWatch) {
 	b.log.Printf("receipts connection %s opened", w.id)
 	b.publishReceipts()
 	b.announceRehand()
+	b.announceHandoff()
 }
 
 func (b *bridge) removeReceipts(w *receiptsWatch) {
@@ -543,6 +545,10 @@ func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 func (b *bridge) acknowledged(a receiptAck) {
 	if a.Of == receiptRehand {
 		b.rehandAcked(a)
+		return
+	}
+	if a.Of == receiptHandoff {
+		b.handoffAcked(a)
 		return
 	}
 	record := JournalRecord{Kind: JournalAck, ID: a.ID, UUID: a.UUID, Of: a.Of}

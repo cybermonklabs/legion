@@ -160,6 +160,9 @@ type delivery struct {
 	// other line.
 	mark bool
 	row  string
+	// handoffRecord is the line's handoff_record mark (InboxDelivery.HandoffRecord): it goes to
+	// Claude Code only once its client has recorded its handoff in Dispatch (awaitsHandoff).
+	handoffRecord bool
 }
 
 // wireID is the id d's client wrote its line under: the card's own, for a card answered as its
@@ -505,6 +508,11 @@ type bridge struct {
 	// takenReports is what this start's recovery found of each take whose turn it found
 	// incomplete (reportIncomplete), which the take's cannot-tell answer and line carry (takenOf).
 	takenReports map[JournalAttempt]takenReport
+	// handingOff is the request for the handoff record of the line at the queue's head, nil where
+	// none waits, and recordedHandoffs each attempt whose handoff a client recorded in this
+	// process (handoffmark.go).
+	handingOff       *handoffWait
+	recordedHandoffs map[JournalAttempt]struct{}
 	// hookBlocked is whether a UserPromptSubmit hook's block notice of a prompt not kept came since
 	// Claude Code's last result: the next result, a success naming one input alone with no turn,
 	// is that input's block at its turn's start (resultInputs.blocked).
@@ -1199,6 +1207,8 @@ func (b *bridge) deliver(d delivery) {
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
 	case b.awaitsRehand():
 		b.log.Printf("Envoy delivery %s waits behind a frame the bridge hands over again once its client acknowledges the frame's row", d.id)
+	case b.awaitsHandoff() && b.sendableBeforeHandoff():
+		b.askHandoff()
 	case !b.sendable():
 		b.log.Printf("Envoy delivery %s waits for the read of the native transcript", d.id)
 	default:
@@ -1214,9 +1224,16 @@ func (b *bridge) deliver(d delivery) {
 // (journalWritable); every one waits while a stop whose turn has ended may still withdraw it
 // (settling) or waits for the record of a withdrawal (withdrawing), while a frame's record is being
 // made durable (recording), behind a frame Claude Code may still hold (framesHold), while its own
-// held record is being made durable (saveBehind), and while it is a frame given back whose row its
-// client has not acknowledged (awaitsRehand).
+// held record is being made durable (saveBehind), while it is a frame given back whose row its
+// client has not acknowledged (awaitsRehand), and while it is a Send whose client has not recorded
+// its handoff (awaitsHandoff).
 func (b *bridge) sendable() bool {
+	return b.sendableBeforeHandoff() && !b.awaitsHandoff()
+}
+
+// sendableBeforeHandoff is whether nothing but its handoff record holds the oldest queued delivery
+// back (sendable).
+func (b *bridge) sendableBeforeHandoff() bool {
 	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving || b.awaitsRehand() {
 		return false
 	}
@@ -1225,14 +1242,18 @@ func (b *bridge) sendable() bool {
 
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
 // startup is over, and the delivery can be sent (sendable). A seen delivery at the queue's head is
-// announced, or held, first (announceRehand), and each queued line is reported held for what it
-// waits behind (holdBehind, holdUnmarkedQueue).
+// announced, or held, first (announceRehand), each queued line is reported held for what it waits
+// behind (holdBehind, holdUnmarkedQueue), and a Send at the head whose handoff its client has not
+// recorded is asked for that record (askHandoff).
 func (b *bridge) startQueued() {
 	b.announceRehand()
 	b.holdBehind()
 	b.holdUnmarkedQueue()
-	if b.turn == "" && !b.holdingStartup() && b.sendable() {
-		b.sendQueued()
+	if b.turn == "" && !b.holdingStartup() {
+		b.askHandoff()
+		if b.sendable() {
+			b.sendQueued()
+		}
 	}
 }
 
@@ -1255,14 +1276,16 @@ func (b *bridge) sendQueued() {
 // while the Send's frame was being recorded, is never handed over. Where nothing sendable is left
 // after such lines, orElse ends the turn running, if one is. A delivery whose uuid this Claude
 // Code has read (seen) goes to it under its row (delivery.row), and waits at the queue's head until
-// its client acknowledges that row (announceRehand). A line of a person's Send whose client takes
-// no receipts is held from its handover on, where nothing held it before (holdUnmarked).
+// its client acknowledges that row (announceRehand). A line marked handoff_record waits there until
+// its client records its handoff in Dispatch (askHandoff). A line of a person's Send whose client
+// takes no receipts is held from its handover on, where nothing held it before (holdUnmarked).
 func (b *bridge) sendNext(orElse func()) {
 	for len(b.queue) > 0 && (b.answeredWithdrawn(b.queue[0]) || b.answeredNotice(b.queue[0]) || b.answeredAsCard(b.queue[0])) {
 		b.queue[0] = delivery{}
 		b.queue = b.queue[1:]
 	}
 	b.announceRehand()
+	b.askHandoff()
 	if !b.sendable() {
 		if orElse != nil {
 			orElse()
@@ -1273,6 +1296,7 @@ func (b *bridge) sendNext(orElse func()) {
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	d.readBound = nil
+	delete(b.recordedHandoffs, JournalAttempt{ID: d.id, UUID: d.uuid})
 	if b.turn == "" {
 		b.beginRun("")
 	}

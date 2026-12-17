@@ -193,6 +193,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Such a plugin's Send is answered taken only once an fsync covers its row, and is held until then, so no later line waits on the fsync; where no fsync can cover the row, it is answered `transcript_unread`.
   A Send answered taken gets a settled line too, once its owed mark is durable, since its plugin hears of the Send's row only over Claude Code's mod link, which may be down.
   A line marked `row_seen`, a Send whose row its plugin already holds while no take of it reached the plugin, is never handed to Claude Code: the journal or a read of the transcript decides it, and it stays owed until one does.
+  A line marked `handoff_record`, a Send its plugin accepted with Dispatch keeping its handoff record, goes to Claude Code only once that plugin acknowledges the bridge's `handoff` line of it, which it does once Dispatch holds the record, so Dispatch's gone deadline never fails a Send that Claude Code may hold.
+  The queue waits for that acknowledgement with no bound, since no Send may reach Claude Code unrecorded, and the bridge asks only when it would write the line, never while the line waits behind a turn or a read.
 
 - Claude Code skips a stdin line whose uuid it has read, answering with its echo alone, so the bridge never writes one uuid twice to the Claude Code process that read it, on any path that brings a line back.
   It hands a line over again under a row id of its own only once Claude Code can no longer take the line it has, which only Claude Code's report of a lasting drop shows: a cancel Claude Code confirmed, a prompt check's error, or a hook's removal or block of the line.
