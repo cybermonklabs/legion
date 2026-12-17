@@ -207,6 +207,8 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"appId", func(a *gcp.DispatchArgs) { a.AppId = "123456" }},
 		{"appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }},
 		{"appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = "private-key.b64" }},
+		{"githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = "example-github-link-oauth" }},
+		{"githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = "link-key-not-a-secret" }},
 		{"verdictAppId", func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }},
 		{"mergeGroupCancels", func(a *gcp.DispatchArgs) { a.MergeGroupCancels = []string{"acme/widgets/ci.yaml"} }},
 		{"databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_18") }},
@@ -261,6 +263,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatEndpoint", func(a *gcp.DispatchArgs) { a.ChatEndpoint = pulumi.String(chatEndpointURL) }},
 		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }},
+		{"legionStateTokens", func(a *gcp.DispatchArgs) {
+			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
+		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},

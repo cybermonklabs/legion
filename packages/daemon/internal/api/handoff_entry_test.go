@@ -827,7 +827,7 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 	return stored
 }
 
-// wireStepStands wires the supervisor to the record the way daemon.go wires
+// wireStepStands wires the supervisor to the record the way daemon_supervision.go wires
 // workflowRuntime.stepStands in production, with the check that function answers with
 // (record.Store.StepStands): a task carries the phase and the run it was queued for, and one whose
 // step no longer stands — its claim runs no open run of that phase at that run whose task is not

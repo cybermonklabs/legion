@@ -440,18 +440,19 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   /**
    * What this session's claim owes, asked of the daemon and bounded. The reminder is dropped when
    * the daemon answers that the claim owes nothing — a worker whose phase has finished, whether
-   * through the tool, from the shell, or by a move of the issue it did not make, and a claim the
-   * daemon has failed, which is the daemon's own word that this process is finished: a claim the
-   * daemon failed runs no further turn in this process — its retry relaunches this session in a
-   * new process, or starts a new session once the daemon's `forgetSession` (its supervise package)
-   * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
-   * what ends the reminding of a session whose provider refuses a turn with a status that cannot
-   * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
-   * their pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase
-   * of its own (`claimOwed` in `packages/daemon/internal/api/owed.go` answers it without a read), so
-   * that answer is given here and nothing is asked. An answer that could not be read is
-   * `UNREAD_CHECK`: it reminds no one, and its cause goes to the log (`logUnread`). The cause of a
-   * read past the bound is `withBound`'s, `no answer within 3000ms`.
+   * through the tool, from the shell, or by a move of the issue it did not make. It is dropped too
+   * for a claim the daemon has failed or retired: its recorded session is told that it owes
+   * nothing (`claimOwed` in `packages/daemon/internal/api/owed.go`), so no reminder is sent. A
+   * claim the daemon failed runs no further turn in this process — its retry relaunches this
+   * session in a new process, or starts a new session once the daemon's `forgetSession` has
+   * dropped this one — and a reminder written now reaches nobody who can act on it. That ends
+   * the reminding of a session whose provider refuses a turn with a status that cannot clear; a
+   * refusal that can clear fails no claim, so its reminders keep their pace. An architect's claim
+   * owes nothing by the daemon's own rule, since it works no phase of its own (`claimOwed` in
+   * `packages/daemon/internal/api/owed.go` answers it without a read), so that answer is given
+   * here and nothing is asked. An answer that could not be read is `UNREAD_CHECK`:
+   * it reminds no one, and its cause goes to the log (`logUnread`). The cause of a read past the
+   * bound is `withBound`'s, `no answer within 3000ms`.
    */
   const owedCheck = async (): Promise<OwedCheck> => {
     await sendNews();
@@ -723,15 +724,16 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // runs reads that the claim owes nothing and drops the reminder: the daemon judges a
       // reminder's own turn, which no prompt of its ran, from its turn-outcome report, as it
       // judges a prompt's turn from that prompt's result (dispatch://INFRA-4508), so a refusal
-      // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), or whose report
-      // carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy refusal,
-      // whatever the status), fails the claim at once and holds the issue for its architect,
-      // and the next reminder is dropped. Any other refusal, or one whose report carries no
-      // status and no code, fails nothing, so the reminders keep this pace for as long as the
-      // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
-      // `provider-errors` notice once when the worker's turns that ended in a provider error,
-      // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
-      // daemon says to whom).
+      // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), and whose report
+      // carries no `code: "cyber_policy"` (the daemon takes any other code as none), fails the
+      // claim at once, and the next reminder is dropped. Any other refusal fails nothing, so the
+      // reminders keep this pace for as long as the provider refuses. Among those is a report
+      // that carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy
+      // refusal), whatever its status: that refusal ends only the turn that got it
+      // (`classifyProviderError` in the daemon's `internal/supervise/providererror.go`). So is a
+      // report that carries no status and no code. The daemon sends the `provider-errors` notice
+      // once when the worker's turns that ended in a provider error, reminders' and prompts'
+      // alike, reach six in a row (`providerErrorRunReached` in the daemon says to whom).
       advance(turn);
       continued = false;
       if (stall.state !== "awaiting-update") {

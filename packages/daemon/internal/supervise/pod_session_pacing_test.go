@@ -14,6 +14,7 @@ import (
 )
 
 func TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-queue-hello"
 		key = "reconnecting-key-aaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -47,6 +48,7 @@ func TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue(t *testing.T) {
 }
 
 func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-new-binding"
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -86,6 +88,7 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 }
 
 func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testing.T) {
+	t.Parallel()
 	const (
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		newKey = "new-key-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -165,6 +168,7 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 }
 
 func TestARetryTakenLaterRecordsTheRegistration(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-retry-taken"
 		key = "retry-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -205,6 +209,7 @@ func TestARetryTakenLaterRecordsTheRegistration(t *testing.T) {
 }
 
 func TestAReconnectWhoseEnrollmentFailedIsPaced(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-enroll-failed"
 		key = "enroll-failed-key-aaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -243,6 +248,7 @@ func TestAReconnectWhoseEnrollmentFailedIsPaced(t *testing.T) {
 }
 
 func TestAClaimWithNoRecordCountsByItsReadyTime(t *testing.T) {
+	t.Parallel()
 	const (
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		newKey = "new-key-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -344,6 +350,7 @@ func TestAClaimWithNoRecordCountsByItsReadyTime(t *testing.T) {
 }
 
 func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnRestart(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-unmarked-unpersisted"
 		key = "unmarked-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -399,6 +406,7 @@ func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnResta
 }
 
 func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-stale-taken"
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -463,6 +471,7 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 }
 
 func TestBindingWrite(t *testing.T) {
+	t.Parallel()
 	now := epoch.Add(3 * time.Hour)
 	loc := runtime.Locator{
 		Runtime:     runtime.RuntimeSandbox,
@@ -517,6 +526,7 @@ func TestBindingWrite(t *testing.T) {
 }
 
 func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-stop-queued"
 		key = "stop-queued-key-aaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -558,6 +568,7 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 }
 
 func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
+	t.Parallel()
 	const key = "stop-inflight-key-aaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name           string
@@ -630,6 +641,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 }
 
 func TestAMachineEndedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-ctx-ended"
 		key = "ctx-ended-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

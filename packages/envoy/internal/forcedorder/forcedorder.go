@@ -25,6 +25,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Topology is where a row's stream lives: Members servers, the stream at Replicas copies.
@@ -118,6 +119,116 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 		t.Fatalf("read %s's last sequence: %v", stream, err)
 	}
 	s.Cluster.AwaitStreamStored(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream, s.Topology.Replicas, info.State.LastSeq)
+}
+
+// RemovalApplied bounds how long RemoveFromOutside reads a removed consumer before the cluster
+// answers that it is gone; its wait for every member to apply the removal
+// (testnats.Cluster.AwaitMetaApplied) is bounded by the test's deadline instead.
+const RemovalApplied = 10 * time.Second
+
+// RemoveFromOutside deletes consumer name of stream on conn as the server's inactivity removal
+// would, and returns once the removal is applied, before the row's code reads the consumer: every
+// row that removes a consumer from outside removes it here. On a cluster the delete answers once the
+// consumer's own leader has applied the removal, and the other members, the meta leader among them,
+// apply it later. Until the meta leader has, no member of an R1 cluster answers the consumer's info
+// at all, so a read the code sends once, as a registration's read of its current is, waits out its
+// whole bound (internal/bus's
+// TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval),
+// and until each replica has, that replica can still answer the info. So the consumer is read until
+// the cluster answers that it is gone, which only a meta leader that has applied the removal
+// answers, within RemovalApplied, and then every running member is waited for to apply it. Each
+// read is sent again while no member answers it (testnats.ReadAgain), so one send the server leaves
+// unanswered does not take the rest of RemovalApplied. opts set the JetStream context of the delete,
+// its wait among them, as each row's own delete set it.
+func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, name string, opts ...natsgo.JSOpt) {
+	t.Helper()
+	js, err := conn.JetStream(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteConsumer(stream, name); err != nil {
+		t.Fatalf("remove %s from outside: %v", name, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), RemovalApplied)
+	defer cancel()
+	reads := testnats.NewReadLimit()
+	var last error
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		_, last = testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(stream, name, natsgo.Context(ctx))
+		})
+		if errors.Is(last, natsgo.ErrConsumerNotFound) {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("control: %s read %v %s after its removal, want no consumer", name, last, RemovalApplied)
+		}
+	}
+	if s.Cluster != nil {
+		s.Cluster.AwaitMetaApplied(t)
+	}
+}
+
+// HoldTheMetaLeaderBeforeTheRemoval forces, on an R1 cluster, the order a removal from outside
+// meets before RemoveFromOutside waits: the delete of consumer is answered by the member that stores
+// it once that member has applied the removal (nats-server v2.15.1 processClusterDeleteConsumer),
+// and the meta leader, another member, applies it later. Until it does, no member answers a read of
+// the consumer (jsConsumerInfoRequest: the storing member holds no assignment of it any more, and
+// the meta leader holds the assignment of a group it is no member of), so a read the code sends once
+// waits out its whole bound. It moves the meta leader off the storing member if it leads
+// (testnats.Cluster.MoveMetaLeader), holds the meta leader before it applies the assignment of a
+// decoy consumer it creates on conn, which comes before the removal in the meta group's log, and
+// lets it go once the meta leader's API worker has taken a second read of consumer, which only a
+// removal that reads the consumer again sends. It answers the hold, which the caller requires
+// released once the code's read is answered (a hold never let go means the order was not forced),
+// and a count of the meta leader's reads of consumer since the hold.
+func (s *Servers) HoldTheMetaLeaderBeforeTheRemoval(t *testing.T, conn *natsgo.Conn, stream, consumer string) (*testnats.Hold, func() int) {
+	t.Helper()
+	if s.Cluster == nil || s.Topology.Replicas != 1 {
+		t.Fatalf("the order is an R1 cluster's; the topology is %s", s.Topology.Name)
+	}
+	hosts := s.Hosts(t, conn, stream, consumer)
+	if len(hosts) != 1 {
+		t.Fatalf("consumer %s of the R1 stream %s is stored on %d members, want 1", consumer, stream, len(hosts))
+	}
+	host := s.Cluster.Member(hosts[0].Name())
+	if s.Cluster.MetaLeader() == host {
+		s.Cluster.MoveMetaLeader(t, (host+1)%len(s.Cluster.Servers))
+		t.Logf("moved the meta leader off %s, the member that stores %s", s.Cluster.Name(host), consumer)
+	}
+	leader := s.Cluster.MetaLeader()
+	if leader < 0 || leader == host {
+		t.Fatalf("control: the meta leader is member %d and %s's is %d; want another member to lead the meta group", leader, consumer, host)
+	}
+	onLeader := testnats.OnServer(s.Servers[leader])
+	decoy := consumer + "-decoy"
+	meta := s.Hooks.Hold(testnats.MetaApply, onLeader, testnats.Stream(stream), testnats.Consumer(decoy))
+	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: decoy, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+		t.Fatalf("control: create the decoy %s: %v", decoy, err)
+	}
+	t.Logf("held the meta leader %s before the decoy's assignment: %s", s.Cluster.Name(leader), meta.Reached(t))
+	info := "$JS.API.CONSUMER.INFO." + stream + "." + consumer
+	mark := s.Hooks.Mark()
+	reads := func() int {
+		return len(s.Hooks.Events(testnats.APIWorker, onLeader, testnats.Subject(info), testnats.After(mark)))
+	}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for reads() < 2 {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		meta.Release()
+	}()
+	return meta, reads
 }
 
 // Hosts are the servers that store consumer on stream: the lone server, or the members its cluster
@@ -318,17 +429,15 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	}
 	conn := testnats.Connect(t, s.URL)
 	t.Cleanup(conn.Close)
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	// The restart is a row's setup, not what it asserts, so the wait for the streams and their
+	// consumers is the shared wait, which gives up 30 s before the test binary's deadline and
+	// names the state it last read: a loaded machine can take a restart past any span of this
+	// helper's own with nothing wrong.
+	testwait.Until(t, "every stream of the account and its consumers to be ready after the restart", func() (string, bool) {
 		ready, why := s.consumersReady(conn, stream)
-		if ready {
-			return conn
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s and the account's streams were not all ready within 60 s of the restart: %s", stream, why)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return why, ready
+	})
+	return conn
 }
 
 // campaign has the cluster's Raft groups that know no leader vote now (testnats.Cluster.Campaign),

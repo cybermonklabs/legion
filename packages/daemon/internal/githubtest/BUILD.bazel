@@ -23,7 +23,6 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":githubtest"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",

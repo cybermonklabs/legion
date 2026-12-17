@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -153,6 +152,9 @@ type runtimeAssertion struct {
 	Observed string   `json:"observed"`
 }
 
+// runtimeSource is the checkout's root, which the staging proof builds its server and worker from
+// with the host go, stamps with the checkout's commit, and runs the dispatch command and the
+// merge-group script of: under Bazel, the checkout the runfiles link to (testcheckout).
 func runtimeSource(t *testing.T) string {
 	t.Helper()
 	dir, err := testcheckout.Find()
@@ -161,6 +163,15 @@ func runtimeSource(t *testing.T) string {
 	}
 	return filepath.Clean(filepath.Join(dir, "../../../.."))
 }
+
+// runtimeFiles is the repository's root as the test's declared files hold it, for a row that only
+// reads files the staging proof reads or mutates: four directories up from the working directory,
+// this package's directory of the checkout under go test and of the runfiles under Bazel, so such a
+// row reads no file its target does not declare.
+func runtimeFiles() string {
+	return filepath.Join("..", "..", "..", "..")
+}
+
 func runtimeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")
@@ -282,7 +293,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			}
 		}
 	}
-	_, h.pem = githubapptest.Key(t)
+	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
 	worker := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
@@ -315,7 +326,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			return
 		}
 		request.Header = r.Header.Clone()
-		response, err := http.DefaultClient.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
 			h.workerRecorder.add(record)
@@ -338,6 +349,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
+	// is written: the cases run beside other tests, and a start that then waited for a slot could
+	// let the claim come due before the server's startup step, whose empty window snapshot would
+	// take the first staging poll. The restart case's second start takes this slot again once its
+	// first process has exited.
+	dispatchSlots.reserve(t, 1)
 	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
 	// the first staging poll. This changes no interval or transition in the executable.
 	claimAge := 61 * time.Second

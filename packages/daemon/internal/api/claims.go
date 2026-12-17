@@ -37,12 +37,10 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
-	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
-	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
-	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
-	// after after in byte order, and whether more follow: the operator's keyset page.
-	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
+	// ShownClaimsPage is a keyset page of the same claims.
+	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
 	// none: the operator's request for one token.
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
@@ -421,8 +419,9 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 // derives the claim's run of refused turns from the reports it holds, which fails no claim. A turn
 // that ran no prompt of the daemon's is judged from its report, as a prompt's turn is from its
 // result (supervise's turnOutcome): a refusal whose status cannot clear fails the claim at once,
-// and so does one the producer classed as OpenAI's cyber-policy refusal (`code`), whatever its
-// status. The answer is {refusedRun, failed}: the run now and whether this report failed the claim.
+// unless the producer classed it as OpenAI's cyber-policy refusal (`code`), which fails nothing,
+// whatever its status (supervise's classifyProviderError). The answer is {refusedRun, failed}: the
+// run now and whether this report failed the claim.
 //
 // The caller is the claim's, proved one of two ways. An Oh My Pi session's pi-legion holds the
 // registration's secret and names the claim with it, as the ready and the exit do. The Claude

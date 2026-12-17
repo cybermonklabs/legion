@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/testparallel"
+	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbinary"
@@ -54,8 +55,8 @@ var processDSN string
 // drops the migrated template testDSN and isolatedOutboxPool clone their databases from
 // (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
 // database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
-// were built into (testbuild.Main), and removes the NATS container the package's tests share
-// (testnats.Main).
+// were built into (testbuild.Main), and shuts down testnats' in-process servers and ends its image
+// helper, which removes the containers the tests left (testnats.Main).
 //
 // It names one gh for every daemon the tests boot, LEGION_GH_PATH, this test binary: a boot
 // resolves gh from the process's environment (resolveTools), and the first gh on a machine's PATH
@@ -85,6 +86,8 @@ func TestMain(m *testing.M) {
 	if os.Getenv(idleRigURLVariable) != "" {
 		os.Exit(testnats.Main(m))
 	}
+	// After the idle rig's role process above, which keeps the default transport as it is.
+	testtransport.Install()
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE")
 	processDSN = os.Getenv("LEGION_TEST_PG_DSN")
@@ -166,6 +169,16 @@ func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
 func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	testparallel.Require(t, ".")
+}
+
+// A request on http.DefaultTransport keeps its connection when another server of this process
+// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch,
+// broker and GitHub calls on http.DefaultTransport (daemon_credentials.go, rate_reading.go), and a
+// reply lost to another server's Close makes the outbox run its row again. TestMain's
+// testtransport.Install is what keeps the connection open.
+func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	testtransport.RequireCloseLeavesConnectionOpen(t)
 }
 
 // This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers). It

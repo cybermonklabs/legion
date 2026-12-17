@@ -1180,7 +1180,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		// The daemon's own readings of whether a root architect's task may be sent and of what that
@@ -1193,8 +1193,9 @@ func (r *keptRun) restart() {
 		RefreshGate:    supervise.NewRefreshGate(0),
 		// The supervisor runs on the run's own mark (r.ctx), and each goroutine a machine starts —
 		// a timer's firing, a prompt's send, whose outcome is a delivery write — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). Without it every such goroutine
-		// would share the run's mark (Machine.worker) and collide with the run's own reads.
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). Without it every
+		// such goroutine would share the run's mark (Machine.worker) and collide with the run's own
+		// reads.
 		Worker: store.ForConcurrentWorker,
 	}
 	r.t.Cleanup(sup.stop)

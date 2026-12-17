@@ -111,6 +111,11 @@ type Options struct {
 	DispatchProject string
 	// OperatorToken is the bearer every operator route compares against; empty admits no one.
 	OperatorToken string
+	// StateToken is the read-only bearer GET /legion/v1/state, an issue's record and its pod
+	// release records (GET /legion/v1/issues/pod-release-records) admit beside the operator's and a
+	// registered session's (stateReader): Dispatch's whole read presents it. It opens no other
+	// route; empty admits no service reader.
+	StateToken string
 	// Controller is the project's controller record, which the controller secret route mints,
 	// the claim registration route registers a session on, and the grants route authenticates
 	// the registered session against.
@@ -169,11 +174,12 @@ type Options struct {
 	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
 	// with its uid and the issue or the controller whose claims can name it, and false for an
-	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
-	// authenticates nobody, so this is how it knows which claims' plugin asked (contractsFor), and
-	// the issue is what a writer with no snapshot of its own reads those claims by
-	// (placingClaims). Nil is a runtime that runs no pods, whose every caller is served the state
-	// as this contract writes it.
+	// address no pod of the project holds (the Sandbox runtime's PodAt). It chooses the shape of
+	// the state a caller that states no contract is served, never whether it is served
+	// (stateReader): it is how the state knows which claims' plugin asked (contractsFor), and the
+	// issue is what a writer with no snapshot of its own reads those claims by (placingClaims). Nil
+	// is a runtime that runs no pods, whose every such caller is served the state as this contract
+	// writes it.
 	CallerPod func(addr netip.Addr) (runtime.CallerPod, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
@@ -449,7 +455,10 @@ type server struct {
 	dispatchProject string
 	operatorSet     bool
 	operatorHash    [sha256.Size]byte
-	controller      ControllerStore
+	// stateTokenSet and stateTokenHash are Options.StateToken's, as the operator's are.
+	stateTokenSet  bool
+	stateTokenHash [sha256.Size]byte
+	controller     ControllerStore
 	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
@@ -556,10 +565,10 @@ type server struct {
 // only when bind is 0.0.0.0 or ::, as a daemon that runs as a pod binds. The caller owns its
 // lifecycle (ListenAndServe, Shutdown).
 //
-// Three audiences, three kinds of route: the state everyone reads; the claim lifecycle an agent's
-// plugin drives (register, ready, exit), authenticated by its pane's boot token and then by the
-// secret its registration was issued; and the operator's spawn surface, authenticated by the
-// operator bearer.
+// Three audiences, three kinds of route: the state, which the operator, a registered session and
+// Dispatch's read-only bearer read (stateReader); the claim lifecycle an agent's plugin drives
+// (register, ready, exit), authenticated by its pane's boot token and then by the secret its
+// registration was issued; and the operator's spawn surface, authenticated by the operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
 	serving := opts.Serving
 	if serving == nil {
@@ -647,6 +656,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
 	}
+	if opts.StateToken != "" {
+		s.stateTokenSet, s.stateTokenHash = true, sha256.Sum256([]byte(opts.StateToken))
+	}
 	if s.stateBound == 0 {
 		s.stateBound = stateReadBound
 	}
@@ -731,8 +743,8 @@ type route struct {
 // routes is every route the API serves, the one table NewServer registers.
 func (s *server) routes() []route {
 	return []route{
-		{"GET /legion/v1/state", s.stateRoute},
-		{"GET /legion/v1/issues/{key}/record", s.issueRecordRoute},
+		{"GET /legion/v1/state", s.stateReader(s.stateRoute)},
+		{"GET /legion/v1/issues/{key}/record", s.stateReader(s.issueRecordRoute)},
 		{"GET /healthz", s.healthRoute},
 		{"GET /readyz", s.readyz},
 
@@ -782,7 +794,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
 		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
-		{"GET /legion/v1/issues/pod-release-records", s.podReleaseRecords},
+		{"GET /legion/v1/issues/pod-release-records", s.stateReader(s.podReleaseRecords)},
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
@@ -1035,8 +1047,8 @@ const pauseLifts = "The pause lifts only at the project's resume: the controller
 const recordNotFound = "RECORD_NOT_FOUND"
 
 // issueRecordRoute answers one issue's record, the value the whole-project body holds under
-// `issues.<key>`, for any issue the caller names and not the caller's own alone. It
-// authenticates nobody and places its caller by its address, as the state route does.
+// `issues.<key>`, for any issue the caller names and not the caller's own alone. It admits the
+// callers the state route admits (stateReader) and places its caller as that route does.
 //
 // It builds the record through the state's own projection (StateSource.Record) and answers
 // `state.Issues[key]` out of it, because an unclaimed record must equal the record of that issue
@@ -1065,10 +1077,13 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // run and newest after-close retro (completionStanding) share the record's snapshot (recordState).
 // Unknown, foreign and no-issue claims add neither field. The named claim places no caller. An
 // unclaimed record still equals the issue in the whole-project body. The `legion` tool reads both
-// before a handoff_complete, the claim its own. The claim is named by its token in the query
-// rather than by a grant: the route authenticates nobody, a grant is minted by a write and a pane
-// reads the record before it mints the grant of its completion, and a claim's token is no secret,
-// which the whole-project body names for every claim.
+// before a handoff_complete, the claim its own. The route admits only a credential of this daemon
+// (stateReader): the operator's bearer, the read-only bearer of state_token_file, or a registered
+// session's secret as the bearer with its claim token in Legion-Claim, as a pane presents its own.
+// The claim whose completion metadata is added is named by its token in the query rather than by a
+// grant: the query admits no caller, a grant is minted by a write and a pane reads the record
+// before it mints the grant of its completion, and a claim's token is no secret, which the
+// whole-project body names for every claim.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today

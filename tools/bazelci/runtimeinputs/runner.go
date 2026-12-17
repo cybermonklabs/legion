@@ -34,6 +34,9 @@ import (
 // could tie the call to a test (a test that starts a program with an environment of its own hides
 // its name; Bazel's own test-setup.sh runs whoami and file in every test), and the ldd this code
 // runs. A test that starts running another host program adds it there, or declares it as a tool.
+// mise is left out although that observation saw it run: stage1_skeleton_test runs it only when the
+// first tmux on PATH is a script (stage1-skeleton.sh:175-183), which the observation's own tmux shim
+// was, and CI's first tmux is a binary.
 // A program that is not on PATH is null, so a runner with it and one without it differ: a test
 // that skips where the program is missing (workspace_test without codegraph) reuses no result
 // across the two. setup-bazel's warm-up reads the same file
@@ -441,9 +444,9 @@ func (r *runner) python3Imports(python string) (any, error) {
 // under prefix/lib/postgresql, what a test that takes that major reads: the programs of its bin
 // directory (a symlink to one counts as that program) as executableInputs gives them, and the trees
 // of its lib directory, the modules its server loads, and of share/postgresql/<major>/extension,
-// each null where it is not there. dev_postgres_test, legion-testpg and the API's restore take the
-// newest major, and /usr/bin/psql is postgresql-common's wrapper that runs the newest major's psql:
-// whichever major a test takes, and whether it finds one, is in the value. An empty prefix is null,
+// each null where it is not there. The API's restore takes the newest major, and /usr/bin/psql is
+// postgresql-common's wrapper that runs the newest major's psql: whichever major a test takes, and
+// whether it finds one, is in the value. An empty prefix is null,
 // and a prefix with no lib/postgresql holds nothing.
 func (r *runner) hostPostgreSQL(prefix string) (any, error) {
 	if prefix == "" {
