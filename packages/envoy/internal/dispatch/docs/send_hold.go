@@ -465,6 +465,9 @@ func (s *Service) awaitDeliverable(ctx context.Context, instance *roomInstance, 
 	case !appended:
 		return errStoreDropped
 	}
+	// CONTROL (c-hold-delay, verification 22, not for merge): a fixed 100 ms before the wait finds
+	// the stores done, so every released sample is at least 100 ms.
+	time.Sleep(100 * time.Millisecond)
 	var lastCommit int64
 	for _, class := range classes {
 		lastCommit = max(lastCommit, class.committedAt.Load())
