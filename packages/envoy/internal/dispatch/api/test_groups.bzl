@@ -30,6 +30,7 @@ Times: each test's mean over the race legs of CI runs 49304614230 and 4931477679
 NO_DATABASE = [
     "TestABlockInAContainerWhoseLinesRepeatItsTextTakesItsOwnPrefix",
     "TestABlockIsAmbiguousOnlyWhereItsStartsWriteDifferentPrefixes",
+    "TestABoundsMarkWithNoDeadlineSetsNoLimits",
     "TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt",
     "TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries",
     "TestAChangedMeasureSendsTheMeasuresWhole",
@@ -227,6 +228,7 @@ NO_DATABASE = [
     "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters",
     "TestOneConditionOneCode",
     "TestOneMergeSendsOnlyTheCountsItMoved",
+    "TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout",
     "TestOpenAPIDocumentDeclaresEverySchemaItReferences",
     "TestOpenAPIDocumentHasOneOperationPerMountedRoute",
     "TestOpenAPIDocumentIsTheSameBytesEveryRun",

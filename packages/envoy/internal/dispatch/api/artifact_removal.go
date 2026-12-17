@@ -18,24 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
-// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
-// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
-// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
-// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
-// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
-// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
-// document stands as it was, and the removal sent again once the holder lets go removes it.
-//
-// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
-// turn for that lock, and its holder writes and commits. It is five seconds, the bound the
-// migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a search's
-// progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do without. The
-// removal waits on purpose for a room's own writer - a batch of browser updates, a compaction, a
-// snapshot - to let the room's lock go, so that it reads what that writer stored and refuses
-// (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer that ran longer.
-const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
-
 // restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST
 // /api/v2/artifacts/{id}/restores, one row at both: Dispatch restores no document, so every
 // restore of a document is refused 409 RESTORE_NOT_AVAILABLE and writes nothing
@@ -179,11 +161,19 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // no lock cycle. After both it writes the document's node, whose every writer takes the owner's
 // lock first.
 //
-// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
-// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
-// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
-// led by its key's column. A wait past it ends the statement, the transaction rolls back with
-// nothing removed, and the route answers as it answers any statement that failed.
+// Its transaction runs under the bound of one server transaction (boundedTransaction), and
+// Postgres's own limits hold from its first statement, before the owner's lock: Postgres's
+// transaction_timeout ends the transaction at the bound on the server, whichever lock wait or
+// statement it is in, a wait for the room that starts late among them, whether or not pgx's
+// cancel request arrives (limitToTransactionBound). A removal that waits past the bound, behind a
+// writer that holds either lock, rolls back and answers 503 TRANSACTION_TIMEOUT, rather than
+// waiting on with every later writer of the issue queued behind it; sent again once the holder
+// lets go, it removes the document. A removal whose bound ends while its COMMIT runs answers 503
+// TRANSACTION_OUTCOME_UNKNOWN (commitUnderBound): it may stand, and a read of the document shows
+// whether it does. Within the bound it waits on purpose for a room's own writer - a batch of
+// browser updates, a compaction, a snapshot - to let the room's lock go, so that it reads what that
+// writer stored and refuses (artifactIsUntouched). Each check of a foreign key to artifacts (id)
+// that the delete of the artifact row runs probes an index led by its key's column.
 //
 // What the document holds needs the room's lock and is read under it (artifactIsUntouched),
 // inside this transaction and from the row this transaction re-read: a version written, an edit
@@ -228,6 +218,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	bounded, cancel := boundedTransaction(r.Context())
+	defer cancel()
+	r = r.WithContext(bounded)
 	ctx := r.Context()
 	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
 	if !ok {
@@ -247,10 +240,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	// own writers hold.
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
-		return
-	}
-	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
 		return
 	}
 	// The document's room, taken after the owner's lock and before anything of the document is
@@ -370,7 +359,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitUnderBound(ctx, tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

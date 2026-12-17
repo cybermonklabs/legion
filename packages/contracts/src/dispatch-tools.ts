@@ -3406,6 +3406,9 @@ export const dispatchToolSpecs = [
       "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
       "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
       "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
+      "A delete stopped at the 5 s bound of one server transaction before its commit, behind another writer, is refused 503 TRANSACTION_TIMEOUT and deletes nothing; " +
+      "one whose bound ends while its commit runs is refused 503 TRANSACTION_OUTCOME_UNKNOWN and may have deleted the document: read the document to see. " +
+      "Sending the delete again after either is safe: a second delete changes nothing. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),

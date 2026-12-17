@@ -37,13 +37,13 @@ func (s *server) referencesClosureAllowance() time.Duration {
 // sends - the out and in statements and each loader that names their nodes - runs under what is
 // left of the bound since the read started. One statement_timeout of the whole bound for the
 // transaction would not hold the bound: the read sends several statements, whose sum can pass the
-// context's deadline with none past the bound, and at that deadline pgx closes the connection
-// while the server's statement runs on (its default BuildContextWatcherHandler, as
-// outbox/lease.go records). The context, a second past the bound, stays as the last guard, for a
-// wait no statement_timeout covers, such as the begin's. The read's start, what is left of the
-// bound, and the context's bound are all read on the server's clock (s.clock()), so a test whose
-// server runs on a fake that stands still (clocktest.New) names each statement's budget exactly
-// and knows that only a statement_timeout can end the read.
+// context's deadline with none past the bound, and at that deadline pgx closes the connection (its
+// default BuildContextWatcherHandler, as outbox/lease.go records) with only a cancel request,
+// which may not arrive, to stop the server's statement. The context, a second past the bound,
+// stays as the last guard, for a wait no statement_timeout covers, such as the begin's. The read's
+// start, what is left of the bound, and the context's bound are all read on the server's clock
+// (s.clock()), so a test whose server runs on a fake that stands still (clocktest.New) names each
+// statement's budget exactly and knows that only a statement_timeout can end the read.
 //
 // JIT is off because compiling the read's statements costs more than running them. Each is index
 // probes and sub-plans, and over a large issue the planner's estimate passes jit_inline_above_cost

@@ -93,11 +93,11 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	`)
 }
 
-// removalIndexedLockTimeout is the lock_timeout a document's delete sets once it holds the owner's
-// lock: artifactRemovalLockTimeout, 5 s. removalIndexedSlack is what the test allows past it for
-// the refusal to reach its answer.
+// removalIndexedLockTimeout is the longest a document's delete waits for a lock: its transaction's
+// bound, which it sets as Postgres's lock_timeout before its first lock (limitToTransactionBound).
+// removalIndexedSlack is what the test allows past it for the refusal to reach its answer.
 const (
-	removalIndexedLockTimeout = 5 * time.Second
+	removalIndexedLockTimeout = serverTransactionBound
 	removalIndexedSlack       = 5 * time.Second
 )
 

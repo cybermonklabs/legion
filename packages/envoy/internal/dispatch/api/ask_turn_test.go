@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -303,7 +305,14 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 // that is not a route runs on directly; this is that store with deps' routes registered over it.
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := oneConnectionStore(t, deps)
+	return oneConnectionHandlerOn(t, deps, deps.Store.Pool.Config())
+}
+
+// oneConnectionHandlerOn is oneConnectionHandler over a store of config (oneConnectionStoreOn), a
+// copy of deps' pool configuration that the caller may have changed.
+func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStoreOn(t, config)
 	callDeps := deps
 	callDeps.Store = callStore
 	mux := http.NewServeMux()
