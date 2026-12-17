@@ -833,8 +833,9 @@ The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 `.github/actions/install-zsh` installs Ubuntu's two zsh packages on every test-arm64 leg of ci.yaml,
 whose runner image has no zsh. It downloaded them from ports.ubuntu.com on every leg. Between
 00:10Z and 00:12Z on 2026-12-17 eight legs of runs 49935975828, 49936824290, 49936828904 and
-49937316107 failed in that step before any test ran, each after the step's 22-second limit on a
-download. Each such failure costs a rerun of the leg.
+49937316107 failed in that step before any test ran: curl could not resolve or reach
+ports.ubuntu.com, and the step's 22-second limit on a download ended it. Each such failure costs a
+rerun of the leg.
 
 So the leg reads the packages from an Actions cache entry first. ci-caches.yaml's zsh-debs job
 downloads them on main when the entry is missing, and the key is the SHA-256 of
@@ -848,6 +849,11 @@ packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-to
 Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files,
 and asks Launchpad first for the packages after it, so an outage of either host costs one ladder.
 Bytes other than the pin are no outage, so no other source is read after them.
+
+Launchpad is Canonical's, as ports is, so one outage can reach both: the cache entry, not the second
+source, is what keeps such an outage from failing a leg. Neither source is a row of
+`.github/ci-tools.yaml`, whose source words are a closed list (`ci_tools__source_fetch`), so
+tool-fallback.yaml's daily read of each row's second source does not read Launchpad.
 
 Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no run has read for
 7 days.
