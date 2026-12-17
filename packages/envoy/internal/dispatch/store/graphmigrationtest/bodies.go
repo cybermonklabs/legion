@@ -17,6 +17,7 @@ import (
 // the static form that it can read.
 const (
 	computedExecuteRefusal   = "PL/pgSQL EXECUTE computes its SQL; write it as one static statement, or as format() with a literal template"
+	formatRawRefusal         = "PL/pgSQL EXECUTE format() puts a %s argument into its SQL as raw text; use %I for a name and %L for a value"
 	formatTemplateRefusal    = "PL/pgSQL EXECUTE format() template does not parse with its arguments in place"
 	formatNamesObjectRefusal = "PL/pgSQL EXECUTE format() puts an argument where SQL names a relation, sequence or function; name the object in the template"
 )
@@ -143,8 +144,8 @@ func plpgsqlRowTypes(input string) string {
 	return deparsed
 }
 
-// formatArgument is the word the reader puts in place of each %I and %s of a format() template,
-// and, quoted, of each %L (formatTemplate).
+// formatArgument is the word the reader puts in place of each %I of a format() template, and,
+// quoted, of each %L (formatTemplate).
 const formatArgument = "graph_reader_format_argument"
 
 // formatSpecifier matches one format() specifier: an optional argument position, the - flag and a
@@ -157,9 +158,10 @@ var formatCallFields = &fieldList{kind: "FuncCall", fields: []string{"funcname",
 
 // formatTemplate reads value, the SQL an EXECUTE runs, as format() or pg_catalog.format() of a
 // literal template, and answers that template with formatArgument in place of each argument. Its
-// failure is computedExecuteRefusal for any other value and formatTemplateRefusal for a
-// specifier other than %s, %I, %L and %%. What the arguments hold is not read: an argument
-// standing where SQL names an object is refused afterwards (formatArgumentNamesObject).
+// failure is computedExecuteRefusal for any other value, formatRawRefusal for %s, which puts its
+// argument in as raw SQL that may hold whole statements, and formatTemplateRefusal for any other
+// specifier but %I, %L and %%. The arguments themselves are read as ordinary SQL by the caller;
+// one standing where SQL names an object is refused afterwards (formatArgumentNamesObject).
 func formatTemplate(value *pg_query.Node) (string, string) {
 	call := value.GetFuncCall()
 	parts := names(call.GetFuncname())
@@ -178,8 +180,11 @@ func formatTemplate(value *pg_query.Node) (string, string) {
 			return "%"
 		case strings.HasSuffix(specifier, "L") && len(specifier) > 1:
 			return "'" + formatArgument + "'"
-		case (strings.HasSuffix(specifier, "s") || strings.HasSuffix(specifier, "I")) && len(specifier) > 1:
+		case strings.HasSuffix(specifier, "I") && len(specifier) > 1:
 			return formatArgument
+		case strings.HasSuffix(specifier, "s") && len(specifier) > 1:
+			failure = formatRawRefusal
+			return specifier
 		}
 		failure = formatTemplateRefusal
 		return specifier
@@ -331,7 +336,8 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 							failure = computedExecuteRefusal
 							return
 						}
-						value := read[0].tree.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal()
+						call := read
+						value := call[0].tree.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal()
 						literal, ok := bareString(value)
 						formatted := !ok
 						if formatted {
@@ -350,6 +356,11 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 						case formatted && formatArgumentNamesObject(read):
 							failure = formatNamesObjectRefusal
 							return
+						case formatted:
+							// The arguments are evaluated where the EXECUTE runs: read them as
+							// ordinary SQL too, so a protocol call, a sequence, a setting or a
+							// statistics reset among them meets the guards a static one does.
+							read = append(read, call...)
 						}
 					}
 					statements = append(statements, read...)

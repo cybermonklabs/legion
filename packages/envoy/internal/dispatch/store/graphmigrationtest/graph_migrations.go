@@ -271,10 +271,10 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool, schema graph
 
 // hiddenGraphWriters names, by the last part of their names, the definitions whose executable
 // bodies write graph data, call the protocol, or reach another hidden writer. includeDDL also
-// counts graph-table DDL; added is the columns the file adds to each graph data table
+// counts graph-table DDL; columns is what the file says about the columns it adds
 // (graphAddedColumns).
-func hiddenGraphWriters(definitions []graphDefinition, added map[string]map[string]bool, includeDDL bool) map[string]bool {
-	defined := graphSchemaOf(definitions, nil, added)
+func hiddenGraphWriters(definitions []graphDefinition, columns graphColumns, includeDDL bool) map[string]bool {
+	defined := graphSchemaOf(definitions, nil, columns)
 	hidden := map[string]bool{}
 	for {
 		changed := false

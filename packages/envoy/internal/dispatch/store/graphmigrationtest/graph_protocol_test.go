@@ -751,6 +751,23 @@ create policy limited_reader on public.graph_nodes as restrictive for select to 
 		{"a BEFORE trigger that fills a column its file does not add", keys + keysTrigger, false, nil},
 		{"a BEFORE trigger that returns null", quiet + quietTrigger, false, nil},
 		{"a BEFORE trigger that rewrites a row's keys", rewrite + quietTrigger, false, nil},
+		{"a BEFORE trigger that also fires on DELETE", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin return new; end $$;
+` + strings.Replace(quietTrigger, "insert or update", "insert or update or delete", 1), false, nil},
+		{"a BEFORE trigger that rewrites a key through an alias of NEW", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ declare updated alias for new; begin updated.to_id := 'elsewhere'; updated.asserted := false; return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger that names NEW by its function", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin graph_tuples_quiet.new.to_id := 'elsewhere'; return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger that rewrites a key of a quoted NEW", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin "new".to_id := 'elsewhere'; return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger that replaces NEW", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin new := old; return new; end $$;
+` + quietTrigger, false, nil},
+		{"a BEFORE trigger that fills an added column through an alias of NEW", ownerColumn + `create function dispatch_keys_of_node() returns trigger language plpgsql as $$ declare filled alias for new; begin filled.owner := coalesce(filled.owner, 'deployment'); return new; end $$;
+` + keysTrigger, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaColumn), form("graph_nodes", GraphSchemaTrigger)}},
+		{"ADD COLUMN of uuid after the file sets search_path", `create domain public.uuid as pg_catalog.uuid default pg_catalog.gen_random_uuid();
+set local search_path = public, pg_catalog;
+alter table graph_tuples add column token uuid;`, false, nil},
+		{"ADD COLUMN of pg_catalog.uuid after the file sets search_path", `set local search_path = public, pg_catalog;
+alter table graph_tuples add column token pg_catalog.uuid;`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaColumn)}},
 		{"an AFTER trigger on a function the file defines", quiet + afterTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
 		{"CREATE OR REPLACE TRIGGER", quiet + strings.Replace(afterTrigger, "create trigger", "create or replace trigger", 1), false, nil},
 		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},

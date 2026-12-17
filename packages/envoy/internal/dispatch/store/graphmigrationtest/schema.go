@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -61,12 +62,20 @@ func readBodies(statements []sqlStatement, read func(sqlStatement)) {
 
 // graphSchema is what a file's own statements say about its schema forms: the functions it
 // defines outside its hidden writers, by their whole names (qualifiedFunction), which a trigger
-// on a graph data table may execute, and the columns it adds to each graph data table with a
-// rowless ADD COLUMN (graphAddedColumns), the only columns a BEFORE trigger's function may fill
-// (beforeTriggerKeepsRows).
+// on a graph data table may execute, and the columns it adds (graphColumns).
 type graphSchema struct {
 	functions map[string]sqlStatement
-	added     map[string]map[string]bool
+	graphColumns
+}
+
+// graphColumns is what a file's own statements say about the columns it adds to the graph data
+// tables: each table's columns added with a rowless ADD COLUMN (graphAddedColumns), the only
+// columns a BEFORE trigger's function may fill (beforeTriggerKeepsRows), and whether the file
+// changes search_path (setsSearchPath), after which a type is read as built in only as
+// pg_catalog's (rowlessColumn).
+type graphColumns struct {
+	added         map[string]map[string]bool
+	qualifiedOnly bool
 }
 
 // graphSchemaOf builds a file's graphSchema from its definitions, leaving out hidden and every
@@ -74,7 +83,7 @@ type graphSchema struct {
 // anything but trigger. A trigger of a hidden writer stays a graph write, which callOfHiddenWriter
 // also finds, and so does a trigger that names a function the file defines only with parameters,
 // which binds to a zero-argument function of that name defined elsewhere.
-func graphSchemaOf(definitions []graphDefinition, hidden map[string]bool, added map[string]map[string]bool) graphSchema {
+func graphSchemaOf(definitions []graphDefinition, hidden map[string]bool, columns graphColumns) graphSchema {
 	functions := map[string]sqlStatement{}
 	for _, definition := range definitions {
 		function := definition.statement.tree.GetCreateFunctionStmt()
@@ -87,13 +96,13 @@ func graphSchemaOf(definitions []graphDefinition, hidden map[string]bool, added 
 			functions[qualifiedFunction(definition.name)] = definition.statement
 		}
 	}
-	return graphSchema{functions: functions, added: added}
+	return graphSchema{functions: functions, graphColumns: columns}
 }
 
-// graphAddedColumns maps graph_nodes and graph_tuples to the columns statements add to each with
-// a rowless ADD COLUMN (rowlessColumn), directly, in a DO block or in a defined function's body.
-func graphAddedColumns(statements []sqlStatement) map[string]map[string]bool {
-	added := map[string]map[string]bool{}
+// graphAddedColumns reads the columns statements add to graph_nodes and graph_tuples with a
+// rowless ADD COLUMN (rowlessColumn), directly, in a DO block or in a defined function's body.
+func graphAddedColumns(statements []sqlStatement) graphColumns {
+	columns := graphColumns{added: map[string]map[string]bool{}, qualifiedOnly: setsSearchPath(statements)}
 	readBodies(statements, func(s sqlStatement) {
 		alter := s.tree.GetAlterTableStmt()
 		table := alter.GetRelation().GetRelname()
@@ -102,15 +111,44 @@ func graphAddedColumns(statements []sqlStatement) map[string]map[string]bool {
 		}
 		for _, raw := range alter.GetCmds() {
 			command := raw.GetAlterTableCmd()
-			if def := command.GetDef().GetColumnDef(); command.GetSubtype() == pg_query.AlterTableType_AT_AddColumn && rowlessColumn(def) {
-				if added[table] == nil {
-					added[table] = map[string]bool{}
+			if def := command.GetDef().GetColumnDef(); command.GetSubtype() == pg_query.AlterTableType_AT_AddColumn && rowlessColumn(def, columns.qualifiedOnly) {
+				if columns.added[table] == nil {
+					columns.added[table] = map[string]bool{}
 				}
-				added[table][def.GetColname()] = true
+				columns.added[table][def.GetColname()] = true
 			}
 		}
 	})
-	return added
+	return columns
+}
+
+// setsSearchPath says whether statements change search_path, directly, in a DO block, in a defined
+// function's body or in a function's SET option: SET, SET LOCAL or RESET of it, or set_config of
+// it. After that an unqualified type name can resolve to another schema's type of that name, such
+// as a domain named uuid with a default of its own.
+func setsSearchPath(statements []sqlStatement) bool {
+	found := false
+	look := func(s sqlStatement) {
+		if s.tree == nil {
+			return
+		}
+		walk(s.tree.ProtoReflect(), func(m protoreflect.Message) {
+			switch n := m.Interface().(type) {
+			case *pg_query.VariableSetStmt:
+				found = found || strings.EqualFold(n.GetName(), "search_path")
+			case *pg_query.FuncCall:
+				if parts := names(n.GetFuncname()); len(parts) > 0 && strings.EqualFold(parts[len(parts)-1], "set_config") && len(n.GetArgs()) > 0 {
+					setting, _ := bareString(n.GetArgs()[0])
+					found = found || strings.EqualFold(setting, "search_path")
+				}
+			}
+		})
+	}
+	for _, s := range statements {
+		look(s)
+	}
+	readBodies(statements, look)
+	return found
 }
 
 // qualifiedFunction joins a function name's parts, reading an unqualified name as public's, the
@@ -143,7 +181,7 @@ func graphSchemaForms(s sqlStatement, schema graphSchema) []GraphSchemaForm {
 			case pg_query.AlterTableType_AT_EnableRowSecurity, pg_query.AlterTableType_AT_ForceRowSecurity:
 				kinds = append(kinds, GraphSchemaRowSecurity)
 			case pg_query.AlterTableType_AT_AddColumn:
-				if !rowlessColumn(command.GetDef().GetColumnDef()) {
+				if !rowlessColumn(command.GetDef().GetColumnDef(), schema.qualifiedOnly) {
 					return nil
 				}
 				kinds = append(kinds, GraphSchemaColumn)
@@ -170,7 +208,8 @@ func graphSchemaForms(s sqlStatement, schema graphSchema) []GraphSchemaForm {
 		function, defined := schema.functions[qualifiedFunction(names(trigger.GetFuncname()))]
 		on := trigger.GetRelation().GetRelname()
 		before := trigger.GetTiming()&(triggerTypeBefore|triggerTypeInstead) != 0
-		if defined && !trigger.GetReplace() && (!before || beforeTriggerKeepsRows(function, schema.added[on])) {
+		keeps := trigger.GetEvents()&^(triggerEventInsert|triggerEventUpdate) == 0 && beforeTriggerKeepsRows(function, schema.added[on])
+		if defined && !trigger.GetReplace() && (!before || keeps) {
 			table, kinds = on, []GraphSchemaKind{GraphSchemaTrigger}
 		}
 	case "IndexStmt":
@@ -192,18 +231,25 @@ func graphSchemaForms(s sqlStatement, schema graphSchema) []GraphSchemaForm {
 }
 
 // The timing bits of CreateTrigStmt.timing, PostgreSQL's TRIGGER_TYPE_BEFORE and
-// TRIGGER_TYPE_INSTEAD (catalog/pg_trigger.h); an AFTER trigger sets neither.
+// TRIGGER_TYPE_INSTEAD, and the event bits of CreateTrigStmt.events, TRIGGER_TYPE_INSERT and
+// TRIGGER_TYPE_UPDATE (catalog/pg_trigger.h); an AFTER trigger sets neither timing bit, and DELETE
+// is 1 << 3 and TRUNCATE 1 << 5.
 const (
 	triggerTypeBefore  = 1 << 1
 	triggerTypeInstead = 1 << 6
+	triggerEventInsert = 1 << 2
+	triggerEventUpdate = 1 << 4
 )
 
-// beforeTriggerKeepsRows says whether function, the function a BEFORE trigger executes, hands back
-// every row as it came but for the columns in added: it is PL/pgSQL, every RETURN returns new, it
-// assigns no field of new but one of added and never new itself, it selects into nothing, and it
-// holds no statement outside blocks, IF, CASE, RAISE, PERFORM, assignments, returns and SQL. A
-// BEFORE trigger that returns null drops the row a later write sends, and one that assigns a key
-// rewrites it, which no graph transaction records, as a rule that does the same is refused.
+// beforeTriggerKeepsRows says whether function, the function a BEFORE INSERT or UPDATE trigger
+// executes, hands back every row as it came but for the columns in added: it is PL/pgSQL, every
+// RETURN returns new, it assigns no field of NEW but one of added and never NEW itself, it selects
+// into nothing, and it holds no statement outside blocks, IF, CASE, RAISE, PERFORM, assignments,
+// returns and SQL. Each assignment's target is read from the parse, the datum its varno names, so
+// NEW under an alias or qualified by the function's name is still NEW. A BEFORE trigger that
+// returns null drops the row a later write sends, as one on DELETE does with return new, whose NEW
+// is null, and one that assigns a key rewrites it, which no graph transaction records, as a rule
+// that does the same is refused.
 func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 	if functionLanguage(function.tree.GetCreateFunctionStmt()) != "plpgsql" {
 		return false
@@ -211,6 +257,30 @@ func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 	parsed, failure := plpgsqlFunction(function.text)
 	if failure != "" {
 		return false
+	}
+	functions, _ := parsed.([]any)
+	if len(functions) != 1 {
+		return false
+	}
+	tree, _ := functions[0].(map[string]any)["PLpgSQL_function"].(map[string]any)
+	datums, _ := tree["datums"].([]any)
+	newVarno, ok := tree["new_varno"].(float64)
+	if !ok {
+		return false
+	}
+	// keepsNew says whether an assignment to datum varno leaves NEW as it came but for added.
+	keepsNew := func(varno float64) bool {
+		if varno == newVarno || varno < 0 || int(varno) >= len(datums) {
+			return false
+		}
+		datum, _ := datums[int(varno)].(map[string]any)
+		field, isField := datum["PLpgSQL_recfield"].(map[string]any)
+		if !isField {
+			return true
+		}
+		parent, _ := field["recparentno"].(float64)
+		name, _ := field["fieldname"].(string)
+		return parent != newVarno || added[name]
 	}
 	var keeps func(any) bool
 	keeps = func(value any) bool {
@@ -227,10 +297,8 @@ func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 							return false
 						}
 					case "PLpgSQL_stmt_assign":
-						target, _, _ := strings.Cut(plpgsqlQuery(fields["expr"]), ":=")
-						target = strings.ToLower(strings.Join(strings.Fields(target), ""))
-						column, field := strings.CutPrefix(target, "new.")
-						if target == "new" || (field && !added[strings.Trim(column, `"`)]) {
+						varno, ok := fields["varno"].(float64)
+						if !ok || !keepsNew(varno) {
 							return false
 						}
 					case "PLpgSQL_stmt_execsql":
@@ -249,7 +317,7 @@ func beforeTriggerKeepsRows(function sqlStatement, added map[string]bool) bool {
 		}
 		return true
 	}
-	return keeps(parsed)
+	return keeps(tree["action"])
 }
 
 // plpgsqlQuery is the SQL text of a PL/pgSQL expression node, "" where value is none.
@@ -264,17 +332,22 @@ func plpgsqlQuery(value any) string {
 // outside addedColumnFields, its type is one of builtinColumnTypes or a one-dimensional array of
 // one, and its only constraints are NULL, NOT NULL and a DEFAULT of a constant or a cast of one.
 // The reader has no catalog, so any other type may be a domain, whose own default or check
-// PostgreSQL applies to every row, or a serial, which it expands into a nextval() default. A
-// volatile or computed default, an identity, a generated column, a reference and a check are
-// outside the form.
-func rowlessColumn(def *pg_query.ColumnDef) bool {
+// PostgreSQL applies to every row, or a serial, which it expands into a nextval() default. With
+// qualifiedOnly, in a file that changes search_path (setsSearchPath), a type is built in only as
+// written in pg_catalog, or as the parser writes a keyword type such as integer, since another
+// schema's type of the same name can come first. A volatile or computed default, an identity, a
+// generated column, a reference and a check are outside the form.
+func rowlessColumn(def *pg_query.ColumnDef, qualifiedOnly bool) bool {
 	if !addedColumnFields.admits(def.ProtoReflect()) {
 		return false
 	}
 	typeName := def.GetTypeName()
 	parts := names(typeName.GetNames())
-	if len(parts) == 2 && parts[0] == "pg_catalog" {
+	switch {
+	case len(parts) == 2 && parts[0] == "pg_catalog":
 		parts = parts[1:]
+	case qualifiedOnly:
+		return false
 	}
 	if !typeNameFields.admits(typeName.ProtoReflect()) || len(typeName.GetArrayBounds()) > 1 || len(parts) != 1 || !slices.Contains(builtinColumnTypes, parts[0]) {
 		return false

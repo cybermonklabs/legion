@@ -37,7 +37,12 @@ func TestTheGraphReaderReadsAnExecuteOfFormatWithALiteralTemplate(t *testing.T) 
 		{"a function named by an argument", do(`execute format('select %I()', 'graph_tx_seal');`), formatNamesObjectRefusal, false},
 		{"a sequence named by an argument", do(`execute format('select nextval(%L)', 'graph_commit_position_seq');`), formatNamesObjectRefusal, false},
 		{"a regclass named by an argument", do(`execute format('select %L::regclass', 'graph_tuples');`), formatNamesObjectRefusal, false},
-		{"a subquery put in by an argument", do(`execute format('select * from (%s) r', 'select 1');`), formatTemplateRefusal, false},
+		{"a subquery put in by %s", do(`execute format('select * from (%s) r', 'select 1');`), formatRawRefusal, false},
+		{"a graph write hidden in a %s argument", `create function f() returns void language plpgsql as $$
+declare tail text := '1; insert into graph_tuples (kind) values (''hidden'')';
+begin execute format('select %s', tail); end $$;`, formatRawRefusal, false},
+		{"a delete hidden in a %s argument in DO", `do $$ declare tail text := '1; delete from graph_tuples'; begin execute format('select %s', tail); end $$;`, formatRawRefusal, false},
+		{"a column put in by %s", do(`execute format('select %s from public.issues limit 0', 'key');`), formatRawRefusal, false},
 		{"an unknown specifier", do(`execute format('select %d', 1);`), formatTemplateRefusal, false},
 		{"a computed template", function(`execute format(p_template, p_value);`), computedExecuteRefusal, false},
 		{"a SQL text another function makes", function(`execute public.format_probe_sql(p_template);`), computedExecuteRefusal, false},
@@ -75,5 +80,30 @@ func TestTheGraphReaderRefusesAComputedSettingNameWithItsFix(t *testing.T) {
 	literal := strings.Replace(computed, "current_setting(p_setting, true)", "current_setting('dispatch.read_mark', true)", 1)
 	if below, above := guardRefusals(literal); len(below) != 0 || len(above) != 0 {
 		t.Errorf("control: a literal setting name: refusals below=%q above=%q; want none", below, above)
+	}
+}
+
+// The arguments of an EXECUTE of format() run where the EXECUTE runs, so the reader reads each as
+// ordinary SQL: a protocol call, the commit position sequence, the migration file setting and a
+// statistics reset among them are refused in both version modes, on a branch the file does not
+// take as on one it does (final review N1). A %L of a literal is admitted.
+func TestTheGraphReaderReadsEveryFormatArgumentAsSQL(t *testing.T) {
+	t.Parallel()
+	do := func(statement string) string { return "do $$ begin " + statement + " end $$;" }
+	for _, argument := range []string{
+		"public.graph_tx_seal()",
+		"nextval('public.graph_commit_position_seq')",
+		"set_config('dispatch.migration_file', '20261217104957_other.up.sql', true)",
+		"pg_stat_reset()",
+	} {
+		statement := "execute format('select %L', " + argument + ");"
+		for _, sql := range []string{do(statement), do("if false then " + statement + " end if;")} {
+			if below, above := guardRefusals(sql); len(below) == 0 || len(above) == 0 {
+				t.Errorf("%s: refusals below=%q above=%q; want a refusal in each", sql, below, above)
+			}
+		}
+	}
+	if below, above := guardRefusals(do("execute format('select %L', 'a literal');")); len(below) != 0 || len(above) != 0 {
+		t.Errorf("control: a %%L of a literal: refusals below=%q above=%q; want none", below, above)
 	}
 }
