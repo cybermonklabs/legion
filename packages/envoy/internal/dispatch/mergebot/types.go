@@ -269,6 +269,11 @@ const (
 	// end, when the window held it or its tree made it a draft again, or before its queue entry.
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
+	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
+	// unit, whose run failed on readable evidence that is not complete and names no member alone:
+	// such a group cannot split, so the failure is its own. The departure's Test names the failed
+	// tests, and later groups leave its head out until it changes.
+	LeftFailedAlone = "failed_alone"
 )
 
 // Reasons for a staging push.
