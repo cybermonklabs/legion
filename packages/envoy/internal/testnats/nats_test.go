@@ -89,9 +89,9 @@ func TestWaitForJetStreamRetriesTheOperationUntilItIsReady(t *testing.T) {
 // begins, and less than a minute, so testDeadline is halfway to it.
 const shortDeadline = 4 * time.Second
 
-// The waits on a server's own fact keep main's end (testDeadline): with less than a minute of the
-// test binary's deadline left they wait halfway to it, where the shared wait has given up 30 s
-// before it (testwait.GiveUpAt) and asks once. The row gives each wait a deadline of its own,
+// The waits on a server's own fact end at testDeadline: with less than a minute of the test
+// binary's deadline left they wait halfway to it, where the shared wait has given up 30 s before it
+// (testwait.GiveUpAt) and asks once. The row gives each wait a deadline of its own,
 // shortDeadline away. until returns a fact that holds 100 ms in. receive takes a value that a
 // sender armed just before it sends 100 ms later, so the value comes while receive waits (unless
 // the machine holds the goroutine 100 ms between the two), and a receive whose end had passed, as
@@ -880,27 +880,24 @@ const (
 )
 
 // reloadRequestStep bounds how long each request of TestAReloadUnderJetStreamRequestsAnswersEveryOne
-// waits for its answer: a minute, the step main gave it, twice main's connectTimeout of 30 s, which
-// there capped each of the two waits through which one Reload holds a connection's bytes
+// waits for its answer: a minute. The two waits through which one Reload holds a connection's bytes
 // (relay.hold's wait for every connection to stop at a message boundary, and relay.barrier's wait
-// for the server's answers to the relay's PINGs). Here those waits end at testDeadline as the
-// Reload begins (relay.await), with no cap of their own, so the step is a hang guard, not a proof
-// that an answer was lost: the hold also lasts while the server reloads, and a request can wait
-// through more than one reload in a row. Requests the holds only delay are answered far sooner: in
-// INFRA-3904's build Jobs, 32,520 runs of a copy of this row with a 15 s wait per request, plain,
-// under -race and beside up to 16 busy loops, ran out of that wait only in the one run whose
-// answers nats-server had dropped (below).
+// for the server's answers to the relay's PINGs) end at testDeadline as the Reload begins
+// (relay.await), with no cap of their own, so the step is a hang guard, not a proof that an answer
+// was lost: the hold also lasts while the server reloads, and a request can wait through more than
+// one reload in a row. Requests the holds only delay are answered far sooner: of 32,520 runs of a
+// copy of this row with a 15 s wait per request, plain, under -race and beside up to 16 busy loops,
+// only the one run whose answers nats-server had dropped (below) ran out of that wait.
 const reloadRequestStep = time.Minute
 
 // A reload under clients' JetStream requests answers every request and keeps every connection, and
 // under the race detector it is no data race. nats-server writes each service import's account on
 // an authorization reload and reads it without the lock while it sets up the response to a request
 // through that import (Server.Reload), so Reload holds the clients' messages until the server has
-// processed the ones it has, and lets them through once it has reloaded. Before Reload held them,
-// this test's reloads drew that race report in each of twenty runs under -race, and so did a Reload
-// that held the clients without waiting for the server to finish what it had; each reload here
-// changes the user's grant, so each one runs the server's authorization reload, and the server's
-// log says so.
+// processed the ones it has, and lets them through once it has reloaded. Without that hold, this
+// test's reloads draw that race report under -race, as does a Reload that holds the clients
+// without waiting for the server to finish what it has; each reload here changes the user's grant,
+// so each one runs the server's authorization reload, and the server's log says so.
 //
 // Each request waits reloadRequestStep for its answer, cut to what is left of the row's end,
 // testDeadline read once before the connects (boundOf, left). A request that draws none in its
@@ -909,25 +906,24 @@ const reloadRequestStep = time.Minute
 // reload starts past it, and each Reload's hold and barrier wait until testDeadline as that Reload
 // begins, which is no earlier. So a lost answer costs this test about one step, where a request
 // with no step of its own waits to that end and holds every later test of the package until then,
-// as one that waited to the binary's deadline did before main gave each request a step
-// (dispatch://INFRA-3904: CI run 45724862942 lost two answers, this test ran 1,111 s, and the
-// package's last tests failed for want of time).
+// and one with no end at all waits to the binary's deadline, leaving the package's last tests no
+// time.
 //
 // Before the requesters start, one request is sent until it is answered, each send bounded by
-// readWait, cut to what is left of the same end, and sent again until that end (until), as main
-// sent it on the bound it read before the connects. That works around a race in nats-server, not a
-// defect of this test: v2.15.1 (and 2.15.3) makes an exporting account's prefix for the replies of
-// its service imports on the first request through one, releases the account's lock, and only then
-// subscribes to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1, the lock
-// released at 2516 and the subscribe at 2521). A request another connection's read loop handles in
-// between takes the prefix, and its answer is published before the subscription exists, matches
-// nothing and is dropped; nothing sends it again. The global account's $JS.API.INFO requests go
-// through the system account's $JS.API.> export, and the requesters start 32 first requests from
-// four connections at once, so without that one answer, which reaches the client only through the
-// subscription, a run could lose a connection's first answers: in a build Job at GOMAXPROCS=2 under
-// load, one run in 3,200 lost all eight of a connection's first requests, sent before the first
-// reload, and the system account still held their eight response mappings. The awaited request can
-// go once nats-server subscribes to the prefix before it hands the prefix out.
+// readWait, cut to what is left of the same end, and sent again until that end (until). That works
+// around a race in nats-server, not a defect of this test: v2.15.1 (and 2.15.3) makes an exporting
+// account's prefix for the replies of its service imports on the first request through one,
+// releases the account's lock, and only then subscribes to the prefix (newServiceReply,
+// server/accounts.go 2504-2522 in 2.15.1, the lock released at 2516 and the subscribe at 2521). A
+// request another connection's read loop handles in between takes the prefix, and its answer is
+// published before the subscription exists, matches nothing and is dropped; nothing sends it again.
+// The global account's $JS.API.INFO requests go through the system account's $JS.API.> export,
+// and the requesters start 32 first requests from four connections at once, so without that one
+// answer, which reaches the client only through the subscription, a run could lose a connection's
+// first answers: in a build Job at GOMAXPROCS=2 under load, one run in 3,200 lost all eight of a
+// connection's first requests, sent before the first reload, and the system account still held
+// their eight response mappings. The awaited request can go once nats-server subscribes to the
+// prefix before it hands the prefix out.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)

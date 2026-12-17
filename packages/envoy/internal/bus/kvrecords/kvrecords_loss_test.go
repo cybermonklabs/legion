@@ -28,9 +28,9 @@ import (
 // from a status listener registered before the cut, while the connection is still down, and
 // writes nothing. The time from the cut is logged for diagnosis alone.
 //
-// At the base, request's nats.go request (RequestWithContext) waits through the drop, since
-// nats.go fails no request that waits for its reply when its connection drops, and the copy waits
-// out its own bound, requestTimeout, and fails at the loss's assertion.
+// A copy whose nats.go request (RequestWithContext) does not watch its connection waits through
+// the drop, since nats.go fails no request that waits for its reply when its connection drops, and
+// then waits out its own bound, requestTimeout, and fails at the loss's assertion.
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	operatorSeed, operatorKey := testnats.User(t)

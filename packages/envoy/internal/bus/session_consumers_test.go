@@ -104,19 +104,19 @@ func TestReduceFilterSubjects(t *testing.T) {
 	}
 }
 
-// INFRA-1555. A registration reduces its topics to its consumer's filters (SessionConsumerFilters)
-// inside its own 3.5 s budget, and its role claim renewal runs on what that leaves. At the largest
-// registration production had seen, the reduction spent that budget: it went back to the first
-// pair after every subject it dropped, so the renewal's claim read ran out of time on every
-// heartbeat and the holder's claim was never renewed. The reduction now goes on from a drop
-// (reduceFilterPairs), so between merges it weighs no pair twice. A merge does start the scan
-// again, by design: the merged subject is new and must be weighed against every other.
+// A registration reduces its topics to its consumer's filters (SessionConsumerFilters) inside its
+// own 3.5 s budget, and its role claim renewal runs on what that leaves. A reduction that went back
+// to the first pair after every subject it dropped would spend that budget on the largest
+// registrations, so the renewal's claim read would run out of time on every heartbeat and the
+// holder's claim would never be renewed. The reduction goes on from a drop (reduceFilterPairs), so
+// between merges it weighs no pair twice. A merge does start the scan again, by design: the merged
+// subject is new and must be weighed against every other.
 //
 // This case holds that by the pairs the reduction weighs, which are the same on every machine, and
 // not by a clock. cmd/listener's TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair
 // counts the allocations of a registration's reductions. Those see a split of both subjects of
-// every pair weighed, the other half of INFRA-1555, and not a scan started again on tokens already
-// split, which allocates nothing: this count sees that scan.
+// every pair weighed, and not a scan started again on tokens already split, which allocates
+// nothing: this count sees that scan.
 //
 // The bound, n(n-1)/2 for n subjects, is the pairs there are, and it holds only within one pass, a
 // scan of the pairs that ends in no merge. So the case runs one pass of the reduction
@@ -240,8 +240,9 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 }
 
 // sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
-// test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
-// requests wait to the test's give-up and not the bus's ten seconds.
+// test's own, and SessionConsumers beside it. Both are built through answered, so while the test's
+// give-up is still ahead each one's request wait is the time left to that give-up and not the
+// bus's ten seconds.
 // Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
 // comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
 // waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
@@ -3486,8 +3487,8 @@ func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	agent := contracts.LegacyAgentSubject(session)
 	// Floor 7 is no sequence this fixture's start could be by accident: a trusted record would
 	// start the consumer at 8, while the agent-subject start is the second sequence the stream
-	// holds. With a floor of 1 the two were the same number, so the case passed whether the
-	// record was ignored or trusted (dispatch://INFRA-771, the tester's reading of this round).
+	// holds. With a floor of 1 the two would be the same number, and the case would pass whether
+	// the record was ignored or trusted.
 	record, err := json.Marshal(SessionResumeRecord{Floor: 7, StreamID: "a stream this is not"})
 	if err != nil {
 		t.Fatalf("marshal the resume record: %v", err)

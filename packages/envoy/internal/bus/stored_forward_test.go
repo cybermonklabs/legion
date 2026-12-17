@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A forward counts once the stream stores it: no session subscribes to its agent subject any more
-// (INFRA-771), so StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well
-// inside the window, and stores the forward once however often it is sent (its Nats-Msg-Id). On a
-// subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
+// A forward counts once the stream stores it: no session subscribes to its agent subject, so
+// StartRequestStoredTo's wait returns nil on the stream's acknowledgement, well inside the window,
+// and stores the forward once however often it is sent (its Nats-Msg-Id). On a subject no stream
+// captures and nobody subscribes it returns ErrForwardNotStored.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)

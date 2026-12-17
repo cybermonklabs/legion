@@ -208,7 +208,7 @@ func stateEvents() []connectionEvent {
 		// client's connection as it begins (watchConnection) and goes out on it, so no request of
 		// theirs is made on a handle of a connection the client has replaced; the one moment one
 		// could be, a replacement landed between the watch's read of the connection and the reply
-		// inbox's subscribe, no rig of main's lands a replacement in, and this step adds no
+		// inbox's subscribe, no rig of this package lands a replacement in, and this step adds no
 		// product hook. Nor is the form for a connection no client owns: it has no client whose
 		// connection it could find still connected, and a close of the connection it was handed
 		// is its loss.

@@ -115,8 +115,8 @@ func TestDispatchNamesKeepDispatchsExistingNames(t *testing.T) {
 	}
 }
 
-// The Legion agent registry's bucket is the name the INFRA-204 architect fixed, which the listener's
-// NATS grant (packages/envoy/infra/core/permissions.go) and every reader of the bucket share.
+// The Legion agent registry's bucket keeps its name, which the listener's NATS grant
+// (packages/envoy/infra/core/permissions.go) and every reader of the bucket share.
 func TestLegionAgentBucketKeepsItsName(t *testing.T) {
 	t.Parallel()
 	if got := bus.LegionAgentBucket; got != "legion_agents" {

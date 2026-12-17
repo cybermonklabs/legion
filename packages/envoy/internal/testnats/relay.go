@@ -455,8 +455,8 @@ func (r *relay) Close(t testing.TB) {
 		//
 		// Holding ForkLock for reading across the shutdown and the close keeps a fork out
 		// meanwhile, which gVisor needs before the next bind takes the port: in an issue pod, with
-		// the shutdown alone, the regression test's gate rows failed their reopen with "bind:
-		// address already in use", and with the lock held they pass.
+		// the shutdown alone, a gate row's reopen fails with "bind: address already in use", and
+		// with the lock held it binds.
 		//
 		// Elsewhere the close under ForkLock is all there is: Darwin refuses shutdown on a
 		// listening socket with ENOTCONN, and StartGate refuses every system but Linux.

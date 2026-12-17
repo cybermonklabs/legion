@@ -48,8 +48,8 @@ func (c *reconnectErrClock) Reads() int {
 // attempts that follow
 // log one more per minute, not one per attempt (nats.go retries about once a second). It also
 // holds that a new outage reports itself at once rather than waiting out the previous outage's
-// minute, and that no line carries the client's seed. The regression it catches is the one this
-// test was written for: no ReconnectErrCB set at all, so every attempt was silent.
+// minute, and that no line carries the client's seed. The defect it catches is no ReconnectErrCB
+// set at all, which leaves every attempt silent.
 //
 // nats.go runs ReconnectErrCB only for an attempt whose dial failed, so the outage is made by
 // stopping the server and closing the gate its address belongs to: nothing listens there, and

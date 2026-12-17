@@ -75,12 +75,13 @@ func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, n int, what string
 // timers run on fake (WithClock): a start's read limits and hang guard, and the RequestTimeout of a
 // handle's open. The start's create, raise and new age wait RequestTimeout, the MaxWait the listener
 // and Dispatch open their contexts with, on fake too (fakeWaitJetStream). Every other request of the
-// context, a start's reads among them, waits to the test's give-up (untilGiveUp), and a read is
-// given up first at its read limit, on fake. So no wait of a start on this connection ends but where
-// the row moves fake past it, and a request that is answered is never sent again. A single server
-// answers every request the relay passes on, which is what lets a row leave fake where it stands
-// until it moves it past the wait of the request the relay drops. options are the client's own,
-// such as the seed lookup of a granted user (WithEnvironment).
+// context, a start's reads among them, waits the time left to the test's give-up as the context is
+// opened (untilGiveUp), and a read is given up first at its read limit, on fake. So no wait of a
+// start on this connection ends but where the row moves fake past it, and a request that is
+// answered is never sent again. A single server answers every request the relay passes on, which is
+// what lets a row leave fake where it stands until it moves it past the wait of the request the
+// relay drops. options are the client's own, such as the seed lookup of a granted user
+// (WithEnvironment).
 //
 // The connection is a client's, as every production caller of EnsureKeyValue hands it one, so each
 // row runs the path that call takes in a program: clientOwning finds the client that owns the
@@ -94,8 +95,9 @@ func relayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, fake *clock
 	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
 }
 
-// relayedClient is a client connected through relay with options, closed when the row ends, whose
-// JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
+// relayedClient is a client connected through relay with options, closed when the row ends. While
+// the test's give-up is still ahead, its request wait (WithRequestWait) and start hang guard are the
+// time left to that give-up (answered), unless options set a wait of their own.
 func relayedClient(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{relay.URL()}, answered(t, options...)...)
@@ -122,7 +124,8 @@ func fakeWaitJetStream(t *testing.T, js nats.JetStreamContext, fake *clocktest.F
 }
 
 // fakeWaitJetStreamOn is fakeWaitJetStream over a JetStream context of the row's own on conn,
-// whose every other request waits to the test's give-up (untilGiveUp), a wait no fake reaches.
+// whose every other request waits the time left to the test's give-up as the context is opened
+// (untilGiveUp), a wait no fake reaches.
 func fakeWaitJetStreamOn(t *testing.T, conn *nats.Conn, fake *clocktest.Fake) nats.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
@@ -172,10 +175,12 @@ func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOp
 }
 
 // untilGiveUp is the wait of a nats.go request that no fake reaches, for a row in which no such
-// wait may end: it runs to the moment the test's own waits give up (testwait.GiveUpAt), so a request
-// that waited it out would end only once no wait of the row is left to see it end, and a request the
-// row sees end ends on something else, an answer or a refusal. Under -timeout 0, whose waits have no
-// end, it is a day in place of none, as heldKeeperStepGuard's is.
+// wait may end: the time left to the moment the test's own waits give up (testwait.GiveUpAt), read
+// once, when it is called. A request sent soon after that waited it out would end only once no wait
+// of the row is left to see it end, and a request the row sees end ends on something else, an
+// answer or a refusal; one sent later can run past that moment by as long, where the test binary's
+// -timeout still ends it. Under -timeout 0, whose waits have no end, it is a day in place of none,
+// as heldKeeperStepGuard's is.
 func untilGiveUp(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)
@@ -421,15 +426,15 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 // A start whose raise of a bucket draws no answer sends the raise again and goes on, rather than
 // failing at the raise's own ten second wait with "raise KV_envoy_unanswered_raise:
-// ENVOY_NATS_REPLICAS=3: context deadline exceeded", which is what it did. nats-server drops an
-// update with no answer when its metadata proposal fails (updateStream); here the first raise
-// never reaches the server, so the stream, read again, still has one copy, and the raise is sent
-// again from that read and lands. The lost raise waits its own RequestTimeout on the row's clock
-// (fakeWaitJetStream), which the row moves there once the relay has seen the raise; every other
-// request of the context waits until the test's own waits give up (untilGiveUp), since the row
-// needs each answered. The start's own clock is the wall's here: a member of a cluster can leave a
-// read of the raised stream unanswered while its group changes, which the start's read limit gives
-// up and reads again, and a read limit on a clock the row does not move would hold such a read to
+// ENVOY_NATS_REPLICAS=3: context deadline exceeded". nats-server drops an update with no answer
+// when its metadata proposal fails (updateStream); here the first raise never reaches the server,
+// so the stream, read again, still has one copy, and the raise is sent again from that read and
+// lands. The lost raise waits its own RequestTimeout on the row's clock (fakeWaitJetStream), which
+// the row moves there once the relay has seen the raise; every other request of the context waits
+// the time left to the test's give-up as the context is opened (untilGiveUp), since the row needs
+// each answered. The start's own clock is the wall's here: a member of a cluster can leave a read
+// of the raised stream unanswered while its group changes, which the start's read limit gives up
+// and reads again, and a read limit on a clock the row does not move would hold such a read to
 // nats.go's own wait.
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
@@ -529,9 +534,9 @@ func TestARaiseTheServerNeverAnswersEndsAtTheHangGuardNamingNoSetting(t *testing
 
 // A setting of a bucket's age whose update draws no answer sends the update again and lands,
 // rather than failing the session registry's start at the update's own ten second wait with "set
-// KV_envoy_unanswered_age max age: context deadline exceeded", which is what it did. The lost update
-// waits its own RequestTimeout on the row's clock (fakeWaitJetStream), which the row moves there
-// once the relay has seen the update.
+// KV_envoy_unanswered_age max age: context deadline exceeded". The lost update waits its own
+// RequestTimeout on the row's clock (fakeWaitJetStream), which the row moves there once the relay
+// has seen the update.
 func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_age"

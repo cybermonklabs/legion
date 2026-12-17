@@ -360,9 +360,9 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	// The row's proof of the purge is the empty stream read above (:335), before the durable comes
 	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
 	// message was delivered once and never acknowledged, so the server would send it again only once
-	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after
-	// the restart could never see; and the durable's count of messages left to deliver (NumPending)
-	// is 0 whether or not the purge ran, since the message was delivered before it.
+	// its ack wait (30 s by default) had passed, which no short window after the restart can see;
+	// and the durable's count of messages left to deliver (NumPending) is 0 whether or not the purge
+	// ran, since the message was delivered before it.
 }
 
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
@@ -431,8 +431,7 @@ var streamGenerations = map[int]struct {
 		},
 	},
 	// Generation 3 adds the listener's resume lane, the subject the stream carries the floor each
-	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes),
-	// which main's #3417 added to the stream's subjects.
+	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes).
 	3: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
@@ -450,10 +449,10 @@ var streamGenerations = map[int]struct {
 		},
 	},
 	// Generation 4 adds a team's own topic and its exception lane, the one namespace an agent
-	// names itself (notifications.team.deploy-squad), which main's #2603 added to the stream's
-	// subjects: that is a change of Subjects, so under the rule above it ships as a generation
-	// of its own rather than as an edit of generation 3's row, and an older build that finds
-	// generation 4 deployed leaves those subjects alone instead of reverting them.
+	// names itself (notifications.team.deploy-squad): that is a change of Subjects, so under the
+	// rule above it ships as a generation of its own rather than as an edit of generation 3's row,
+	// and an older build that finds generation 4 deployed leaves those subjects alone instead of
+	// reverting them.
 	4: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,

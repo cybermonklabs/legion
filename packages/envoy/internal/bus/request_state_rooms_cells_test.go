@@ -131,9 +131,9 @@ func (c *stateCell) roomsFlushFailedByADrop(t *testing.T) {
 // (Client.Close), which closes the connection. Once nats.go has reported the close to the
 // connection's life (connLife.quit), which the request's wait reads, the request has not
 // answered, and its caller cancels its context: the answer is context.Canceled and not the loss,
-// the request the stop cut off waiting for its caller's context as at main. A request made on the
-// stopped client answers ErrReconnecting from its check of the connection before the send
-// (prepareSend), and one made once Rooms.Close has begun answers ErrRoomsClosed.
+// the request the stop cut off waiting for its caller's context. A request made on the stopped
+// client answers ErrReconnecting from its check of the connection before the send (prepareSend),
+// and one made once Rooms.Close has begun answers ErrRoomsClosed.
 func (c *stateCell) roomsOwnStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.own)
 	defer cancel()
@@ -158,8 +158,8 @@ func (c *stateCell) roomsOwnStop(t *testing.T) {
 
 // roomsMadeWhileDown: the hold drops the connection and refuses every reconnect (Cut), and once
 // nats.go has reported the drop the request is made. It answers ErrReconnecting from its check of
-// the connection before the send (prepareSend), as at main, and not the loss, and sends nothing:
-// the responder has no query.
+// the connection before the send (prepareSend), and not the loss, and sends nothing: the responder
+// has no query.
 func (c *stateCell) roomsMadeWhileDown(t *testing.T) {
 	reports := watchStatus(t, c.rig.at.conn)
 	c.rig.hold.Cut()

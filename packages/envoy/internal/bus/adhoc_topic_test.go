@@ -183,9 +183,9 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 }
 
 // An ad-hoc topic, one no stream subject captures, is published over core NATS: the publish
-// answers at once, a subscriber receives the envelope, and the stream retains nothing for it. Before
-// the fix the publish went to JetStream, which never answers it while a core subscriber holds the
-// subject, so it failed at its five-second acknowledgement deadline.
+// answers at once, a subscriber receives the envelope, and the stream retains nothing for it. A
+// publish of such a topic through JetStream draws no answer while a core subscriber holds the
+// subject, and fails at its five-second acknowledgement deadline.
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

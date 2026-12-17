@@ -183,12 +183,12 @@ func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
 	requireJetStreamPlaceLoss(t, client, proxy, answered)
 }
 
-// A call of a place made inside another wait that watches the same connection answers as it did
-// before it took a watch of its own: BoundedOn and BoundedOnConnection read the inner call's
+// A call of a place made inside another wait that watches the same connection answers as a call
+// with no watch of its own does: BoundedOn and BoundedOnConnection read the inner call's
 // ErrRequestLostWithConnection as their own loss, so answered stays false for it and true for a
 // call the server answered, and the outer wait hands the inner loss back as it is, wrapped once,
 // naming the call's own client, sent, and with no answer of nats.go's for a drop. Each row is a
-// call of main's in that shape:
+// call of this module's in that shape:
 //   - store.Registry.roleClaimToWrite's GetLatest inside BoundedOn: the KV read (Get), and the read
 //     of the key's newest marker when it finds none;
 //   - roles.Buckets' read inside BoundedOnConnection: the bucket's open (OpenKeyValue, whose legacy

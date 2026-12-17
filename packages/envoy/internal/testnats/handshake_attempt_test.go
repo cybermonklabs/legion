@@ -93,8 +93,8 @@ func TestAnswersWithinAttemptFailsACallThatWaitsOutTheAttempt(t *testing.T) {
 	for _, words := range []string{
 		"a status read that waits for the lock answered only after", // the counts, or the lock let go
 		"nats.go's connection lock was free once the calls had answered",
-		// main's RequireLockHeld, for the overlay control at main (forced-attempt.sh); no tree with
-		// this file's own helpers prints it.
+		// The words of the RequireLockHeld the overlay control runs (forced-attempt.sh); no tree
+		// with this file's own helpers prints them.
 		"its connection lock was not held when the calls answered",
 	} {
 		if strings.Contains(text, words) {

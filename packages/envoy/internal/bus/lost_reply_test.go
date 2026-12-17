@@ -254,12 +254,11 @@ func lostReplyBucket(t *testing.T, c *Client) KeyValue {
 // consumer call waits on, gives up a read whose reply the connection's drop lost at the drop, before
 // that read's own deadline (sessionStreamReadWait) fires, and the read made once the connection is
 // back is answered: a session registration after a reconnect, which waits on that read before its
-// consumer call, no longer waits behind the one the drop cut off (the held-reconnect harness: 7 of
-// 30 registrations answered 503 at main).
+// consumer call, does not wait behind the one the drop cut off, which would cost it its budget and
+// answer it 503.
 //
-// The control is the same row with the binding taken out, and at main a97cd59397: the read cut off
-// waits out its own sessionStreamReadWait (5 s) and answers that deadline's error, not
-// ErrRequestLostWithConnection.
+// The control is the same row with the binding taken out: the read cut off waits out its own
+// sessionStreamReadWait (5 s) and answers that deadline's error, not ErrRequestLostWithConnection.
 func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -298,8 +297,9 @@ func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 // (ErrSessionPullStalled). That stall is the pull's own end, so the order is seen through the
 // error: ErrSessionPullReconnected, which only the end of the connection's life gives it.
 //
-// The control is the same row at main a97cd59397: Next goes on waiting for the server that will
-// never send on the lost pull, until it stalls at twice sessionPullHeartbeat (30 s).
+// The control is the same row with the pull's end at the loss of its connection taken out: Next
+// goes on waiting for the server that will never send on the lost pull, until it stalls at twice
+// sessionPullHeartbeat (30 s).
 func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

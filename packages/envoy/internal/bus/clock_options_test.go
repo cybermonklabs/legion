@@ -748,8 +748,9 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 // fake stands just before its end, and Drain answers context.DeadlineExceeded once the fake reaches
 // it. Each subtest flushes its client's connection after the subscribe, so the server holds the
 // subscription before a second connection publishes the message to it: a publish the server takes
-// first is dropped, and the row would wait to its give-up. Both flushes wait to the test's
-// give-up (testnats.Context), not nats.go's ten seconds.
+// first is dropped, and the row would wait to its give-up. Both flushes wait until the deadline of
+// testnats.Context, the end of a wait on the server's own fact (testDeadline), not nats.go's ten
+// seconds.
 func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const timeout = 10 * time.Second
@@ -876,8 +877,9 @@ func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
 }
 
 // serverClient is a client (Connect) of the server at uri, named after the row and closed when it
-// ends, with options, whose JetStream requests wait to the test's give-up (answered) unless options
-// set a wait of their own.
+// ends, with options. While the test's give-up is still ahead, its request wait (WithRequestWait)
+// and start hang guard are the time left to that give-up (answered), unless options set a wait of
+// their own.
 func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)

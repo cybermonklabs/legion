@@ -27,8 +27,8 @@ import (
 // kvwatch's End (subscription.stop). Each must answer within 100 ms of nats.go's report of the
 // drop, while the client is still disconnected: the stop with ErrRequestLostWithConnection, and
 // every caller with the answer it gives once its stop has returned, which none of them reads as a
-// failure. At the base each stop waits out the delete's own bound, the 5 s of the legacy JetStream
-// context nats.go sends it through, and its caller with it.
+// failure. A stop that does not watch its connection waits out the delete's own bound, the 5 s of
+// the legacy JetStream context nats.go sends it through, and its caller with it.
 func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	// Not parallel: each row bounds its caller's answer to 100 ms after nats.go reports the drop.
 	const bucket, key = "envoy_watcher_stop", "key"

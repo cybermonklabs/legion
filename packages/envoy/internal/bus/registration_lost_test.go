@@ -17,8 +17,8 @@ import (
 // 500 ms after the reconnect, rather than waiting out the registration's budget for an answer
 // nothing will send. The relay drops the write's JetStream publish to the session's key, so nothing
 // stores it, and then cuts the link: nats.go fails no request its connection drops, so without the
-// connection watch the write waited out its whole context and the registration answered 503 after
-// it.
+// connection watch the write would wait out its whole context and the registration would answer
+// 503 after it.
 func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	// Not parallel: the write must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_write_lost"

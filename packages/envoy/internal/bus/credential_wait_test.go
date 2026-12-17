@@ -49,9 +49,10 @@ type scriptedTry struct {
 // progress at the bound finish and succeed. It begins no try after the bound on a refusal: a wait
 // the clock wakes it from past the bound ends the start, except that the try at the bound, the one
 // the wait cut to the bound leads to, may begin up to startTryLateness late. A refusal of the
-// stream's ensure counts as one of the connect. Any other error counts toward main's ten tries in
-// a row, each followed by main's wait of a second, the tenth too, whatever the bound, so no start
-// ends sooner than main's would; a refusal ends such a row.
+// stream's ensure counts as one of the connect. Any other error counts toward the connect's ten
+// tries in a row (connectTries), each followed by its wait of a second (connectRetryWait), the
+// tenth too, whatever the bound, so no start ends sooner than one with no credential wait does; a
+// refusal ends such a row.
 func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)
@@ -104,7 +105,7 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 			name:  "other errors end the start after ten in a row",
 			bound: 180 * time.Second,
 			tries: []scriptedTry{{err: other}},
-			// Main's second after each of the ten, the tenth too.
+			// The connect's second after each of the ten (connectRetryWait), the tenth too.
 			wantSlept: slices.Repeat([]time.Duration{second}, 10),
 			wantTries: 10,
 			wantErr:   other,
@@ -123,9 +124,9 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 			name:  "other errors after a refusal still make main's ten tries past the bound",
 			bound: 5 * time.Second,
 			tries: []scriptedTry{{err: refusal}, {err: other}},
-			// One wait of a second after the refusal, then main's second after each of the ten
-			// other errors, the tenth too: tries at 0 to 10 s, the last five past the bound, and the
-			// start ends at 11 s.
+			// One wait of a second after the refusal, then the connect's second after each of the
+			// ten other errors, the tenth too: tries at 0 to 10 s, the last five past the bound, and
+			// the start ends at 11 s.
 			wantSlept:   slices.Repeat([]time.Duration{second}, 11),
 			wantTries:   11,
 			wantErr:     other,
@@ -215,8 +216,8 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 }
 
 // A start that ends at its bound on a refusal names the bound and the refusal, and one that ends
-// after main's ten other errors in a row, past its bound, names the last of them and the last
-// refusal before them.
+// after the connect's ten other errors in a row (connectTries), past its bound, names the last of
+// them and the last refusal before them.
 func TestACredentialWaitThatEndsNamesTheLastRefusal(t *testing.T) {
 	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)

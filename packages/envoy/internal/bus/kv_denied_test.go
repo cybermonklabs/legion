@@ -26,8 +26,8 @@ import (
 // drops none, so every send it counts reached the server and was refused there. The refusal answers
 // the send as it arrives, not at the end of the send's own wait: each wait of the send runs on the
 // client's clock, which the row never moves (the lookup's read limit and the start's hang guard), or
-// to the test's give-up (nats.go's own wait of the lookup, relayedJetStream), so the start ends, if
-// at all, on the refusal.
+// is nats.go's own wait of the lookup, the time left to the test's give-up as the row opens its
+// JetStream context (untilGiveUp, relayedJetStream), so the start ends, if at all, on the refusal.
 func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_lookup"
@@ -65,8 +65,9 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // connection a start opens its buckets on (a client's, so the server's refusals are recorded),
 // with the user's seed handed to the client alone (WithEnvironment) and the client's own timers on
 // fake (WithClock), and a JetStream context on it whose requests each wait RequestTimeout on fake
-// (fakeWaitJetStream), or, the lookup inside js.KeyValue, to the test's give-up (untilGiveUp). A
-// row that never moves fake sees a request end only on an answer or a refusal.
+// (fakeWaitJetStream), or, the lookup inside js.KeyValue, the time left to the test's give-up as
+// the context is opened (untilGiveUp). A row that never moves fake sees a request end only on an
+// answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -417,8 +418,9 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 // does not let it create the stream, fails its start at once with the server's refusal, rather than
 // sending the request until the start's hang guard passes and ending with an error that names the
 // guard and not the grant. The ensure's read limits and its hang guard run on the client's clock,
-// which the row never moves (WithClock), and nats.go's wait of each of its requests runs to the
-// test's give-up (answered), so the start ends, if at all, on the refusal.
+// which the row never moves (WithClock), and nats.go's wait of each of its requests is the client's
+// request wait, which answered sets to the time left to the test's give-up while that give-up is
+// still ahead, so the start ends, if at all, on the refusal.
 func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

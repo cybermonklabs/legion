@@ -37,11 +37,11 @@ const (
 // mset.inflight, which applyStreamMsgOp, jetstream_cluster.go, clears only once processJetStreamMsg
 // has stored the message and sent its acknowledgement). The publish that follows an
 // acknowledgement can therefore be refused while the stream still has room for it, by as much as
-// the acknowledged message takes, and a fill that stopped at that refusal left room for the message
-// a full-stream test expects refused (dispatch://INFRA-3904). A one-byte message refused at the
-// byte limit while the count still shows room for it is sent again, at testwait's pace, until the
-// stream stores it or its count shows no room for it. Any other failure of a fill publish fails
-// the test, a refusal for another reason (the stream's message count, say) among them.
+// the acknowledged message takes, and a fill that stopped at that refusal would leave room for the
+// message a full-stream test expects refused. A one-byte message refused at the byte limit while
+// the count still shows room for it is sent again, at testwait's pace, until the stream stores it
+// or its count shows no room for it. Any other failure of a fill publish fails the test, a refusal
+// for another reason (the stream's message count, say) among them.
 //
 // The size a one-byte message takes is read from the first one the stream stores alone: the
 // stream's count before and after its publish, with its acknowledged sequence the one sequence the

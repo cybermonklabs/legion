@@ -40,8 +40,9 @@ func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Co
 }
 
 // deniedRelayedClientWith is deniedRelayedClient whose client connects with options too, such as
-// the stream message reads an edge listener's client takes (WithStreamMessageReads). The client's
-// JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
+// the stream message reads an edge listener's client takes (WithStreamMessageReads). While the
+// test's give-up is still ahead, the client's request wait (WithRequestWait) and start hang guard
+// are the time left to that give-up (answered), unless options set a wait of their own.
 func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	seed, public := testnats.User(t)
