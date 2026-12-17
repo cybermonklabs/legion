@@ -4183,7 +4183,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 		}
-		// A task of a next change written before the generation's start at the branch was sent
+		// A task of a next change on the issue's own branch
 		// names that start (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt), which its
 		// role makes with `legion working-copy` before it changes a file, as the task's first line
 		// names. The start carries the final head of the merge the change's branch starts from,

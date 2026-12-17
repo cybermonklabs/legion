@@ -106,9 +106,9 @@ const (
 // verifying, with no slot and the status testing, and its production check's first look stays
 // open with no report. A fail of the check after the merge, at a commit of main that holds the
 // merge, starts its next change: generation 2 on the same branch, moved to main's head, with the
-// working copy started at the branch before its first task, which names the check, and started
-// there once: the change's next worker takes its task with no second start, since the first raised
-// the issue's mark to generation 2. The change closes the first merge's production check as not
+// working copy started at the branch before its first task, which names the check, and again by
+// the change's next worker, whose task starts that worker's own working copy at the branch: each
+// session starts a copy of its own. The change closes the first merge's production check as not
 // run, so the tester's report on its look 1 is refused. With the change's pull request open, both
 // checks pass, the one before the merge at the change's own head: the open change holds the close,
 // and the production term waits for the change's own check. The change merges. Its own production

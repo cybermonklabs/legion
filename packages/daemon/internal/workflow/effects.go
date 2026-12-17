@@ -1475,7 +1475,7 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 // plan rows, which every next change is until a plan of its generation is registered, and a task of
 // a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
 // starts that branch from its needs' work (record.TaskBranch), in working copies of its own, and
-// names none, so the start at the branch, the mark it raises and the head it fills
+// names none, so the start at the branch and the head it fills
 // (record.Store.FillNextChangeStartHead) are the issue's own branch's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
