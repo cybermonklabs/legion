@@ -40,6 +40,28 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 	return relay, client.Connection(), registry
 }
 
+// cutLinks cuts every link of relay once its dropped request is out, and returns where the moment
+// conn has reconnected through it comes. Its watch of conn ends with the test.
+func cutLinks(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn) <-chan time.Time {
+	before := conn.Stats().Reconnects
+	relay.Drop()
+	ended := t.Context().Done()
+	reconnected := make(chan time.Time, 1)
+	go func() {
+		poll := time.NewTicker(time.Millisecond)
+		defer poll.Stop()
+		for conn.Stats().Reconnects == before {
+			select {
+			case <-ended:
+				return
+			case <-poll.C:
+			}
+		}
+		reconnected <- time.Now()
+	}()
+	return reconnected
+}
+
 // requireDeleteLostBeforeHalfItsBound arms relay to drop the next send of its subject, makes call
 // within leaderReadLostBound on a goroutine of its own, and cuts every link of the relay once that
 // send is out: the order of a request whose bytes reached the socket and died with it. It requires
@@ -67,23 +89,27 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 		err := call(ctx)
 		answers <- answer{err: err, at: time.Now()}
 	}()
-	// The two waits below observe the send and the reconnect, which the rows' second call needs.
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the relay to count a send of "+relay.Subject(), func() bool { return relay.Sent() >= 1 })
-	before := conn.Stats().Reconnects
-	relay.Drop()
-	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the connection to reconnect through the relay", func() bool { return conn.Stats().Reconnects > before })
-	reconnected := time.Now()
+	reconnected := cutLinks(t, relay, conn)
 	got := testwait.Receive(t, what+" whose connection was cut to answer", answers)
 	took := got.at.Sub(began)
 	if errors.Is(got.err, bus.ErrRequestLostWithConnection) && took < leaderReadLostBound/2 {
+		// The rows' second call needs the connection back.
+		testwait.Receive(t, "the connection to reconnect through the relay", reconnected)
 		return
 	}
-	if reconnect := reconnected.Sub(began); reconnect > leaderReadLostBound/4 {
-		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began, and the connection reconnected %s after it began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
-			what, got.err, took.Round(time.Millisecond), reconnect.Round(time.Millisecond), leaderReadLostBound)
+	select {
+	case at := <-reconnected:
+		if reconnect := at.Sub(began); reconnect > leaderReadLostBound/4 {
+			t.Fatalf("%s whose connection was cut under it answered %v, %s after it began, and the connection reconnected %s after it began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
+				what, got.err, took.Round(time.Millisecond), reconnect.Round(time.Millisecond), leaderReadLostBound)
+		}
+		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
+			what, got.err, took.Round(time.Millisecond), got.at.Sub(at).Round(time.Millisecond), bus.ErrRequestLostWithConnection, leaderReadLostBound)
+	default:
+		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began, before the connection reconnected; want %v before half its %s bound",
+			what, got.err, took.Round(time.Millisecond), bus.ErrRequestLostWithConnection, leaderReadLostBound)
 	}
-	t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
-		what, got.err, took.Round(time.Millisecond), got.at.Sub(reconnected).Round(time.Millisecond), bus.ErrRequestLostWithConnection, leaderReadLostBound)
 }
 
 // requireDeleted requires the leader of the session bucket's stream to hold a delete marker as
@@ -102,10 +128,9 @@ func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 // no request its connection drops. The read is bus.KeyValue.DeleteAtRead's, a stream message get,
 // `$JS.API.STREAM.MSG.GET.KV_<session bucket>`, on the registry's handle, which is opened on the
 // connection of the client that dialled through the relay; the relay drops that request, and the
-// cut comes once it is out. The reconnect takes at most a quarter of the bound, and the delete
-// fails before half of it; the delete made again on the connection that came back reads the entry
-// and deletes it. Control: with Delete's read made without bus.BoundedOn, it waits out its bound
-// and the row fails.
+// cut comes once it is out. The delete fails before half its bound; the delete made again on the
+// connection that came back reads the entry and deletes it. Control: with Delete's read made
+// without bus.BoundedOn, it waits out its bound and the row fails.
 func TestASessionDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	// Not parallel: the answer must come within leaderReadLostBound/2 (4 s), a wall-clock bound.
 	const sessionID = "ses_delete_leader_lost"
@@ -128,10 +153,9 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testi
 // out its bound. The entry the stop reads is there and is the stopping instance's, so that read is
 // bus.KeyValue.ReadStored's direct get alone,
 // `$JS.API.DIRECT.GET.KV_<session bucket>.$KV.<session bucket>.<session id>`, which the relay
-// drops before the cut. The reconnect takes at most a quarter of the bound, and the stop fails
-// before half of it; the stop made again on the connection that came back reads the entry and
-// deletes it. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
-// the row fails.
+// drops before the cut. The stop fails before half its bound; the stop made again on the
+// connection that came back reads the entry and deletes it. Control: with DeleteIf's read made
+// without bus.BoundedOn, it waits out its bound and the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotAtItsBound(t *testing.T) {
 	// Not parallel: the answer must come within leaderReadLostBound/2 (4 s), a wall-clock bound.
 	const (
@@ -161,10 +185,9 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotA
 // get, `$JS.API.STREAM.MSG.GET.KV_<session bucket>`, which the relay drops before the cut. That
 // read is a bus.BoundedOn wait of its own, the second the stop makes: the keep runs DeleteIf's
 // loop again (`continue`) with fromLeader set, and the loop's read is bounded anew, as the direct
-// get's was. The reconnect takes at most a quarter of the bound, and the stop fails before half of
-// it; the stop made again on the connection that came back reads the entry and keeps it for its
-// instance. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
-// the row fails.
+// get's was. The stop fails before half its bound; the stop made again on the connection that
+// came back reads the entry and keeps it for its instance. Control: with DeleteIf's read made
+// without bus.BoundedOn, it waits out its bound and the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheDropNotAtItsBound(t *testing.T) {
 	// Not parallel: the answer must come within leaderReadLostBound/2 (4 s), a wall-clock bound.
 	const sessionID = "ses_delete_if_leader_read_lost"
@@ -193,10 +216,9 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheDropNot
 // TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap arranges), so the bucket refuses
 // the delete and DeleteAt reads the entry from the leader: a stream message get,
 // `$JS.API.STREAM.MSG.GET.KV_<session bucket>`, the first the stop sends, which the relay drops
-// before the cut. The reconnect takes at most a quarter of the bound, and the stop fails before
-// half of it; the stop made again on the connection that came back reads the heartbeat and deletes
-// it. Control: with DeleteIf's fenced delete made without bus.BoundedOn, it waits out its bound and
-// the row fails.
+// before the cut. The stop fails before half its bound; the stop made again on the connection
+// that came back reads the heartbeat and deletes it. Control: with DeleteIf's fenced delete made
+// without bus.BoundedOn, it waits out its bound and the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheDropNotAtItsBound(t *testing.T) {
 	// Not parallel: the answer must come within leaderReadLostBound/2 (4 s), a wall-clock bound.
 	const (
