@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // checkStatesBlock is check block id carrying attributes, with words as its text.
@@ -399,7 +400,7 @@ func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 // settleOwedBy is settleOwed with settler's passes, on database.
 func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	after := lastEventID(t, database)
 	for pass := 0; dueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {
@@ -416,7 +417,7 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	after := lastEventID(t, rig.database)
-	ran, failed, owed := settler.settle(store.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}
@@ -551,7 +552,7 @@ func publishedHeads(t *testing.T, database *store.Store, issue string) []string 
 // and false where the compute holds none there.
 func computedState(t *testing.T, settler *checkStatesSettler, issue, repo, head, check string) (checkStateAt, bool) {
 	t.Helper()
-	computed, err := settler.compute(store.WithTransactionTracking(t.Context()), issue)
+	computed, err := settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}

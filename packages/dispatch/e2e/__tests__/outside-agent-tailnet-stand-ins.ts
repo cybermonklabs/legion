@@ -133,6 +133,10 @@ export interface StandIns {
   readonly t3Kills?: boolean;
   /** The preparation throws once its stand-in Dispatch runs, as a failed step after it would. */
   readonly failAfterDispatch?: boolean;
+  /** The leg's TMPDIR is a directory whose path is 120 bytes or more, as a dev box's on a data
+   *  disk can be: no unix socket path under a directory made there fits the 107 bytes a socket
+   *  path holds on Linux. */
+  readonly longTmpdir?: boolean;
   /** The browser gate (OUTSIDE_GATE=browser): the workflow through `gh`, whose run writes the
    *  browser checks' artifacts and runs its step `The delisting window`, the owner commands, which
    *  keep the access list in the state, and a `dispatch` that finds the scratch project's issue.
@@ -217,10 +221,13 @@ function standInPath(
 ): string {
   const bin = textToolPath(scratch, ["base64", "sh", "printenv", "cp", "bun"]);
   symlinkSync(git, join(bin, "git"));
-  // The helper's one duty here is its socket, which the leg waits for; Bun makes it.
+  // The helper's one duty here is its socket, which the leg waits for; Bun makes it. Bun binds a
+  // path past the 107 bytes a socket path holds on Linux (103 on macOS), and agent-secrets-helper,
+  // a Go program, does not (docs/testing/unix-sockets-in-go-tests.md), so the stand-in refuses one
+  // as Go does.
   script(
     join(bin, "agent-secrets-helper"),
-    `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} -e 'Bun.listen({ unix: process.env.AGENT_SECRETS_HELPER_SOCK, socket: { data() {} } });'\n`
+    `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} -e 'const path = process.env.AGENT_SECRETS_HELPER_SOCK; if (Buffer.byteLength(path) > (process.platform === "linux" ? 107 : 103)) { console.error(\`listen unix \${path}: bind: invalid argument\`); process.exit(1); } Bun.listen({ unix: path, socket: { data() {} } });'\n`
   );
   // `gh api repos/<repo>/contents/<path>?ref=main --jq .content` reads the deployment
   // repository's main: the file under state/deploy, base64. `gh workflow run` keeps its words in
@@ -614,6 +621,20 @@ exit "$worst"
   };
 }
 
+/** The leg's HOME and TMPDIR (`legDirectories`); with `longTmpdir`, its TMPDIR is a directory made
+ *  below that one whose path is 120 bytes or more. */
+function standInDirectories(
+  scratch: Scratch,
+  longTmpdir: boolean
+): { HOME: string; TMPDIR: string } {
+  const directories = legDirectories(scratch);
+  if (!longTmpdir) return directories;
+  const pad = Math.max(1, 120 - Buffer.byteLength(directories.TMPDIR) - 1);
+  const tmp = join(directories.TMPDIR, "l".repeat(pad));
+  mkdirSync(tmp);
+  return { ...directories, TMPDIR: tmp };
+}
+
 /** One run's stand-ins, ready. `blankFree` makes the directory of every script the leg names in a
  *  command line it splits on blanks, by design: OUTSIDE_PUBLIC_COMMAND's,
  *  OUTSIDE_IMAGE_REVISION_COMMAND's and the browser gate's (`browserStandIn`). The files the leg
@@ -747,7 +768,7 @@ exit 0
         git,
         browserRun !== undefined
       ),
-      ...legDirectories(scratch),
+      ...standInDirectories(scratch, standIns.longTmpdir === true),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),

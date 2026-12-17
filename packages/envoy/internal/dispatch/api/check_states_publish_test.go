@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -506,7 +506,7 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	appeared := settleOwed(t, rig)
 	wantEvents(t, "H1 appears", appeared, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})

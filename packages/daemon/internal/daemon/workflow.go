@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -44,7 +45,7 @@ type workflowRuntime struct {
 	// pool is the daemon's guarded pool (store.Pool): every transaction the runtime's loops,
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
-	// (store.ErrNestedAcquire).
+	// (poolguard.ErrNestedAcquire).
 	pool      *store.Pool
 	records   record.Store
 	engine    *workflow.Engine
@@ -530,10 +531,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, nil
 	}
 	// The steps below are the boot's and run one after another, so they share one hold mark for
-	// the pool (store.WithTransactionTracking): the repository backfill and the two publications
+	// the pool (poolguard.WithTransactionTracking): the repository backfill and the two publications
 	// it queues are refused a second connection taken under one of their own transactions
-	// (store.ErrNestedAcquire) instead of waiting for a boot that can no longer finish.
-	ctx = store.WithTransactionTracking(ctx)
+	// (poolguard.ErrNestedAcquire) instead of waiting for a boot that can no longer finish.
+	ctx = pg.Track(ctx, pg.ClassBoot)
 	log.Info("legion workflow boot stage", "stage", "config")
 	tokens := suppliedTokens
 	var owned *appauth.Manager
@@ -962,7 +963,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
-	// changes register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it
+	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
@@ -974,7 +975,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	defer turn()
 	var refused []string
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
@@ -1005,7 +1006,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 						unlisted = append(unlisted, key)
 					}
 				}
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
 						"project", w.dispatchProject, "removed", len(removed), "written", len(scope), "removedUnlisted", unlisted)
 				})

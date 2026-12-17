@@ -129,7 +129,8 @@ func TestTableWritesBiomeJSON(t *testing.T) {
   "head": "2222222222222222222222222222222222222222",
   "runs": {
     "pack": ["100", "101"],
-    "ordinary": []
+    "ordinary": [],
+    "pair": []
   },
   "targets": {
     "//:a": {
@@ -144,14 +145,17 @@ func TestTableWritesBiomeJSON(t *testing.T) {
   "limits": {
     "test-arm64": {
       "ordinary_minutes": null,
+      "pair_minutes": null,
       "setup_minutes": null
     },
     "test-browser": {
       "ordinary_minutes": null,
+      "pair_minutes": null,
       "setup_minutes": null
     },
     "test-x86_64": {
       "ordinary_minutes": null,
+      "pair_minutes": null,
       "setup_minutes": null
     }
   }
@@ -275,6 +279,24 @@ func TestPopulationMustNotExcludeMeasuredTests(t *testing.T) {
 	_, status, _, stderr := f.table("--pack-runs", "100", "--population", filepath.Join(f.dir, "population.txt"))
 	if status != 1 || !strings.Contains(stderr, "//:x") {
 		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	f.write("100/jobs.json", `{"jobs":[{"name":"test-arm64 (1)","conclusion":"success","started_at":"2026-12-10T10:00:00Z","completed_at":"2026-12-10T10:30:00Z","steps":[{"name":"Run this leg's ordinary bazel test","started_at":"2026-12-10T10:05:00Z","completed_at":"2026-12-10T10:25:00Z"}]}]}`)
+	got, status, _, stderr := f.table("--pack-runs", "100", "--pair-runs", "100", "--ordinary-runs", "101")
+	if status != 1 || !strings.Contains(stderr, "101") {
+		t.Fatalf("missing ordinary metadata: status %d: %s", status, stderr)
+	}
+	got, status, _, stderr = f.table("--pack-runs", "100", "--pair-runs", "100")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	l := got.Limits["test-arm64"]
+	if l.PairMinutes == nil || *l.PairMinutes != 45 || l.OrdinaryMinutes != nil {
+		t.Fatalf("limits = %+v", l)
 	}
 }
 

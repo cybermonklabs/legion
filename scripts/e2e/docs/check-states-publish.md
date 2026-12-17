@@ -118,7 +118,8 @@ Each item below names a case and how it is driven, then what must hold for it to
   within 30 s: `k1` and `k2` at H1 stored as before, each naming the event it named, `ACME-1` owing no mark, and exactly one envelope in the window, the set form at H1 (no check), carrying the checks `k1` and `k2`, `[70]` and `acme/app` and the serial after `ACME-1`'s serial before, whose seq the set's row names.
   A build that does not publish such a row fails the case: the set at H1 still names no event 30 s after the lease is let go
 
-Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, then the check of the run's state envelopes prints `ok envelopes (<n>, serials 1 to <n>)` or `FAIL envelopes: <why>`: their serials run 1, 2, 3 and on with no gap, and each came in the window of a case, since one that came between two windows is one no write of the run caused. A summary follows, and any FAIL exits 1.
+Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, then the check of the run's state envelopes prints `ok envelopes (<n>, serials 1 to <n>)` or `FAIL envelopes: <why>`: their serials run 1, 2, 3 and on with no gap, and each came in the window of a case, since one that came between two windows is one no write of the run caused.
+A summary follows, and any FAIL exits 1.
 The work directory, under `TMPDIR`, holds the binaries, the server's port file and the logs of natsd, the two fakes and the server:
 removed when the run passes, kept (without the binaries) and printed when it fails.
 Every process the run started is stopped on any exit.
