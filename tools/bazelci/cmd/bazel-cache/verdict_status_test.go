@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// runNativeVerdict runs `bazel-cache verdict` over data for labels and decodes its report.
 func runNativeVerdict(t *testing.T, data []byte, labels string) (nativeReport, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -35,8 +34,6 @@ func runNativeVerdict(t *testing.T, data []byte, labels string) (nativeReport, s
 	return got, out.String()
 }
 
-// The report names each target's native status and the packages the command deleted, which
-// merge-bot-check failed-targets reads in place of a second build-event decoder.
 func TestNativeVerdictNamesTheStatusAndTheDeletedPackages(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ shape, label, status string }{

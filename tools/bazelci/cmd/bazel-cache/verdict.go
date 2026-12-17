@@ -39,9 +39,7 @@ type nativeConfigurationVerdict struct {
 type nativeTargetVerdict struct {
 	Label string `json:"label"`
 	nativeJudgment
-	// Status is the target's native status, for a reader that names the failure (merge-bot-check
-	// failed-targets): a test summary's overall status that is not PASSED, else FAILED_TO_BUILD for
-	// a failed build of the target itself, else PASSED where a summary passed, else empty.
+	// Status is for merge-bot-check failed-targets, which reads no BEP of its own.
 	Status         string                       `json:"status,omitempty"`
 	Configurations []nativeConfigurationVerdict `json:"configurations"`
 }
@@ -55,9 +53,7 @@ type nativeReport struct {
 	nativeJudgment
 	Targets  []nativeTargetVerdict `json:"targets"`
 	TestWork testWorkReport        `json:"test_work"`
-	// DeletedPackages is each package the command's canonical options delete (every
-	// --deleted_packages, in order), so a reader knows which directories are no package; null
-	// where the BEP holds no canonical command line, so the reader cannot know.
+	// DeletedPackages is null where the BEP holds no canonical command line.
 	DeletedPackages []string `json:"deleted_packages"`
 }
 
@@ -317,8 +313,6 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 	return r
 }
 
-// nativeStatus is a target's nativeTargetVerdict.Status, from its summaries and its own
-// completions in every configuration, in configuration order.
 func nativeStatus(e *nativeTargetEvidence) string {
 	failedBuild, passed := false, false
 	for _, config := range slices.Sorted(maps.Keys(e.configurations)) {

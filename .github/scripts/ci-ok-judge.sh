@@ -1,28 +1,16 @@
 #!/usr/bin/env bash
-# ci-ok-judge.sh: the last step of ci.yaml's ci-ok job, its verdict over every job of the run.
+# ci-ok-judge.sh: ci-ok's verdict, the last step of its job. Its test is the Verdict class of
+# ci-route.test.sh.
 #
-# It fails when targets failed or was skipped, and when any job ci-ok needs but private-names did
-# not succeed and was not skipped by its own if: while targets succeeded. A merge-bot staging
-# dispatch also requires private-names' success, since the bot reads ci-ok alone.
+# A failed test job is admitted only where the untouched step said pass: the group's change
+# reaches none of its failed targets, so the group did not cause the failure (INFRA-6469 R14). The
+# legs stay failed, so the run still counts as failed. Only a merge group lands on that pass: the
+# merge bot still splits a staging group whose run concluded failure (dispatchFailed in
+# mergebot/staging.go). A merge-bot staging dispatch also requires private-names, since the bot
+# reads ci-ok alone.
 #
-# One failure does not fail it: on a merge group, a failed test-arm64, test-x86_64 or test-browser
-# where the step before it, merge-bot-check untouched, said pass: every failed job of the run is a
-# test leg whose verdict alone failed, its failed-target file is complete, and the group's change
-# reaches none of its failed targets (mergebot.FindCause). The group did not cause that failure, so
-# it does not hold the group (root spec INFRA-6469 R14, INFRA-7800 R11's verdict policy). The legs
-# stay failed, so the run still concludes failure and counts as a failed run; the step before
-# names each failed target in the job summary. A cancelled test job is never admitted. The merge
-# bot's staging run gets the same verdict, but only a merge group lands on it: the bot still splits
-# a staging group whose run concluded failure (dispatchFailed in mergebot/staging.go).
-#
-# Its inputs, from the step's env:
-#   NEEDS              toJSON(needs) of the ci-ok job.
-#   MERGE_BOT_STAGING  the dispatch's merge-bot-staging input, true or empty.
-#   UNTOUCHED          the untouched step's verdict output: pass, fail or unknown; empty where that
-#                      step did not run. Only pass admits anything.
-#   GITHUB_EVENT_NAME  as Actions sets it.
-#
-# Its test is the Verdict class of ci-route.test.sh beside it.
+# Env: NEEDS (toJSON(needs)), MERGE_BOT_STAGING, UNTOUCHED (the untouched step's verdict, empty
+# where it did not run) and GITHUB_EVENT_NAME.
 set -euo pipefail
 
 jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"

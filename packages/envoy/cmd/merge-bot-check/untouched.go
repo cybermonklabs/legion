@@ -16,19 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// untouchedRecord is what ci-ok reads of its own run: the run's attempt-1 jobs and their steps, the
-// run's artifact names, the failed-target file of each failed job that uploaded one, and the
-// group's change from the comparison base to the tested commit.
 type untouchedRecord struct {
-	Repo    string   `json:"repo"`
-	Run     int64    `json:"run"`
-	Self    int64    `json:"self"`
-	Staging bool     `json:"staging"`
-	Jobs    []runJob `json:"jobs"`
-	// Artifacts holds the name of every artifact of the run.
+	Repo      string   `json:"repo"`
+	Run       int64    `json:"run"`
+	Self      int64    `json:"self"`
+	Staging   bool     `json:"staging"`
+	Jobs      []runJob `json:"jobs"`
 	Artifacts []string `json:"artifacts"`
-	// FailedTargets holds the failed-target file of each failed job whose run holds its artifact,
-	// keyed by the job's check run id.
+	// FailedTargets is keyed by the failed job's check run id.
 	FailedTargets map[string]json.RawMessage `json:"failed_targets"`
 	Change        groupChange                `json:"change"`
 }
@@ -47,9 +42,6 @@ type runStep struct {
 	Conclusion *string `json:"conclusion"`
 }
 
-// groupChange is the group's whole change, `git diff --no-renames --name-status` from Base to
-// Head: Files each path the change leaves a file at, Added those where no file was before, and
-// Removed each path it takes a file away from (mergebot.MemberChange).
 type groupChange struct {
 	Base    string   `json:"base"`
 	Head    string   `json:"head"`
@@ -116,7 +108,6 @@ func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouched
 	return nil
 }
 
-// diffChange is the change from base to head in the repository at dir.
 func diffChange(dir, base, head string) (groupChange, error) {
 	change := groupChange{Base: base, Head: head}
 	out, err := exec.Command("git", "-C", dir, "diff", "--no-renames", "--name-status", "-z", base, head, "--").Output()

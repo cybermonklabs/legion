@@ -1171,9 +1171,6 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.verdict({**every, "targets": "skipped"}, broken).returncode, 0)
 
     def test_only_a_pass_of_the_untouched_step_admits_a_failed_test_job(self):
-        # On a merge group, a failed test job whose failed targets the group's change does not reach
-        # does not hold the group (INFRA-6469 R14): the untouched step said pass. Nothing else is
-        # admitted: not without its pass, not a cancelled test job, not another job.
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
         for job in ("test-arm64", "test-x86_64", "test-browser"):
             ran = self.verdict({**every, job: "failure"}, event="merge_group", untouched="pass")

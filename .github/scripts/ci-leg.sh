@@ -188,14 +188,7 @@
 #             the comparator may call equal, never pass. Each judgment is kept as
 #             leg/<run>/verdict.json.
 #   failed-targets
-#             After a failed verdict, on a merge group (and on the merge bot's staging run): the
-#             leg's failed-target file, $RUNNER_TEMP/leg-failed/failed-targets.json, which its step
-#             uploads as bazel-failed-<check run id> for ci-ok (merge-bot-check untouched) and the
-#             merge bot to read whether the group's change reaches a failed target. It runs
-#             leg-failed-targets.sh beside this file under the frozen rc, which queries the inputs of
-#             each label the verdict did not pass and runs `merge-bot-check failed-targets`, and
-#             exits with its status; a failed query fails the step, and ci-ok reads the leg as
-#             unexplained.
+#             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -942,7 +935,6 @@ cmd_verdict() {
   echo "ci-leg: $job leg $leg: PASS, every label of its part PASS and complete"
 }
 
-# cmd_failed_targets: leg-failed-targets.sh beside this file, under the frozen rc, and its status.
 cmd_failed_targets() {
   local status=0
   bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?

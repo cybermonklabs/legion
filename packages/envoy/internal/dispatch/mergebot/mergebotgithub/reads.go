@@ -187,12 +187,9 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	})
 }
 
-// RunFailuresOf is FailedTargets' reading of jobs, the jobs of one attempt of a run, by the rules
-// FailedTargets gives; staging is the staging classification of ForStaging. uploaded lists the
-// names of the run's artifacts, asked once and only when a job failed. read reads the failed-target
-// file of the artifact it names, asked only for a job that file explains. ci-ok's check of its own
-// run (merge-bot-check untouched) reads the run with the same rules, through GitHub's token and not
-// the App, and leaves out its own job, which is still running.
+// RunFailuresOf is FailedTargets' rule over one attempt's jobs, shared with ci-ok's check of its
+// own run (merge-bot-check untouched). uploaded is called at most once, and only when a job
+// failed; read only for a job that its failed-target file explains.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) ([]byte, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0

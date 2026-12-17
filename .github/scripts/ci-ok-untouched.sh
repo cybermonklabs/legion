@@ -1,27 +1,12 @@
 #!/usr/bin/env bash
-# ci-ok-untouched.sh: ci-ok's reading of its own run, on a merge group or the merge bot's staging
-# run where a test job failed (.github/actions/untouched-failures, the step before ci-ok's verdict).
-# It downloads the run's ci-targets for base.txt, fetches that commit, and runs
-# `merge-bot-check untouched` over the run's attempt-1 jobs, each failed leg's failed-target file
-# (bazel-failed-<check run id>) and the group's change from base.txt's commit to HEAD. It passes
-# only when every failed job is a test leg whose verdict alone failed, whose file is complete, and
-# whose failed targets the group's change does not reach (mergebot.FindCause), with no job
-# cancelled beside them.
+# ci-ok-untouched.sh: merge-bot-check untouched over ci-ok's own run
+# (.github/actions/untouched-failures). It writes verdict=pass|fail|unknown to $GITHUB_OUTPUT and
+# exits 0 whatever it finds: an error here is unknown, and ci-ok-judge.sh admits a failed test job
+# only on pass.
 #
-# It writes verdict=pass, fail or unknown to $GITHUB_OUTPUT, and merge-bot-check's lines, which name
-# each failed target and whether the change reaches it, to the job summary. It exits 0 whatever it
-# found: ci-ok-judge.sh admits failed test jobs only on pass, so an error here is unknown and
-# admits nothing. The reading is kept as $RUNNER_TEMP/untouched/record.json.
-#
-# Its inputs, from the step's env:
-#   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY
-#                     as Actions sets them; the job needs actions: read.
-#   JOB_TIMEOUT_MINUTES  for gh-read.sh's wait, as the job's env sets it.
-#   CHECK_RUN_ID      ci-ok's own job.check_run_id, which merge-bot-check leaves out of the jobs.
-#   STAGING           true on the merge bot's staging dispatch.
-#   MERGE_BOT_CHECK   optional: the command that runs merge-bot-check (default: bazel run of
-#                     packages/envoy/cmd/merge-bot-check from the checkout).
-# It runs from the checkout's root, whatever the working directory.
+# Env beside what Actions sets (the job needs actions: read): CHECK_RUN_ID, ci-ok's own
+# job.check_run_id; STAGING, true on the merge bot's staging dispatch; JOB_TIMEOUT_MINUTES, for
+# gh-read.sh; MERGE_BOT_CHECK, optional, the command that runs merge-bot-check.
 set -uo pipefail
 shopt -s inherit_errexit
 

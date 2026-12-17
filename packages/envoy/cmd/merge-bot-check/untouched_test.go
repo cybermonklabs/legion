@@ -19,7 +19,6 @@ func checkRunURL(id string) string {
 	return "https://api.github.com/repos/acme/widgets/check-runs/" + id
 }
 
-// legSteps are a test leg's steps where only its verdict failed and its failed targets uploaded.
 func legSteps(verdict string) []runStep {
 	return []runStep{ranStep("Set up job", "success"), ranStep("Run this leg's ordinary bazel test", "success"),
 		ranStep("Keep this leg's evidence", "success"), ranStep("Judge this leg", verdict), ranStep("Keep the failed targets", "success")}
@@ -27,9 +26,6 @@ func legSteps(verdict string) []runStep {
 
 const aTestFile = `{"version":1,"complete":true,"global_names":["MODULE.bazel","go.mod"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","docs"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go",".github/workflows/ci.yaml"]}]}`
 
-// untouchedFixture is a merge-group run whose one failed test leg failed //a:a_test alone, its
-// verdict its one failed step, with ci-ok (check run 1) still running and the group's change a
-// file //a:a_test does not read.
 func untouchedFixture() untouchedRecord {
 	return untouchedRecord{
 		Repo: "acme/widgets", Run: 100, Self: 1,
@@ -60,9 +56,6 @@ func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
 	return code, stdout.String() + stderr.String()
 }
 
-// TestUntouchedPassesOnlyAFailureNoChangeReaches drives each case the run can hold. Only the first
-// passes: a test leg whose verdict alone failed, whose file is complete and whose targets the
-// group's change reaches through no input, global file or package.
 func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -115,8 +108,6 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
-// TestUntouchedStagingKeepsTheStagingVerdictsRule reads a staging run, whose verdict is ci-ok
-// (dispatch): with ci-ok (dispatch) the running job left out, the same failure passes.
 func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	t.Parallel()
 	r := untouchedFixture()

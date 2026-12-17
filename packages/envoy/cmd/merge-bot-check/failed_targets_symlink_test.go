@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// TestCheckoutFilesFollowsEveryLink reads inputs through a directory link, a file under a
-// directory link, a two-hop chain and a link inside a linked directory. For each, a change to the
-// real file, and to each link, reaches the target through mergebot.FindCause, and a change to a
-// file the target does not read leaves it to land.
 func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
@@ -41,19 +37,19 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 	write("c/final.txt", "final\n")
 	write("other/unread.txt", "unread\n")
 	write("e/real/file.txt", "inner\n")
-	link("a/data", "../b/data")            // a directory link given as an input
-	link("pkg/skills/x", "../../skills/x") // a file under a directory link given as an input
-	link("hop/one.txt", "two.txt")         // the first hop of a chain
-	link("hop/two.txt", "../c/final.txt")  // its second hop
-	link("b/data/inner", "../../e/real")   // a link inside the linked directory
+	link("a/data", "../b/data")
+	link("pkg/skills/x", "../../skills/x")
+	link("hop/one.txt", "two.txt")
+	link("hop/two.txt", "../c/final.txt")
+	link("b/data/inner", "../../e/real")
 	write("real/dir/f.txt", "f\n")
-	link("mid", "real/dir")           // an intermediate directory link that a hop's target crosses
-	link("top/l.txt", "../mid/f.txt") // a file link whose target path passes through mid
+	link("mid", "real/dir")
+	link("top/l.txt", "../mid/f.txt")
 	write("b/inner/file.txt", "inner\n")
 	write("b/target.txt", "target\n")
 	write("dir/target.txt", "the path a cleaned target would name\n")
-	link("dir/link", "../b/inner")                // a link a target meets before its ".."
-	link("a/normal", "../dir/link/file.txt")      // the direct path through dir/link: the control
+	link("dir/link", "../b/inner")
+	link("a/normal", "../dir/link/file.txt")
 	link("a/dotdot", "../dir/link/../target.txt") // ".." after dir/link applies to b/inner, not dir
 	for _, tc := range []struct {
 		input   string
@@ -92,13 +88,14 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 			}
 		}
 	}
-	// A link cycle ends, also one through a hop's parent directory; a dangling link is missing.
 	link("loop/a", "b")
 	link("loop/b", "a")
 	link("dangling/x", "nowhere")
 	link("ploop/a", "../pdir/a")
 	link("pdir", "ploop")
-	if _, missing := checkoutFiles(ws, []string{"loop/a", "dangling/x", "ploop/a"}); !slices.Equal(missing, []string{"loop/a", "dangling/x", "ploop/a"}) {
-		t.Errorf("missing %q, want both cycles and the dangling link", missing)
+	link("a/reenter", "../../"+filepath.Base(ws)+"/dir/link/../target.txt")
+	inputs := []string{"loop/a", "dangling/x", "ploop/a", "a/reenter"}
+	if _, missing := checkoutFiles(ws, inputs); !slices.Equal(missing, inputs) {
+		t.Errorf("missing %q, want %q", missing, inputs)
 	}
 }

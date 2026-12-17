@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// legWorkspace is a checkout with packages "", "a", "b" and the deleted "skip", a test //a:a_test
-// that reads a symlink into b and a data directory, a MODULE.bazel that names a pin and an
-// extension whose .bzl names a lock file, and the leg's verdict, build events and queries.
 type legWorkspace struct {
 	dir string
 	in  failedTargetsInput
@@ -98,8 +95,6 @@ func TestFailedTargetsNamesEveryFileTheFailedTargetReads(t *testing.T) {
 			t.Errorf("global names %q omit %s", file.GlobalNames, name)
 		}
 	}
-	// The file reads as the bot reads it: a change to the symlink's target reaches the test, and one
-	// to a file of another package does not.
 	b, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)

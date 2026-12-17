@@ -34,24 +34,19 @@ of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed file
 reason), and the run then cannot land on it.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
 
-// globalNames are the files of Bazel's own configuration, and the files the module extensions of
-// this repository read by name, whose change can change every target's actions while no graph
-// edge reaches them. failedTargetsFile adds the files MODULE.bazel and the Starlark files it names
-// read by label.
+// globalNames can change every target's actions while no graph edge reaches them.
 var globalNames = []string{
 	".bazelignore", ".bazelrc", ".bazelversion", "MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel",
 	"WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", "bun.lock", "go.mod", "go.sum", "go.work",
 	"go.work.sum", "package.json",
 }
 
-// failedStatuses are the test summary statuses a failed target of the file may have
-// (mergebot.FailedTargetsFile).
 var failedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 
-// legVerdict is what failedTargetsFile reads of `bazel-cache verdict`'s report
-// (tools/bazelci/cmd/bazel-cache/verdict.go nativeReport), the one reader of the run's build events.
+// legVerdict mirrors nativeReport in tools/bazelci/cmd/bazel-cache/verdict.go, which envoy cannot
+// import: the tools module depends on envoy.
 type legVerdict struct {
 	Outcome  string   `json:"outcome"`
 	Complete bool     `json:"complete"`
@@ -116,8 +111,6 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// failedTargetsFile is the leg's failed-target file. Each fault that keeps it from showing every
-// failed target and the files it reads is a reason, and any reason makes it incomplete.
 func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	file := mergebot.FailedTargetsFile{
 		Version: mergebot.FailedTargetsVersion, GlobalSuffixes: []string{".bzl"}, GlobalDirs: []string{},
@@ -191,8 +184,6 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	return file
 }
 
-// readQueryFiles reads each file of dir: its line 1 a failed target's label, and each line after
-// it a label bazel query printed for that target.
 func readQueryFiles(dir string) (map[string][]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -213,7 +204,6 @@ func readQueryFiles(dir string) (map[string][]string, error) {
 	return queried, nil
 }
 
-// labelPaths is the checkout path of each label of the main repository among labels.
 func labelPaths(labels []string) []string {
 	var paths []string
 	for _, label := range labels {
@@ -231,9 +221,7 @@ func labelPaths(labels []string) []string {
 	return paths
 }
 
-// executedInputs is what ci.yaml executes and reads, which every target of a run takes as an
-// input: ci-executed.json's files and data, and the source and BUILD files of its tools, which
-// tools names as bazel query labels.
+// executedInputs is what ci.yaml executes and reads: every target of a run takes it as an input.
 func executedInputs(executed, tools string) ([]string, error) {
 	b, err := os.ReadFile(executed)
 	if err != nil {
@@ -264,12 +252,9 @@ func executedInputs(executed, tools string) ([]string, error) {
 	return paths, nil
 }
 
-// checkoutFiles is every repository path the paths reach, as mergebot.FailedTarget.Inputs asks
-// (cause.go): each of paths; each symlink met while resolving a path, its links' targets included,
-// component by component as the kernel does; the file or directory each ends at; and each file
-// under such a directory, through every link inside it. A link is named by the path git records
-// for it, its directory resolved, so a change git lists reaches it. Every path is relative to
-// workspace, and they are sorted; missing names each path that does not exist or cannot be read.
+// checkoutFiles is every path the paths reach, as mergebot.FailedTarget.Inputs asks (cause.go). A
+// link is named by the path git records for it, so a change git lists reaches it. A path that
+// cannot be resolved inside the checkout is missing, so the file cannot be complete.
 func checkoutFiles(workspace string, paths []string) (files, missing []string) {
 	root, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
@@ -282,8 +267,6 @@ func checkoutFiles(workspace string, paths []string) (files, missing []string) {
 	return slices.Sorted(maps.Keys(w.seen)), w.missing
 }
 
-// inputWalk is checkoutFiles' walk: the paths it reached, the real directories it walked, and the
-// paths it could not read.
 type inputWalk struct {
 	root    string
 	seen    map[string]bool
@@ -291,7 +274,6 @@ type inputWalk struct {
 	missing []string
 }
 
-// rel is full relative to the root, false where it lies outside the checkout.
 func (w *inputWalk) rel(full string) (string, bool) {
 	r, err := filepath.Rel(w.root, full)
 	if err != nil || r == ".." || strings.HasPrefix(r, "../") {
@@ -300,16 +282,16 @@ func (w *inputWalk) rel(full string) (string, bool) {
 	return filepath.ToSlash(r), true
 }
 
-// maxLinks is how many links one path's resolution follows before it stops, as Linux's
-// MAXSYMLINKS, so a cycle ends.
+// maxLinks is Linux's MAXSYMLINKS.
 const maxLinks = 40
 
-// visit adds p, each link met while resolving it, the path it ends at, and, where that is a
-// directory not walked yet, each entry of it by its real path.
 func (w *inputWalk) visit(p string) {
 	w.seen[p] = true
 	links := maxLinks
-	w.follow("", p, &links)
+	if _, ok := w.follow("", p, &links); !ok {
+		w.missing = append(w.missing, p)
+		return
+	}
 	real, err := filepath.EvalSymlinks(filepath.Join(w.root, p))
 	if err != nil {
 		w.missing = append(w.missing, p)
@@ -317,6 +299,7 @@ func (w *inputWalk) visit(p string) {
 	}
 	r, inside := w.rel(real)
 	if !inside {
+		w.missing = append(w.missing, p)
 		return
 	}
 	w.seen[r] = true
@@ -339,13 +322,10 @@ func (w *inputWalk) visit(p string) {
 	}
 }
 
-// follow resolves rest from dir, a real directory of the checkout ("" its root), component by
-// component as the kernel does, and adds each link it meets by its path, which is the path git
-// records since dir is real. A link is replaced by its target, resolved the same way from the
-// link's own directory, so a link the target names before a ".." is met and followed first, and
-// ".." takes the parent of the real directory reached. It returns the real path reached (the
-// unresolved rest joined on where a component does not exist), and false where the path leaves
-// the checkout, a link cannot be read, or more than links links would be followed.
+// follow resolves rest from dir, a real directory ("" the checkout's root), as the kernel does: a
+// link is followed where it is met, so a ".." after it applies to the link's target. Each link met
+// is recorded by its git path. It is false where the path leaves the checkout, a link cannot be
+// read, or more than maxLinks links would be followed.
 func (w *inputWalk) follow(dir, rest string, links *int) (string, bool) {
 	parts := strings.Split(rest, "/")
 	for i, part := range parts {
@@ -396,8 +376,6 @@ func (w *inputWalk) follow(dir, rest string, links *int) (string, bool) {
 	return dir, true
 }
 
-// bazelPackages is every package of the checkout: each directory of a tracked BUILD or BUILD.bazel
-// file, "" for the root, but those the command deleted (--deleted_packages).
 func bazelPackages(workspace string, deleted []string) ([]string, error) {
 	out, err := exec.Command("git", "-C", workspace, "ls-files", "-z").Output()
 	if err != nil {
@@ -425,9 +403,9 @@ func bazelPackages(workspace string, deleted []string) ([]string, error) {
 	return packages, nil
 }
 
-// moduleFileNames is the base name of each file that MODULE.bazel names by label, and of each
-// file named by a Starlark file it names, transitively: the files the module extensions and
-// repository rules read, which no graph edge from a test reaches.
+// moduleFileNames is the base name of each file that MODULE.bazel names by label, directly or
+// through the Starlark files it names: module extensions and repository rules read them, and no
+// graph edge from a test reaches them.
 func moduleFileNames(workspace string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{"MODULE.bazel": true}

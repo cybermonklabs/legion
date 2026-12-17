@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-# Tests for ci-ok-untouched.sh, ci-ok's reading of its own run before its verdict. Each case runs a
-# copy of the script inside a scratch git repository that holds the group's base and head, with a
-# stand-in `gh` first on PATH that downloads the run's ci-targets, and a stand-in merge-bot-check
-# (MERGE_BOT_CHECK) that records its arguments and exits as the case asks.
-#
-# The cases: merge-bot-check's exit 0, 1 and 3 give the verdicts pass, fail and unknown, and its
-# lines reach the job summary; it is called with the run, ci-ok's own check run id, base.txt's
-# commit and HEAD, and --staging on the bot's staging run alone; and each read that fails before
-# it -- the ci-targets download, a base.txt that is no commit id, a base that cannot be fetched, a
-# missing check run id -- gives unknown without calling it. The script exits 0 every time.
-#
+# Tests for ci-ok-untouched.sh, with a stand-in gh and merge-bot-check in a scratch repository.
 # Run from anywhere: .github/scripts/ci-ok-untouched.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -52,8 +42,7 @@ exit "\${CHECK_STATUS:-0}"
 CHECK
 chmod +x "$work/check"
 
-# untouched [VAR=value ...]: runs the copy for run 41 with base.txt holding $1; sets out, status,
-# verdict and summary.
+# untouched <base.txt> [VAR=value ...]: sets out, status, verdict and summary.
 untouched() {
   rm -rf "$work/targets" "$work/check-args" "$work/runner"
   mkdir -p "$work/targets" "$work/runner"

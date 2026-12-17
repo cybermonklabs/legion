@@ -62,9 +62,8 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: ci-ok's reading of its own run before its verdict (a stand-in gh, a stand-in
-    # merge-bot-check and a scratch repository): its verdicts, the arguments it reads the run with,
-    # and the reads that fail before it, each unknown.
+    # Job test-arm64: ci-ok's reading of its own run before its verdict (a stand-in gh and a
+    # stand-in merge-bot-check).
     harness_test(
         name = "ci_ok_untouched_test",
         src = "ci-ok-untouched.test.sh",
