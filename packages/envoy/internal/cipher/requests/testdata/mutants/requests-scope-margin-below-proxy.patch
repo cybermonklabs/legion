@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -146,7 +146,7 @@
+@@ -152,7 +152,7 @@
  
  // live reports whether minted may be served at now: at least MintAgainBefore of it left.
  func live(minted secrets.Minted, now time.Time) bool {

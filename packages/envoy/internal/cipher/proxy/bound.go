@@ -855,7 +855,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info(callMessage, fields...)
 	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
-		s.scopeTokenRefused(r.Context(), value)
+		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
+			// In the background: the handler's return is what ends the answer's stream, and
+			// the confirm, a call to GitHub, must not hold the command's 401 open.
+			go s.scopeTokenRefused(context.WithoutCancel(r.Context()), refuser, value)
+		}
 	}
 }
 
@@ -870,16 +874,12 @@ type scopeTokenRefuser interface {
 	ScopeTokenRefused(ctx context.Context, token string) []string
 }
 
-// scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, and drops the
-// values of every name the broker dropped the token of, so the next call of each grant of that
-// scope reads its grant again and is served a token minted anew. It runs after the call's answer
-// has reached the command, under the bound of a grant's read, whatever the command does next.
-func (s *Server) scopeTokenRefused(ctx context.Context, token string) {
-	refuser, ok := s.grants.(scopeTokenRefuser)
-	if !ok {
-		return
-	}
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.grantReadBound)
+// scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
+// bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
+// token of, so the next call of each grant of that scope reads its grant again and is served a
+// token minted anew.
+func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string) {
+	check, cancel := s.grantReads(ctx)
 	defer cancel()
 	names := refuser.ScopeTokenRefused(check, token)
 	for _, name := range names {

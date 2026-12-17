@@ -706,9 +706,9 @@ func (m GitHubApp) base() string {
 
 // TokenLive asks GitHub whether the installation token token still works, with the cheapest call
 // such a token can make, GET /installation/repositories?per_page=1: true for 200, false for 401
-// (GitHub ended the token: its installation was suspended, removed, or uninstalled and installed
-// again), and an error for any other answer or none, which says nothing either way. One attempt,
-// under ctx's bound: the broker asks it only once GitHub has refused the token a call carried.
+// (GitHub ended the token: its installation was removed, or uninstalled and installed again), and
+// an error for any other answer or none, which says nothing either way. One attempt, under ctx's
+// bound: the broker asks it only once GitHub has refused the token a call carried.
 func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {

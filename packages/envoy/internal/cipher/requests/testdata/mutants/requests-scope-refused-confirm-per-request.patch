@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -274,7 +274,7 @@
+@@ -282,7 +282,7 @@
  		c.mu.Unlock()
  		return nil
  	}

@@ -588,50 +588,70 @@ func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
+	start := time.Now()
+	clock := clocktest.New(start)
+	f.Clock = clock
 	grantID, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	ended := f.token(t, grantID, "GITHUB_READ")
+	clock.Set(start.Add(requests.MintedGrace))
 	f.stand.EndTokens()
 	gate := make(chan struct{})
 	f.mu.Lock()
 	f.confirmGate = gate
 	f.mu.Unlock()
-	var reported atomic.Int64
+	var started atomic.Int64
 	dropped := make([][]string, 20)
 	var refusals sync.WaitGroup
 	for i := range dropped {
 		refusals.Go(func() {
-			reported.Add(1)
+			started.Add(1)
 			dropped[i] = f.ScopeTokenRefused(t.Context(), ended)
 		})
 	}
-	testwait.Until(t, "all twenty refusals to report and the first to ask GitHub", func() (int64, bool) {
-		return reported.Load(), reported.Load() == 20 && f.confirms.Load() >= 1
+	testwait.Until(t, "all twenty refusals to start and the first to ask GitHub", func() (int64, bool) {
+		return started.Load(), started.Load() == 20 && f.confirms.Load() >= 1
 	})
 	close(gate)
 	refusals.Wait()
 	if got := f.confirms.Load(); got != 1 {
 		t.Errorf("twenty refusals of one scope's token asked GitHub %d times; want once", got)
 	}
-	if !slices.ContainsFunc(dropped, func(names []string) bool { return slices.Contains(names, "GITHUB_READ") }) {
-		t.Errorf("no refusal answered GITHUB_READ among the names it dropped: %v", dropped)
+	answered := 0
+	for _, names := range dropped {
+		if slices.Contains(names, "GITHUB_READ") {
+			answered++
+		}
+	}
+	if answered != 1 {
+		t.Errorf("%d refusals answered GITHUB_READ among the names they dropped: %v; want the one that asked GitHub", answered, dropped)
 	}
 	if token := f.token(t, grantID, "GITHUB_READ"); token == ended || f.mints() != 2 || !f.live(t, token) {
 		t.Errorf("the release after the drop was served the ended token, or minted %d tokens over the row, or one GitHub does not honour; want one new live token", f.mints())
 	}
 }
 
-// TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing: GitHub refuses a call that carried the
-// scope's token for a reason of the call's own, and answers the broker's confirm 200, so nothing
-// is dropped and the next release is served the same token. A second refusal within
-// ConfirmAgainAfter asks GitHub nothing.
+// TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing: a refusal of the scope's token within
+// MintedGrace of its mint asks GitHub nothing, since GitHub may refuse a token it minted moments
+// ago. After that, GitHub refuses a call that carried the token for a reason of the call's own and
+// answers the broker's confirm 200, so nothing is dropped and the next release is served the same
+// token; a second refusal within ConfirmAgainAfter asks GitHub nothing. Once ConfirmAgainAfter has
+// passed and GitHub has ended the token, the next refusal asks GitHub again and drops it.
 //
-// The named revert: drop on GitHub's 401 without the confirm, and the token GitHub still honours
-// is dropped and minted again.
+// The named reverts: drop on GitHub's 401 without the confirm, and the token GitHub still honours
+// is dropped and minted again; confirm a token as soon as it is minted, and the first refusal asks
+// GitHub; trust a confirm forever, and the token GitHub ended later is never dropped.
 func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
+	start := time.Now()
+	clock := clocktest.New(start)
+	f.Clock = clock
 	grantID, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	token := f.token(t, grantID, "GITHUB_READ")
+	if names := f.ScopeTokenRefused(t.Context(), token); names != nil || f.confirms.Load() != 0 {
+		t.Errorf("a refusal of a token minted moments ago dropped %v after %d asks of GitHub; want nothing and none", names, f.confirms.Load())
+	}
+	clock.Set(start.Add(requests.MintedGrace))
 	for range 2 {
 		if names := f.ScopeTokenRefused(t.Context(), token); names != nil {
 			t.Errorf("a refusal of a token GitHub honours dropped %v; want nothing", names)
@@ -642,5 +662,10 @@ func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	}
 	if again := f.token(t, grantID, "GITHUB_READ"); again != token || f.mints() != 1 {
 		t.Errorf("the release after the refusal was served another token, or minted %d tokens; want the scope's one token", f.mints())
+	}
+	clock.Set(start.Add(requests.MintedGrace + requests.ConfirmAgainAfter))
+	f.stand.EndTokens()
+	if names := f.ScopeTokenRefused(t.Context(), token); !slices.Contains(names, "GITHUB_READ") || f.confirms.Load() != 2 {
+		t.Errorf("a refusal after the confirm's minute of a token GitHub ended dropped %v after %d asks of GitHub; want GITHUB_READ after two", names, f.confirms.Load())
 	}
 }

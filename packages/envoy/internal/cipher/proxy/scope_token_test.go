@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // scopeAllow is the profile's own allow in these rows: every GET under /repos/.
@@ -256,6 +258,9 @@ func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{})
 	pr.grants.machine.Load().ScopeTokenCheck = secrets.GitHubApp{Base: pr.minting.URL()}.TokenLive
+	start := time.Now()
+	clock := clocktest.New(start)
+	pr.grants.machine.Load().Clock = clock
 	_, released := pr.grant(t, profileName, profileTarget)
 	repository := "https://" + boundHost + profileRepository
 	read := func() (*http.Response, string) {
@@ -268,6 +273,7 @@ func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T)
 	ended := carriedToken(t, pr.upstream(0)[0])
 	minted := len(pr.mintsAsked(t))
 
+	clock.Set(start.Add(requests.MintedGrace))
 	pr.stand.EndTokens()
 	if answer, body := read(); answer.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("the read after the reinstall = %d %s; want GitHub's 401, carried", answer.StatusCode, body)

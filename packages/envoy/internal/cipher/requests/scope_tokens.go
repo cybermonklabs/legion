@@ -108,27 +108,33 @@ type scopeTokens struct {
 // scopeToken is one scope's token, the minter's whole answer (the slots it fills, by its value,
 // and what the permissions' cut left out), and the names whose releases it was minted for or
 // served, a reread of any of which drops it (drop). check is the confirm in flight after GitHub
-// refused the token (refused), and liveAt when GitHub last confirmed the token still works.
+// refused the token (refused), and quietUntil the time before which a refusal of it asks GitHub
+// nothing.
 type scopeToken struct {
-	minted secrets.Minted
-	names  []string
-	check  *scopeCheck
-	liveAt time.Time
+	minted     secrets.Minted
+	names      []string
+	check      *scopeCheck
+	quietUntil time.Time
 }
 
 // scopeCheck is one confirm that a scope's token GitHub refused has ended, which every refusal of
-// that token while it runs waits for (refused). names is what it dropped: none unless GitHub
-// confirmed the token ended.
+// that token while it runs waits for (refused).
 type scopeCheck struct {
-	done  chan struct{}
-	names []string
+	done chan struct{}
 }
 
-// ConfirmAgainAfter is how long a confirm that GitHub still honours a scope's token stands: a
-// refusal of the token within it makes no new confirm. GitHub answers 401 to a call for reasons of
-// the call's own, such as a header a command appended to, and a confirm for each such call would
-// spend the installation's budget on one command's errors.
+// ConfirmAgainAfter is how long a confirm that did not drop a scope's token stands: GitHub
+// honoured the token, or answered nothing that says it ended (a 403 or 429 of a spent budget, a
+// 5xx, no answer). A refusal of the token within it asks GitHub nothing. GitHub answers 401 to a
+// call for reasons of the call's own, such as a header a command appended to, and a confirm for
+// each such call would spend the installation's budget on one command's errors.
 const ConfirmAgainAfter = time.Minute
+
+// MintedGrace is how long after its mint a scope's token is never confirmed: GitHub may answer a
+// token it minted moments ago 401 until it has spread through GitHub's own systems
+// (https://github.com/octokit/auth-app.js retries such 401s for five seconds), and a confirm then
+// would drop a token that works seconds later and mint again.
+const MintedGrace = 10 * time.Second
 
 // scopeFill is one mint of a scope's token, which every release of the scope that finds no live
 // token while it runs waits for (serve).
@@ -219,7 +225,7 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, n
 		if c.held == nil {
 			c.held = map[scopeKey]*scopeToken{}
 		}
-		c.held[key] = &scopeToken{minted: minted, names: fill.names}
+		c.held[key] = &scopeToken{minted: minted, names: fill.names, quietUntil: now.Add(MintedGrace)}
 	}
 	c.mu.Unlock()
 	close(fill.done)
@@ -258,8 +264,10 @@ func withNames(held, names []string) []string {
 // broker holds, it asks confirm whether GitHub still honours it, once for the scope however many
 // refusals arrive together, and drops the scope's token only when GitHub confirms it ended, so the
 // next release of the scope mints. It answers the names the dropped token was minted for or
-// served, whose values the proxy then drops too, and none for a token it does not hold, one GitHub
-// confirmed working within ConfirmAgainAfter, or a confirm that answered 200 or nothing.
+// served, whose values the proxy then drops too, to the one refusal that ran the confirm, and none
+// to every other refusal, for a token it does not hold, within the token's quiet period
+// (MintedGrace after its mint, ConfirmAgainAfter after a confirm that did not drop it), or for a
+// confirm that answered 200 or nothing that says the token ended.
 func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
@@ -270,7 +278,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 			break
 		}
 	}
-	if held == nil || (!held.liveAt.IsZero() && now.Sub(held.liveAt) < ConfirmAgainAfter) {
+	if held == nil || now.Before(held.quietUntil) {
 		c.mu.Unlock()
 		return nil
 	}
@@ -278,10 +286,9 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil
 		case <-check.done:
-			return check.names
 		}
+		return nil
 	}
 	check := &scopeCheck{done: make(chan struct{})}
 	held.check = check
@@ -289,19 +296,19 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 
 	alive, err := confirm(ctx, token)
 
+	var names []string
 	c.mu.Lock()
 	held.check = nil
 	switch {
-	case err != nil:
-	case alive:
-		held.liveAt = now
+	case err != nil || alive:
+		held.quietUntil = now.Add(ConfirmAgainAfter)
 	case c.held[key] == held:
 		delete(c.held, key)
-		check.names = slices.Clone(held.names)
+		names = slices.Clone(held.names)
 	}
 	c.mu.Unlock()
 	close(check.done)
-	return check.names
+	return names
 }
 
 // ScopeTokenRefused is the airlock proxy's report that GitHub answered 401 to a call that carried
