@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -194,12 +195,16 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}
-	testwait.Eventually(t, "all cluster members to drop interest and report stream gone after deletion", func() bool {
-		if len(c.WithoutInterest("$KV."+bucket+".a")) != len(c.Servers) {
-			return false
+	testwait.Until(t, "all cluster members to drop interest and report stream gone after deletion", func() (string, bool) {
+		without := len(c.WithoutInterest("$KV." + bucket + ".a"))
+		if without != len(c.Servers) {
+			return fmt.Sprintf("%d of %d members had dropped interest", without, len(c.Servers)), false
 		}
 		_, err := adminJS.StreamInfo(stream)
-		return errors.Is(err, nats.ErrStreamNotFound)
+		if !errors.Is(err, nats.ErrStreamNotFound) {
+			return fmt.Sprintf("every member had dropped interest, and the stream read answered %v", err), false
+		}
+		return "every member had dropped interest and the stream was gone", true
 	})
 
 	var gateMu sync.Mutex

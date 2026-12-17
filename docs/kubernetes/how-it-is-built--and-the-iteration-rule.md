@@ -44,7 +44,7 @@ The scan streams ELF reads over the finite image tree and fails the build on a d
 It inspects the merged root filesystem, not bytes hidden in deleted lower layers; the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
 The image returns to uid 1000 afterward.
 A failed assertion fails the build, so the workflow publishes no such image.
-Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
+Iterate on a branch by dispatching the build there (trigger 2, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
 check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
 Test the `chromium` launcher without building the image with `packages/daemon/docker/chromium/smoke.sh`: it runs the launcher from source in its own user, mount and PID namespace, with a private `/opt` and `/legion` under `TMPDIR`, and downloads the pinned archive twice.
 It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `flock`, `setsid`, Chrome's shared libraries and a set `TMPDIR`; inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
@@ -55,7 +55,7 @@ Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
 A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
 a failure the change caused needs a fix and a new build.
-A merge group's build is never re-run: a re-run attempt of a merge-group run skips this job (`github.run_attempt == '1'`), and the queue tests the change again only in a new group, which builds the image again.
+A merge group's build is never re-run: ci-ok fails a re-run attempt of a merge-group run, and the queue tests the change again only in a new group, which builds the image again.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
 A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;

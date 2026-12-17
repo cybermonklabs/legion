@@ -115,10 +115,6 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 			return nil, fmt.Errorf("run %s: UNKNOWN: %s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown and its samples would be partial", id, leg.artifact, len(leg.labels))
 		}
 		streams = append(streams, stream{path: ordinary, leg: leg})
-		fresh := filepath.Join(dir, leg.artifact, "fresh", "bep.json")
-		if _, err := os.Stat(fresh); err == nil {
-			streams = append(streams, stream{path: fresh})
-		}
 	}
 	if len(streams) == 0 {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
@@ -152,11 +148,9 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
 		}
-		if entry.leg != nil {
-			if missing := entry.leg.unreported(results); len(missing) > 0 {
-				return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
-					id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
-			}
+		if missing := entry.leg.unreported(results); len(missing) > 0 {
+			return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
+				id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
 		}
 		for label, byShard := range shards {
 			var total float64

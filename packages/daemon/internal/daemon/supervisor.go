@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -37,11 +38,12 @@ type supervisor struct {
 	// reviewHolds is the supervision's record of the deliveries held for review roles
 	// (reviewRolePods), whose waits deps.DeliveryWaits is: the outbox ends the hold of one of its
 	// rows there when that row ends undelivered (outbox.releaseReviewHold). Nil holds nothing.
-	reviewHolds *reviewRolePods
-	store       *store.Store
-	project     string
-	stateDir    string
-	log         *slog.Logger
+	reviewHolds     *reviewRolePods
+	store           *store.Store
+	project         string
+	dispatchProject string
+	stateDir        string
+	log             *slog.Logger
 	// restored closes once every stored claim has its machine and the boot has replayed their
 	// terminal facts: a hello waits for it, so a shim reconnecting across a restart is admitted by a
 	// claim already supervised, and the boot settles with no hello's traffic beside it. Nothing that
@@ -92,9 +94,9 @@ type member struct {
 	issue   string
 }
 
-func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
+func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
-		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
+		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
 		restored: make(chan struct{}),
 	}
 }
@@ -296,12 +298,9 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	return m, true, nil
 }
 
-// EveryClaimOfProject is every claim of this daemon's project, as the store holds them, read in
-// one statement (store.EveryClaimOfProject): the forwarder of the operator's list asked with no
-// parameter, one of the three answers that may read every claim of the project. Every other
-// reader reads the claims its answer names.
-func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	return s.store.EveryClaimOfProject(ctx, s.project)
+// ShownClaims is the set shown by the operator's unfiltered list.
+func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
 // LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
@@ -333,10 +332,9 @@ func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string
 	return s.store.GrantClaim(ctx, s.project, issue, tree, session)
 }
 
-// ClaimsPage is one page of this daemon's project's claims in byte order of their tokens
-// (store.ClaimsPage).
-func (s *supervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return s.store.ClaimsPage(ctx, s.project, after, limit)
+// ShownClaimsPage is one page of the claims shown by the operator's list.
+func (s *supervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, time.Now().UTC(), after, limit)
 }
 
 // ReadClaim is the claim of token in any state, and false where no claim holds it
@@ -414,10 +412,10 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
 	// machine's, and each decision writes the claim through the store, so the machine works under
-	// a hold mark of its own (store.ForConcurrentWorker): on the supervisor's one context the
+	// a hold mark of its own (pg.Worker): on the supervisor's one context the
 	// first machine inside a transaction would have the pool refuse every other machine its first
 	// connection.
-	working := store.ForConcurrentWorker(s.ctx)
+	working := pg.Worker(s.ctx, pg.ClassSupervise)
 	go func() {
 		defer s.feeding.Done()
 		for {
@@ -601,7 +599,7 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 	if s.plan.beforeKeepFinal != nil {
 		s.plan.beforeKeepFinal(final)
 	}
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassSupervise), keepFinalBound)
 	defer cancel()
 	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
@@ -621,7 +619,7 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 // (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
 // so a connection taken before the turn would be held for the whole wait on the lock, and a burst
 // of ended launches — a pod's roles released, a pause — would hold every connection of the pool
-// behind one long fact, the cycle store.ErrNestedAcquire and FactTurn describe, and each count
+// behind one long fact, the cycle poolguard.ErrNestedAcquire and FactTurn describe, and each count
 // would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
 // pool: at most one count waits on the lock holding a connection. The launch's final write is
 // already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
@@ -631,7 +629,7 @@ func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	ctx, cancel := context.WithTimeout(pg.Worker(s.supervisor.ctx, pg.ClassFacts), keepFinalBound)
 	defer cancel()
 	notCounted := func(err error) {
 		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
@@ -854,8 +852,8 @@ func (s *supervisor) wait() {
 func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration) stream.HelloResolver {
 	resolve := func(bootToken string) (api.BootToken, bool, error) {
 		// Every hello is resolved on its own connection's goroutine, beside every other, so each
-		// read takes a hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.ctx), timeout)
+		// read takes a hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(s.ctx, pg.ClassSupervise), timeout)
 		defer cancel()
 		return tokens.Resolve(ctx, bootToken)
 	}
