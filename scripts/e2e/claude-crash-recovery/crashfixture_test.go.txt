@@ -13,13 +13,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
 // crashFixture is the bridge side of scripts/e2e/claude-crash-recovery/fixture.py. It wires two of
@@ -294,8 +295,7 @@ func crashWriteImage(path string, data []byte) error {
 // TestCrashFixtureBridge runs the bridge as `legion claude-bridge` does, over the claude command
 // line CF_ARGV names, with the seams above; the fixture starts this test binary as its bridge and
 // kills it with SIGKILL. CF_MANAGED_DIR, where set, is where the bridge reads managed settings,
-// since the account that runs the fixture cannot write /etc/claude-code; CF_REWRITE_EVERY, where
-// set, is how many appends the journal makes between its own rewrites. Run by hand, it skips.
+// since the account that runs the fixture cannot write /etc/claude-code. Run by hand, it skips.
 func TestCrashFixtureBridge(t *testing.T) {
 	if os.Getenv("CF_ROLE") != "bridge" {
 		t.Skip("runs only as the crash fixture's bridge process")
@@ -312,9 +312,16 @@ func TestCrashFixtureBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if every := os.Getenv("CF_REWRITE_EVERY"); every != "" {
-		if cfg.rewriteEvery, err = strconv.Atoi(every); err != nil {
+	// The journal's store in the session table, opened from the environment as `legion
+	// claude-bridge` opens it (keepJournalInSessionTable), so a record is durable only once that row
+	// holds it too, and the launcher's restore brings it back.
+	if path, err := cfg.JournalPath(); err == nil {
+		store, err := ompsessions.OpenJournalStore(cfg.Env, path)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if store != nil {
+			cfg.JournalSink = store
 		}
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "seams.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)

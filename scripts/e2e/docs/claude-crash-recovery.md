@@ -2,11 +2,12 @@
 
 - `claude-crash-recovery.sh`
 
-  kills the Claude Code bridge with SIGKILL around a person's Send on real Claude Code 2.1.310 and 2.1.311, restores the journal's last committed image and the session's transcript as each row needs, and starts the bridge again.
+  kills the Claude Code bridge with SIGKILL around a person's Send on real Claude Code 2.1.310 and 2.1.311, starts a fresh workspace in which the launcher's own restore brings back the session's transcript and the bridge's journal from the PostgreSQL session table, and starts the bridge again.
   It checks that the restart hands the Send over again only on the model-response capture's proof that the restored context lacks it and every row descending from it, takes it from a row, a fold or a descendant that survives, keeps it owed while the transcript cannot be read, and otherwise leaves it undecided, with a tool effect that never runs twice.
-  Manual: the daemon's `internal/claudebridge` test binary as the bridge, real Claude Code, a local stand-in for the Messages API, and no daemon, no Envoy, no launcher and no database.
+  Manual: `legion claude-bridge` built from the checkout for every row that needs no injected fault, and the daemon's `internal/claudebridge` test binary with seams for the rest; the launcher's keeper; the role plugins and the claude-envoy server beside Claude Code, with an Envoy listener on NATS; a local stand-in for the Messages API; no daemon and no Dispatch.
 
-Run from the checkout on Linux x86-64 with go, git, python3, sha256sum, HTTPS to `registry.npmjs.org` and a writable, absolute `TMPDIR` of 36 characters at most, since the bridge's inbox socket lies up to 71 bytes below it.
+Run from the checkout on Linux x86-64 with go, git, bun, python3, sha256sum, curl, HTTPS to `registry.npmjs.org` and a writable, absolute `TMPDIR` of 36 characters at most, since the bridge's inbox socket lies up to 71 bytes below it.
+`LEGION_TEST_PG_DSN` names the PostgreSQL server that holds the session table, and `LEGION_TEST_NATS_URL` the NATS server the listener uses; a build Job's sidecars set both.
 
 ```bash
 bash scripts/e2e/claude-crash-recovery.sh --out <dir>
@@ -20,21 +21,29 @@ A Legion pod runs none of it; a build Job does:
 
 ```sh
 legion-remote-test.sh --ref <commit> --namespace builds-linux --class build-long-ondemand --one-shot \
-  --cpus 4 --cpu-request 1 --mem 4Gi --mem-request 768Mi --deadline 3000 \
+  --cpus 4 --cpu-request 1 --mem 6Gi --mem-request 2Gi --deadline 3000 \
   --artifacts /work/crash-artifacts --out <log> \
   --sh 'bash scripts/e2e/claude-crash-recovery.sh --out /work/crash-artifacts'
 ```
 
 ## What it builds and fetches
 
-The script copies `claude-crash-recovery/crashfixture_test.go.txt` into `packages/daemon/internal/claudebridge` as `crashfixture_test.go`, builds that package's test binary with `go test -c`, and removes the copy, also when a step fails.
-The copy's `TestCrashFixtureBridge` runs the bridge's own `Configure` and `Run` over the claude command line the fixture gives it, with two of `Config`'s test seams wired to a control socket.
+The script builds `legion` from the checkout, whose `claude-bridge` is the bridge of a release row.
+It copies `claude-crash-recovery/crashfixture_test.go.txt` into `packages/daemon/internal/claudebridge` as `crashfixture_test.go`, builds that package's test binary with `go test -c`, and removes the copy, also when a step fails.
+The copy's `TestCrashFixtureBridge` runs the bridge's own `Configure` and `Run` over the claude command line the fixture gives it, with the journal's store opened from the environment as `legion claude-bridge` opens it, and with two of `Config`'s test seams wired to a control socket.
 `journalFile` fails or holds the journal's syncs on the fixture's word and keeps a copy of each image a sync committed.
 `pipeRead` holds the bridge's reader of Claude Code's stdout before its syscall, so what Claude Code writes stays unread in the kernel's pipe, and copies those bytes with `tee(2)`, which leaves them there.
-Two variables set two more: `CF_MANAGED_DIR` is where the bridge reads managed settings, since the account a build Job runs the fixture as cannot write `/etc/claude-code`, and `CF_REWRITE_EVERY` is how many appends the journal makes between its own rewrites.
+`CF_MANAGED_DIR` sets one more: where the bridge reads managed settings, since the account a build Job runs the fixture as cannot write `/etc/claude-code`.
+
+It copies `claude-crash-recovery/crashkeeper_test.go.txt` into `packages/daemon/internal/launcher` the same way and builds that package's test binary.
+The copy runs the launcher's keeper of a Claude Code session in a start's order: for a resume, the lookup of the transcript's row, then the restore of the transcript, the phase-reminder record and the bridge's journal from their rows, then a save of the transcript every 2 s until it is killed.
+It also reads one row of the table, and writes one as a save that held those bytes would leave it.
 
 Each negative control that changes the bridge is a patch in `claude-crash-recovery/controls/`.
-For each one a row given needs (`fixture.py --controls-for <rows>`), the script applies the patch, builds `control-<name>.test`, reverts the patch and checks that the package's files are as they were.
+For each one a row given needs (`fixture.py --controls-for <rows>`), the script applies the patch, builds the bridge that row runs on, `control-<name>.test` for a seam row or `legion-<name>` for a release row, reverts the patch and checks that the package's files are as they were.
+
+It builds the Envoy listener and `fixturebuckets` from `packages/envoy`, provisions the NATS server with the buckets a listener copies, and starts the listener on it with a token of its own.
+It builds the claude-envoy plugin from the checkout with `packages/claude-envoy/scripts/build.ts`, after `bun install`.
 
 `claude-crash-recovery/fetch-claude.py` fetches `@anthropic-ai/claude-code-linux-x64` 2.1.310 and 2.1.311 from the npm registry, checks each tarball against the registry's integrity value and each `claude` binary against its pinned SHA-256, and refuses either on a mismatch.
 These are the releases `coverage-versions.json` lists, the only ones a restart replays a hand-over to.
@@ -42,20 +51,53 @@ These are the releases `coverage-versions.json` lists, the only ones a restart r
 ## How a row runs
 
 `claude-crash-recovery/fixture.py` runs each row once under each native, as a case of its own: its own Claude configuration directory, session and local Messages provider.
-Claude Code runs with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0`, and the bridge's capture forwards its model calls to the provider.
+Claude Code runs with `claudelaunch.Argv`'s command line for the implementer: the plugin root and the implementer's `legion`, `superpowers` and `compound-engineering` plugins as `--plugin-dir`, the MCP document `claudelaunch.MCPConfig` gives, whose one server is claude-envoy's `dist/envoy-channel.js` under bun, and a system prompt file.
+Its environment names the listener, its token and the NATS server, so the server registers the session and connects to the bridge's inbox, and the session table, so the bridge's journal store writes each record to its row.
+It also runs with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0`, and the bridge's capture forwards its model calls to the provider.
 The first bridge seeds the session and takes a baseline Send, and the fixture keeps the transcript then as the baseline.
 The target is a person's Send marked `take_receipts`, whose content is a token that the provider's Bash tool call appends to an effects file outside the transcript, where a row needs a tool effect.
 The fixture plays the plugin at the inbox: it sends the Send's line, reads its answer, opens a receipts connection, and acknowledges each settled line.
+The claude-envoy server delivers nothing, since no Dispatch sends to the listener; a restart that hands over a frame the fixture did not send fails the row's setup.
 
-A kill is SIGKILL of the bridge, then of Claude Code where it still runs.
+Before each bridge starts, the launcher's keeper of the session runs, and it saves the transcript on its own clock while the bridge runs.
+A kill waits until a save holds every complete line of the transcript and the journal's row holds every record the bridge committed, then is SIGKILL of the keeper, then of the bridge and of Claude Code where it still runs.
 Before each new bridge starts, the fixture reaps Claude Code and confirms by its pid and process start that it is gone.
-The journal is then restored to the last image a sync committed, which loses every unsynced record, and the transcript to the snapshot the row names.
+The new bridge starts in a fresh workspace: the old configuration directory goes into the evidence, a new one holds the launch's own files alone, and the keeper's restore brings back the transcript and the journal from their rows, which hold what a committed save held, and no unsynced record.
+Where a row names another transcript or journal, the fixture writes it into the row first, as a save that held it would leave the row.
+The launcher keeps no other file of the session, so where a row needs a subagent's file, the fixture places it after the restore, as a relaunch into the same pod keeps its disk; a read fault is placed there too.
 The fixture decides no recovery itself: it reads the bridge's answers, the journal's committed records, the restart's log lines, the transcript, the model requests the provider got, and the effects file.
+
+## The bridge each row runs on
+
+Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite` and `aux-first`.
+The rest run on the test binary, each for a fault no release path reaches:
+
+- `unread-own` (`arm_pipe`, `snapshot_pipe`): the held reader keeps Claude Code's whole turn unread in the stdout pipe at the kill, as a hand-over record waiting for its sync holds the bridge's loop.
+
+- `unsynced-effect` (`fail_evidence`, `hold_evidence`): the journal's syncs fail, then hang, for the records of the turn's rows alone while the capture's records are synced; no outside act fails one sync of the journal's file and not another.
+
+- `native-read-failure` (`arm_pipe`): the held reader keeps the bridge from recording a take of the echo before the kill, while Claude Code's row of the Send exists.
+
+- `fold-attachment` (`arm_pipe`): the held reader keeps the fold's lines unread, so the journal holds no take or output of it at the kill.
+
+- `background-response` (`arm_pipe`, `snapshot_pipe`): the held reader keeps the bridge from seeing Claude Code's own turn begin, so it hands the Send over while that turn waits for its model.
+
+- `capture-off-managed` (`CF_MANAGED_DIR`): Claude Code reads managed settings from `/etc/claude-code`, which the build Job, running as uid 1000, cannot write; a guest with root reaches the fault on the released bridge.
+
+- `abandoned-response-relaunch` and `abandoned-response-fresh` (`hold_response`, `release_response`): the sync of the answer's record must still be in flight when Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it.
+
+- `durable-take-loss` and `failed-read-take` (`arm_pipe`): the held reader stands for a hand-over record waiting for its sync while the frame's bound and the read that takes it run.
+
+- `surviving-descendant` (`arm_pipe`, `snapshot_pipe`) and `surviving-subagent` (`arm_pipe`): the held reader keeps the turn's take and output records from being written while the turn runs.
+
+- `refused-fold` (`arm_pipe`, `snapshot_pipe`) and `refused-fold-identical` (`arm_pipe`): the held reader keeps P1's lines and the drop unread, so the journal holds no record of them at the kill.
+
+Wherever the reader is held, a release bridge would read Claude Code's stdout at once and its journal's syncs would end at once, so no outside act keeps the bridge from acting on Claude Code's lines while they are written.
 
 ## Rows
 
 - `healthy-replay`: Claude Code is stopped with SIGSTOP before the hand-over, so the frame waits unread in its stdin, byte for byte the hand-over's line, and it sends no model request.
-  The committed image holds the capture's start before the hand-over and no model answer after it.
+  The journal's row holds the capture's start before the hand-over and no model answer after it.
   With the transcript cut there, the restart hands the frame over once, its line byte-identical to the first; the transcript then holds one row of the Send, with its two blocks in order and the cut's leaf among its ancestors; the next model request holds each block once, and so does the request after a later Send; the tool effect runs once.
 
 - `unread-own`: the bridge's reader is held before the hand-over, and Claude Code's whole turn, its echo, its answer and its result, waits unread in the stdout pipe at the kill, while the journal holds the capture's model answers after the hand-over.
@@ -82,8 +124,11 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
   The cut is `healthy-replay`'s, and its hand-over names no capture.
   The restart answers `undecided`, logs that the hand-over names no capture, and hands nothing over.
 
-- `abandoned-response`: Claude Code writes the Send's row and sends its model request; the helper holds the sync of the answer's first record, Claude Code is killed alone and reaped, and the sync then commits, so the capture's write of that answer goes to a closed connection.
-  With the transcript restored without the Send, the restart answers `undecided` and logs the model response of its capture after the hand-over as why.
+- `abandoned-response-relaunch` and `abandoned-response-fresh`: Claude Code writes the Send's row and sends its model request; the helper holds the sync of the answer's first record, Claude Code is killed alone and reaped, and the sync then commits.
+  The bridge, stopping after Claude Code's exit, cancels that batch's store append, so the capture holds the answer and the record is in the journal's file alone; the transcript is restored without the Send.
+  A restart reaches it by one of two paths.
+  A relaunch into the same pod keeps the file, whose record the bridge's open sends to the store (`-relaunch`): the restart answers `undecided`, logs the model response of its capture after the hand-over as why, and hands nothing over.
+  A new pod restores the journal from the store, which lacks the record (`-fresh`): the first answer after a hand-over reaches Claude Code only once its record is in the store, so this one never did, and the restart hands the Send over once more, its turn writes one row of it, and the abandoned answer is in no transcript.
 
 - `foreign-hook`: the person's own settings install a `UserPromptSubmit` hook, which logs each run and, on the Send, waits until the kill, so Claude Code sends no model request.
   With the transcript cut there, the restart hands the frame over once with the same line, its hand-over record's reason names the settings file's hook, the bridge logs the hook's second run, the hook runs again, and the transcript holds one row of the Send.
@@ -122,7 +167,7 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
   After an auxiliary answer, which the capture tells apart by method and path, the restart hands the frame over once with one row of it; after the model answer it answers `undecided` and logs that answer as why.
 
 - `auxiliary-rewrite`: `healthy-replay`'s cut, then a token count and a model message through the capture.
-  The restart answers `undecided`; filler Sends then bring the journal's own rewrite (every 8 appends, by `CF_REWRITE_EVERY`), which keeps only the model answer's first record after the hand-over; after another kill, the restart still answers `undecided`.
+  The restart answers `undecided`; filler Sends then bring the journal's own rewrite, after 256 appends, which keeps only the model answer's first record after the hand-over; after another kill, the restart still answers `undecided`.
 
 - `aux-first`: 20 Sends in one session, with Claude Code's nonessential traffic left on as a Legion launch leaves it.
   For each hand-over the row records the answers whose records come after it and before its turn's first model answer, which a healthy cut in that window finds: a model answer there, a title call or a path the capture does not know, bars the replay, and an auxiliary one does not.
@@ -139,14 +184,16 @@ Each control removes the rule under test inside its row, after the row's claim p
   The restart leaves the attempt `undecided`, with no hand-over, no row and the effect count at 1, and the claim of one replay fails.
 
 - `false-take-absent-context`, in `unsynced-effect`: the control binary, built with `controls/false-take-absent-context.patch`, takes an attempt in `recoverAttempt` whenever the restart's read succeeds.
-  With the committed image and the baseline transcript, it records the attempt decided taken though the transcript holds no row of it, and the claim of `undecided` fails.
+  With the journal's row at the kill and the baseline transcript, it records the attempt decided taken though the transcript holds no row of it, and the claim of `undecided` fails.
 
 - `remove-background-response`, in `background-response`: the journal is restored without the response records after the hand-over.
   The restart hands the frame over once more with the same line, and the claim of `undecided` fails.
 
 - `replay-without-capture`, in `capture-off-managed` and `capture-off-provider`: a hand-over that names no capture bars nothing, so the restart hands the frame over and the claim of `undecided` fails.
 
-- `remove-abandoned-response`, in `abandoned-response`: the journal is restored without the response records after the hand-over; the restart hands the frame over once more.
+- `remove-abandoned-response`, in `abandoned-response-relaunch`: the journal's file and row lose the response records after the hand-over; the restart hands the frame over once more.
+
+- `false-take-absent-context`, in `abandoned-response-fresh`: the restart takes the Send while the restored transcript holds no row of it, and the claim of one hand-over fails.
 
 - `hook-rerun-unrecorded`, in `foreign-hook`: the replay's hand-over record leaves out the hook's second run, and the claim on its reason fails.
 
@@ -175,7 +222,8 @@ Each control removes the rule under test inside its row, after the row's claim p
 ## Evidence and exit
 
 The script prints its work directory, which holds the binaries, and keeps it.
-The evidence directory holds `head.txt`, `tools.sha256` (the binaries, the natives and the fixture's files), `summary.txt` (each row's facts, from `claude-crash-recovery/summarize.py`), and `native-<version>/` for each native.
-That holds `inputs.json` and `summary.json`, and a directory per row with `result.json` (the outcome, the failing assertion, the helper's seams the row used, each bridge generation's binary, processes, capture, restart lines and journal restore, the row's facts and each control's outcome), `timeline.jsonl` (every step, model request and answer, with monotonic and wall times), each generation's `g<n>.stderr` and `g<n>.seams/` (the helper's log of each sync and pipe act, and each committed image), and the transcript snapshots.
-The script prints one `PASS` or `FAIL` line for each row and native.
+The evidence directory holds `head.txt`, `tools.sha256` (the binaries, the natives, the fixture's files and the claude-envoy server), `envoy-listener.log`, `summary.txt` (each row's facts, from `claude-crash-recovery/summarize.py`), and `native-<version>/` for each native.
+That holds `inputs.json` (every binary's SHA-256 and each row's bridge) and `summary.json`, and a directory per row with `result.json`, `timeline.jsonl` (every step, model request and answer, with monotonic and wall times), each generation's `g<n>.stderr`, `g<n>.seams/` (the keeper's log, and in a seam row the helper's log of each sync and pipe act and each committed image) and `g<n>.config/` (the configuration directory at the kill), and the transcript snapshots.
+`result.json` holds the outcome and the failing assertion; the row's bridge, `legion claude-bridge` or `bridge.test`, and for a seam row the seams and why no release path reaches its fault; the helper's seams it used; for each generation its binary, processes, capture, the launcher's restore (the files it restored and what was placed after it), the claude-envoy server under Claude Code and the listener's sessions, the restart lines and the journal at the kill; the row's facts; and each control's outcome.
+The script prints one `PASS` or `FAIL` line for each row and native, with the row's bridge.
 Exit 0 means every row passed under both natives, 1 means a row failed, and 2 means a prerequisite was refused or a build or fetch failed.
