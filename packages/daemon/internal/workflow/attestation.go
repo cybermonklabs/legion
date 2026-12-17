@@ -182,11 +182,11 @@ func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // readLacksInput is whether task implements, its needs are done, a read of its own current head
-// stands for the inputs it needs now (readStands), and that read lacks one of them: one its join
+// stands for the inputs it needs now (record.StoredPlan.ReadStands), and that read lacks one of them: one its join
 // takes, or the head at which an input was attested by an attester that does not read task. The
 // head cannot change, so no later read of it finds those inputs.
 func (e *Engine) readLacksInput(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if !stored.Implements(task.Task) || !readStands(stored, task, evidence) {
+	if !stored.Implements(task.Task) || !stored.ReadStands(task, evidence) {
 		return false, nil
 	}
 	done, err := e.inputsDone(ctx, tx, issue, stored, task)
@@ -194,14 +194,6 @@ func (e *Engine) readLacksInput(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return false, err
 	}
 	return !joinedCurrent(stored, task) || !containsAttestationHeads(stored, task, evidence), nil
-}
-
-// readStands is whether a read of task's own current head stands (ownHeadCovered) and compared the
-// inputs task needs now (record.StoredPlan.ReadInputs). An input added after it, by a later pass of
-// an input or a later attestation, is one that read never compared: it answers nothing of it.
-func readStands(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
-	inputs, ready := stored.ReadInputs(task.Task, evidence)
-	return ready && ownHeadCovered(task) && task.JoinedInputs[record.ReadInputsKey(task.Task)] == record.ReadInputsDigest(inputs)
 }
 
 func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
@@ -217,17 +209,10 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
-// ownHeadCovered is whether an ancestry read of the task's last own-step head stands. Only that
-// read says which inputs the head contains: a pass carries its join's inputs to its new head
-// unread, and a merge at that head proves where the branch stood, not what it holds.
-func ownHeadCovered(task record.PlanTask) bool {
-	return task.JoinedHead != "" && task.JoinedInputs[record.HeadReadKey(task.Task)] == task.JoinedHead
-}
-
 // A final head is the head of the last own-step pass, not a branch tip an ancestry read found, and
 // a task is done there only on a read of that head that stands for the inputs it needs now.
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if !readStands(stored, task, evidence) {
+	if !stored.ReadStands(task, evidence) {
 		return false, nil
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
@@ -498,12 +483,13 @@ func (e *Engine) returnToImplementation(ctx context.Context, tx pgx.Tx, issue re
 		start: record.WaitedStart{StepWaitFrom: waitedFrom, StartMovedBack: true, StartReport: startReport(issue, row, priorReportsOf(back.walk)), StartReason: why}})
 }
 
-// onMainFailure refuses the failure of a task that implements nothing where every input it fails
-// is merged as its own work (ownPullRequestMerged): no return can take that work back, so the
-// failure is main's and the step passes. It is refused unspent, and nothing is recorded.
+// onMainFailure refuses a failure where every task it names is merged as its own work
+// (ownPullRequestMerged): the inputs of a task that implements nothing, or an implementing task
+// that its own tester or reviewer fails. No return can take that work back, so the failure is
+// main's, and the worker passes its step instead. It is refused unspent, and nothing is recorded.
 func (e *Engine) onMainFailure(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, evidence []record.Attestation) (*intake.Refusal, error) {
 	w := s.of(fact.Role).walk
-	if s.plan == nil || s.plan.Implements(w.Task) {
+	if s.plan == nil {
 		return nil, nil
 	}
 	var failed []string
@@ -522,7 +508,7 @@ func (e *Engine) onMainFailure(ctx context.Context, tx pgx.Tx, s TaskScope, fact
 		}
 	}
 	slices.Sort(failed)
-	return refused("FAILED_INPUTS_ON_MAIN", fmt.Sprintf("task %s fails only implementation inputs %s, and the own pull request of each is merged, "+
+	return refused("FAILED_INPUTS_ON_MAIN", fmt.Sprintf("the failure of task %s's step names only implementation tasks %s, and the own pull request of each is merged, "+
 		"so its work is already merged: the failure is main's, and no return can take that work back. Pass this step (a reviewer "+
 		"approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails "+
 		"on main. Nothing was recorded.", w.Task, strings.Join(failed, ", "))).Refusal, nil
@@ -971,12 +957,12 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 }
 
 // queueAttestationRead asks the ancestry read of task's head where its needs are done and no read
-// of its own current head stands for the inputs it needs now (readStands). A head is read once for
+// of its own current head stands for the inputs it needs now (record.StoredPlan.ReadStands). A head is read once for
 // those inputs: the read that stands answers for them, whether it found every one or lacks one
 // (readLacksInput). A task with no run of its own at its place has no entry to fence the read on
 // (unreadable), and is asked none.
 func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
-	if readStands(stored, task, evidence) {
+	if stored.ReadStands(task, evidence) {
 		return nil
 	}
 	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
@@ -1007,7 +993,7 @@ func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task
 // ready, with no read of its head standing for the inputs it needs now, and no run of its own at
 // its place (ownRun): no read can be fenced on such a task, so none can ever finish it.
 func (e *Engine) unreadable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if task.State != record.TaskPassed || !stored.Implements(task.Task) || readStands(stored, task, evidence) {
+	if task.State != record.TaskPassed || !stored.Implements(task.Task) || stored.ReadStands(task, evidence) {
 		return false, nil
 	}
 	if _, ready := stored.ReadInputs(task.Task, evidence); !ready {
@@ -1065,7 +1051,7 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil
 	}
 	// The read compared every input with this head, so its answer replaces what a pass carried, and
-	// it names the inputs it compared, the ones it answers for (readStands).
+	// it names the inputs it compared, the ones it answers for (record.StoredPlan.ReadStands).
 	covered := maps.Clone(fact.Inputs)
 	if covered == nil {
 		covered = map[string]string{}

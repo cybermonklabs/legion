@@ -175,6 +175,18 @@ func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string
 	return inputs, true
 }
 
+// ReadStands is whether an ancestry read of task's own current head stands for the inputs task
+// needs now: the read covered the joined head (HeadReadKey), and compared ReadInputs as they are
+// (ReadInputsKey). Only that read says which inputs the head contains: a pass carries its join's
+// inputs to its new head unread, and a merge at that head proves where the branch stood, not what
+// it holds. An input added after the read, by a later pass of an input or a later attestation, is
+// one it never compared.
+func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
+	inputs, ready := p.ReadInputs(task.Task, evidence)
+	return ready && task.JoinedHead != "" && task.JoinedInputs[HeadReadKey(task.Task)] == task.JoinedHead &&
+		task.JoinedInputs[ReadInputsKey(task.Task)] == ReadInputsDigest(inputs)
+}
+
 // Attestation is the independent evidence of one step about one implementation input. "read"
 // is a reviewer's completed read, not an approval. Only the round's approval changes it to pass.
 // A new entry or join attempt supersedes that step's earlier report, not another input's report.

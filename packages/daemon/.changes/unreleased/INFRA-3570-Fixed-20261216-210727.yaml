@@ -16,7 +16,8 @@ body: |-
   base is not sent back: it stands as merged and holds neither a task that needs it, the merge's
   gate, nor a stopped merge's move into verifying. The task that merges, merged so, goes on from
   its gate to its merge. A test or review failure of such a task returns nothing of it, and a
-  failure that names only such tasks is refused `409 FAILED_INPUTS_ON_MAIN`; a pull request review
+  failure that names only such tasks is refused `409 FAILED_INPUTS_ON_MAIN` (contract entry
+  20261217042417, failed-inputs-on-main), a task's own tester or reviewer failing it included; a pull request review
   that requests changes of only such tasks is not applied, and its reviewer is told the failure is
   main's. A task with no
   implementation step joins its inputs again if the missing input is one its join takes.

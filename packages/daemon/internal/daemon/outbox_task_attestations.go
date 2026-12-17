@@ -65,11 +65,10 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	if !current {
 		return nil
 	}
-	inputs, _ := stored.ReadInputs(task.Task, evidence)
-	if task.JoinedHead != "" && task.JoinedInputs[record.HeadReadKey(task.Task)] == task.JoinedHead &&
-		task.JoinedInputs[record.ReadInputsKey(task.Task)] == record.ReadInputsDigest(inputs) {
+	if stored.ReadStands(task, evidence) {
 		return nil
 	}
+	inputs, _ := stored.ReadInputs(task.Task, evidence)
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)
