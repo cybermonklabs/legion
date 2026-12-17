@@ -198,7 +198,7 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
   Each decision is compared with the next model request, a later Send's, before any redelivery: a Send answered taken is in it once, with a take record of positive evidence, one transcript row of its uuid and one hand-over; one withdrawn, not taken or undecided is not in it; one not taken goes to Claude Code once more when it is delivered again, and the request after that holds it once.
   The row records each case's answers, the Stop's answer, the take records, the transcript's rows and queue rows of the Send, and the bridge's log lines of it, and lists each decision no stopped case reached as unrun.
 
-- `undecided-pass`: a person's Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it reports no state of it; a later Send 3 s after is answered `undecided` and kept unwritten until the earlier one has been undecided for its pass bound, then goes past it, behind it in the stdin, 29 to 70 s after it, and the earlier one is handed over once only.
+- `undecided-pass`: a person's Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it reports no state of it; a later Send 3 s after is answered `undecided` and kept unwritten until the earlier one's 30 s evidence bound, counted from its hand-over, ends, then goes past it, behind it in the stdin, 30 s after it within 1 s of the bridge's own slack (the loop's turn on the bound's end and the later hand-over record's append), and the earlier one is handed over once only.
   Once Claude Code continues, the request that carries the later Send holds it once and the earlier one at most once, and the later Send gets its settled line.
 
 - `running-turn`: a person's Send whose turn runs a 100 s tool; a later Send 3 s after is neither handed over nor refused for 70 s, past the 30 s bound and its pass; a Stop then stops the turn and the earlier Send is answered taken.
@@ -297,7 +297,7 @@ Each control removes the rule under test inside its row, after the row's claim p
 
 - `result-never-takes`, in `stop-window`, after a restart, with reads failing: a result that names a Send alone with a turn takes nothing, so a `<local-command-stdout>` Send that ran is not answered taken while the next model request holds it, and the comparison fails.
 
-- `frame-bounds-one-second`, in `undecided-pass`, after a restart: a frame's evidence bound and pass bound are 1 s, so the later Send goes past the earlier one seconds after it, and the claim of a 30 s wait fails.
+- `frame-bounds-one-second`, in `undecided-pass`, after a restart: a frame's evidence bound and pass bound are 1 s, so the later Send goes past the earlier one seconds after it, below the window, and the claim fails.
 
 - `release-during-turn`, in `running-turn`, after a restart: the bridge hands a queued frame over while a turn runs, so the later Send goes to Claude Code during the running turn, and the claim of a wait for that turn fails.
 

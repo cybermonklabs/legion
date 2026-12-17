@@ -3386,12 +3386,21 @@ def stop_window(c):
             'each decision agrees with the next model request', compared, lambda: dict(cases=control_cases))
 
 
+# The bridge's own slack between the end of the earlier Send's 30 s evidence bound and the handover
+# record of the later Send: the loop's turn on that bound's end, then the later frame's write and
+# its record's append, both timed by the bridge's clock as the records' at fields are. It was 6 ms
+# in the 60.006 s gap of the head that adds a second 30 s; 1 s keeps the window clear of the
+# control's 3 s gap and of that head's 60 s.
+PASS_SLACK = 1.0
+
 def undecided_pass(c):
     """undecided-pass: the earlier Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it
     reports no state of it; a later Send 3 s after is answered undecided and saved, unwritten, until
-    the earlier one has been undecided for its pass bound; then it goes past it, behind it in the
-    stdin, and the earlier one is never handed over again. Once Claude Code continues, the request
-    that carries the later Send holds it once. Then the same under frame-bounds-one-second."""
+    the earlier one's 30 s evidence bound, counted from its handover, ends; then it goes past it,
+    behind it in the stdin, within PASS_SLACK of that bound, and the earlier one is never handed over
+    again. Once Claude Code continues, the request that carries the later Send holds it once. Then
+    the same under frame-bounds-one-second, whose 1 s bounds hand the later Send over below that
+    window."""
     c.prepare()
     receipts = Receipts(c, 'fixture-undecided-pass')
 
@@ -3415,8 +3424,8 @@ def undecided_pass(c):
         require(later_first.get('code') == 'undecided', 'the later Send was not answered undecided while it waited: ' + repr(later_first))
         second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 80)
         gap = instant(second['at']) - instant(first['at'])
-        require(gap >= 29, f'the later Send was handed over {gap:.1f} s after the earlier one, before its 30 s bound')
-        require(gap <= 70, f'the later Send was handed over {gap:.1f} s after the earlier one, past its pass bound')
+        require(gap >= 30 - PASS_SLACK, f'the later Send was handed over {gap:.3f} s after the earlier one, before its 30 s bound')
+        require(gap <= 30 + PASS_SLACK, f'the later Send was handed over {gap:.3f} s after the earlier one, not within {PASS_SLACK} s of its 30 s bound')
         both = line + base64.b64decode(second['line'])
         stdin = wait_for(lambda: (lambda raw: raw if raw.endswith(both) else None)(peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0]),
                          "both Sends in order in the stopped Claude Code's stdin", 10)
