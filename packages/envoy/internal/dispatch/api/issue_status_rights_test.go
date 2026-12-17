@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,11 +100,17 @@ func sendStatusWrite(t *testing.T, database *store.Store, credential legionCrede
 	return credential.send(t, method, path, body)
 }
 
+// statusRightsImplementer is the session the rig publishes as the implementer of each child its
+// family makes.
+const statusRightsImplementer = "ses-implementer-of-the-child"
+
 // statusRightsRig is the legion rig with the project's controller bound and the architect of each
-// tree it makes published, which the tests of the rights on a child's status share.
+// tree it makes published, which the tests of the rights on a child's status share. provenSessions
+// is the project's proven-sessions setting.
 type statusRightsRig struct {
 	*legionStatusRig
-	architect, controller legionCredential
+	architect, implementer, controller legionCredential
+	provenSessions                     bool
 }
 
 // newStatusRightsRig builds the rig with the parent-status rule on, as each project's cutover lists
@@ -113,16 +120,30 @@ func newStatusRightsRig(t *testing.T) statusRightsRig {
 	rig := newLegionStatusRigOn(t, testServerOptions{settle: time.Hour, parentStatusRule: true})
 	requireTaken(t, "the daemon binds the project's controller", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 		controllerAPIPath(brokerTestProject), map[string]any{"session": detachController, "revision": 1}), http.StatusOK)
-	return statusRightsRig{legionStatusRig: rig, architect: rig.provenSession(t, detachArchitect), controller: rig.provenSession(t, detachController)}
+	return statusRightsRig{legionStatusRig: rig, architect: rig.provenSession(t, detachArchitect),
+		implementer: rig.provenSession(t, statusRightsImplementer), controller: rig.provenSession(t, detachController)}
+}
+
+// newProvenStatusRightsRig is newStatusRightsRig with brokerTestProject's proven-sessions setting
+// turned on by a person.
+func newProvenStatusRightsRig(t *testing.T) statusRightsRig {
+	t.Helper()
+	rig := newStatusRightsRig(t)
+	requireTaken(t, "a person turns the proven-sessions setting on", rig.asPerson(t, http.MethodPut,
+		"/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+	rig.provenSessions = true
+	return rig
 }
 
 // family is a parent in work that carries the legion label, whose architect is detachArchitect,
-// and a child under it in status, which Legion runs by its parent's label.
+// and a child under it in status, which Legion runs by its parent's label and whose implementer is
+// statusRightsImplementer.
 func (rig statusRightsRig) family(t *testing.T, status string) (parent, child string) {
 	t.Helper()
 	parent = rig.issue(t, []string{"legion"}, "", "in_progress")
 	child = rig.issue(t, nil, parent, status)
 	rig.publishRoles(t, parent, architectOf(detachArchitect))
+	rig.publishRoles(t, child, issueRoleHolder{Role: "implementer", Session: statusRightsImplementer})
 	return parent, child
 }
 
@@ -133,37 +154,105 @@ func (rig statusRightsRig) unprovenArchitect() legionCredential {
 		send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": detachArchitect})}
 }
 
+// unprovenImplementer is the child's implementer's session named in the body of the shared token.
+func (rig statusRightsRig) unprovenImplementer() legionCredential {
+	return legionCredential{name: "the implementer's session named on the shared token",
+		send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": statusRightsImplementer})}
+}
+
+// writers is the rig's writers of a child's status as the rights sort them. refused is each agent
+// session that is neither the project's controller nor its daemon: the child's architect and
+// implementer, each on its own broker token and named on the shared token, among them. allowed is
+// a person, a credential that holds person, the controller and the daemon. The shared token naming
+// the daemon's session is the daemon only while the project's proven-sessions setting is off, as a
+// role-holder publication takes it.
+func (rig statusRightsRig) writers(t *testing.T) (refused, allowed []legionCredential) {
+	t.Helper()
+	refused = []legionCredential{
+		rig.architect,
+		rig.implementer,
+		rig.unprovenArchitect(),
+		rig.unprovenImplementer(),
+		{name: "the controller's session named on the shared token", send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": detachController})},
+		{name: "a personal token holding issue-create", send: rig.bearer(personalTokenHolding(t, rig.database, model.ScopeIssueCreate), sessionActor())},
+		rig.credential(t, legionSharedToken),
+		rig.credential(t, "a project's broker token"),
+		rig.credential(t, "a job's named broker token"),
+		rig.credential(t, "a pod's Kubernetes token"),
+	}
+	allowed = []legionCredential{
+		rig.controller,
+		rig.credential(t, legionDaemonToken),
+		rig.credential(t, legionBrowserSignIn),
+		rig.credential(t, "a personal token holding person"),
+		rig.credential(t, legionPersonScopedToken),
+	}
+	if named := rig.credential(t, "the shared token naming the daemon's session"); rig.provenSessions {
+		refused = append(refused, named)
+	} else {
+		allowed = append(allowed, named)
+	}
+	return refused, allowed
+}
+
+// requireMoveRefused fails t unless credential's write on write of a fresh family's child, made in
+// from, to status is 403 STATUS_WRITE_NOT_PERMITTED, its dry run first where write has one, and
+// writes nothing. It answers the refusal's message.
+func (rig statusRightsRig) requireMoveRefused(t *testing.T, credential legionCredential, write statusRightsWrite, from, status string) string {
+	t.Helper()
+	parent, child := rig.family(t, from)
+	before := detachWritten(t, rig.database, parent, child)
+	if write.dryRun != nil {
+		method, path, body := write.dryRun(child, status)
+		requireStatusWriteRefused(t, credential.send(t, method, path, body))
+	}
+	refused := sendStatusWrite(t, rig.database, credential, write, child, status)
+	requireStatusWriteRefused(t, refused)
+	if after := detachWritten(t, rig.database, parent, child); after != before {
+		t.Errorf("the refused write changed %s to %s, want nothing written", before, after)
+	}
+	_, message := refusalOf(t, refused)
+	return message
+}
+
+// requireMoveTaken fails t unless credential's write on write of a fresh family's child, made in
+// from, to status is taken and leaves the child in status under its parent.
+func (rig statusRightsRig) requireMoveTaken(t *testing.T, credential legionCredential, write statusRightsWrite, from, status string) {
+	t.Helper()
+	parent, child := rig.family(t, from)
+	requireTaken(t, write.name, sendStatusWrite(t, rig.database, credential, write, child, status), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, child, status, parent)
+}
+
+// requireRefusalSays fails t unless message, a refusal's, holds want.
+func requireRefusalSays(t *testing.T, message, want string) {
+	t.Helper()
+	if !strings.Contains(message, want) {
+		t.Errorf("the refusal's message %q does not say %q", message, want)
+	}
+}
+
+// eachProvenSessionsSetting runs check on rig, whose project's proven-sessions setting is off, and
+// on a rig of its own whose setting is on.
+func eachProvenSessionsSetting(t *testing.T, rig statusRightsRig, check func(t *testing.T, rig statusRightsRig)) {
+	t.Helper()
+	t.Run("proven sessions off", func(t *testing.T) { check(t, rig) })
+	t.Run("proven sessions on", func(t *testing.T) { check(t, newProvenStatusRightsRig(t)) })
+}
+
 // TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone (design rows 14 and 31, plan v73's
 // p-tree): a status write that moves a child Legion runs, one that carries the legion label or
 // whose ancestor of its own project does, to backlog, icebox, triage or done is taken from a
 // person, the project's controller on its own broker credential and the project's Legion daemon,
-// and refused to every other agent session, the child's own architect among them, with 403
-// STATUS_WRITE_NOT_PERMITTED on each route that writes a status, a dry run included, and nothing
-// is written. A child Legion does not run is no one's to refuse, and neither is a child of a
-// project the parent-status rule does not hold in, where the deployed architects end their
-// children with their own status writes.
+// and refused to every other agent session, the child's own architect and implementer among them,
+// with 403 STATUS_WRITE_NOT_PERMITTED on each route that writes a status, a dry run included, and
+// nothing is written. The shared token naming the daemon's session is the daemon only while the
+// project's proven-sessions setting is off. A child Legion does not run is no one's to refuse, and
+// neither is a child of a project the parent-status rule does not hold in, where the deployed
+// architects end their children with their own status writes.
 func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) {
 	t.Parallel()
 	rig := newStatusRightsRig(t)
-	refusedFrom := func(t *testing.T, credential legionCredential, write statusRightsWrite, status string) {
-		t.Helper()
-		parent, child := rig.family(t, "todo")
-		before := detachWritten(t, rig.database, parent, child)
-		if write.dryRun != nil {
-			method, path, body := write.dryRun(child, status)
-			requireStatusWriteRefused(t, credential.send(t, method, path, body))
-		}
-		requireStatusWriteRefused(t, sendStatusWrite(t, rig.database, credential, write, child, status))
-		if after := detachWritten(t, rig.database, parent, child); after != before {
-			t.Errorf("the refused write changed %s to %s, want nothing written", before, after)
-		}
-	}
-	takenFrom := func(t *testing.T, credential legionCredential, write statusRightsWrite, status string) {
-		t.Helper()
-		parent, child := rig.family(t, "todo")
-		requireTaken(t, write.name, sendStatusWrite(t, rig.database, credential, write, child, status), http.StatusOK)
-		(ruleRig{database: rig.database}).requireIssue(t, child, status, parent)
-	}
 
 	t.Run("each route", func(t *testing.T) {
 		for _, write := range statusRightsWrites() {
@@ -171,10 +260,10 @@ func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) 
 				for _, status := range []string{"backlog", "done"} {
 					t.Run(status, func(t *testing.T) {
 						for _, credential := range []legionCredential{rig.architect, rig.unprovenArchitect()} {
-							t.Run(credential.name, func(t *testing.T) { refusedFrom(t, credential, write, status) })
+							t.Run(credential.name, func(t *testing.T) { rig.requireMoveRefused(t, credential, write, "todo", status) })
 						}
 						for _, credential := range []legionCredential{rig.controller, rig.credential(t, legionDaemonToken), rig.credential(t, legionBrowserSignIn)} {
-							t.Run(credential.name, func(t *testing.T) { takenFrom(t, credential, write, status) })
+							t.Run(credential.name, func(t *testing.T) { rig.requireMoveTaken(t, credential, write, "todo", status) })
 						}
 					})
 				}
@@ -183,35 +272,22 @@ func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) 
 	})
 
 	t.Run("each writer", func(t *testing.T) {
-		write := statusRightsWrites()[0]
-		refused := []legionCredential{
-			rig.architect,
-			rig.unprovenArchitect(),
-			{name: "the controller's session named on the shared token", send: rig.bearer("agent-token", map[string]any{"kind": "session", "id": detachController})},
-			{name: "a personal token holding issue-create", send: rig.bearer(personalTokenHolding(t, rig.database, model.ScopeIssueCreate), sessionActor())},
-			rig.credential(t, legionSharedToken),
-			rig.credential(t, "a project's broker token"),
-			rig.credential(t, "a job's named broker token"),
-			rig.credential(t, "a pod's Kubernetes token"),
-		}
-		allowed := []legionCredential{
-			rig.controller,
-			rig.credential(t, legionDaemonToken),
-			rig.credential(t, "the shared token naming the daemon's session"),
-			rig.credential(t, legionBrowserSignIn),
-			rig.credential(t, "a personal token holding person"),
-			rig.credential(t, legionPersonScopedToken),
-		}
-		for _, status := range []string{"backlog", "icebox", "triage", "done"} {
-			t.Run(status, func(t *testing.T) {
-				for _, credential := range refused {
-					t.Run(credential.name, func(t *testing.T) { refusedFrom(t, credential, write, status) })
-				}
-				for _, credential := range allowed {
-					t.Run(credential.name, func(t *testing.T) { takenFrom(t, credential, write, status) })
-				}
-			})
-		}
+		eachProvenSessionsSetting(t, rig, func(t *testing.T, rig statusRightsRig) {
+			write := statusRightsWrites()[0]
+			refused, allowed := rig.writers(t)
+			for _, status := range []string{"backlog", "icebox", "triage", "done"} {
+				t.Run(status, func(t *testing.T) {
+					for _, credential := range refused {
+						t.Run(credential.name, func(t *testing.T) {
+							requireRefusalSays(t, rig.requireMoveRefused(t, credential, write, "todo", status), "does not move a child to "+status)
+						})
+					}
+					for _, credential := range allowed {
+						t.Run(credential.name, func(t *testing.T) { rig.requireMoveTaken(t, credential, write, "todo", status) })
+					}
+				})
+			}
+		})
 	})
 
 	t.Run("a root is no child", func(t *testing.T) {
@@ -329,18 +405,7 @@ func TestOnlyTheManagingArchitectSetsAnUnstartedChildToTodo(t *testing.T) {
 	refusedTodo := func(t *testing.T, credential legionCredential, status string) {
 		t.Helper()
 		for _, write := range statusRightsWrites() {
-			t.Run(write.name, func(t *testing.T) {
-				parent, child := rig.family(t, status)
-				before := detachWritten(t, rig.database, parent, child)
-				if write.dryRun != nil {
-					method, path, body := write.dryRun(child, "todo")
-					requireStatusWriteRefused(t, credential.send(t, method, path, body))
-				}
-				requireStatusWriteRefused(t, sendStatusWrite(t, rig.database, credential, write, child, "todo"))
-				if after := detachWritten(t, rig.database, parent, child); after != before {
-					t.Errorf("the refused todo changed %s to %s, want nothing written", before, after)
-				}
-			})
+			t.Run(write.name, func(t *testing.T) { rig.requireMoveRefused(t, credential, write, status, "todo") })
 		}
 	}
 
@@ -354,6 +419,9 @@ func TestOnlyTheManagingArchitectSetsAnUnstartedChildToTodo(t *testing.T) {
 	})
 	t.Run("a proven session that holds no role", func(t *testing.T) {
 		refusedTodo(t, rig.provenSession(t, "ses-holding-no-role"), "triage")
+	})
+	t.Run("the child's implementer", func(t *testing.T) {
+		refusedTodo(t, rig.implementer, "triage")
 	})
 	t.Run("a personal token holding issue-create", func(t *testing.T) {
 		refusedTodo(t, legionCredential{name: "a personal token holding issue-create",
@@ -378,6 +446,144 @@ func TestOnlyTheManagingArchitectSetsAnUnstartedChildToTodo(t *testing.T) {
 					map[string]any{"status": "todo"}), http.StatusOK)
 				checker.requireIssue(t, child, "todo", parent)
 			})
+		}
+	})
+}
+
+// TestNoAgentSessionMovesAChildThroughItsWork (R35, plan v73's p-tree): a status write that moves
+// a child Legion runs to a status of work (in_progress, testing, needs_review, retro), from triage
+// or from the todo its architect set, is taken from a person, a credential that holds person, the
+// project's controller on its own broker credential and the project's Legion daemon, and refused
+// to every other agent session, the child's managing architect and its implementer on their own
+// broker tokens among them, with 403 STATUS_WRITE_NOT_PERMITTED naming the status, on each route
+// that writes a status, a dry run included, and nothing is written. The shared token naming the
+// daemon's session is the daemon only while the project's proven-sessions setting is off.
+func TestNoAgentSessionMovesAChildThroughItsWork(t *testing.T) {
+	t.Parallel()
+	rig := newStatusRightsRig(t)
+
+	t.Run("each route", func(t *testing.T) {
+		for _, write := range statusRightsWrites() {
+			t.Run(write.name, func(t *testing.T) {
+				for _, status := range model.IssueStatusesInFlight {
+					t.Run(status, func(t *testing.T) {
+						for _, credential := range []legionCredential{rig.architect, rig.implementer} {
+							t.Run(credential.name, func(t *testing.T) {
+								requireRefusalSays(t, rig.requireMoveRefused(t, credential, write, "triage", status), "does not move a child to "+status)
+							})
+						}
+						t.Run(legionDaemonToken, func(t *testing.T) {
+							rig.requireMoveTaken(t, rig.credential(t, legionDaemonToken), write, "triage", status)
+						})
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("each writer", func(t *testing.T) {
+		eachProvenSessionsSetting(t, rig, func(t *testing.T, rig statusRightsRig) {
+			write := statusRightsWrites()[0]
+			refused, allowed := rig.writers(t)
+			for _, status := range model.IssueStatusesInFlight {
+				t.Run(status, func(t *testing.T) {
+					for _, credential := range refused {
+						t.Run(credential.name, func(t *testing.T) {
+							requireRefusalSays(t, rig.requireMoveRefused(t, credential, write, "triage", status), "does not move a child to "+status)
+						})
+					}
+					for _, credential := range allowed {
+						t.Run(credential.name, func(t *testing.T) { rig.requireMoveTaken(t, credential, write, "triage", status) })
+					}
+				})
+			}
+		})
+	})
+
+	t.Run("the managing architect after its todo", func(t *testing.T) {
+		for _, write := range statusRightsWrites()[:2] {
+			t.Run(write.name, func(t *testing.T) {
+				for _, status := range model.IssueStatusesInFlight {
+					t.Run(status, func(t *testing.T) {
+						requireRefusalSays(t, rig.requireMoveRefused(t, rig.architect, write, "todo", status), "does not move a child to "+status)
+					})
+				}
+			})
+		}
+	})
+}
+
+// TestNoAgentSessionReopensAClosedChild (R41, plan v73's p-tree): a status write that reopens a
+// child Legion runs that a person closed, to any status, is taken from a person, a credential that
+// holds person, the project's controller on its own broker credential and the project's Legion
+// daemon, and refused to every other agent session, the child's managing architect and its
+// implementer among them, whatever the status of its parent, with 403 STATUS_WRITE_NOT_PERMITTED
+// saying that an agent session does not reopen a closed child, on each route that writes a status,
+// a dry run included, and nothing is written.
+func TestNoAgentSessionReopensAClosedChild(t *testing.T) {
+	t.Parallel()
+	rig := newStatusRightsRig(t)
+	const reopens = "does not reopen a closed child"
+	reopened := slices.DeleteFunc(slices.Clone(model.IssueStatuses), func(status string) bool { return status == "done" })
+
+	t.Run("each route", func(t *testing.T) {
+		for _, write := range statusRightsWrites() {
+			t.Run(write.name, func(t *testing.T) {
+				for _, credential := range []legionCredential{rig.architect, rig.implementer} {
+					t.Run(credential.name, func(t *testing.T) {
+						requireRefusalSays(t, rig.requireMoveRefused(t, credential, write, "done", "in_progress"), reopens)
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("each status", func(t *testing.T) {
+		for _, write := range statusRightsWrites()[:2] {
+			t.Run(write.name, func(t *testing.T) {
+				for _, status := range reopened {
+					t.Run(status, func(t *testing.T) {
+						for _, credential := range []legionCredential{rig.architect, rig.implementer, rig.unprovenArchitect(), rig.unprovenImplementer()} {
+							t.Run(credential.name, func(t *testing.T) {
+								requireRefusalSays(t, rig.requireMoveRefused(t, credential, write, "done", status), reopens)
+							})
+						}
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("each writer", func(t *testing.T) {
+		eachProvenSessionsSetting(t, rig, func(t *testing.T, rig statusRightsRig) {
+			write := statusRightsWrites()[0]
+			refused, allowed := rig.writers(t)
+			for _, status := range []string{"todo", "in_progress", "triage"} {
+				t.Run(status, func(t *testing.T) {
+					for _, credential := range refused {
+						t.Run(credential.name, func(t *testing.T) {
+							requireRefusalSays(t, rig.requireMoveRefused(t, credential, write, "done", status), reopens)
+						})
+					}
+					for _, credential := range allowed {
+						t.Run(credential.name, func(t *testing.T) { rig.requireMoveTaken(t, credential, write, "done", status) })
+					}
+				})
+			}
+		})
+	})
+
+	t.Run("under a parent that is not in work", func(t *testing.T) {
+		parent := rig.issue(t, []string{"legion"}, "", "")
+		rig.publishRoles(t, parent, architectOf(detachArchitect))
+		child := rig.issue(t, nil, parent, "done")
+		before := detachWritten(t, rig.database, parent, child)
+		refused := rig.architect.send(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
+		requireStatusWriteRefused(t, refused)
+		_, message := refusalOf(t, refused)
+		requireRefusalSays(t, message, reopens)
+		if after := detachWritten(t, rig.database, parent, child); after != before {
+			t.Errorf("the refused reopen changed %s to %s, want nothing written", before, after)
 		}
 	})
 }

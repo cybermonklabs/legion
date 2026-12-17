@@ -13,27 +13,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// writesAsIssueDaemon reports whether writer is the Legion daemon that writes key's records, by the
-// rule isIssueDaemon reads from a request, read here from the writer the request resolved
-// (requestWriter): the session legion-daemon:<project of key> on its own broker token, which holds
-// legion-status and proves that session, or on a credential that acts for no person and names that
-// session in the body; or another project's daemon, legion-daemon:<P>, on a broker token that holds
-// legion-status, names P and proves that session. A credential that holds person is no daemon's.
-func writesAsIssueDaemon(writer issueWriter, key string) bool {
+// writesAsIssueDaemon reports whether writer is the Legion daemon that writes key's records, key
+// an issue of project, by the rule isIssueDaemon reads from a request, read here from the writer
+// the request resolved (requestWriter): the session legion-daemon:<project of key> on its own
+// broker token, which holds legion-status and proves that session, or on a credential that acts
+// for no person and names that session in the body, while project's proven-sessions setting is
+// off, as the role-holder publication takes it (putIssueRoleHoldersFrom); or another project's
+// daemon, legion-daemon:<P>, on a broker token that holds legion-status, names P and proves that
+// session. A credential that holds person is no daemon's.
+func writesAsIssueDaemon(ctx context.Context, q queryer, writer issueWriter, key, project string) (bool, error) {
 	actor, credential := writer.actor, writer.credential
 	if actor.Kind != "session" || credential.Holds(model.ScopePerson) {
-		return false
+		return false, nil
 	}
 	proved := credential != nil && credential.Session != ""
 	if actor.ID == legionDaemonSessionOf(key) {
 		if proved {
-			return credential.Session == actor.ID && credential.Holds(model.ScopeLegionStatus)
+			return credential.Session == actor.ID && credential.Holds(model.ScopeLegionStatus), nil
 		}
-		return actor.Owner == nil
+		if actor.Owner != nil {
+			return false, nil
+		}
+		var provenSessions bool
+		if err := q.QueryRow(ctx, `select proven_sessions from projects where key = $1`, project).Scan(&provenSessions); err != nil {
+			return false, fmt.Errorf("read the proven-sessions setting of %s: %w", project, err)
+		}
+		return !provenSessions, nil
 	}
-	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
-	return daemon && proved && credential.Session == actor.ID && writer.callerProject == project &&
-		credential.Holds(model.ScopeLegionStatus)
+	other, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
+	return daemon && proved && credential.Session == actor.ID && writer.callerProject == other &&
+		credential.Holds(model.ScopeLegionStatus), nil
 }
 
 // refuseStatusWriteWithoutRight refuses step, a write of one issue, where it moves a child to a
@@ -42,28 +51,25 @@ func writesAsIssueDaemon(writer issueWriter, key string) bool {
 // only where statusRightsHold says they hold. A person, Dispatch's own system actor, a credential
 // that holds person, the child's project's proven controller and the project's Legion daemon
 // (writesAsIssueDaemon), which writes for the controller's and the operator's requests too, write
-// every status. Any other agent session is refused backlog, icebox, triage and done, and todo
-// unless it is the proven architect of an issue above the child (provenArchitectOver) and the
-// child is in triage: in backlog or icebox a person or the controller parked it, since no one else
-// moves a child there, and in any later status it started. A status of work (in_progress, testing,
-// needs_review, retro) is the daemon's to write, and none of these rights judges it. lock holds the
-// controller's binding and the architect's role row through the write that holds q.
+// every status. Any other agent session writes no status there but todo, and that only as the
+// proven architect of an issue above the child (provenArchitectOver) and from triage: in backlog
+// or icebox a person or the controller parked it, since no one else moves a child there, in any
+// later status it started, and in done it is closed, which no such session reopens (R41). lock
+// holds the controller's binding and the architect's role row through the write that holds q.
 func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, lock bool) error {
 	if !step.changesStatus() || !detachNeedsController(writer) {
 		return nil
 	}
 	status := *step.statusAfter
-	switch status {
-	case model.IssueStatusTriage, "backlog", "icebox", "done", "todo":
-	default:
-		return nil
-	}
 	parent := step.parentBefore
 	if step.reparent && step.parentAfter != nil {
 		parent = step.parentAfter
 	}
-	if parent == nil || writesAsIssueDaemon(writer, step.key) {
+	if parent == nil {
 		return nil
+	}
+	if daemon, err := writesAsIssueDaemon(ctx, q, writer, step.key, step.project); err != nil || daemon {
+		return err
 	}
 	if hold, err := s.statusRightsHold(ctx, q, step.key, step.project, *parent); err != nil || !hold {
 		return err
@@ -76,7 +82,10 @@ func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, w
 	if err != nil || controller {
 		return err
 	}
-	if status != "todo" {
+	switch {
+	case step.statusBefore == "done":
+		return statusWriteRefusal(fmt.Sprintf("%s stays done: an agent session does not reopen a closed child.", step.key))
+	case status != "todo":
 		return statusWriteRefusal(fmt.Sprintf("%s stays %s: an agent session does not move a child to %s.", step.key, step.statusBefore, status))
 	}
 	manages, err := provenArchitectOver(ctx, q, writer, *parent, lock)
@@ -184,13 +193,14 @@ const statusRightsText = "A status write on a child that Legion runs, an issue w
 	"its own project above it carries the legion label, in a project the parent-status rule holds in, is judged by who " +
 	"writes it. A person, a " +
 	"credential that holds the person scope, the child's project's registered controller on its own broker credential " +
-	"and the project's Legion daemon write any status. Any other agent session, an issue's architect among them, is " +
-	"refused backlog, icebox, triage and done, and todo unless it is the architect of an issue above the child, on a " +
-	"broker credential that proves its session, and the child is in triage, neither started nor parked: such a write is " +
-	"403 STATUS_WRITE_NOT_PERMITTED under a WWW-Authenticate challenge for person, whatever " +
-	"DISPATCH_ISSUE_CREATE_SCOPE says, and writes nothing, a close's settlement of the issue's documents included. A " +
-	"status of work (in_progress, testing, needs_review, retro), a root's status, and the status of an issue Legion " +
-	"does not run, are judged by none of this. "
+	"and the project's Legion daemon write any status; the daemon's session named on a credential that proves no " +
+	"session is the daemon only while the project's proven-sessions setting is off. Any other agent session, an issue's architect and implementer among " +
+	"them, writes no status there but todo, and that only as the architect of an issue above the child, on a broker " +
+	"credential that proves its session, while the child is in triage, neither started nor parked: a status of work " +
+	"(in_progress, testing, needs_review, retro), a held status, done, todo from any other status, and any reopen of " +
+	"a closed child are 403 STATUS_WRITE_NOT_PERMITTED under a WWW-Authenticate challenge for person, whatever " +
+	"DISPATCH_ISSUE_CREATE_SCOPE says, and write nothing, a close's settlement of the issue's documents included. A " +
+	"root's status and the status of an issue Legion does not run are judged by none of this. "
 
 // legionLabelRightsText is what each route that writes labels says of refuseLegionLabelRemoval.
 const legionLabelRightsText = "A labels write that leaves out the legion label the issue holds, in any case it was " +

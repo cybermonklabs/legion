@@ -155,7 +155,9 @@ Dispatch's own parent-status fix writes as its system actor, which is no agent s
 
 A child's status has its own writers on a child Legion runs, one that carries `legion` or has an issue of its own project above it that does, in a project the parent-status rule holds in.
 A person, a credential that holds `person`, the project's registered controller on its own broker credential and the project's Legion daemon write any status there.
-Any other agent session, the child's architect among them, is refused backlog, icebox, triage and done, and todo unless it is the architect of an issue above the child, on a broker credential that proves its session, and the child is in triage: such a write is `403 STATUS_WRITE_NOT_PERMITTED` under the same challenge for `person`, on every route that writes a status, a status change's dry run included, and writes nothing.
+The daemon's session named on a credential that proves no session, such as the shared token, is the daemon only while the project's proven-sessions setting is off, as for a role-holder publication.
+Any other agent session, the child's architect and implementer among them, writes no status there but todo, and that only as the architect of an issue above the child, on a broker credential that proves its session, while the child is in triage.
+So a status of work (`in_progress`, `testing`, `needs_review`, `retro`), a held status, done, todo from any other status and any reopen of a closed child are `403 STATUS_WRITE_NOT_PERMITTED` from such a session, under the same challenge for `person`, on every route that writes a status, a status change's dry run included, and write nothing.
 A release before these rights lets the owning architect end its child with its own status write, so they hold only in a project the rule lists.
 A labels write that leaves out the `legion` label an issue holds takes the issue out of Legion, so an agent session makes one only as the project's controller: any other, the issue's architect and the project's daemon among them, is refused with `403 LEGION_LABEL_NOT_PERMITTED` under that challenge.
 `labels_add` removes no label and needs neither.
@@ -2470,7 +2472,9 @@ What the two processes share, and what each keeps to itself:
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/startup_application.go`).
   So the process takes no write, and no loop writes, until the fix ends.
-  One process takes the lease `parent-status-fix` and runs the fix: it reopens each necessary ancestor in place and keeps every parent link. A `done` ancestor of an open issue is reopened — to `in_progress` where an in-work issue sits under it, else to `backlog` — and a not-started ancestor of an in-work issue is moved to `in_progress`, the highest first. It unlinks no issue, closes none and promotes none to a root; an issue with no open issue under it keeps `done`.
+  One process takes the lease `parent-status-fix` and runs the fix: it reopens each necessary ancestor in place and keeps every parent link.
+  A `done` ancestor of an open issue is reopened — to `in_progress` where an in-work issue sits under it, else to `backlog` — and a not-started ancestor of an in-work issue is moved to `in_progress`, the highest first.
+  It unlinks no issue, closes none and promotes none to a root; an issue with no open issue under it keeps `done`.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes, and a reopen of a `done` issue also clears `closed_at`.
   That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
   A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.

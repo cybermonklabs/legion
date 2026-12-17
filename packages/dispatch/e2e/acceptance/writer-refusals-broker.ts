@@ -63,7 +63,13 @@ async function mint(keyFile: string, project: string, person: string, session: s
 }
 
 const [keyFile, project, person, session, ...rest] = Bun.argv.slice(2);
-if (keyFile === undefined || project === undefined || person === undefined || session === "" || rest.length > 0) {
+if (
+  keyFile === undefined ||
+  project === undefined ||
+  person === undefined ||
+  session === "" ||
+  rest.length > 0
+) {
   console.error("usage: bun writer-refusals-broker.ts KEY PROJECT PERSON [SESSION]");
   process.exit(2);
 }
