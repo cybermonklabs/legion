@@ -7,10 +7,12 @@ body: |-
   in the text the BM25 indexes read, in the vector the conditions and the count read, and in an
   issue's or a document's name, so the title list finds it too. A URL that ends a markdown link or a
   sentence, which Postgres stored with the `)` or `.` after it, is added without it, so a query of
-  the URL finds it. A query that writes the token, a path or a URL whole matches as before, and a
-  quoted phrase matches only words an item writes side by side. A trigger on the search table adds
-  the words to every row written, so the rows the release before writes during a roll or after a
-  rollback hold them too. A background refresh writes the rows stored before this release again,
+  the URL finds it. A query that writes the token, a path or a URL whole matches as before. A
+  quoted phrase matches one token's words side by side, and matches across the end of the text or
+  of one token's words only where it writes eight stop words or more in a row there. A trigger on
+  the search table adds the words to every row written, so the rows the release before writes
+  during a roll or after a rollback hold them too, with the same name as this release writes. A
+  background refresh writes the rows stored before this release again,
   after the BM25 counts fill, pausing while answers reads are slow; search answers throughout,
   from each row in the form it holds. The rows it rewrites stay counted twice in the BM25 indexes'
   statistics until `search_items` is repacked, which the operator runs once the refresh has

@@ -62,19 +62,23 @@ language sql stable parallel safe strict as $$
   select coalesce(string_agg(l.words, E'\n' order by l.at), '') from lines l
 $$;
 
--- vector with the english lexemes of words after it, one empty position before each line's, or
+-- vector with the english lexemes of words after it, eight empty positions before each line's, or
 -- vector alone where the two would pass Postgres's 1 MB limit of a tsvector: search_vector already
 -- bounds the longest texts' vectors near that limit, and a row whose words do not fit is still
 -- found by its whole tokens. `||` gives the right vector's first word the position after the left
--- one's last, so without the gap the text's last word and the first word added, and one token's
--- last word and the next one's first, would match a quoted phrase the item never writes. An
--- english stop word holds a position and adds no lexeme, so a `the` before each line leaves the
--- gap, and the words of one token stay side by side. Its exception block is a subtransaction,
--- which a parallel worker cannot start, so it is parallel unsafe, Postgres's default.
+-- one's last, so with no gap the text's last word and the first word added, and one token's last
+-- word and the next one's first, would match a quoted phrase the item never writes, and with a
+-- gap of one position such a phrase with one stop word between (`"bravo and charlie"`). An
+-- english stop word holds a position and adds no lexeme, so eight `the` before each line leave
+-- eight positions, and a phrase that runs across one must write eight stop words or more in a row
+-- there; the words of one token stay side by side. Each line so takes eight positions more toward
+-- 16,383, the last position a tsvector counts, past which every word shares that position. Its
+-- exception block is a subtransaction, which a parallel worker cannot start, so it is parallel
+-- unsafe, Postgres's default.
 create function search_vector_with_words(vector tsvector, words text) returns tsvector
 language plpgsql stable strict as $$
 begin
-  return vector || to_tsvector('english', 'the ' || replace(words, E'\n', E'\nthe '));
+  return vector || to_tsvector('english', repeat('the ', 8) || replace(words, E'\n', E'\n' || repeat('the ', 8)));
 exception when program_limit_exceeded then
   return vector;
 end $$;
@@ -88,19 +92,47 @@ end $$;
 -- made, so its update sets words already added and compares the row in the form it stores, and a
 -- trigger on the update would add them a second time. Every token that adds words holds a `/`, a
 -- file token by search_token_words' own test and a URL token in its path, so a text with none,
--- most comments and messages, is not parsed. A name with no `/`, every name this build makes, is
+-- most comments and messages, is not parsed.
+--
+-- It leaves a row that already holds its words as it is, so a stored row inserted again, as a
+-- data-only restore into this schema inserts it, is stored as it was. The words of such a text are
+-- its words again: a line of words holds no `/`, and a URL's line no punctuation at its end, so
+-- neither adds words of its own, and a text that ends with its words on lines of their own takes
+-- none. A name with no `/`, every name this build makes and every name this trigger has stored, is
 -- left as it is.
+--
+-- The release before's words keep `/`, so it never reads the slug of a document named with one as
+-- the name's words, and writes them a second time: `Dispatch/Legion` with the slug
+-- `dispatch-legion` is `dispatch/legion dispatch legion` there and `dispatch legion` in this build
+-- (store.SearchNameOfDocument). That is the one name the two builds write apart, so a document's
+-- name that, once `/` is a space, is two equal halves, the second of them its slug's words, keeps
+-- one half. The slug is the last word of the text's first line, which a document's source writes
+-- as its name and its slug, and its words may spell the name's extension at their end, which
+-- SearchNameOfDocument leaves out; a name of two equal halves whose second is not its slug's words
+-- is this build's name too, and keeps both.
 create function search_items_add_words() returns trigger
 language plpgsql as $$
 declare
   words text := case when strpos(new.text, '/') > 0 then search_token_words(new.text) else '' end;
+  name_words text[];
+  half integer;
+  slug_words text;
 begin
-  if words <> '' then
+  if words <> '' and right(new.text, length(words) + 1) <> E'\n' || words then
     new.text := new.text || E'\n' || words;
     new.search := search_vector_with_words(new.search, words);
   end if;
   if strpos(new.name, '/') > 0 then
     new.name := btrim(regexp_replace(replace(new.name, '/', ' '), ' {2,}', ' ', 'g'), ' ');
+    name_words := string_to_array(new.name, ' ');
+    half := cardinality(name_words) / 2;
+    if new.kind = 'document' and half > 0 and cardinality(name_words) = 2 * half
+       and name_words[1:half] = name_words[half + 1:] then
+      slug_words := btrim(regexp_replace(lower(substring(split_part(new.text, E'\n', 1) from '\S+$')), '[-_.]+', ' ', 'g'));
+      if array_to_string(name_words[half + 1:], ' ') in (slug_words, regexp_replace(slug_words, '\s*\S+$', '')) then
+        new.name := array_to_string(name_words[1:half], ' ');
+      end if;
+    end if;
   end if;
   return new;
 end $$;

@@ -5105,8 +5105,10 @@ This mixed-size synthetic corpus is not a production workload.
 
 Migration `20261217015906_search_items_slash_words` adds three functions, a trigger on `search_items` and the record of the search items refresh, `search_items_refresh`.
 `search_token_words` reads the default parser's own tokens of a text: the words of each `file` token that holds a `/` and each `url` token that ends in punctuation the parser took into it, without that punctuation, each token's on a line of its own.
-`search_vector_with_words` adds their english lexemes to a vector with one empty position before each token's, so a quoted phrase matches only words an item writes side by side, and answers the vector alone where the two would pass the 1 MB limit of a tsvector.
+`search_vector_with_words` adds their english lexemes to a vector with eight empty positions before each token's, and answers the vector alone where the two would pass the 1 MB limit of a tsvector.
+So a quoted phrase matches one token's words side by side, and a phrase that runs on from the text into the added words, or from one token's words into the next token's, matches only where it writes eight stop words or more in a row across that end; each token's line takes eight positions more toward 16,383, the last position a tsvector counts.
 The `before insert` trigger `search_items_words` appends the words to the text and their lexemes to the vector of each row an insert writes, and reads a `/` of its name as a space, as `store.SearchNameWords` now does.
+It adds nothing to a text that already ends with its words, whose words are those words again, so it leaves a stored row inserted again, as a data-only restore inserts it, as it was.
 Creating the trigger takes `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again; searches read on.
 A database that holds no search item records the refresh done at once.
 The trigger parses each inserted text that holds a `/`, on every write, a row the upsert then leaves as it is included.
@@ -5115,7 +5117,8 @@ A write's way to its row, bounded at 2 s at p95 with the worker's one-second tic
 
 The release before runs beside it with no change.
 Its worker writes through the same upsert, an insert, so the trigger adds the words to each row it writes and splits its name, during a roll and after a rollback alike, and the upsert compares the row the trigger made with the stored one, so an unchanged row stays as it is.
-So a roll forward after a rollback finds no row to refresh again.
+Its words keep `/`, so it never reads the slug of a document named with one as the name's words, and writes them twice (`dispatch/legion dispatch legion` for `Dispatch/Legion` with the slug `dispatch-legion`, where this build writes `dispatch legion`); the trigger keeps one half of a document's name that, once `/` is a space, is two equal halves, the second its slug's words, so neither build leaves a name's words doubled.
+So the two builds write the same row, and a roll forward after a rollback finds no row to refresh again.
 Its search keeps `/` in a typed name, so during a roll it misses through the title list a name with `/` that the trigger split; the body list still finds that row by the whole token.
 This build splits `/` in a typed name from the moment it serves, so a name query of a slash-joined title misses through the title list a row written before the migration until the refresh reaches it; the body list still finds that row by the whole token.
 

@@ -148,15 +148,17 @@ func TestASlashJoinedTokenAPathAndAURLStillMatchWhole(t *testing.T) {
 	}
 }
 
-// A quoted phrase finds only an item that writes its words side by side. The issue's title writes
+// A quoted phrase finds only an item that writes it. The issue's title writes
 // `alpha/bravo then charlie/delta zulu`, whose added words are `alpha bravo` and `charlie delta`:
-// it never writes `bravo charlie` or `zulu alpha` side by side, though the added words, put after
-// the text with no gap, would. A phrase the title writes, and a phrase of one token's words, are
-// found.
+// it never writes `bravo charlie` or `zulu alpha` side by side, nor `bravo and charlie` or
+// `zulu of alpha` with a stop word between, though the added words, put after the text with no
+// gap or with a gap of one position, would. Phrases the title writes, one of them with a stop
+// word inside, and a phrase of one token's words, are found.
 //
 // Negative control: search_vector_with_words as `vector || to_tsvector('english', words)`, with
-// the tokens' words joined by spaces, answers the issue for both phrases it never writes; seen
-// failing so at the first form of this change.
+// the tokens' words joined by spaces, answers the issue for the two side-by-side phrases, and with
+// one stop word before each token's words for the two with a stop word between; seen failing so at
+// the first and the second form of this change.
 func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -167,12 +169,12 @@ func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
 			url.Values{"q": {q}, "kind": {"issue"}, "project": {project}, "keywords_only": {mode}}.Encode()))
 	}
 	for _, mode := range []string{"true", "false"} {
-		for _, q := range []string{`"then charlie/delta"`, `"charlie delta"`} {
+		for _, q := range []string{`"then charlie/delta"`, `"notes on alpha/bravo"`, `"charlie delta"`} {
 			if got := ids(q, mode); !slices.Contains(got, key) {
 				t.Errorf("keywords_only=%s: q=%s answers %v; want %s, which writes it", mode, q, got, key)
 			}
 		}
-		for _, q := range []string{`"bravo charlie"`, `"zulu alpha"`} {
+		for _, q := range []string{`"bravo charlie"`, `"zulu alpha"`, `"bravo and charlie"`, `"zulu of alpha"`} {
 			if got := ids(q, mode); slices.Contains(got, key) {
 				t.Errorf("keywords_only=%s: q=%s answers %v, though %s never writes that phrase", mode, q, got, key)
 			}

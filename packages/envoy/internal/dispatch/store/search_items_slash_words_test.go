@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,14 +65,16 @@ func TestSearchSlashWordsAreTheWordsOfTheParsersFileTokens(t *testing.T) {
 	}
 }
 
-// search_vector_with_words leaves one empty position before the first token's words and one
-// between a token's words and the next token's, so a quoted phrase matches no two words the item
-// never writes side by side: not the text's last word and the first word added, and not one
-// token's last word and the next one's first. A token's own words stay side by side, so
-// `"legion envoy"` still matches `Dispatch/Legion/Envoy`, and the text's own phrase still matches.
+// search_vector_with_words leaves eight empty positions before the first token's words and
+// between a token's words and the next token's, so a quoted phrase matches no words the item
+// never writes in that order, not the text's last word and the first word added, and not one
+// token's last word and the next one's first, unless it writes eight stop words in a row between
+// them. A token's own words stay side by side, so `"legion envoy"` still matches
+// `Dispatch/Legion/Envoy`, and the text's own phrases still match.
 //
-// Negative control: `vector || to_tsvector('english', words)`, with no gap, gives `zulu` and
-// `alpha` the positions 6 and 7, and fails the vector and both phrases the item never writes.
+// Negative control: one stop word before each line, the gap of the change's second form, gives
+// `bravo` and `charlie` the positions 9 and 11, and fails the vector, `"bravo and charlie"` and
+// `"zulu of alpha"`; no gap at all fails the side-by-side phrases too.
 func TestSearchVectorWithWordsLeavesAGapBeforeEachTokensWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,15 +85,22 @@ func TestSearchVectorWithWordsLeavesAGapBeforeEachTokensWords(t *testing.T) {
 		text).Scan(&vector); err != nil {
 		t.Fatalf("search_vector_with_words: %v", err)
 	}
-	if want := `'alpha':8 'alpha/bravo':3 'bravo':9 'charli':11 'charlie/delta':5 'delta':12 'note':1 'zulu':6`; vector != want {
+	if want := `'alpha':15 'alpha/bravo':3 'bravo':16 'charli':25 'charlie/delta':5 'delta':26 'note':1 'zulu':6`; vector != want {
 		t.Errorf("the vector of %q = %s, want %s", text, vector, want)
 	}
 	for phrase, want := range map[string]bool{
-		"zulu alpha":         false,
-		"bravo charlie":      false,
-		"alpha bravo":        true,
-		"charlie delta":      true,
-		"then charlie/delta": true,
+		"zulu alpha":           false,
+		"bravo charlie":        false,
+		"zulu of alpha":        false,
+		"bravo and charlie":    false,
+		"notes in alpha/bravo": true,
+		"alpha bravo":          true,
+		"charlie delta":        true,
+		"then charlie/delta":   true,
+		// Seven stop words in a row fall short of the gap; eight span it, the bound the
+		// documentation states.
+		"bravo and the of a an to in charlie":    false,
+		"bravo and the of a an to in on charlie": true,
 	} {
 		var matches bool
 		if err := store.Pool.QueryRow(ctx, `
@@ -398,9 +409,28 @@ func nameOfTheReleaseBefore(text string) string {
 	}), " ")
 }
 
-// writeIssuesAsTheReleaseBefore is a batch of the release before's worker: it takes the queue and
-// writes the named issues' rows from the store's own read, with that release's name and upsert.
-func writeIssuesAsTheReleaseBefore(t *testing.T, store *Store, keys ...string) {
+// documentNameOfTheReleaseBefore is SearchNameOfDocument as the release before 20261217015906 has
+// it: its words keep `/`, so a name holding one never equals its slug's words, and the slug's
+// words are never left out as the name's.
+func documentNameOfTheReleaseBefore(name, slug string) string {
+	stem, extension := documentNameExtension(name)
+	nameWords, slugWords := nameOfTheReleaseBefore(stem), nameOfTheReleaseBefore(slug)
+	if extension != "" {
+		slugWords = strings.TrimSuffix(slugWords, " "+extension)
+	}
+	switch {
+	case slugWords == "" || slugWords == nameWords:
+		return nameWords
+	case nameWords == "":
+		return slugWords
+	}
+	return nameWords + " " + slugWords
+}
+
+// writeAsTheReleaseBefore is a batch of the release before's worker: it takes the queue and
+// writes the rows of the named issues or documents from the store's own read, with that
+// release's name and upsert.
+func writeAsTheReleaseBefore(t *testing.T, store *Store, kind string, ids ...string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := store.Pool.Begin(ctx)
@@ -411,30 +441,43 @@ func writeIssuesAsTheReleaseBefore(t *testing.T, store *Store, keys ...string) {
 	if _, err := tx.Exec(ctx, `delete from search_items_queue`); err != nil {
 		t.Fatalf("take the queue: %v", err)
 	}
-	source, _, err := searchItemSourceOf("issue")
+	source, _, err := searchItemSourceOf(kind)
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := readSearchItems(ctx, tx, source, source.byIDsQuery, keys)
-	if err != nil || len(items) != len(keys) {
-		t.Fatalf("read the issues %v: %d rows, %v", keys, len(items), err)
+	items, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
+	if err != nil || len(items) != len(ids) {
+		t.Fatalf("read the %s rows %v: %d rows, %v", kind, ids, len(items), err)
 	}
-	var kinds, ids, nodeKinds, nodeIDs, names, texts, searches []string
+	var kinds, keys, nodeKinds, nodeIDs, names, texts, searches []string
 	var projectKeys, issueKeys, authors []*string
 	var writtenAts []time.Time
 	for _, item := range items {
-		var title string
-		if err := tx.QueryRow(ctx, `select title from issues where key = $1`, item.id).Scan(&title); err != nil {
-			t.Fatalf("read the title of %s: %v", item.id, err)
+		var name string
+		switch kind {
+		case "issue":
+			var title string
+			if err := tx.QueryRow(ctx, `select title from issues where key = $1`, item.id).Scan(&title); err != nil {
+				t.Fatalf("read the title of %s: %v", item.id, err)
+			}
+			name = nameOfTheReleaseBefore(item.id + " " + title)
+		case "document":
+			var documentName, slug string
+			if err := tx.QueryRow(ctx, `select name, slug from artifacts where id = $1::uuid`, item.id).Scan(&documentName, &slug); err != nil {
+				t.Fatalf("read the name of %s: %v", item.id, err)
+			}
+			name = documentNameOfTheReleaseBefore(documentName, slug)
+		default:
+			t.Fatalf("the release before's name of a %s is not written here", kind)
 		}
-		kinds, ids = append(kinds, item.kind), append(ids, item.id)
+		kinds, keys = append(kinds, item.kind), append(keys, item.id)
 		projectKeys, issueKeys, authors = append(projectKeys, item.projectKey), append(issueKeys, item.issueKey), append(authors, item.author)
 		writtenAts, nodeKinds, nodeIDs = append(writtenAts, item.writtenAt), append(nodeKinds, item.nodeKind), append(nodeIDs, item.nodeID)
-		names = append(names, nameOfTheReleaseBefore(item.id+" "+title))
+		names = append(names, name)
 		texts, searches = append(texts, item.text), append(searches, item.search)
 	}
 	if _, err := tx.Exec(ctx, searchItemsUpsertOfTheReleaseBefore,
-		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches); err != nil {
+		kinds, keys, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches); err != nil {
 		t.Fatalf("write as the release before: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -466,7 +509,7 @@ func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 
 	seedSearchItemsExec(t, store, "an edit of the issue", `update issues set title = title || ' (edited)' where key = $1`, edited)
 	created := seedSearchItemsIssue(t, store, 3, "Plan the move to cybermonklabs/legion")
-	writeIssuesAsTheReleaseBefore(t, store, edited, created)
+	writeAsTheReleaseBefore(t, store, "issue", edited, created)
 
 	for key, words := range map[string]string{edited: "\nDispatch Legion Envoy", created: "\ncybermonklabs legion"} {
 		var text, name string
@@ -482,4 +525,126 @@ func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 		}
 	}
 	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
+}
+
+// The release before keeps `/` in a document's name, so it never reads the slug's words as the
+// name's and writes them a second time: `Dispatch/Legion` with the slug `dispatch-legion` is
+// `dispatch/legion dispatch legion` there and `dispatch legion` here. The trigger stores the
+// release before's name as this build's: once `/` is a space, a name that is two equal halves,
+// the second of them the slug's words, keeps one, whether or not the slug spells the name's
+// extension. A name of two equal halves whose second is not the slug's words is this build's
+// name too, and keeps both.
+//
+// Negative control: the trigger without the halving stores `dispatch legion dispatch legion` for
+// the first two documents; a halving that does not read the slug stores `a b` for the last.
+func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	if got, want := documentNameOfTheReleaseBefore("Dispatch/Legion", "dispatch-legion"), "dispatch/legion dispatch legion"; got != want {
+		t.Fatalf("the release before's name of Dispatch/Legion = %q, want %q", got, want)
+	}
+	documents := map[string]string{}
+	for _, d := range []struct{ name, slug, want string }{
+		{"Dispatch/Legion", "dispatch-legion", "dispatch legion"},
+		{"Dispatch/Legion.md", "dispatch-legion-md", "dispatch legion"},
+		{"Dispatch/Legion", "release-notes", "dispatch legion release notes"},
+		{"A/B A", "b", "a b a b"},
+	} {
+		if got := SearchNameOfDocument(d.name, d.slug); got != d.want {
+			t.Fatalf("SearchNameOfDocument(%q, %q) = %q, want %q", d.name, d.slug, got, d.want)
+		}
+		id := seedSearchItemsRow(t, store, "document "+d.name, `
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('SRCH', $1, $2, 'doc', $3) returning id::text`, d.slug, d.name, searchItemsAlice)
+		seedSearchItemsVersion(t, store, id, 1, "Notes on the move.")
+		documents[id] = d.want
+	}
+	ids := slices.Collect(maps.Keys(documents))
+	writeAsTheReleaseBefore(t, store, "document", ids...)
+	for id, want := range documents {
+		var name string
+		if err := store.Pool.QueryRow(ctx, `select name from search_items where kind = 'document' and id = $1`, id).Scan(&name); err != nil {
+			t.Fatalf("read the name of %s: %v", id, err)
+		}
+		if name != want {
+			t.Errorf("document %s after the release before wrote it: name %q, want %q, this build's", id, name, want)
+		}
+	}
+	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
+}
+
+// The trigger leaves a row that already holds its words as it is: the words of a text that ends
+// with its words are those words again, since a word holds no `/` and a URL holds no punctuation
+// at its end, so a second firing adds nothing to the text or the vector, and a name with no `/`
+// is left alone. Deleting every row and inserting the stored values again, as a data-only restore
+// does, gives back the same rows: an issue and a document whose names held `/`, a comment with a
+// path, a comment whose URL ends a markdown link and a sentence, and every other kind.
+//
+// Negative control: the trigger that appends the words whatever the text ends with doubles the
+// words of every row that has them, failing the text and the vector.
+func TestSearchItemsWordsTriggerLeavesARowThatHoldsItsWordsAsItIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItems(t, store)
+	seedSearchItemsIssue(t, store, 2, "Write the spec for Dispatch/Legion/Envoy")
+	seedSearchItemsRow(t, store, "a comment with a path and a linked URL", `
+		insert into comments (issue_key, author, body)
+		values ('SRCH-1', $1, 'See packages/envoy/internal/search.go and [the fix](https://github.com/example/orrery/pull/7).')
+		returning id::text`, searchItemsBob)
+	document := seedSearchItemsRow(t, store, "a document named with a slash", `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SRCH', 'dispatch-legion', 'Dispatch/Legion', 'doc', $1) returning id::text`, searchItemsAlice)
+	seedSearchItemsVersion(t, store, document, 1, "Moved to cybermonklabs/legion.")
+	drainSearchItems(t, store)
+
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const columns = `kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search`
+	var stored, withWords int
+	if _, err := tx.Exec(ctx, `create temporary table stored on commit drop as select `+columns+` from search_items`); err != nil {
+		t.Fatalf("keep the stored rows: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		select count(*), count(*) filter (where position(E'\nDispatch Legion Envoy' in text) > 0 or text like '%' || E'\ngithub.com/example/orrery/pull/7')
+		  from stored`).Scan(&stored, &withWords); err != nil {
+		t.Fatalf("count the stored rows: %v", err)
+	}
+	if withWords != 2 {
+		t.Fatalf("%d of the %d stored rows end with the words the test reads; want 2, so a second firing has words to double", withWords, stored)
+	}
+	if _, err := tx.Exec(ctx, `delete from search_items`); err != nil {
+		t.Fatalf("delete the rows: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into search_items (`+columns+`) select `+columns+` from stored`); err != nil {
+		t.Fatalf("insert the stored rows again: %v", err)
+	}
+	rows, err := tx.Query(ctx, `
+		select s.kind, s.id, s.name, s.text, s.search::text,
+		       coalesce(again.name, '<no row>'), coalesce(again.text, '<no row>'), coalesce(again.search::text, '<no row>')
+		  from stored s left join search_items again using (kind, id)
+		 where (again.name, again.text, again.search) is distinct from (s.name, s.text, s.search)`)
+	if err != nil {
+		t.Fatalf("compare the rows: %v", err)
+	}
+	defer rows.Close()
+	changed := 0
+	for rows.Next() {
+		var kind, id, name, text, search, againName, againText, againSearch string
+		if err := rows.Scan(&kind, &id, &name, &text, &search, &againName, &againText, &againSearch); err != nil {
+			t.Fatalf("read a changed row: %v", err)
+		}
+		changed++
+		t.Errorf("%s %s inserted again: name %q, text %.200q, search %.200q; stored name %q, text %.200q, search %.200q",
+			kind, id, againName, againText, againSearch, name, text, search)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("compare the rows: %v", err)
+	}
+	t.Logf("%d rows inserted again, %d changed", stored, changed)
 }
