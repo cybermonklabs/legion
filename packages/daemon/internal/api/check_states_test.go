@@ -289,6 +289,30 @@ func TestATestersRepeatAfterItsVerdictMovedTheIssueIsAlreadyRecordedOnlyWithTheS
 	}
 }
 
+// Where the daemon holds the passing states of the issue's checks at the head, a tester's
+// completion whose test record carries no serial is still decided by its verdict alone: the route
+// takes no serial from the states it holds. With no verdict it is refused 400
+// TESTER_VERDICT_REQUIRED and the issue stays in testing; with the verdict fail it is taken and
+// the issue returns to implementing, though every held state passes.
+func TestHeldStatesGiveNoSerialToATestRecordThatCarriesNone(t *testing.T) {
+	const issue = "LEGION-208"
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, issue, phase.Testing)
+	seedPullRequest(t, h, issue, headSHA)
+	tester := newLiveClaim(t, h, issue, claim.RoleTester)
+	testedAs(t, h, issue, headSHA, true)
+	written := tester.writeUnserialedTestHandoff(1)
+	req := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.", Commit: headSHA,
+		HandoffID: written, HandoffVersion: 1}
+
+	refused(t, h.complete(req), http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
+	assertIssuePhase(t, h, phase.Testing)
+
+	req.Verdict = "fail"
+	completion(t, h.complete(req))
+	assertIssuePhase(t, h, phase.Implementing)
+}
+
 // Where the tester's test record carries no serial, its verdict decides, and its failed inputs
 // follow the verdict as a review's do: a pass naming one is refused 409 FAILED_TASKS_NEED_FAILURE
 // and records nothing, and a fail naming it is taken, its fact carrying both.

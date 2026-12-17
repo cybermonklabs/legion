@@ -1395,9 +1395,6 @@ type stepClaimant struct {
 	// inTurn is whether the session is in a turn the walk began on it (send's agent_start, until
 	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
 	inTurn bool
-	// taken is the message of each prompt take returned, oldest first: every task the walk took for
-	// this claim (tasksTaken).
-	taken []string
 	// alone is the delivery of each task the pane took to work in a turn of its own (workAlone),
 	// oldest first.
 	alone      []string
@@ -1805,13 +1802,10 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 // model answering first (answer, startTurn): the claim's machine reads a connection's frames in
 // order, so once the turn's start shows the claim working, the answer before it has been read too.
 // It answers the prompt that carried the task, which a walk reads where it holds what the claim
-// was told, and keeps its message among the tasks taken (tasksTaken).
+// was told.
 func (c *stepClaimant) take() shimwire.Prompt {
 	c.r.t.Helper()
 	prompt := c.receive()
-	c.mu.Lock()
-	c.taken = append(c.taken, prompt.Message)
-	c.mu.Unlock()
 	c.answer()
 	c.startTurn(prompt)
 	return prompt
@@ -1853,13 +1847,6 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
-}
-
-// tasksTaken is the message of every task take returned for this claim, oldest first.
-func (c *stepClaimant) tasksTaken() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.taken)
 }
 
 // beginAtArrival begins the turn of prompt, which arrived while the pane was in no turn

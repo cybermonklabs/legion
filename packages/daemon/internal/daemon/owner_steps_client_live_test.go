@@ -49,18 +49,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// clientPlan is the plan every issue of the run is given: one task a, the planner, the implementer
-// and the tester. A tester's returnTo 1 then names the planner, a step before the first
-// implementation step before the tester, which is where a fail with no step named goes.
-var clientPlan = []string{"planner", "implementer", "tester"}
-
-// toImplementing opens the walk's issue's gate and runs its planner, which leaves the issue in
-// implementing with the implementer launched.
-func (l *ownerStepsClientLive) toImplementing() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	l.runStep("planner", answerPass, phase.Implementing)
-}
+// clientPlan is the plan every issue of the run is given: one task a, the implementer then the
+// tester, so a failed tester's returnTo has an earlier step to name.
+var clientPlan = []string{"implementer", "tester"}
 
 // ownerStepsClientLive is one run: the rig over its issues, the checkout the client runs from, the
 // tree and contract of the release before, which older-client-tree builds, and the home, the git
@@ -177,7 +168,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// A phase worker's grant is refused ARCHITECT_REQUIRED on both routes; the control is the
 	// architect's grant on the same call, which the same check must not pass.
 	l.check("client-phase-worker-refused", func() {
-		l.toImplementing()
+		l.openGate(phase.Implementing)
 		implementer := l.worker(claim.RoleImplementer)
 		register := l.client(l.root, implementer, "register_plan", map[string]any{"issue": planned, "artifactId": plan, "version": 1}, nil)
 		stop := l.client(l.root, implementer, "stop_task", map[string]any{"issue": planned, "task": "a"}, nil)
@@ -194,8 +185,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 	})
 
-	// handoff_complete with verdict fail and returnTo 1 from a failed tester returns the task to the
-	// planner, where a fail with no step named returns it to the implementer.
+	// handoff_complete with returnTo from a failed tester returns the task to that step.
 	l.check("client-return-to", func() {
 		l.implement()
 		tester := l.worker(claim.RoleTester)
@@ -205,14 +195,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the tester's handoff_complete with verdict fail and return_to 1 %s, want it taken", outcome)
 		}
 		tester.endTurn()
-		l.waitPhase(phase.Planning)
-		starts := l.stepStarts()
-		if !slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(s, "a step 1 starts 2 ") }) ||
-			!slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(s, "a step 2 starts 1 ") }) {
-			t.Fatalf("%s's step starts after the return are %v, want task a's step 1, the planner, started a second time and step 2, the implementer, once", planned, starts)
+		l.waitPhase(phase.Implementing)
+		if starts := l.stepStarts(); !slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(s, "a step 1 starts 2 ") }) {
+			t.Fatalf("%s's step starts after the return are %v, want task a's step 1 started a second time", planned, starts)
 		}
-		l.note("executePhaseOp handoff_complete {verdict fail, return_to 1} by the tester: %s; %s stands in planning, task a's step 1 started again and step 2 not (%v)",
-			outcome, planned, starts)
+		l.note("executePhaseOp handoff_complete {verdict fail, return_to 1} by the tester: %s; %s stands in implementing, task a's step 1 started again (%v)",
+			outcome, planned, l.stepStarts())
 	})
 
 	// The control of returnTo: a place that is not earlier in the task is refused, so the field
@@ -222,18 +210,18 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.check("control-client-return-to-refused", func() {
 		l.on(returnRefused)
 		l.givePlan(clientPlan...)
-		l.toImplementing()
+		l.openGate(phase.Implementing)
 		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 3}, l.report(tester))
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 2}, l.report(tester))
 		if err := refused(outcome, http.StatusConflict, "RETURN_REFUSED"); err != nil {
-			t.Fatalf("return_to 3, the tester's own place: %v", err)
+			t.Fatalf("return_to 2, the tester's own place: %v", err)
 		}
 		if got := phase.Phase(l.d.state().Issues[returnRefused].Phase); got != phase.Testing {
 			t.Fatalf("%s stands in %s after the refused return, want testing", returnRefused, got)
 		}
-		l.note("control: handoff_complete {verdict fail, return_to 3} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
+		l.note("control: handoff_complete {verdict fail, return_to 2} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
 		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
 		if !taken.OK {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
@@ -259,7 +247,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.check("older-client-reads", func() {
 		l.on(older)
 		l.givePlan(clientPlan...)
-		l.toImplementing()
+		l.openGate(phase.Implementing)
 		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
@@ -316,7 +304,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.check("client-stop-task", func() {
 		l.on(stopped)
 		l.givePlan(clientPlan...)
-		l.toImplementing()
+		l.openGate(phase.Implementing)
 		l.implement()
 		l.worker(claim.RoleTester).take()
 		absent := l.client(l.root, l.worker(claim.RoleArchitect), "stop_task", map[string]any{"issue": stopped, "task": "zz"}, nil)
@@ -539,21 +527,13 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 }
 
 // report is what c's pane's handoff record answers for its completion: a record of its phase
-// written to Dispatch under its own session now, and for the tester the head it tested, at which
-// the testing move reads the check states.
+// written to Dispatch under its own session now.
 func (l *ownerStepsClientLive) report(c *stepClaimant) map[string]any {
 	l.t.Helper()
 	word := map[claim.Role]string{claim.RoleTester: "test", claim.RoleImplementer: "implement"}[c.role]
-	head := l.headOf(c.issue)
+	head := l.fixture.Run(l.workspaces[c.issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 	id, version := l.writeHandoffBodyOf(c.issue, c.session, word, string(headBody(c.issue, word, head)))
 	return map[string]any{"commit": head, "handoffId": id, "handoffVersion": version}
-}
-
-// headOf is the commit issue's working copy stands on, the head its pull request names: each
-// completion reports it, and the testing move reads the check states the store holds there.
-func (l *ownerStepsClientLive) headOf(issue string) string {
-	l.t.Helper()
-	return l.fixture.Run(l.workspaces[issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 }
 
 // waitHeld waits for key to stand held with holdReason reason in the state this contract serves.

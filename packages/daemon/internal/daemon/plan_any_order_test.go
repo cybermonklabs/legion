@@ -125,6 +125,9 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 			t.Fatalf("%s's implementer was told %q after the tester failed the task, want the tester's report %q", r.key, told, want)
 		}
 	}
+	if strings.Contains(told, "Tester's verdict") {
+		t.Fatalf("%s's implementer was told %q after the tester failed the task, want no tester's verdict: the tester's record holds its report", r.key, told)
+	}
 	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
 		t.Fatalf("%s's implementer was launched %v by the time it took the task again, want its first launch alone: it starts again in its session", r.key, launches)
 	}

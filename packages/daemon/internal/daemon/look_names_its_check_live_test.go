@@ -2,7 +2,7 @@
 
 // The production look's report goes through executePhaseOp and its real daemon client under
 // bun, against a whole booted daemon and a real Dispatch of this checkout. The check identity
-// comes from the task the fake runtime took, never from the store. Each outcome is read
+// comes from the task the fake runtime took, never from the store. Both outcomes are read
 // through the operator's own `legion state --json` command.
 package daemon
 
@@ -79,7 +79,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.check("control-client-look-unnamed", func() {
 		// Without check_opened_at the plugin prepares the tester's phase completion.
 		report := l.report(tester)
-		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked"}, report)
+		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}
@@ -88,22 +88,6 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 			t.Fatalf("after unnamed report: phase %s, check %+v; want the named issue's first look still open", got.Phase, got.Check)
 		}
 		l.note("unnamed report: %s; legion state --json: look 1 still open at %s", outcome, got.Check.OpenedAt.Format(time.RFC3339Nano))
-	})
-	l.check("client-look-unnamed-with-a-verdict", func() {
-		// The same report with the verdict pass is a tester's phase completion that carries a
-		// verdict. The tool sends it, since only the daemon's read of the test record can tell
-		// whether the verdict decides, and the daemon refuses it as it refuses the report with none:
-		// no look of the open check serves it. Look 1 stays open.
-		report := l.report(tester)
-		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
-		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
-			t.Fatalf("unnamed report with the verdict pass: %v", err)
-		}
-		got := state()
-		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
-			t.Fatalf("after unnamed report with the verdict pass: phase %s, check %+v; want the named issue's first look still open", got.Phase, got.Check)
-		}
-		l.note("unnamed report with the verdict pass: %s; legion state --json: look 1 still open at %s", outcome, got.Check.OpenedAt.Format(time.RFC3339Nano))
 	})
 	l.check("client-look-named", func() {
 		wake := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Microsecond)

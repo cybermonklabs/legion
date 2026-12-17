@@ -1,21 +1,10 @@
 # role-holders-real-sessions.sh
 
 ```sh
-LEGION_OMP_PATH="$LEGION_TEST_OMP" \
+LEGION_OMP_PATH=/opt/omp/bin/omp \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  RH_MODE='' bash scripts/e2e/role-holders-real-sessions.sh [DRIVER]
+  RH_MODE=<"" | owed | r4 | landed | stale> bash scripts/e2e/role-holders-real-sessions.sh [DRIVER]     # → "role holders real sessions e2e: PASS in <n>s", exit 0
 ```
-
-`LEGION_TEST_OMP` in this command names the absolute executable path of the build `.omp-pin` pins, as exported by `.github/actions/install-omp`.
-Use the complete default mode, `RH_MODE=''`, to check the tester's completion; the other modes do not run `1d-a-role-the-daemon-starts-is-listed`.
-That step writes the tester's `test` handoff under its real session, naming the same full-SHA head as the seeded pull request and GitHub stand-in.
-The real plugin then calls `handoff_complete` with the verdict `pass`, the daemon moves the issue from testing to reviewing, and the reviewer the daemon starts must ready its real pane.
-
-The host needs `go`, `awk`, `bash`, `tar`, `bun`, `jj`, `git` and `python3`, the checkout's `node_modules` from `bun install --frozen-lockfile`, and libpq for the loopback-DSN guard.
-The PostgreSQL role must be able to create and drop the run's databases, and the server must offer pgvector.
-`LEGION_E2E_NATS_BIN` can name a supplied `nats-server`; otherwise the script installs its pinned server.
-All model and GitHub endpoints are loopback stand-ins, and Dispatch's token is minted inside the run.
-No model, GitHub or deployed Dispatch credential is needed.
 
 The live proof of role-holder publication with real role sessions: after each start of a role and each end of a claim, Dispatch's set of an issue's role sessions (`GET /api/v1/issues/<key>/role-holders`) names each session that holds a role, and no other.
 Each step compares that set with what the daemon's own operator listing says is live for the issue at that moment, and every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
@@ -48,8 +37,4 @@ The driver builds `legion` and Dispatch from the checkout when it starts, and a 
 
 `ROLE_HOLDERS_REAL_SESSIONS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output.
 The run around the driver is [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s.
-Mode `""` runs 59 Oh My Pi processes, so it does not run in a shared issue pod or on a GitHub-hosted runner.
-In the build cluster, run it as a credential-free `builds` Job submitted through the MultiKueue manager.
-Profile this workload before choosing its resources, set the Job's deadline within its class's limit, and keep the script's 40-minute driver bound.
-Keep the complete default run, including the fleet and restart checks, and require the script's final PASS and the driver's `--- PASS: TestRoleHoldersRealSessionsLive (` line.
-These are verification instructions, not a recorded run of the repaired completion.
+Mode `""` runs 59 Oh My Pi processes, so it runs on a devbox or a pod with the memory for them, and not on a GitHub-hosted runner.

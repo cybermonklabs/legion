@@ -477,7 +477,7 @@ func (r *ownerStepsRig) ownersTextOverThePlannersBlocks() {
 	}
 	r.takesOne(doc, 4, "default", stepAt(3, claim.RoleTester))
 	r.standsAsItWas("version 4 given again", "default", before)
-	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "the criteria read pass", Commit: stepRecordsHead}, phase.Testing)
+	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "the criteria read pass", Verdict: "pass", Commit: stepRecordsHead}, phase.Testing)
 	reviewer.endTurn()
 	r.approve(reviewer, r.number)
 	r.waitPhase(phase.Accepting)

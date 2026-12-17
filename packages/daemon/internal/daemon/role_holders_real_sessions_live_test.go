@@ -95,7 +95,7 @@ type rhrRun struct {
 	// panes is each claim's own model endpoint, by token.
 	panes map[claim.Token]*rhrPane
 	// tester is the U tester's one armed call: its testing turn calls the legion tool's
-	// handoff_complete with verdict pass once the step writes its test record.
+	// handoff_complete with verdict pass once the step lets the turn go.
 	tester *paneCall
 	// t1 and u are in testing on open pull requests; v to z are in planning; bulk is the fleet.
 	t1, u, v, w, x, y, z string
@@ -209,9 +209,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 	overlays := r.writeProfile(work, home, profile)
 
 	rt := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
-	// The tester's legion tool takes a completion only from the issue's working copy, which Provision
-	// makes at the canonical path of its repository.
-	rt.canonicalWorkspaces(liveRepo)
 	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	// Each pane is told the real Dispatch, as the tmux runtime tells every pane its daemon's.
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
@@ -220,7 +217,7 @@ func newRHRRun(t *testing.T) *rhrRun {
 	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
 	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm("Issue: "+r.u+". Phase: testing.",
-		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes.", "verdict": "pass"}, true)
+		map[string]any{"op": "handoff_complete", "summary": "Tested the change: it passes.", "verdict": "pass"}, true)
 
 	r.seed()
 	if r.mode == "" {
@@ -373,9 +370,8 @@ func (r *rhrRun) seed() {
 	t := r.t
 	// U's tester passes, and the reviewer that pass starts is launched at the head the record holds,
 	// a full commit ID, over the base tip GitHub answers for that pull request (readReviewBase), so
-	// GitHub answers U's pull request whole. Each seeded head is a full commit ID of its issue, and
-	// U's is the head its tester's test record names (daemonStartedRole).
-	u := handoffRecordsPull{number: r.prNumber(r.u), branch: "legion/" + r.u, head: headCommit(r.u, "test"), base: headCommit(r.u, "base tip")}
+	// GitHub answers U's pull request whole. Each seeded head is a full commit ID of its issue.
+	u := handoffRecordsPull{number: r.prNumber(r.u), branch: "legion/" + r.u, head: headCommit(r.u, "test round"), base: headCommit(r.u, "base tip")}
 	r.github = handoffRecordsDaemonGitHub(t, u.branch, u.number, &handoffRecordsHead{sha: u.head}, u)
 	ctx := context.Background()
 	issues := r.seededIssues()
@@ -391,7 +387,7 @@ func (r *rhrRun) seed() {
 			}
 			if s.pr != 0 {
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
-					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: "legion/" + s.key, HeadSHA: headCommit(s.key, "test"), Failing: []string{},
+					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: "legion/" + s.key, HeadSHA: headCommit(s.key, "test round"), Failing: []string{},
 				}); err != nil {
 					return err
 				}
@@ -1087,22 +1083,20 @@ func (r *rhrRun) endByStop() {
 }
 
 // A role the daemon starts itself: the real tester's own legion tool completes testing with a
-// pass, naming its test record's full-SHA head, the issue moves to reviewing, and the daemon
-// launches the reviewer, whose real pane readies.
+// pass, the issue moves to reviewing, and the daemon launches the reviewer, whose real pane readies.
 func (r *rhrRun) daemonStartedRole() {
 	tester := r.up(claim.RoleTester, r.u)
 	r.converge(r.u, 90*time.Second)
 	task := r.tester.awaitReached(r.t, paneReady)
 	r.note("the U tester's pane is in the turn its testing task began, held at its model endpoint: %q", task)
-	head := headCommit(r.u, "test")
 	status, answer := r.dispatch.agentPost("/api/v1/issues/"+r.u+"/handoffs/test", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.Session},
-		"body":  string(headBody(r.u, "test", head)),
+		"body":  fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": \"test\", \"issue\": %q, \"summary\": \"the acceptance tester's pass\", \"proof\": [{\"criterion\": \"live\", \"observed\": \"pass\"}]}\n", r.u),
 	})
 	if status != http.StatusCreated {
 		r.t.Fatalf("write the test handoff as %s = %d %s", tester.Session, status, answer)
 	}
-	r.note("the test handoff of %s is written as the tester's own session %s at head %s", r.u, tester.Session, head)
+	r.note("the test handoff of %s is written as the tester's own session %s", r.u, tester.Session)
 	r.tester.release()
 	result := r.tester.awaitResult(r.t, 2*time.Minute)
 	r.note("the tester's turn called legion handoff_complete; the tool answered (error %t): %s", result.isError, result.text)
