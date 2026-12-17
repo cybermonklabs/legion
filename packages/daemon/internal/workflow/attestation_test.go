@@ -1730,3 +1730,48 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 		t.Fatalf("C's reviewer was told %d times that the failure is main's, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
 	}
 }
+
+// C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
+// While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
+// into the issue's base, the failure names only merged work, so it is main's: C is not sent back,
+// and C's reviewer is told once that the failure is main's.
+//
+// The fault it catches is the review path asking whether a failure is main's only for a task that
+// implements nothing, so an implementing task's own review sends merged work back.
+func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{false, true} {
+		name := "its pull request open"
+		if merged {
+			name = "its pull request merged"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			pr := f.pulls["c"]
+			if merged {
+				pr.State = record.PullRequestMerged
+				seedPR(t, f.pool, pr)
+			}
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+				CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C fails."}
+			mustTake(t, "the rejection of C's own review", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			returned := c.Place == stepPlace(1) || c.Counts.Pass > 0
+			told := 0
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+					told++
+				}
+			}
+			if !merged && (!returned || told != 0) {
+				t.Fatalf("C, its pull request open, after its own review's rejection = %+v, told %d times; want it returned, told nothing", c, told)
+			}
+			if merged && (returned || told != 1) {
+				t.Fatalf("C, its own pull request merged, after its own review's rejection = %+v, told %d times; want it not sent back, told once", c, told)
+			}
+		})
+	}
+}
