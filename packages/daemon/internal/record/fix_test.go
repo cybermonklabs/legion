@@ -275,7 +275,7 @@ func TestTheIssueReadsOnlyAFixWhoseEntryIsRaised(t *testing.T) {
 		return got.RunningFix
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		if n := runningFixOf(tx); n != 0 {
 			t.Fatalf("the issue with no fix names fix %d, want none", n)
 		}
@@ -305,71 +305,63 @@ func TestTheIssueReadsOnlyAFixWhoseEntryIsRaised(t *testing.T) {
 	})
 }
 
-// A fix's task is its issue's work while that fix runs, whatever phase the issue stands in: in
-// reviewing beside the review, and held for the fix. It is not once the fix ended, nor while
-// another fix runs, nor on another run. A task of no fix keeps the rule of today, which is the
-// control: an issue in reviewing holds a review's task and no implementer's.
-func TestAFixTaskHoldsWhileItsFixRuns(t *testing.T) {
+// The number of the fix that runs is the record's whatever phase the issue stands in: in reviewing
+// beside the review, and held for the fix, both the task's own read (Store.RunningFix) and the
+// issue's (Issue.RunningFix) name fix 1. Neither names it once it ended, the second fix's number
+// is the one named while that fix runs, and a task of another run names none. It is what the
+// daemon's rule of whether a fix's task stands reads (workflowRuntime.stepStands: a delivery of a
+// fix stands while that fix is its task's running fix, whatever phase).
+func TestTheRunningFixIsNamedWhateverTheIssueStandsIn(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
 	issue := issueFixture(fixIssue)
-	issue.Phase = phase.Reviewing
-	read := func(tx pgx.Tx) *Issue {
+	// named is the number of the fix of task a at generation 3 that the task's read and the
+	// issue's read name, failing where the two disagree.
+	named := func(tx pgx.Tx) int {
 		t.Helper()
 		got, err := records.Issue(ctx, tx, fixIssue)
 		must(t, err)
-		return got
+		fix, err := records.RunningFix(ctx, tx, fixIssue, 3, "a")
+		must(t, err)
+		running := 0
+		if fix != nil && fix.State == FixRunning {
+			running = fix.Fix
+		}
+		if got.RunningFix != running {
+			t.Fatalf("the issue names fix %d and its task's read fix %d, want one number", got.RunningFix, running)
+		}
+		return running
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: phase.Reviewing}))
 		must(t, records.PutFix(ctx, tx, readingFix(1)))
 		running := readingFix(1)
 		running.State, running.Entry = FixRunning, 7
 		must(t, records.UpdateFix(ctx, tx, running))
-		got := read(tx)
-		for _, tc := range []struct {
-			name       string
-			queuedFor  phase.Phase
-			generation uint64
-			fix        int
-			want       bool
-		}{
-			{"fix 1's task in reviewing", phase.Implementing, 3, 1, true},
-			{"fix 1's task of no run", phase.Implementing, 0, 1, true},
-			{"fix 1's task of another run", phase.Implementing, 2, 1, false},
-			{"fix 2's task while fix 1 runs", phase.Implementing, 3, 2, false},
-			{"an implementer's task of no fix in reviewing", phase.Implementing, 3, 0, false},
-			{"a reviewer's task of no fix in reviewing", phase.Reviewing, 3, 0, true},
-		} {
-			if holds := PhaseHolds(got, tc.queuedFor, tc.generation, tc.fix); holds != tc.want {
-				t.Errorf("PhaseHolds of %s = %t, want %t", tc.name, holds, tc.want)
-			}
+		if n := named(tx); n != 1 {
+			t.Errorf("the running fix with the issue in reviewing = %d, want 1", n)
 		}
-		held := issue
-		held.Phase, held.Hold = phase.Held, &Hold{From: phase.Reviewing, Reason: HoldForFix}
-		must(t, records.PutIssue(ctx, tx, held))
-		if got := read(tx); !PhaseHolds(got, phase.Implementing, 3, 1) {
-			t.Errorf("PhaseHolds of fix 1's task with the issue held for it = false, want true")
+		if fix, err := records.RunningFix(ctx, tx, fixIssue, 2, "a"); err != nil || fix != nil {
+			t.Errorf("the running fix of task a at generation 2 = %+v, %v; want none", fix, err)
+		}
+		must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: phase.Held, Hold: &Hold{From: phase.Reviewing, Reason: HoldForFix}}))
+		if n := named(tx); n != 1 {
+			t.Errorf("the running fix with the issue held for it = %d, want 1", n)
 		}
 		running.State = FixEnded
 		must(t, records.UpdateFix(ctx, tx, running))
-		if got := read(tx); PhaseHolds(got, phase.Implementing, 3, 1) {
-			t.Errorf("PhaseHolds of fix 1's task once fix 1 ended = true, want false")
+		if n := named(tx); n != 0 {
+			t.Errorf("the running fix once fix 1 ended = %d, want none", n)
 		}
 		second := readingFix(2)
 		must(t, records.PutFix(ctx, tx, second))
 		second.State = FixRunning
 		must(t, records.UpdateFix(ctx, tx, second))
-		got = read(tx)
-		if PhaseHolds(got, phase.Implementing, 3, 1) || !PhaseHolds(got, phase.Implementing, 3, 2) {
-			t.Errorf("PhaseHolds while fix 2 runs = %t for fix 1 and %t for fix 2, want false and true",
-				PhaseHolds(got, phase.Implementing, 3, 1), PhaseHolds(got, phase.Implementing, 3, 2))
+		if n := named(tx); n != 2 {
+			t.Errorf("the running fix while fix 2 runs = %d, want 2", n)
 		}
 	})
-	if !PhaseHolds(nil, phase.Implementing, 3, 1) {
-		t.Errorf("PhaseHolds of a fix's task on an issue the record does not hold = false, want true")
-	}
 }
 
 // A hand-over preserves both facts of its ongoing run, including selected-off. A fresh
@@ -713,7 +705,7 @@ func TestEnqueueFixStartKeepsTwoTasksApart(t *testing.T) {
 	})
 }
 
-// A step's binding to a branch beside a fix names that fix's number (StepStart.PushBranch), and
+// A step's binding to a branch beside a fix names that fix's number (Run.PushBranch), and
 // the text of the step reads that fix's pushes whichever fix of the task is the latest: FixAt
 // answers fix 1, ended, with its recorded push, while fix 2 runs; a number the task has not reached
 // and another generation's fix are none.

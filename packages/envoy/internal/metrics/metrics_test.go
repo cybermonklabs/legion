@@ -165,3 +165,34 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
 	}
 }
+
+// A declared series renders at 0 before its first rise, so a reader of the counter's rise from
+// the start reads it from the declaration. One Inc renders 1, and a Declare after it leaves the 1;
+// a series nothing declared and nothing raised does not render, and neither does an Add of 0,
+// which creates no series.
+func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
+	t.Parallel()
+	r := New()
+	wakes := r.NewCounter("envoy_test_wakes_total", "Wakes the test counts")
+	declared := [][2]string{{"kind", "agent_message"}, {"cause", "no_entry"}}
+	const sample = `envoy_test_wakes_total{kind="agent_message",cause="no_entry"} `
+	wakes.Add(0, declared...)
+	wakes.Add(0, [2]string{"kind", "role_message"}, [2]string{"cause", "not_a_legion_role"})
+	if body := scrape(t, r); strings.Contains(body, "envoy_test_wakes_total{") {
+		t.Fatalf("a series raised by 0 and declared by nothing renders:\n%s", body)
+	}
+	wakes.Declare(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"0\n") || strings.Contains(body, "role_message") {
+		t.Fatalf("the declared series does not render at 0 alone:\n%s", body)
+	}
+	wakes.Inc(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1\n") {
+		t.Fatalf("the declared series does not render 1 after one Inc:\n%s", body)
+	}
+	wakes.Declare(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1\n") {
+		t.Fatalf("a Declare after the Inc moved the series off 1:\n%s", body)
+	}
+	var unset *Counter
+	unset.Declare(declared...)
+}

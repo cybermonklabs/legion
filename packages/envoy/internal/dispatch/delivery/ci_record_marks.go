@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -55,9 +54,8 @@ const (
 // the CI reconcile reads). It writes nothing to the bucket and reads no record for the settler: it
 // is a push subscription, so the settler polls nothing and gains no writer of CI evidence.
 type recordWatch struct {
-	nats    *bus.Client
-	pool    *store.Pool
-	renames refs.Renames
+	nats *bus.Client
+	pool *store.Pool
 	// markAll says no intake reads the settlements of this process (no GitHub App key), so the
 	// watch marks a settlement-ready write too (recordOwesMark).
 	markAll bool
@@ -176,11 +174,11 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 }
 
 // recordWatchWrite is the one statement of a put of a record: it keeps when the record of the
-// head expires on the pull request's open row under every spelling of its repository
+// head expires on the pull request's open row under every case spelling of its repository
 // (ci_record_expires_at, moved later only, as the CI reconcile and the settler move it, and
 // written only where it moves), and, where $5 says the write owes a mark, marks the issues that
-// hold the open pull request (check_states_owe_pull_request). $1 is the repository's canonical
-// name, $2 the pull request's number, $3 the head, $4 the expiry and $5 the mark.
+// hold the open pull request (check_states_owe_pull_request). $1 is the repository as the record
+// names it, $2 the pull request's number, $3 the head, $4 the expiry and $5 the mark.
 const recordWatchWrite = `
 	with expiry as (
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
@@ -191,9 +189,9 @@ const recordWatchWrite = `
 
 // apply takes one put of a record: it decodes it as the listener's own copy does
 // (cistore.DecodeState, which drops a retired head and a record under another key than its
-// identity's), and writes recordWatchWrite for its pull request, under the repository's canonical
-// name (refs.Renames.Canonical), with the record's expiry, its put plus the bucket's age limit
-// (infinity where the bucket keeps records for ever), and the mark it owes (recordOwesMark). A put
+// identity's), and writes recordWatchWrite for its pull request, under the repository the record
+// names, with the record's expiry, its put plus the bucket's age limit (infinity where the bucket
+// keeps records for ever), and the mark it owes (recordOwesMark). A put
 // that does not decode, or names no pull request number, is no record of a head and is skipped.
 func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration) error {
 	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
@@ -212,7 +210,7 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	if maxAge > 0 {
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
 	}
-	repo := w.renames.Canonical(st.Owner + "/" + st.Repo)
+	repo := st.Owner + "/" + st.Repo
 	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
 	}

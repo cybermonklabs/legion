@@ -1,4 +1,4 @@
-// A copy of this directory for the tests of its catalogs (heads-scenarios.txt, askgate-cases.txt):
+// A copy of this directory for the tests of its catalog (heads-scenarios.txt):
 // a catalog edited in the copy reaches the copy's readers and no file of the checkout.
 import { randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -29,8 +29,6 @@ export function copyOfThisDirectory(into: string): string {
 const RUN_NAME_FILES = [
   "run-names.ts",
   "scored-runs-contracts.ts",
-  "askgate-cases.ts",
-  "askgate-cases.txt",
   "heads-scenarios.ts",
   "heads-scenarios.txt",
   "catalog-file.ts",

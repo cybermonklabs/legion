@@ -106,9 +106,9 @@ var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 // this claim retired, zero for a claim that has retired none, which is what says which run of the
 // issue its worker is on (supervise.Claim.ServingRun, which the silence sweep reads); given is the
 // phase entry the claim was last given work of (supervise.Claim.GivenEntry), which a start weighs
-// against the entry its role's phases row names (workflow.OwedEntry); agent is the role whose own
-// token the claim holds where that is not role, as a claim that took another role since it was
-// made does.
+// against the entry its role's run names (record.RunEntry, workflow.OwedEntry); agent is the role
+// whose own token the claim holds where that is not role, as a claim that took another role since
+// it was made does.
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState
@@ -240,6 +240,7 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
+	claimStore     func(supervise.Store) supervise.Store
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -301,11 +302,11 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	rt.Now = clock.Now
 	conns := fake.NewConns()
 	records := record.NewStore()
-	sup := newSupervisor(ctx, st, podUpdateProject, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.beforeDecision = opts.beforeDecision
 	// The supervision is built before the machines are, because the machines are handed one of
-	// its answers: which roles a launch installs no plugin for, which only the daemon's own
-	// configuration knows (supervise.Deps.NoPluginInstall). A test that moves a role onto another
+	// its answers: which claims a launch installs no plugin for, which only the daemon knows, from
+	// its configuration and the plan of each claim's issue (supervise.Deps.NoPluginInstall). A test that moves a role onto another
 	// backend writes rig.s.cfg, and the closure reads it when a registration asks.
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
@@ -325,7 +326,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// issue's record holds among them, so a supervision this rig relaunches keeps it: it
 		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
-			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), phaseHolds: w.phaseHolds},
+			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		// Where each role pushes at the round's ask, read through the rig's engine as the
@@ -333,6 +334,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// one with no fix, gets the zero push for every role.
 		updatePushes: w.updatePushes,
 		refreshGate:  supervise.NewRefreshGate(0),
+		// The daemon's one reader of a role of a plan, over the rig's store, as openSupervision
+		// wires it (daemon_supervision.go's supervisionOf.planRole): the walk judges each wait by
+		// it.
+		planRole: planRoleOf(st),
 	}
 	// The runtime's launches read the update round over a pod they would keep through the
 	// supervision, bound once it exists and before any machine is restored, as the daemon's boot
@@ -349,6 +354,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		StepStands: w.stepStands,
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
 		ClaimActivity:  st.ClaimActivity,
@@ -360,14 +366,19 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// (staleRegistration), and a rig that left it false would accept every stale registration
 		// whatever the rest of the rule says.
 		PluginRelaunchable: true,
-		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) },
-		RefreshGate:        supervise.NewRefreshGate(0),
-		WakePace:           pace,
-		Paused:             opts.paused,
-		PauseStopped:       opts.pauseStopped,
+		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
+			return noPluginInstall(ctx, s.cfg, s.backends, c)
+		},
+		RefreshGate:  supervise.NewRefreshGate(0),
+		WakePace:     pace,
+		Paused:       opts.paused,
+		PauseStopped: opts.pauseStopped,
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,
+	}
+	if opts.claimStore != nil {
+		sup.deps.Store = opts.claimStore(st)
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -1084,6 +1095,10 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 
 // A worker answers from inside a turn, and that turn ends a moment later. The replacement waits
 // for it: no role process is ended mid-turn.
+// The test waits for each worker's round before it answers. The sweep records the round on each
+// claim through that claim's own queue, so a claim may not hold the round yet; an answer sent
+// then carries no round, the round's record clears it, and the round would wait for an answer
+// that never comes.
 func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -1094,6 +1109,7 @@ func TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.tick()
@@ -2062,7 +2078,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	rt.Now = r.clock.Now
 	swept := r.pod.over(rt)
 	conns := fake.NewConns()
-	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
@@ -2074,6 +2090,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
 		applySweepFacts: r.s.applySweepFacts, updatePushes: r.s.updatePushes,
 		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	// The second daemon binds its own reading of the round over a pod to its runtime before it
 	// restores a machine, as the first did (newPodUpdateRigWith).
@@ -2344,7 +2361,7 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}
 
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		m, ok := rig.sup.Machine(rig.tokens[role])
 		if !ok {
@@ -2419,12 +2436,26 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	// A round held past its bound is what the notice is for: the runtime refuses its replacement.
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 
+	// The first sweep since the boot writes the round's reasons again on the implementer's claim
+	// (restateRoundReasons), a decision of its machine. That sweep runs before the bound and its
+	// decision is settled, so the sweep at the bound finds the machine free: a machine in a
+	// decision refuses the replacement's hold of its process (holdRoundMembers), and the round is
+	// told nothing until the next sweep.
+	rig.tick()
+	rig.awaitPosted(claim.RoleImplementer)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
 	rows := rig.rows(record.OutboxKindControllerNotice)
 	if len(rows) != 1 {
-		t.Fatalf("the controller was told %d times, want once past the round's bound", len(rows))
+		// The sweep logs each step that tells nobody (the walk's readings, the replacement's last
+		// word, a refused write), and the rig's buffer is the one place that line is.
+		var calls []string
+		for _, call := range rig.rt.Calls() {
+			calls = append(calls, call.Method)
+		}
+		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(rows), strings.Join(calls, " "), rig.logs.String())
 	}
 	var payload struct {
 		Update struct {
@@ -2603,7 +2634,7 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 				t.Fatalf("read the claims for the sweep: %v", err)
 			}
 
-			rig.s.refreshStalePlugins(claims, "sweep")
+			rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 
 			for _, role := range tc.relaunched {
 				rig.awaitClaim(role, "the worker a relaunch can carry past the contract to be relaunched", func(c supervise.Claim) bool {
@@ -2795,8 +2826,8 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	}
 
 	// No round is open yet: this is the boot pass, and the sweep that follows it.
-	rig.s.refreshStalePlugins(claims, "boot")
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(context.Background(), claims, "boot")
+	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	m, ok := rig.sup.Machine(rig.tokens[claim.RoleImplementer])
 	if !ok {
 		t.Fatal("the Claude Code worker is not supervised")

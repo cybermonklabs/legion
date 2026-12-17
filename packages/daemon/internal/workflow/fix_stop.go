@@ -53,7 +53,7 @@ func (e *Engine) dropFixWay(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return e.fixStopped(ctx, tx, issue, *fix, said)
 	}
 	ran := fix.State == record.FixRunning
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, w.ID)
 	if err != nil {
 		return err
 	}

@@ -1,10 +1,10 @@
 -- 20261206090020_check_states_owe_pull_request_heads.up.sql
 --
 -- A pull request head row inserted, moved to another head, opened, closed, merged, given to
--- another issue, renamed or deleted marks the check states owed of the issue it belonged to, the
--- issue it belongs to now, the issue of every row of the pull request under another spelling of
--- its repository, and the issues that hold the pull request by a link where it was or is open or
--- merged, or where an insert displaces such a row (check_states_owe_head,
+-- another issue, moved to another key or deleted marks the check states owed of the issue it
+-- belonged to, the issue it belongs to now, the issue of every row of the pull request under
+-- another spelling of its repository, and the issues that hold the pull request by a link where it
+-- was or is open or merged, or where an insert displaces such a row (check_states_owe_head,
 -- 20261206090012_check_states): the open heads are the heads a state is computed at, and the open
 -- and merged heads are where a result stands.
 --

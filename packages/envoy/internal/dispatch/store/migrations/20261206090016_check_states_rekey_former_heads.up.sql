@@ -3,11 +3,11 @@
 -- check_states_rekey_former_heads(p_old_repo, p_new_repo, p_number) moves what the row
 -- (p_old_repo, p_number) of pull_request_heads knows of the pull request's open lifetime onto the
 -- row (p_new_repo, p_number) that survives it, before a writer deletes the old row because the
--- surviving one holds the same pull request under another spelling of its repository: the boot's
--- rename pass, before its collisions delete (store/repo_rename_pass.go), and delivery's write of a
--- head under its canonical name, before it deletes the row under the old name
--- (delivery/pull_request_heads.go, upsertHeadUnderCanonicalName). Without it, the delete would
--- cascade each former head of the old row away (20261206090015_pull_request_former_heads), and the
+-- surviving one holds the same pull request under a spelling of its repository that differs in
+-- letter case alone: delivery's write of a head, which lands on the first row stored under any
+-- such spelling and then deletes the row under the spelling it was given
+-- (delivery/pull_request_heads.go, upsertHeadKeepingOneRow). Without it, the delete would cascade
+-- each former head of the old row away (20261206090015_pull_request_former_heads), and the
 -- closed_at and opened_at of the old row would no longer bound the lifetime. Both arguments are the
 -- exact stored keys, so the copies satisfy the foreign key of pull_request_former_heads.
 --

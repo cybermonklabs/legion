@@ -27,10 +27,10 @@ func TestTheFixStartsInItsOwnCopyWithItsJob(t *testing.T) {
 
 	assertPhase(t, r.pool, phase.Reviewing)
 	assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "running", "k-ci")})
-	row := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleImplementer)
+	entry := roleEntryOf(t, r.pool, r.engine, "LEGION-208", claim.RoleImplementer)
 	fix := r.latestFix()
-	if fix.Entry != row.Entry || fix.JobName != "unit" || fix.JobURL != fixPage || fix.ReadFailed != "" || fix.StartedAt == nil {
-		t.Fatalf("the running fix = %+v, want its job unit at %s, started at the implementer's entry %d", fix, fixPage, row.Entry)
+	if fix.Entry != entry.Entry.Entry || fix.JobName != "unit" || fix.JobURL != fixPage || fix.ReadFailed != "" || fix.StartedAt == nil {
+		t.Fatalf("the running fix = %+v, want its job unit at %s, started at the implementer's entry %d", fix, fixPage, entry.Entry.Entry)
 	}
 	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.RunningFix != 1 {
 		t.Fatalf("the issue read names running fix %d, want 1", issue.RunningFix)
@@ -41,13 +41,13 @@ func TestTheFixStartsInItsOwnCopyWithItsJob(t *testing.T) {
 	}
 	start := starts[0]
 	if start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Fix != 1 || start.FixFrom != fixHead ||
-		start.FixBranch != besideFix1(t, claim.RoleImplementer) || start.NeedsSlot || start.Entry != row.Entry || start.Generation != 1 {
+		start.FixBranch != besideFix1(t, claim.RoleImplementer) || start.NeedsSlot || start.Entry != entry.Entry.Entry || start.Generation != 1 {
 		t.Fatalf("the fix's start = %+v, want the implementer's in implementing for fix 1 from %s on its own branch at entry %d, waiting for no slot",
-			start, fixHead, row.Entry)
+			start, fixHead, entry.Entry.Entry)
 	}
 	assertHolds(t, "the fix's task", start.Task, "Phase: implementing.", "Step 1 of 3: implementer.", "k-ci", fixHead, "unit", "failure", fixPage)
-	if row.EntryTask != start.Task || row.StepTask != "a" || row.StepPlace != 1 {
-		t.Fatalf("the implementer's row holds task %q of step %s/%d, want the fix's task of step a/1", row.EntryTask, row.StepTask, row.StepPlace)
+	if entry.Entry.Task != start.Task || entry.Ref.Task().String() != "a" || entry.Ref.Position() != 1 {
+		t.Fatalf("the implementer's entry run holds task %q of step %s/%d, want the fix's task of step a/1", entry.Entry.Task, entry.Ref.Task(), entry.Ref.Position())
 	}
 	if got := stepStartCounts(t, r.pool, "LEGION-208"); !slices.Contains(got, "a/step/1=2") {
 		t.Fatalf("the starts of LEGION-208 = %v, want a/step/1=2: the fix is the second run of the implementer's step", got)
@@ -132,17 +132,17 @@ func toldOfFix1(t *testing.T, role claim.Role, reader string, branch bool) strin
 	return fmt.Sprintf("%s %s %s fix 1 k-ci@%s", role, reader, named, fixHead)
 }
 
-// besideMarks is the fix and the branch beside it that the latest start of step place of
-// LEGION-208's task a names (record.StepStart's BesideFix and PushBranch), as `<fix> <branch>`.
+// besideMarks is the fix and the branch beside it that the latest run of step place of
+// LEGION-208's task a names (record.Run's BesideFix and PushBranch), as `<fix> <branch>`.
 func (r *fixRig) besideMarks(place int) string {
 	r.t.Helper()
-	var start record.StepStart
+	var run record.Run
 	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		start, err = r.engine.store.StepStarts(ctx, tx, "LEGION-208", record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place})
+		run, _, err = r.engine.store.LatestRun(ctx, tx, "LEGION-208", record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place})
 		return err
 	})
-	return fmt.Sprintf("%d %s", start.BesideFix, start.PushBranch)
+	return fmt.Sprintf("%d %s", run.BesideFix, run.PushBranch)
 }
 
 // testerCompletesBeforeItsStates is the tester's completion at fixHead whose test record names the

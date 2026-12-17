@@ -308,7 +308,7 @@ func (r *versionNewsLive) a5() {
 	r.held("the news of version 2 is queued behind %s's open turn (delivery %s)", tester.name(), queued.ID)
 	id, version := r.writeHandoff(key, "test", tester.session)
 	before := r.rt.Calls()
-	status, failure := tester.complete(versionNewsTesterPass(r.t, r.st.Pool(), key, versionNewsHead(key), id, version))
+	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version})
 	if status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
@@ -337,7 +337,7 @@ func (r *versionNewsLive) a5() {
 	})
 	id, version = r.writeHandoff(child.key, "test", childTester.session)
 	before = r.rt.Calls()
-	if status, failure := childTester.complete(versionNewsTesterPass(r.t, r.st.Pool(), child.key, versionNewsHead(child.key), id, version)); status != http.StatusOK {
+	if status, failure := childTester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", childTester.name(), status, failure.Code, failure.Error)
 	}
 	r.awaitPhase(child.key, phase.Reviewing)
@@ -520,7 +520,7 @@ func (r *versionNewsLive) r6() {
 	if !versionNewsNamesCheck(task.message, tree.check) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
 		r.fail("%s's task names %s, want the changed check %s and versions 2 and 1: %q", holder.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
-	r.held("the root's checks-only approval reached %s, at entry %d of its phases row and given that entry, naming the changed check %s and versions 1 and 2",
+	r.held("the root's checks-only approval reached %s, at entry %d of its role and given that entry, naming the changed check %s and versions 1 and 2",
 		holder.name(), r.standingEntry(holder), tree.check)
 	summary := architect.awaitPrompt("the root architect's summary of the root's checks", mark)
 	r.note("%s was prompted:\n%s", architect.name(), summary.message)
@@ -570,7 +570,7 @@ func (r *versionNewsLive) off() {
 	r.held("the daemon took in the person's approval of version 2 of %s's spec (%s)", key, eventID)
 	id, version := r.writeHandoff(control.root().key, "test", tester.session)
 	before := r.rt.Calls()
-	if status, failure := tester.complete(versionNewsTesterPass(r.t, r.st.Pool(), control.root().key, versionNewsHead(control.root().key), id, version)); status != http.StatusOK {
+	if status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
 	reviewer := r.connect(control.root(), claim.RoleReviewer, before)

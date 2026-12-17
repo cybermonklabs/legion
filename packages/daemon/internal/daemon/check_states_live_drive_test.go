@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,7 +24,7 @@ import (
 )
 
 // What a case of the testing move has a tester do: open the issue's pull request at Dispatch,
-// record its results, write its test record and complete testing.
+// record its results, write its test record and complete testing with its verdict.
 
 // statesResult is one result a case records: the check and the verdict.
 type statesResult struct {
@@ -31,15 +32,16 @@ type statesResult struct {
 }
 
 // testerRun is one tester's run on issue: its pane ready, the issue's pull request opened at
-// Dispatch, each of results recorded as the tester's session, its test record written, and its
-// `legion` tool's completion of testing with summary and no verdict, which the tool must take. It
-// answers the moment complete answers, which a bound after the completion is measured from.
-func (r *statesProof) testerRun(issue *statesIssue, results []statesResult, summary string) time.Time {
+// Dispatch, each of results recorded as the tester's session, its test record written, which
+// carries no check states serial, and its `legion` tool's completion of testing with summary and
+// verdict, which the tool must take. It answers the moment complete answers, which a bound after
+// the completion is measured from.
+func (r *statesProof) testerRun(issue *statesIssue, results []statesResult, summary, verdict string) time.Time {
 	r.readyTester(issue)
 	r.opened(issue)
 	r.record(issue, issue.session, "tester", results...)
 	r.writeTestRecord(issue)
-	return r.complete(issue, summary)
+	return r.complete(issue, summary, verdict)
 }
 
 // readyTester waits for issue's tester's pane, which the boot relaunched, to register, take the
@@ -85,7 +87,7 @@ func (r *statesProof) until(assertion, what string, within time.Duration, want f
 
 // opened opens issue's pull request at its head H1 through the listener's webhook route, once: the
 // opened delivery, which Dispatch's delivery intake records, attributing the pull request to the
-// issue by its title, after which Dispatch publishes the head's set and each check's state there.
+// issue by its title, after which Dispatch stores the head's set and each check's state there.
 func (r *statesProof) opened(issue *statesIssue) {
 	r.t.Helper()
 	if issue.opened {
@@ -94,30 +96,6 @@ func (r *statesProof) opened(issue *statesIssue) {
 	issue.opened = true
 	pull := r.open(issue, issue.h1(), time.Now())
 	r.note("posted the opened delivery of %s's pull request #%d at H1 %s to the listener", issue.key, pull.number, issue.h1())
-}
-
-// heldBefore waits for the daemon to hold Dispatch's first state of each check at issue's head, no
-// for no_result, which the pull request's opening made Dispatch publish: the states from before any
-// result. A read that finds them missing fails the row at states-before.
-func (r *statesProof) heldBefore(issue *statesIssue) {
-	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for _, check := range []string{"k1", "k2"} {
-		var line *loggedRecord
-		for line == nil && time.Now().Before(deadline) {
-			line = r.lastLog(func(l loggedRecord) bool {
-				return l.Message == statesHeldLine && l.Attrs["issue"] == issue.key && l.Attrs["check"] == check && l.Attrs["head"] == issue.h1()
-			})
-			if line == nil {
-				time.Sleep(100 * time.Millisecond)
-			}
-		}
-		if line == nil {
-			r.fail("states-before", "UNKNOWN: the daemon held no state of %s at %s of %s within %s of its pull request's opening", check, issue.h1(), issue.key, statesWait)
-		}
-		r.note("daemon: %s issue=%v check=%v head=%v state=%v reason=%v", line.Message, line.Attrs["issue"], line.Attrs["check"], line.Attrs["head"],
-			line.Attrs["state"], line.Attrs["reason"])
-	}
 }
 
 // record records each of results on issue at its head with the real `dispatch result`, as session
@@ -176,8 +154,8 @@ func (r *statesProof) roleHolders(issue *statesIssue) []statesHolder {
 // holdRole gives session role on issue in Dispatch, as the Legion daemon of the issue's project
 // publishes its holders (holdRole): PUT /api/v1/issues/{key}/role-holders as its session
 // (dispatch.DaemonSession). Dispatch stores, as a result's role, the role its recording session
-// holds on the issue, never the role the call names (cybermonklabs/legion#6082), so a session that
-// holds no claim of the daemon's records with no role until it holds one. The publication replaces
+// holds on the issue, never the role the call names, so a session that holds no claim of the
+// daemon's records with no role until it holds one. The publication replaces
 // the issue's whole set, so it keeps every pair Dispatch holds that is not of role or of session.
 // It first waits for the tester's pair, which the daemon publishes from the tester's claim, so a
 // publication of the daemon's still on its way cannot replace this one before the record; and it
@@ -232,11 +210,11 @@ func statesRecordedAs(role, check, verdict, commit string) string {
 }
 
 // writeTestRecord writes issue's test record with the real `dispatch handoff-write` as the tester's
-// session, its body naming the head the tester tested under `head`, keeps its id in
-// issue.testRecord, and answers the check states serial Dispatch stored with it, nil where it
-// stores none. A write Dispatch does not take fails the row at test-record: a test record waits for
-// the states the tester's results owe, so a Dispatch that never settles them shows here.
-func (r *statesProof) writeTestRecord(issue *statesIssue) *int64 {
+// session, its body naming the head the tester tested under `head`, and keeps its id in
+// issue.testRecord. A write Dispatch does not take fails the row at test-record. This release's
+// Dispatch stores no check states serial with a test record, so the row fails at no-serial where
+// Dispatch answers the record with one or its handoffs row of the record holds one.
+func (r *statesProof) writeTestRecord(issue *statesIssue) {
 	r.t.Helper()
 	path := filepath.Join(r.panes.cliHome, issue.key+"-test.json")
 	writeProofFile(r.t, path, string(headBody(issue.key, "test", issue.h1())))
@@ -246,13 +224,17 @@ func (r *statesProof) writeTestRecord(issue *statesIssue) *int64 {
 	}
 	written := parseWritten(r.t, out, code)
 	issue.testRecord = written.id
-	serial := r.recordSerial(issue.testRecord)
-	said := "none"
-	if serial != nil {
-		said = strconv.FormatInt(*serial, 10)
+	if serial := r.recordSerial(issue.testRecord); serial != nil {
+		r.fail("no-serial", "Dispatch answers %s's test record %s with the check states serial %d, want none", issue.key, issue.testRecord, *serial)
 	}
-	r.note("dispatch handoff-write as the tester: %s; head %s, check states serial %s", written.line, issue.h1(), said)
-	return serial
+	var stored *int64
+	if err := r.dispatchDB.QueryRow(context.Background(), `select check_states_serial from handoffs where id = $1::uuid`, issue.testRecord).Scan(&stored); err != nil {
+		r.fail("no-serial", "read the handoffs row of %s's test record %s from Dispatch's database: %v", issue.key, issue.testRecord, err)
+	}
+	if stored != nil {
+		r.fail("no-serial", "Dispatch's handoffs row of %s's test record %s holds the check states serial %d, want none", issue.key, issue.testRecord, *stored)
+	}
+	r.note("dispatch handoff-write as the tester: %s; head %s; Dispatch answers the record with no check states serial and stores none", written.line, issue.h1())
 }
 
 // recordSerial is the check states serial Dispatch answers of the handoff record id, nil where it
@@ -266,28 +248,42 @@ func (r *statesProof) recordSerial(id string) *int64 {
 	return read.CheckStatesSerial
 }
 
-// complete has the tester's pane complete testing through its real `legion` tool, which must take
-// the completion (completeAnswer), and answers the moment every bound after it is measured from.
-func (r *statesProof) complete(issue *statesIssue, summary string) time.Time {
+// complete has the tester's pane complete testing with verdict through its real `legion` tool,
+// which must take the completion (completeAnswer), and answers the moment every bound after it is
+// measured from.
+func (r *statesProof) complete(issue *statesIssue, summary, verdict string) time.Time {
 	r.t.Helper()
-	result, stamp := r.completeAnswer(issue, summary)
+	result, stamp := r.completeAnswer(issue, summary, verdict)
 	if result.isError {
-		r.fail("completion", "the tester's legion tool refused the completion of testing with no verdict: %s", result.text)
+		r.fail("completion", "the tester's legion tool refused the completion of testing with the verdict %q: %s", verdict, result.text)
 	}
 	return stamp
 }
 
 // completeAnswer has the tester's pane complete testing through its real `legion` tool: an
 // operator's task (`legion claims deliver`) starts a turn the tester's stand-in answers with one
-// call of handoff_complete carrying summary and no verdict. It answers what the tool answered the
-// turn, and the moment of the completion.
+// call of handoff_complete carrying summary and verdict, none where verdict is "". It answers what
+// the tool answered the turn, and the moment of the completion.
 //
 // That moment comes before the tool's request by construction, not by timing: the stand-in holds
 // the answer of the turn that makes the call until the driver has taken the moment, after the turn
 // reached the model, and only then releases it, so the tool's request, which the answer starts, can
 // reach the daemon only after it. The delivery command runs beside the turn rather than before it,
 // since the moment the command returns says nothing of when the turn ran.
-func (r *statesProof) completeAnswer(issue *statesIssue, summary string) (toolResult, time.Time) {
+func (r *statesProof) completeAnswer(issue *statesIssue, summary, verdict string) (toolResult, time.Time) {
+	r.t.Helper()
+	args := map[string]any{"op": "handoff_complete", "summary": summary}
+	if verdict != "" {
+		args["verdict"] = verdict
+	}
+	return r.completeArgs(issue, args)
+}
+
+// completeArgs has the tester's pane complete testing through its real `legion` tool with args:
+// an operator's task (`legion claims deliver`) starts a turn the tester's stand-in answers with
+// one call of handoff_complete carrying them. It answers what the tool answered the turn, and the
+// moment of the completion.
+func (r *statesProof) completeArgs(issue *statesIssue, args map[string]any) (toolResult, time.Time) {
 	r.t.Helper()
 	token := r.token(issue.key, claim.RoleTester)
 	r.until("completion", "the tester's pane to be between turns", time.Minute, func() bool {
@@ -295,7 +291,7 @@ func (r *statesProof) completeAnswer(issue *statesIssue, summary string) (toolRe
 		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
 	})
 	marker := fmt.Sprintf("CHECK-STATES %s: complete testing (%d)", issue.key, time.Now().UnixNano())
-	call := r.panes.tester.arm(marker, map[string]any{"op": "handoff_complete", "summary": summary}, true)
+	call := r.panes.tester.arm(marker, args, true)
 	defer call.release()
 	task := marker + " with the legion tool."
 	from := r.daemon.count()
@@ -458,8 +454,9 @@ func (p *statesPlayed) serve() {
 // completePlayed posts the driver's tester's completion of testing to the daemon's route, as the
 // `legion` tool's handoff_complete posts one: a grant minted for the claim now, then the
 // completion, naming issue's newest test record at its version and the tested head, with summary
-// and no verdict. It answers the status and the refusal, if any, and the moment it posted.
-func (r *statesProof) completePlayed(issue *statesIssue, summary string) (int, api.Failure, time.Time) {
+// and verdict, "" for none. It answers the status and the refusal, if any, and the moment it
+// posted.
+func (r *statesProof) completePlayed(issue *statesIssue, summary, verdict string) (int, api.Failure, time.Time) {
 	t := r.t
 	t.Helper()
 	p := issue.played
@@ -473,7 +470,7 @@ func (r *statesProof) completePlayed(issue *statesIssue, summary string) (int, a
 		t.Fatalf("decode the grant of %s: %v", p.token, err)
 	}
 	record := r.dispatch.latest(issue.key, "test")
-	request := api.HandoffCompleteRequest{GrantID: granted.GrantID, Summary: summary, Commit: issue.h1(), HandoffID: record.ID, HandoffVersion: record.Version}
+	request := api.HandoffCompleteRequest{GrantID: granted.GrantID, Summary: summary, Verdict: verdict, Commit: issue.h1(), HandoffID: record.ID, HandoffVersion: record.Version}
 	posted := time.Now()
 	status, body = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", request, false)
 	var failure api.Failure
@@ -482,7 +479,7 @@ func (r *statesProof) completePlayed(issue *statesIssue, summary string) (int, a
 			t.Fatalf("decode the refusal %s: %v", body, err)
 		}
 	}
-	r.note("the driver-played tester %s posted POST /legion/v1/handoff/complete naming test record %s version %d at %s, no verdict: %d %s %s",
-		p.token, record.ID, record.Version, issue.h1(), status, failure.Code, failure.Error)
+	r.note("the driver-played tester %s posted POST /legion/v1/handoff/complete naming test record %s version %d at %s, verdict %q: %d %s %s",
+		p.token, record.ID, record.Version, issue.h1(), verdict, status, failure.Code, failure.Error)
 	return status, failure, posted
 }

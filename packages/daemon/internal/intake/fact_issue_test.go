@@ -26,6 +26,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CloseChecksRead":           CloseChecksRead{Issue: issue},
 		"MergeSnapshotRead":         MergeSnapshotRead{Issue: issue},
 		"MergeRead":                 MergeRead{Issue: issue},
+		"MergeUnread":               MergeUnread{Issue: issue},
 		"ConflictConfirmDone":       ConflictConfirmDone{Issue: issue},
 		"FixJobRead":                FixJobRead{Key: issue},
 		"ForwardMergeComputed":      ForwardMergeComputed{Issue: issue},
@@ -60,6 +61,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"PodBackstopDue":            PodBackstopDue{Issue: issue},
 		"WorkerSilent":              WorkerSilent{Issue: issue},
 		"WorkerBackgroundStalled":   WorkerBackgroundStalled{Issue: issue},
+		"TaskJoined":                TaskJoined{Issue: issue},
 	}
 	namesNone := map[string]Fact{
 		"ChildAdoption":               ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},
@@ -84,6 +86,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"PullRequestClosed":           PullRequestClosed{},
 		"PullRequestDequeued":         PullRequestDequeued{},
 		"PullRequestReviewRequests":   PullRequestReviewRequests{},
+		"PullRequestDraft":            PullRequestDraft{},
 		"PullRequestMergeStateUnread": PullRequestMergeStateUnread{},
 		"Push":                        Push{},
 		"BasePush":                    BasePush{},

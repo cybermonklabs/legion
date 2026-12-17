@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -69,10 +68,11 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  client, notices: &outboxPublisher{}, handlers: handlers, log: quietLogger(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 
 	for _, observed := range []intake.DispatchIssue{
@@ -167,7 +167,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	// This test runs no admission pass of its own, so the slot is seeded here.
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
@@ -204,9 +204,9 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "in_progress"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	run := func(what string) {
 		t.Helper()
@@ -433,7 +433,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		t.Fatalf("seed the pull request: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, *fake.Conn) {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue.Key, role)
@@ -549,7 +549,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
 	// (workflowRuntime.attach), so the notice below names each count against its own limit.
@@ -835,7 +835,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	clock := time.Now()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	runner := &outbox{
@@ -843,9 +843,9 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "retro"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine},
 		log: quietLogger(), now: func() time.Time { return clock },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
@@ -1265,10 +1265,11 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			handedOver := false
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{},
 				project: "legion", stateDir: t.TempDir(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
 				},
-				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 				beforeStartTask: func(context.Context, record.OutboxRow, record.SuperviseRequest) {
 					handedOver = true
 					if got := machine.Claim(); got.State != supervise.StateLaunching || len(rt.CallsOf("Resume")) != 1 {
@@ -1315,7 +1316,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 
 // An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
 // the issue in the phase it stood in. The operator's resume then must not send the run that is
-// over's task into the new run: it is dropped (phaseHolds compares the run), and the new run's
+// over's task into the new run: it is dropped (stepStands compares the run), and the new run's
 // start gives the worker its own task.
 func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	t.Parallel()
@@ -1325,7 +1326,7 @@ func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
 	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	machine, _ := sup.Machine(tester)
 

@@ -94,14 +94,15 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 }
 
 // ciNewsStale is why the work a CI news row's reader was given the row for is no longer current,
-// "" while it is: the issue's generation and task are the row's; a step's reader stands in the
-// row's phase with the phases-row entry the row names, the owner in accepting with none; a fix's
-// reader runs the row's fix at the row's entry; and a report or a prompt is of the head and the
-// repository of the task's open pull request. These are the members EnqueueReadPrompt joins a
-// prompt by. token is the actual claim, whose role can differ from its agent name. A run with no
-// plan rows is on task planwords.DefaultTask, as its rows say, while its pull request is the
-// issue's own, which record.Store.PullRequestOfTask reads under the task "", as the workflow's
-// reads of a task's pull request do (TaskScope.pullRequestTask).
+// "" while it is: the issue's generation is the row's and its plan runs (or holds) the row's task;
+// a step's reader stands in the row's phase, as the task stands (record.StandingOfTask), and its
+// claim's run is open on that task at the entry the row names, the owner in accepting with none;
+// a fix's reader runs the row's fix at the row's entry; and a report or a prompt is of the head
+// and the repository of the task's open pull request. These are the members EnqueueReadPrompt
+// joins a prompt by. token is the actual claim, whose role can differ from its agent name. A run
+// with no plan rows is on task planwords.DefaultTask and stands where the issue stands, while its
+// pull request is the issue's own (record.Store.MergePullRequest), as the workflow's read of a
+// walk's pull request takes it (walkPullRequest).
 func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token, payload record.CINews) (string, error) {
 	var why string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -117,17 +118,21 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token,
 			why = fmt.Sprintf("the issue's run is generation %d, not %d", issue.Generation, payload.Generation)
 			return nil
 		}
-		task, pullRequestTask := planwords.DefaultTask, ""
+		task, at := planwords.DefaultTask, record.StandsAt(*issue)
+		var planned *record.PlanTask
 		stored, err := r.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
 		}
 		if stored != nil {
-			running, err := stored.Task()
-			if err != nil {
-				return err
+			row, ok := stored.TaskOf(payload.Task)
+			if !ok || !row.State.RunningOrHeld() {
+				why = fmt.Sprintf("the issue's run holds no running task %s", payload.Task)
+				return nil
 			}
-			task, pullRequestTask = running.Task, running.Task
+			merging, _ := stored.MergingTask()
+			at, _ = record.StandingOfTask(*issue, row, record.Line(stored.Steps[row.Task], row.Task == merging))
+			task, planned = row.Task, &row
 		}
 		if task != payload.Task {
 			why = fmt.Sprintf("the issue's run is on task %s, not %s", task, payload.Task)
@@ -144,29 +149,15 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token,
 				why = fmt.Sprintf("fix %d of the task at entry %d no longer runs", reader.Fix, reader.Entry)
 				return nil
 			}
-		case record.StandsAt(*issue) != reader.Phase:
-			why = fmt.Sprintf("the issue stands in %s, not %s", record.StandsAt(*issue), reader.Phase)
+		case at != reader.Phase:
+			why = fmt.Sprintf("the task stands in %s, not %s", at, reader.Phase)
 			return nil
 		case reader.Phase != phase.Accepting:
-			rows, err := r.records.Phases(ctx, tx, key)
+			run, found, err := r.records.RunOfClaim(ctx, tx, key, issue.Generation, token)
 			if err != nil {
 				return err
 			}
-			current := false
-			for _, row := range rows {
-				if row.StepTask != "" && row.StepTask != task {
-					continue
-				}
-				worker, err := record.WorkerClaim(r.project, key, row.Role, []record.PhaseRow{row})
-				if err != nil {
-					return err
-				}
-				if worker == token && row.Entry == reader.Entry {
-					current = true
-					break
-				}
-			}
-			if !current {
+			if !found || run.Mark != record.RunOpen || run.Ref.Task().String() != task || run.Entry.Entry != reader.Entry {
 				why = fmt.Sprintf("claim %s no longer works the task's entry %d", token, reader.Entry)
 				return nil
 			}
@@ -174,7 +165,12 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token,
 		if payload.Purpose != record.CINewsRuns && payload.Purpose != record.CINewsState {
 			return nil
 		}
-		pr, err := r.records.PullRequestOfTask(ctx, tx, key, pullRequestTask)
+		var pr *record.PullRequest
+		if planned != nil {
+			pr, err = r.records.PullRequestOfTask(ctx, tx, planned.ID)
+		} else {
+			pr, err = r.records.MergePullRequest(ctx, tx, key)
+		}
 		if err != nil {
 			return err
 		}

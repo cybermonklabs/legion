@@ -12,6 +12,7 @@ import {
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
+  type CloseRefusal,
   type ConsumerDelivery,
   type ConsumerDeliverySnapshot,
   type ConsumerFrame,
@@ -93,6 +94,7 @@ import {
   newClientInstanceID,
   roleHeldBy,
   type SubscribeResult,
+  withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
@@ -207,9 +209,12 @@ import {
   touchStateFile,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  COMMAND_WAITING_MS,
+  COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
   type PreparedUserTurn,
   replyWarning,
@@ -379,6 +384,7 @@ interface ChannelDeliveryFrame {
   readonly raw: string
   readonly late?: boolean
   readonly frame?: ConsumerFrame
+  readonly deliveryKey?: string | undefined
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
@@ -506,6 +512,8 @@ export interface ChannelSessionOptions {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
   ) => UserTurnRouter
+  /** Reports a relayed card before its write can start a turn. Local notices are not news. */
+  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -759,6 +767,7 @@ export function createChannelDelivery(input: {
   readonly reply: ChannelReply
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly routing?: () => UserTurnRouting | undefined
+  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
@@ -1005,7 +1014,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame }, lifetime) {
+    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -1186,6 +1195,7 @@ export function createChannelDelivery(input: {
           write === undefined
             ? await guardWrite(async () => {
                 startHandoff()
+                input.deliveryWritten?.(deliveryKey)
                 return input.notifier.notification(notification(rendered, rendered.content))
               })
             : await write.handoff()
@@ -1467,6 +1477,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         recipient,
       ),
     routing: () => routing,
+    deliveryWritten: options.deliveryWritten,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
@@ -1687,6 +1698,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   >()
   const relayOpen = (owner: Relay): boolean =>
     !shuttingDown && relay === owner && owner.sessionID === identity.id
+  // Why the session refuses a frame of a relay that is not open (`relayOpen`), or closes one: its
+  // stop has begun, or it is no longer on the frame's session (a `/clear`).
+  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch")
 
   /**
    * A `subscription.removed` the relay delivered: the topics it names leave this session, the
@@ -1704,14 +1718,23 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** Returns a frame, or settles a command or BTW once Dispatch has its refusal. */
-  const finishClosedHandoff = (handoff: RelayHandoff): Promise<void> | undefined => {
+  /**
+   * Returns a frame, or settles a command or BTW once Dispatch has its refusal. `refusal` is read
+   * when the relay closed, so a frame answered after Dispatch's reply goes back for why its relay
+   * closed, whatever began since.
+   */
+  const finishClosedHandoff = (
+    handoff: RelayHandoff,
+    refusal: CloseRefusal,
+  ): Promise<void> | undefined => {
     if (!handoff.handed) handoff.claim.release()
     if (handoff.replyOnClose === undefined) {
-      handoff.frame.nak()
+      handoff.frame.nak(refusal)
       return undefined
     }
-    handoff.closing ??= handoff.replyOnClose().then((answer) => handoff.frame[answer]())
+    handoff.closing ??= handoff
+      .replyOnClose()
+      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
     return handoff.closing
   }
 
@@ -1728,12 +1751,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
     // gets the frame again.
     if (!relayOpen(owner)) {
-      frame.nak()
+      frame.nak(closedRelayRefusal())
       return
     }
     await closeRemovedSubscriptions(frame)
     if (!relayOpen(owner)) {
-      frame.nak()
+      frame.nak(closedRelayRefusal())
       return
     }
     const identityOf = deliveryIdentity(frame.data)
@@ -1748,7 +1771,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late, frame },
+        {
+          subject: frame.subject,
+          raw: frame.data,
+          late: frame.late,
+          frame,
+          deliveryKey: identityOf?.dedupe_key,
+        },
         {
           isOpen: () => relayOpen(owner),
           started: () => {
@@ -1765,7 +1794,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       outcome = typeof result === "object" ? await result.settlement : result
     } catch (error) {
       if (error instanceof ClosedRelayError) {
-        await finishClosedHandoff(handoff)
+        await finishClosedHandoff(handoff, closedRelayRefusal())
         return
       }
       claim.release()
@@ -1782,8 +1811,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     if (outcome !== true) {
       claim.release()
-      if (typeof outcome === "string") frame[outcome]()
-      else if (!handoff.handed && !relayOpen(owner)) frame.nak()
+      // A queued command this frame shares settles it on whether Dispatch has its refusal.
+      if (outcome === "nak") frame.nak("other")
+      else if (outcome === false && !handoff.handed && !relayOpen(owner))
+        frame.nak(closedRelayRefusal())
       else frame.done()
       return
     }
@@ -1937,21 +1968,24 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function closeRelay(): void {
     const owner = relay
     if (owner === undefined) return
+    // Read now: the frames answered after Dispatch's replies below, and a close that waits for
+    // them, go back for why the relay closed.
+    const refusal = closedRelayRefusal()
     relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
     for (const handoff of owner.handoffs) {
-      const pending = finishClosedHandoff(handoff)
+      const pending = finishClosedHandoff(handoff, refusal)
       if (pending !== undefined) settling.push(pending)
     }
     if (settling.length === 0) {
-      owner.delivery.close()
+      owner.delivery.close(refusal)
       return
     }
     const previous = closingRelays.get(owner.sessionID)
     const closed = Promise.allSettled(settling).then(() => {
-      owner.delivery.close()
+      owner.delivery.close(refusal)
       return previous?.closed
     })
     closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
@@ -2749,16 +2783,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     else void heartbeat()
   }
 
-  // The session's delivery record comes first, so a redelivery of a frame it was shown before is
+  // What this session has already done with the messages Dispatch sent it, before any frame can
+  // arrive: an attempt a process before this one spent must not be spent again. So it comes before
+  // the relay below is subscribed: a frame that arrived while this record loaded would find no
+  // router and keep its card, never becoming the person's own turn.
+  await restoreTurns()
+  // The session's delivery record comes next, so a redelivery of a frame it was shown before is
   // dropped against it. The topics it followed come back with it: a session the listener reaped
   // (ten minutes after it stopped) still follows them, and its consumer still holds them. Its
   // relay comes with it too, restored and subscribed before the first registration asks for it;
   // on a connection already closed for good it is subscribed on the one that replaces it
   // (`subscribeRelay`), as the flush below finds.
   const remembered = await restoreDelivery()
-  // What this session has already done with the messages Dispatch sent it, before any frame can
-  // arrive: an attempt a process before this one spent must not be spent again.
-  await restoreTurns()
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
   followedTopics.follow(directSubject)
@@ -3454,6 +3490,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
     baseUrl: envoy.url,
     fetch: globalThis.fetch,
     credential: envoy.credential,
+    noCredential: envoy.noCredential,
+    // A listener that asks for no credential answers a request without one as it answers any
+    // other, so the only record that this session's calls carry none is this line.
+    withoutCredential: withoutCredentialOncePerSession(warnOnStderr, () => identity.id),
     // The stop gate: once `stop` has begun, no call of the session's registration or role
     // state is sent, the DELETE of the stop apart.
     stopping: () => stopping,
@@ -3511,6 +3551,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
@@ -3537,6 +3578,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claim: () => claim?.capability(),
         // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
         // names, which the pane's `dispatch handoff-write` wrote the record to.
+        env: process.env,
         handoffReport: paneHandoffReport(
           configFile,
           process.env,
@@ -3544,7 +3586,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity.id,
           CLAUDE_ENVOY_USER_AGENT,
         ),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
       // for a restarting daemon.
@@ -3557,6 +3599,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         request.params.arguments ?? {},
         {
           updateAnswered: () => phaseHook?.updateAnswered(),
+          waitDeclared: (id) => phaseHook?.waitDeclared(id),
           sessionStateDirectory,
           warn: logLegionLine,
         },
@@ -3682,6 +3725,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
   )
 
+  // Read once, so a refused value is warned about once, however many routers the session builds.
+  const commandWaitingMs = shorterInterval(
+    process.env,
+    COMMAND_WAITING_VARIABLE,
+    COMMAND_WAITING_MS,
+    (text) => serverStderr(`envoy-channel: ${text}\n`),
+  )
+
   /**
    * The router of a person's messages, built again for each session id the session binds
    * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
@@ -3694,6 +3745,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     taken: UserTurnRouterOptions["taken"],
   ): UserTurnRouter => {
     const options: UserTurnRouterOptions = {
+      commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
       refreshSettings: () => agentStream?.refresh(),
@@ -3704,7 +3756,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
       taken,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inbox === undefined ? {} : { inbox: inbox.notification }),
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: (input) => {
+              void phaseHook?.news()
+              return inbox.notification(input)
+            },
+          }),
     }
     return createUserTurnRouter(options)
   }
@@ -3801,6 +3860,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
+        ...(phaseHook === undefined
+          ? {}
+          : {
+              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+            }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,7 +52,7 @@ func waitingStepRecords(t *testing.T, pool *store.Pool) []commitsWaitingRow {
 // settle of a row (runRow), and runs nothing else the outbox holds.
 func runStepRecords(t *testing.T, runner *outbox, clock *heldClock) {
 	t.Helper()
-	clock.advance(2 * record.RetryBackoffMost)
+	clock.advance(2 * fault.BackoffMost)
 	ctx := context.Background()
 	rows, err := runner.listDue(ctx, "LEGION-208", []record.OutboxKind{record.OutboxKindStepRecord}, runner.now().UTC())
 	if err != nil {
@@ -98,11 +99,24 @@ func TestARefusedCommitsWriteHoldsNoStep(t *testing.T) {
 				if err := runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer}); err != nil {
 					return err
 				}
-				var err error
-				startRecord, err = runner.records.RaiseStepStarts(ctx, tx, "LEGION-208", retro, func(starts int64) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID("LEGION-208", 1, retro, starts), Task: "default", Kind: retro.Kind, Role: string(claim.RoleImplementer),
-						Agent: string(implementer), Generation: 1, StartedAt: &started, StartCommit: new(owedAskHead)}
-				})
+				// The seed in retro opened the retro's run with no commit; this start of the place
+				// ends it first, as a start settles the open run of its own place (workflow's
+				// settleStart), and names owedAskHead.
+				open, found, err := runner.records.LatestRun(ctx, tx, "LEGION-208", retro)
+				if err != nil {
+					return err
+				}
+				if found && open.Mark == record.RunOpen {
+					if _, _, err := runner.records.EndRun(ctx, tx, open.Ref, ""); err != nil {
+						return err
+					}
+				}
+				run, err := runner.records.StartRun(ctx, tx, storedTaskID(t, tx, runner.records, "LEGION-208", 1, "default"), retro.TaskPlace(),
+					record.RunStart{Claim: implementer, StartedAt: started, Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID("LEGION-208", 1, ref.Place(), ref.Starts()), Task: "default", Kind: retro.Kind, Role: string(claim.RoleImplementer),
+							Agent: string(implementer), Generation: 1, StartedAt: &started, StartCommit: new(owedAskHead)}
+					}})
+				startRecord = run.Kept
 				return err
 			}); err != nil {
 				t.Fatalf("start the retro's run: %v", err)

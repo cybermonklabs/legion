@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -71,7 +72,7 @@ esac
 	if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return fakeBroker{dir: dir, command: command, calls: calls}
+	return fakeBroker{dir: dir, command: shellprefix.Literal(command), calls: calls}
 }
 
 func (b fakeBroker) runs(t *testing.T) []string {
@@ -360,6 +361,39 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 	_, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err == nil || errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "github_apps.implement.token_command failed (exit 3): broker: refused") {
 		t.Fatalf("Token with a failing command = %v, want the command's failure with its stderr", err)
+	}
+}
+
+// Under github_apps.one_app_for_both_roles a switched file may leave review out, so a review
+// role's failure in token mode names the key the file holds, the implement App's token_command,
+// which the review role runs; with two Apps it names the review App's own.
+func TestTokenModeNamesTheTokenCommandTheFileHolds(t *testing.T) {
+	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	broker := newFakeBroker(t, []string{"sjawhar"}, now.Add(time.Hour))
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+	t.Setenv("FAKE_BROKER_FAIL", "1")
+	for _, tc := range []struct {
+		oneApp bool
+		want   string
+	}{
+		{oneApp: true, want: "github_apps.implement.token_command failed (exit 3)"},
+		{want: "github_apps.review.token_command failed (exit 3)"},
+	} {
+		t.Run(fmt.Sprintf("one_app_for_both_roles %t", tc.oneApp), func(t *testing.T) {
+			implement := config.GitHubApp{AppID: "12345", TokenCommand: broker.command}
+			review := config.GitHubApp{AppID: "67890", TokenCommand: broker.command + " review"}
+			if tc.oneApp {
+				review = implement
+			}
+			var stderr bytes.Buffer
+			server := github.serve(t)
+			tokens := New(config.GitHubApps{Implement: implement, Review: review, OneAppForBothRoles: tc.oneApp},
+				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }, Stderr: &stderr})
+			defer tokens.Close()
+			if _, err := tokens.Token(context.Background(), Review, "sjawhar"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the review role's Token with a failing command = %v, want an error naming %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -1034,7 +1068,7 @@ func TestTokenModeACommandSeesNoLegionGitHubVariableButTheTwoItIsTold(t *testing
 	// Each run writes a line that opens it and then its whole environment, and answers as the
 	// broker does.
 	const opened = "==== a run of the token command ===="
-	broker.command = fmt.Sprintf(`{ printf '%%s\n' %q; env; } >>%q; exec %q`, opened, seen, broker.command)
+	broker.command = fmt.Sprintf(`{ printf '%%s\n' %q; env; } >>%q; exec %s`, opened, seen, broker.command)
 	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
 	var stderr bytes.Buffer
 	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)

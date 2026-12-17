@@ -465,9 +465,9 @@ func (e *fixEnd) awaitFixTask() (shimwire.Prompt, string) {
 // none: the hold line of the implementer's claim (fixEndHoldLine) whose delivery is a start of fix
 // 1 the outbox was given (fixStartRows), or sent, the delivery a prompt of the fix's task carried
 // ("" before one came). A hold of another task of the implementer's, its own step's before the fix
-// started among them, is no hold of the fix's: the turn hold rightly holds a task of the shared
-// working copy for a turn there (supervise's copiesOf), and the whole log holds that line from
-// then on.
+// started among them, is no hold of the fix's: the turn hold rightly holds a task of the task's
+// working copy for a turn there (supervise's Machine.adoptedCopy), and the whole log holds that
+// line from then on.
 func (e *fixEnd) fixHoldLine(sent string) string {
 	r := e.r
 	r.t.Helper()

@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -53,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -157,22 +159,24 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
-	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
-	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
-	// passes that store too. The zero value holds no pairs.
-	renames refs.Renames
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
-	conflictWorker       *conflicts.Client
+	// noMergeBot leaves Deps.MergeBot nil: the Dispatch that holds no merge bot records, which
+	// both merge-bot reads answer 404 FEATURE_OFF. False keeps the Store NewDeps builds.
+	noMergeBot     bool
+	conflictWorker *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
+	// is the deployment with none, which refreshes no linked account's token and revokes none.
+	githubOAuth *githuboauth.Client
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -228,6 +232,11 @@ type testServerOptions struct {
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
+	// sender's and those of the routes and loops that write through it. Nil is the default logger,
+	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
+	// the others.
+	logger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -260,12 +269,20 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
+	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
+	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
+	pageWaits interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
+	// defineBound replaces the bound of one Define (Deps.DefineBound); zero keeps DefineBound.
+	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -379,12 +396,6 @@ type testServerOptions struct {
 	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
 	// none, as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
-	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE): R26's refusal
-	// of a write that sets a Legion issue's status, takes the legion label off an issue, or moves
-	// a Legion issue out from under every labelled issue, from a credential that holds neither
-	// the person scope nor the legion-status scope. False is the deployment that has not turned
-	// it on, which every test but legion_status_scope_test.go's runs as.
-	legionStatusScope bool
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
@@ -407,6 +418,10 @@ type testServerOptions struct {
 	questionBlocksCache *refs.QuestionBlocksCache
 	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
 	questionMapHooks *questionMapReadHooks
+	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments
+	// (server.graphExcerptLogs); nil is the default logger. A test that counts a read's events
+	// passes a logger of its own, so it runs beside the others.
+	graphExcerptLogs *slog.Logger
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -513,8 +528,9 @@ func cleanupsOf(t testing.TB) func(func()) {
 // cleanups, in the order those run: the wait for the server's background work
 // (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
 // Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
-// options.store, whose owner closes it once stop has returned.
-func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+// options.store, whose owner closes it once stop has returned. It answers the server itself too,
+// for a Fill whose writes wait for its detached work (awaitBackgroundWrites, safeHorizon).
+func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
 	t.Helper()
 	if options.lifetime == nil {
 		options.lifetime = t.Context()
@@ -522,11 +538,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
-	return handler, deps, func() {
+	return handler, deps, served, func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -617,11 +633,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
-		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubTokenKeys:  testSigningKey,
+		GitHubOAuth:      options.githubOAuth,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
@@ -631,6 +648,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:            options.defineBound,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -654,13 +672,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
-		LegionStatusScope:      options.legionStatusScope,
 		IssueCreateScope:       options.issueCreateScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
+		Logger:                 options.logger,
 		CIRecords:              options.ciRecords,
 
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
@@ -674,6 +692,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.pageWaits != nil {
+		deps.Attributor.WithPageWaits(options.pageWaits)
+	}
+	if options.noMergeBot {
+		deps.MergeBot = nil
+	}
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
@@ -694,6 +718,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		served.questionBlocksCache = options.questionBlocksCache
 	}
 	served.questionMapHooks = options.questionMapHooks
+	served.graphExcerptLogs = options.graphExcerptLogs
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
@@ -902,16 +927,18 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	digests := make([]string, len(tables))
+	for index, table := range tables {
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t)`,
+			pgx.Identifier{table}.Sanitize())
+	}
+	var values []string
+	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+		t.Fatalf("fingerprint the tables: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
-		}
-		fingerprint[table] = digest
+	for index, table := range tables {
+		fingerprint[table] = values[index]
 	}
 	return fingerprint
 }
@@ -1531,12 +1558,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 // dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
 // reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
 // route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
+// issue. The description is the tool's generated copy (toolspec.DispatchTools), the text the
 // catalogue serves, so a change of the code in either the description or the route fails here.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
 	var description string
-	for _, tool := range contracts.DispatchTools {
+	for _, tool := range toolspec.DispatchTools {
 		for _, argument := range tool.Arguments {
 			if tool.Name == "dispatch_issue" && argument.Name == "external" {
 				description = argument.Description

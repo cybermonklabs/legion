@@ -4,6 +4,7 @@ import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { DisplayTree, SearchResultKind } from "../../api/types";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";
+import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**
@@ -155,11 +156,14 @@ export interface RefPickerRow {
   /** For a row worded with a record's own text - a hit's matched words, the head of a block - that
    *  text whole, the tree the server read it into, which the list draws as its plain words
    *  (`RefRowLabel`), and the record it is, whose document names a `#id` in it. Absent where the
-   *  server sent no tree, and the list draws `label` as written. */
+   *  server sent no tree, and the list draws `label` as written. Each such tree is a cut of its
+   *  record's text, so `taskComments` is the cut's scope, which says which of its `<!-- -->`
+   *  nodes are the task form's comment (`TaskCommentScope`). */
   readonly prose?: {
     readonly markdown: string;
     readonly tree: DisplayTree;
     readonly source: TextSource | undefined;
+    readonly taskComments: TaskCommentScope;
   };
   /** For a party's row that names an agent, that agent (`RefPickerAgent`). */
   readonly agent?: RefPickerAgent;

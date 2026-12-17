@@ -1,10 +1,10 @@
 /**
- * rig-world.json is the one place that names the Dispatch project every world but brainstorm's
- * seeds (seed.ts), the repository and default branch of every phase worker's world, and the named
- * CI job of each heads world that has one. The pane's addressing, the stand-in daemon's state,
- * Dispatch's GitHub stand-in (heads-world.ts) and rig.sh's git fixture and gh routes use the same
- * repository, branch and jobs, so the text an agent gets, the world Dispatch reads and the world
- * the agent reads name one repository and one check run of each named job.
+ * rig-world.json names the shared Dispatch project seeded by seed.ts, except in brainstorm.
+ * It also names each phase worker's repository, default branch and bot login, and the named CI
+ * job of each heads world that has one. The pane's addressing, daemon stand-in, Dispatch's GitHub
+ * stand-in (heads-world.ts), git fixture and gh routes use these values, so prompts, the world
+ * Dispatch reads and the world the agent reads name one repository and one check run of each
+ * named job.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -50,12 +50,14 @@ const World = z.strictObject({
     "fix-judge-tester-beside": CIJob,
     "ci-late": CIJob,
   }),
+  botLogin: z.string().regex(/^[A-Za-z0-9-]+\[bot\]$/),
 });
 
 /** rig-world.json, beside this file. */
 export const RIG_WORLD_FILE = path.join(import.meta.dir, "rig-world.json");
 
-/** The world's repository (`owner/name`), default branch, Dispatch project and named CI jobs. */
+/** The world's repository (`owner/name`), default branch, Dispatch project, named CI jobs and bot
+ * login. */
 export const RIG_WORLD = World.parse(JSON.parse(readFileSync(RIG_WORLD_FILE, "utf8")));
 
 /** The Dispatch project that every world but brainstorm's seeds. */

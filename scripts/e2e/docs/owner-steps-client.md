@@ -4,7 +4,7 @@
 
   the calls the `legion` tool makes for an owner's plan, made by the plugin's own daemon client (`createLegionDaemonClient` under bun, each grant from `mintClaimGrant`, each completion through the phase op `executePhaseOp`) against the whole daemon booted as [`owner-steps.sh`](./owner-steps.md#owner-stepssh) boots it, over four issues of one project:
   `register_plan` with the architect's grant is taken, and `register_plan` and `stop_task` with an implementer's are refused `403 ARCHITECT_REQUIRED`;
-  a failing check and a tester's `handoff_complete` with `return_to 1` return task `a` to planning, and `return_to 3` is refused `409 RETURN_REFUSED`;
+  a tester's `handoff_complete` with `return_to 1` returns task `a` to its step 1, and `return_to 2` is refused `409 RETURN_REFUSED`;
   `stop_task` holds the issue `task-stopped`, and the stopped task's report is refused `409 TASK_STOPPED`;
   the plugin of the release before, which the run builds from main itself, reads this daemon's state and its `TASK_STOPPED` within the turn its pane was in at the upgrade, and its own registration is refused `409`.
   No GitHub, no cluster
@@ -20,6 +20,15 @@ The script starts no database, and the broker is the run's own.
 One run measured on a loaded host (load 619 to 703) took 864 s: 72 s building the driver, 311 s building the plugin of the release before, and about seven minutes between the daemon's stop and the driver's pass, in the driver's cleanup.
 The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the rig of [`owner-steps.sh`](./owner-steps.md#owner-stepssh) (`ownerStepsRig`) over four issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
 Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun: it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
+
+Each issue has a real colocated jj clone at the path `workspace.Location` gives it under the run's temporary state directory.
+Its `legion/<issue>` bookmark tracks a local bare origin, and `@-` is the same real commit that the fake GitHub serves as the pull request's head.
+That pull request is served mergeable and clean, with no review, as the rig's own pull requests are (`servedPullRead`).
+Each Bun client runs in that issue's working copy under `fixturegit.Isolated`, with its own `LEGION_ISSUE`, `LEGION_WORKSPACE` and Dispatch session settings; `executePhaseOp` receives that environment, so its normal step-working-copy and task-directory checks still run.
+The implementer's and tester's handoff bodies name the commit read from `@-`.
+The current phase op uses the real `paneHandoffReport` to read its session's newest handoff from Dispatch and report that commit with the handoff id and version, including the head required by task attestation.
+The earlier release's direct `handoffComplete` call receives that same commit and record identity.
+The phase runtime's branch-head lookup is the real `findPushedBranchHead`.
 
 The plugin of the release before is built by the driver itself, in the first check: the newest commit of main's first-parent line whose daemon API contract, the number `scripts/daemon-contract.sh <rev>` prints for that commit, is below this checkout's.
 In a run of a pull request that changes the contract, that is the main it merges into; in a run of one that keeps main's contract, and on main, it is the commit before the last change of the contract.
@@ -38,9 +47,9 @@ The order names the entries committed at `HEAD`, and the daemon refuses an order
 | check | driven by | read back as | its control, which must fail the check |
 | :--- | :--- | :--- | :--- |
 | `older-client-tree` | the walk of main and the build above | the commit, its date and subject, its contract and its tree | — |
-| `control-client-plan-version-absent`, `client-register-plan` | `planRegister` with the architect's grant, version 1 of the first issue's `plan.md` | `200` with version 1 and one task `a` naming `planner`, `implementer` and `tester` | the same call naming version 2, which Dispatch does not hold: `409 VERSION_NOT_IN_DISPATCH` |
+| `control-client-plan-version-absent`, `client-register-plan` | `planRegister` with the architect's grant, version 1 of the first issue's `plan.md` | `200` with version 1 and one task `a` naming `implementer` and `tester` | the same call naming version 2, which Dispatch does not hold: `409 VERSION_NOT_IN_DISPATCH` |
 | `client-phase-worker-refused` | `planRegister` and `taskStop` with the implementer's grant | each `403 ARCHITECT_REQUIRED` | the architect's `200` above |
-| `client-return-to` | the tester's phase op `handoff_complete {return_to 1}`, with a failing check at the tested head | taken; the issue stands in planning and task `a`'s step 1 started a second time | `control-client-return-to-refused`: `return_to 3`, the tester's own place, is refused `409 RETURN_REFUSED` and the second issue stays in testing; its next completion, on a passing check, is taken |
+| `client-return-to` | the tester's phase op `handoff_complete {verdict fail, return_to 1}` | taken; the issue stands in implementing and task `a`'s step 1 started a second time | `control-client-return-to-refused`: `return_to 2`, the tester's own place, is refused `409 RETURN_REFUSED` and the second issue stays in testing; its pass after that is taken |
 | `older-client-reads` | the fourth issue's tester registered at this contract, its claim's `plugin_contract` set to the release before's while no daemon runs, and the daemon restarted; that release's client | the state of the issue in testing; `planRegister` and `taskStop` among its calls exactly when its contract is `api.OwnerPlanContract` (219) or later, the contract they arrived at; `409 TASK_STOPPED` for its report after the owner's stop; its read of the issue held `task-stopped` parsed by its own schema, held from testing, and, below `api.OwnerPlanContract`, with no hold reason that contract added; its own registration at its contract refused `409` | — |
 | `client-stop-task` | `taskStop` of task `a` with the architect's grant | `200 {}`, and the issue held `task-stopped` | task `zz`, which the plan does not hold: `404 TASK_NOT_FOUND` |
 | `client-stopped-report-refused` | the stopped task's tester's phase op `handoff_complete` | `409 TASK_STOPPED` | the second issue's taken pass |

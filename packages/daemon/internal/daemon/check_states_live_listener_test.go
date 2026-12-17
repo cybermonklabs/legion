@@ -56,13 +56,16 @@ type statesListener struct {
 }
 
 // startStatesListener starts the listener over natsURL, its output appended to listener.log in
-// evidence when evidence names a directory, and stops it when the test ends.
+// evidence when evidence names a directory, and stops it when the test ends. The buckets a
+// listener copies are made first, as a test fixture makes them (testbuild.ProvisionFixtureBuckets):
+// a listener creates none of them, and answers each write that needs one 503 without it.
 func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener {
 	t.Helper()
 	binary := os.Getenv(statesListenerBinEnv)
 	if binary == "" {
 		binary = testbuild.EnvoyBinary(t, "./cmd/listener")
 	}
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	socket, port := heldSocket(t)
 	l := &statesListener{t: t, binary: binary, natsURL: natsURL, home: t.TempDir(), socket: socket,
 		base: fmt.Sprintf("http://127.0.0.1:%d", port), log: io.Discard}

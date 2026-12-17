@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -307,8 +305,8 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 		checkSuite(902, "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
 	)
 	h.github.setStatuses(gitHubRepository, headSHA,
-		object{"context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:30Z", "target_url": "https://example.invalid/ci", "description": "red"},
-		object{"context": "local/lint", "state": "pending", "created_at": "2026-11-05T03:01:40Z"},
+		object{"id": 1, "context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:30Z", "target_url": "https://example.invalid/ci", "description": "red"},
+		object{"id": 2, "context": "local/lint", "state": "pending", "created_at": "2026-11-05T03:01:40Z"},
 	)
 	settlements := h.subscribe()
 
@@ -844,10 +842,11 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 	}
 }
 
-// The verify loop's reads of the listener's read requests count under the CI reconcile's caller
-// kind, as the pass's own reads do, so the rate reading's ci_reconcile count is what the CI
-// reconcile costs. The control is the same read untagged, whose calls count as other.
-func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
+// The verify loop's reads of the listener's read requests count under the verify loop's caller
+// kind (verifyCaller), as its answers to verify requests do, apart from the pass's own reads
+// (ci_reconcile), so the rate reading and the GitHub series on /metrics say what the verify loop
+// costs. The control is the same read untagged, whose calls count as other.
+func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	// The counter judges each window by the reset the stand-in names, stamped from the stand-in's
@@ -865,16 +864,17 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[string(githubreads.CIReconcile)] != 2 || core[githubrate.Other] != 0 {
+	if core[verifyCaller] != 2 || core[githubrate.Other] != 0 {
 		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, githubreads.CIReconcile, githubrate.Other)
+			core, verifyCaller, githubrate.Other)
 	}
 }
 
-// A stored row is lower-cased, while CI records use GitHub's spelling. With no webhook record,
-// the first pass must read GitHub and learn the spelling from a check suite's repository.full_name.
-// The next head has no suite that teaches a name: its GitHub read and record write must reuse
-// the spelling learned by the first pass.
+// A row can be stored under a lower-cased name (a read-through keys its rows by the repository a
+// check's issue resolves to, which Dispatch stores lowercased), while CI records use GitHub's
+// spelling. With no webhook record, the first pass must read GitHub and learn the spelling from a
+// check suite's repository.full_name. The next head has no suite that teaches a name: its GitHub
+// read and record write must reuse the spelling learned by the first pass.
 func TestAPassKeysRecordsByTheNameGitHubGivesTheRepository(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -966,39 +966,59 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	}
 }
 
-// An installation of the App whose repositories cannot be read -- GitHub mints no token for a
-// suspended one -- is named at WARN, with its account and the repositories projects default to on
-// that account, which the check could not see, and the check goes on with the other
-// installations: a default the App is on nowhere is still named, and a pass inside the hour checks
-// nothing again. The control is a check that ends at the first installation it cannot read, under
-// which no default is named and every pass warns again.
+// A suspended installation is skipped without a mint and cannot cover a project
+// default. A live installation whose mint fails is instead unreadable, and its
+// failure does not prevent the pass from checking other accounts.
 func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	h.github.suspendInstallation(2, "Frozen")
+	reads := &readRecorder{}
+	h.reconciler.GitHubReads = reads.record
+	h.github.refuseInstallationMint(2, "Frozen", true)
+	h.github.refuseInstallationMint(3, "Broken", false)
 	h.projectDefault("acme/widgets")
 	h.projectDefault("acme/gone")
 	h.projectDefault("frozen/tools")
+	h.projectDefault("broken/tools")
 	const (
 		missing    = "ci reconcile skipped a repository it holds no token for"
+		suspended  = "ci reconcile skipped a repository whose App installation is suspended"
 		unreadable = "ci reconcile did not read the repositories of an App installation"
 	)
 
 	h.pass()
 
+	got := reads.take()
+	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded {
+		t.Fatalf("the pass recorded %+v, want one failed CI reconcile attempt", got)
+	}
+	cause := got[0].cause
+	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
+		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
+	}
+	_, missingCause, _ := strings.Cut(cause, "installed on no repository")
+	if !strings.Contains(missingCause, "acme/gone") || strings.Contains(strings.ToLower(missingCause), "frozen") {
+		t.Errorf("the cause was %q, want only acme/gone named in the missing installation cause", cause)
+	}
 	if lines := h.lines(missing); len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
-		t.Fatalf("the pass logged %v, want one line naming acme/gone alone", lines)
+		t.Errorf("the pass logged %v, want one missing line naming acme/gone alone", lines)
+	}
+	if lines := h.lines(suspended); len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["account"] != "Frozen" || lines[0]["defaults_unchecked"] != "frozen/tools" {
+		t.Errorf("the pass logged %v, want one suspended warning naming Frozen and frozen/tools", lines)
 	}
 	lines := h.lines(unreadable)
-	if len(lines) != 1 || number(t, lines[0], "installation") != 2 || lines[0]["account"] != "Frozen" || lines[0]["defaults_unchecked"] != "frozen/tools" {
-		t.Fatalf("the pass logged %v, want one line naming installation 2 on Frozen and frozen/tools", lines)
+	if len(lines) != 1 || number(t, lines[0], "installation") != 3 || lines[0]["account"] != "Broken" || lines[0]["defaults_unchecked"] != "broken/tools" {
+		t.Fatalf("the pass logged %v, want one unreadable line naming installation 3 on Broken and broken/tools", lines)
+	}
+	if calls := h.github.sincePath(0, "/app/installations/2/access_tokens"); len(calls) != 0 {
+		t.Fatalf("the pass tried to mint a token for a suspended installation: %v", calls)
 	}
 	advance(AppCheckInterval - time.Second)
 	h.pass()
-	if lines, unread := h.lines(missing), h.lines(unreadable); len(lines) != 1 || len(unread) != 1 {
-		t.Fatalf("a pass inside the hour logged %d missing and %d unreadable lines in all, want one each", len(lines), len(unread))
+	if absent, frozen, unread := h.lines(missing), h.lines(suspended), h.lines(unreadable); len(absent) != 1 || len(frozen) != 1 || len(unread) != 1 {
+		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))
 	}
 }
 
@@ -1026,8 +1046,7 @@ func TestAReadRequestForAHeadTheRowHasNotLearnedIsRead(t *testing.T) {
 	}
 }
 
-// marksProject is the project of the issues a test gives its pull requests to (newIssue), and the
-// project a rename pair is stored under (rename).
+// marksProject is the project of the issues a test gives its pull requests to (newIssue).
 const marksProject = "CIM"
 
 // exec runs one statement on the harness's database, failing the test on an error.
@@ -1069,20 +1088,6 @@ func (h *harness) issueInRepository(repository string, number int64) string {
 	issue := h.newIssue()
 	h.attribute(repository, number, issue)
 	return issue
-}
-
-// rename stores the rename pair from -> to as a repository mapping of marksProject, which
-// check_states_repo_spellings reads, and gives the harness's Reconciler the pairs the boot reads
-// from the table (store.ReadRepoRenames), so the pass's names and the marks' agree.
-func (h *harness) rename(from, to string) {
-	h.t.Helper()
-	h.exec(`insert into projects (key, name, default_assignee) values ($1, 'CI marks', 'alice') on conflict (key) do nothing`, marksProject)
-	h.exec(`insert into repo_projects (repo, project, created_by, renamed_to) values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, from, marksProject, to)
-	pairs, err := store.ReadRepoRenames(h.ctx, h.pool)
-	if err != nil {
-		h.t.Fatalf("read the rename pairs: %v", err)
-	}
-	h.reconciler.Renames = refs.NewRenames(pairs)
 }
 
 // lastMark is the id of the newest mark check_states_owed holds, zero where it holds none: the

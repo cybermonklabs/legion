@@ -3,52 +3,18 @@ package store
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // checkStatesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
-const checkStatesVersion = 20261207134402
-
-// checkStatesWayBack is the transaction the header of migration version gives an operator to run
-// through psql: its lines from `begin;` through `commit;`, each without the header's marker. A
-// header that carries no such block stops the test, since a block this cannot find is one it would
-// pass while running nothing.
-func checkStatesWayBack(t *testing.T, version int) string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version != version {
-			continue
-		}
-		var block []string
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			statement, marked := strings.CutPrefix(line, "--   ")
-			switch {
-			case marked && statement == "begin;":
-				block = []string{statement}
-			case block != nil && marked:
-				block = append(block, statement)
-				if statement == "commit;" {
-					return strings.Join(block, "\n")
-				}
-			case block != nil:
-				t.Fatalf("the way back in the header of %s ends before its commit;", migration.Name)
-			}
-		}
-		t.Fatalf("the header of %s carries no transaction from begin; through commit;", migration.Name)
-	}
-	t.Fatalf("no embedded migration is %d", version)
-	return ""
-}
+// through everything before it whatever lands beside it; checkStatesRelease names the release it
+// adds, as a failure to read its way back names it.
+const (
+	checkStatesVersion = 20261207134402
+	checkStatesRelease = "the release that keeps the state of each check at each head"
+)
 
 // 20261207134402 creates the two tables of the check states, empty, and keeps every issue the
 // release before recorded. The release before names neither table, and its insert of an issue
@@ -84,7 +50,7 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	exec(`insert into check_states (issue, repo, head, check_id, state, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', 'k1', 'yes', 5)`)
 	exec(`insert into check_state_sets (issue, repo, head, checks, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', '{k1}', 5)`)
 
-	exec(checkStatesWayBack(t, checkStatesVersion))
+	exec(wayBackOf(t, checkStatesVersion, checkStatesRelease))
 	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261207134402))::text`
 	if got, want := rowsAsText(t, store, tables), []string{"", ""}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tables after the way back = %v, want neither", got)

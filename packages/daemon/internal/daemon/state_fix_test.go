@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -39,11 +40,6 @@ func TestTheStateNamesTheFixsDirectoryBesideTheRuntimesWorkspace(t *testing.T) {
 	key := cfg.Project + "-1"
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: key,
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}); err != nil {
-			return err
-		}
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)}
 		tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting, FixesCI: true}}
@@ -53,10 +49,14 @@ func TestTheStateNamesTheFixsDirectoryBesideTheRuntimesWorkspace(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+		// The plan is written first, so the seed in reviewing places task a at the reviewer's step;
+		// the implementer's entry 2, the fix's, is its run's (recordtest.SeedEntry), not its row's.
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: key,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}, phase.Reviewing); err != nil {
 			return err
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Entry: 2}); err != nil {
+		if _, err := recordtest.SeedEntry(ctx, tx, records, key, claim.RoleImplementer, record.RunEntry{Entry: 2}, time.Time{}); err != nil {
 			return err
 		}
 		fix := record.TaskFix{Issue: key, Generation: 1, Task: "a", Fix: 1, State: record.FixReading, Check: "unit",

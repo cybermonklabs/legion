@@ -841,7 +841,7 @@ func farSideQuoted(text string) string {
 // claim the check names (checkedClaim). Its pod is the one the runtime holds for the issue now, so
 // a later pass can tell a decline taken in a pod a relaunch since replaced
 // (pods.IdleDecline.Stands). That claim is told that the release waits for its push
-// (declineMessage): two claims of one issue can hold one role (record.WorkerClaim: a numbered agent
+// (declineMessage): two claims of one issue can hold one role (record.Run.Claim: a numbered agent
 // `<role>-<n>` of it beside the role's own claim) — so the role alone could tell the other one. The
 // decline itself stays keyed by its role. The store queues that message only where the decline
 // names other work than the decline on record (store's recordDecline). A read that failed tells
@@ -867,6 +867,7 @@ func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, r
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
+	decline.Claim = token
 	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 	return decline, hold, why, nil
 }
@@ -918,10 +919,11 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // keeps its work is asked once, and its role is told once: a read after a turn that finds the same
 // work keeps the decline and tells nobody. A decline made while the project is paused, where the
 // release had stopped a role, records each such role as stopped by the pause rather than resuming
-// it, holds the pod and arms the backstop of each worker of the open phase (workflow.OpenWorkers,
-// the implementer of a running fix among them) as a cancel does, by the same rule (pausedCancel,
-// outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a cancel's
-// carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
+// it, holds the pod and arms the backstop of each worker of the open phase (the worker of each
+// open step, workflow.OpenStepsOf, and the implementer of a running fix, fixWorkerOf) as a cancel
+// does, by the same rule (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence
+// as its detail, where a cancel's carries none, and is otherwise recorded as a cancel's is
+// (cancelRelease), as is its line.
 //
 // A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
 // transaction first, under the lifecycle serializer: where a person's confirmation of that pod

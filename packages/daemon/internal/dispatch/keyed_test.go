@@ -12,9 +12,9 @@ import (
 // dispatch-http.ts, answerEvent): every answer of Dispatch's keyed layer names the request's key
 // back, so an answer that names none is no verdict whatever its status; a 2xx naming it is the
 // write landed; KEY_COMMITTED is a commit whose answer was lost; a replay, a handler's stored 4xx,
-// a 503 CHECK_STATES_UNSETTLED, the one 5xx the keyed layer stores, and KEY_REUSED are Dispatch's
-// verdict on this request; and an outage, any other 503 among them, a 401, KEY_IN_FLIGHT and no
-// answer at all settle nothing.
+// a 503 CHECK_STATES_UNSETTLED, which the keyed layer stores on every route, and KEY_REUSED are
+// Dispatch's verdict on this request; and an outage, any other 503 among them, a 401,
+// KEY_IN_FLIGHT and no answer at all settle nothing.
 func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -50,6 +50,30 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		if got := KeyedVerdict(tc.status, tc.code, tc.echoed, tc.replayed); got != tc.want {
 			t.Errorf("%s: KeyedVerdict(%d, %q, echoed %v, replayed %v) = %d, want %d", tc.name, tc.status, tc.code, tc.echoed, tc.replayed, got, tc.want)
 		}
+	}
+}
+
+func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   bool
+	}{
+		{"coded conflict", http.StatusConflict, "ISSUE_CHANGED", true},
+		{"uncoded conflict", http.StatusConflict, "", false},
+		{"unauthorized", http.StatusUnauthorized, "UNAUTHORIZED", false},
+		{"timeout", http.StatusRequestTimeout, "TIMEOUT", false},
+		{"rate limit", http.StatusTooManyRequests, "RATE_LIMIT", false},
+		{"stored keyed 503", http.StatusServiceUnavailable, CheckStatesUnsettled, false},
+		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {
+				t.Fatalf("Unlanded(%d, %q) = %t, want %t", tc.status, tc.code, got, tc.want)
+			}
+		})
 	}
 }
 

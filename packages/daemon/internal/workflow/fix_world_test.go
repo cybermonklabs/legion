@@ -52,7 +52,7 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		at, err := engine.stepStanding(ctx, tx, s, nil)
+		at, err := engine.stepStanding(ctx, tx, s, nil, taskPull{})
 		if err != nil {
 			return err
 		}
@@ -60,12 +60,8 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		beside, err = task(issue, at, report, pr, "")
-		return err
+		beside = task(issue, at, report, "")
+		return nil
 	})
 
 	world := FixWorld{Issue: "LEGION-208", Title: "root", Repository: statesRepo, Generation: 1, Workspace: workspace,

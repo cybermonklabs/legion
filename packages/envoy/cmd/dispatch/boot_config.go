@@ -5,7 +5,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -40,11 +42,20 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
+	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id
+	// (DISPATCH_APP_CLIENT_ID), its OAuth client secret (DISPATCH_GITHUB_LINK_CLIENT_SECRET),
+	// the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one callback the App registers
+	// (DISPATCH_GITHUB_LINK_CALLBACK_URL), passed to the router (routes.AppContextOptions.GitHubLink).
+	GitHubLink routes.GitHubLink
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
 	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
+	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
+	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed
+	// keys, the state of whichever App's sweep ran with no hook before.
+	RedeliveryHook string
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
@@ -61,6 +72,14 @@ type bootConfig struct {
 	// checks include the exact name merge-window; otherwise the effective cap is 0.
 	// A repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// MergeBotModes is DISPATCH_MERGE_BOT_MODES, each repository's merge bot mode (mergeBotModes);
+	// a repository it does not name is off.
+	MergeBotModes mergebot.Modes
+	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
+	MergeBotGroupSizes mergebot.GroupSizes
+	MergeBotCI         string
+	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
+	MergeBotRetryRecord string
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges
@@ -89,11 +108,9 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
-	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
-	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
-	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the webhook
+	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
-	StreamMaxBytes   int64
 	TestHooksEnabled bool
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
@@ -114,6 +131,10 @@ type bootConfig struct {
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound is how long one Define may run, zero for the server's own 150 seconds
+	// (api.DefineBound); only DISPATCH_TEST_DEFINE_BOUND, under the test hooks, sets it, and only
+	// shorter.
+	DefineBound time.Duration
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
@@ -262,10 +283,16 @@ type bootConfig struct {
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
+	// DecisionsStepInterval replaces the tick pause only for a test process.
+	// kept for one release: decisions-step
+	DecisionsStepInterval time.Duration
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
+	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
+	MergeBotFast bool
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
@@ -277,15 +304,18 @@ type bootConfig struct {
 	// by the broker client on each call, never here: a projected token rotates.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE=on. It turns on the refusal of three
-	// writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that
-	// leaves it under no labelled issue, but for the status write of the architect of an issue
-	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
 	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
 	IssueCreateScope bool
+	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
+	// read-only bearers the Legion state intake's whole reads present, a file per project key
+	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole
+	// read, never here; "" for none, and the reads then present no credential.
+	LegionStateTokenDir string
+	// LegionStateTokenURLs is DISPATCH_LEGION_STATE_TOKEN_URLS read (statetoken.Parse): the
+	// daemon URL each project's read-only bearer is bound to, the only URL a whole read presents it
+	// to (legion.StateReaders). Nil for none: a read that finds a bearer then presents it nowhere.
+	LegionStateTokenURLs map[string]string
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.
@@ -371,10 +401,17 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextTreeFillOff is DISPATCH_TEXT_TREE_FILL=off: this process does not start the display tree
+	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
+	// drops no version and moves no cursor. Unset or on, it starts the fill.
+	TextTreeFillOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
+	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
+	MeaningVectorsFillPacing api.MeaningVectorsPacing
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -394,6 +431,7 @@ type bootConfig struct {
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
 // A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A retired setting warns without refusing the start (retiredSettings).
 //
 // It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then
 // resolveBootTestSettings, which reads the core's TestHooksEnabled, then resolveBootFeatures,

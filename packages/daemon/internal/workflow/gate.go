@@ -1724,17 +1724,38 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if err != nil {
 		return err
 	}
-	// The members first, then the root's architect, since the gate is the root's. The workers told
-	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
-	// record of the news its opening settles (record.RunningStep.RunsAsAgent), so a held step names
-	// nobody, and neither does a member's step of the architect, since accepting is an architect's
-	// own. The implementer of a fix that runs beside that phase's step is told too (FixWork):
-	// the fix's work is the member's task as well, without settling another step's news.
+	// Keep each open step's claim and news identity together. A shared claim is told once. The
+	// implementer of a fix that runs beside that phase's step is told too (FixWork): the fix's work
+	// is the member's task as well, without settling another step's news.
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return err
+	}
+	memberKeys := make([]string, len(members))
+	for i, member := range members {
+		memberKeys[i] = member.Key
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, memberKeys)
+	if err != nil {
+		return err
+	}
+	unnamable := e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
+		"tree", root.Tree, "step", string(step), "version", version, "open", open)
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	fixOf := make(map[string]claim.Role, len(members))
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent})
+			to := roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent}
+			if to.worker, err = StepWorker(project, member.Key, running, runs); err != nil {
+				if err := unnamable(to, err); err != nil {
+					return err
+				}
+				continue
+			}
+			if to.agent != "" {
+				to.agent = tokenAgent(to.worker)
+			}
+			recipients = append(recipients, to)
 		}
 		if FixWork(member, claim.RoleImplementer) {
 			recipients = append(recipients, roleRecipient{issue: member.Key, role: claim.RoleImplementer, row: member.Key})
@@ -1742,9 +1763,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
-	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
-		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-			"tree", root.Tree, "step", string(step), "version", version, "open", open), nil)
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients, unnamable, runs)
 	if err != nil {
 		return err
 	}

@@ -322,7 +322,7 @@ func (e *fixEnd) secondReadNow() {
 	var id int64
 	var moved time.Duration
 	if err := serializedTx(context.Background(), r.st.Pool(), "make the second read due now", func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := r.records.PullRequest(ctx, tx, e.key)
+		pr, err := r.records.PullRequestOnBranch(ctx, tx, e.key, claim.IssueBranch(e.key))
 		if err != nil || pr == nil || pr.ConflictRead == nil || pr.ConflictRead.Head != e.x {
 			return err
 		}
@@ -667,8 +667,8 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		er.await(e.key+"'s reviewer holding the round's task", func() bool { return er.d.claim(reviewer.token).Pending != nil })
 		task := er.taskOf(reviewer)
 		launch := lastLaunch(t, er.rt, reviewer.token)
-		if launch.ReviewHead != y || launch.ReviewBase != fixRigBase || launch.ResumeSessionFile != reviewer.sessionFile() {
-			t.Fatalf("the reviewer's launch of %s = %+v, want Y %s over %s in its kept session %s", e.key, launch, y, fixRigBase, reviewer.sessionFile())
+		if launch.ReviewHead != y || launch.ReviewBase != fixRigBase || launch.ResumeSessionFile != sessionFile(reviewer.session) {
+			t.Fatalf("the reviewer's launch of %s = %+v, want Y %s over %s in its kept session %s", e.key, launch, y, fixRigBase, sessionFile(reviewer.session))
 		}
 		if held := er.d.claim(reviewer.token); held.Generation != launch.Generation || held.Generation < 2 {
 			t.Fatalf("%s's reviewer took its task at generation %d, want the relaunch's generation %d past the first", e.key, held.Generation, launch.Generation)

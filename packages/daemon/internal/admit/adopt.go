@@ -45,7 +45,7 @@ type adoption struct {
 // nothing is written, no adoption and no promotion, since intake commits a refused fact.
 // Reconcile's holds do not apply: the release's own Dispatch read just proved each child's parent
 // chain reaches the tree.
-func (a *Admission) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.ChildAdoption) ([]string, *intake.Refusal, error) {
+func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.ChildAdoption) ([]string, *intake.Refusal, error) {
 	var outside []adoption
 	seen := make(map[string]bool, len(fact.Children))
 	for _, child := range fact.Children {
@@ -165,7 +165,7 @@ func (a *Admission) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // table a judgement reads, so it stands no longer (lastStands). A candidate's parent may be a
 // finished child of a live tree, which that read leaves out, so the parents it does not hold are
 // read by key (record.Store.IssuesOf); a target is a live tree's root, which it always holds.
-func (a *Admission) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
+func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
 	take := a.standingRead
 	for {
 		read, err := take(ctx, tx)

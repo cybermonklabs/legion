@@ -6,8 +6,9 @@
 --
 --   pull_request_former_heads  one row per pull request and former head:
 --     repo, number   the pull request, as the exact key its pull_request_heads row stores, which
---                    the row follows on a rename (on update cascade) and goes with on a delete (on
---                    delete cascade), as pull_request_texts does (20261130131125_pull_request_texts).
+--                    the row follows where that key changes (on update cascade) and goes with on a
+--                    delete (on delete cascade), as pull_request_texts does
+--                    (20261130131125_pull_request_texts).
 --     head_sha       the head the push replaced, the push's `before`.
 --     event_at       GitHub's updated_at of the push, null where the envelope carried none. A
 --                    former head stands only while it is strictly after greatest(closed_at,

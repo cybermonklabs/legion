@@ -76,8 +76,8 @@ func besideDaemon(t *testing.T) (*ciDaemon, *githubtest.Refs, besideBranches) {
 	return d, refs, branches
 }
 
-// standing is which of names refs still holds.
-func standing(refs *githubtest.Refs, names ...string) []string {
+// heldBranches is which of names refs still holds.
+func heldBranches(refs *githubtest.Refs, names ...string) []string {
 	var held []string
 	for _, name := range names {
 		if slices.Contains(refs.Branches(liveRepo, name), name) {
@@ -134,7 +134,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		refs.Fail(http.MethodDelete, liveRepo, b.fix1[0], http.StatusNotFound, true)
 		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
 		d.until("", "fix 1's row to finish", func() bool { return !d.rowLeft(id) })
-		if held := standing(refs, b.fix1...); len(held) != 0 {
+		if held := heldBranches(refs, b.fix1...); len(held) != 0 {
 			t.Fatalf("after the row through fix 1 %v of fix 1 stand, want none", held)
 		}
 		deletes := 0
@@ -152,7 +152,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 				d.besideLines(beside404Line, b.fix1[0]), d.besideLines(beside404Line, b.fix1[1]), d.besideLines(beside404Line, b.fix1[2]),
 				d.besideLines(besideDeletedLine, b.fix1[0]), d.besideLines(besideDeletedLine, b.fix1[1]), d.besideLines(besideDeletedLine, b.fix1[2]))
 		}
-		if held := standing(refs, b.fix2, b.other, b.issue); len(held) != 3 {
+		if held := heldBranches(refs, b.fix2, b.other, b.issue); len(held) != 3 {
 			t.Fatalf("after the row through fix 1 %v stand, want fix 2's, the other task's and the issue's", held)
 		}
 		if deletes := requestsOf(refs, http.MethodDelete, b.fix2); len(deletes) != 0 {
@@ -160,7 +160,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		}
 		task := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 2})
 		d.until("", "the task's row to finish", func() bool { return !d.rowLeft(task) })
-		if held := standing(refs, b.fix2, b.other, b.issue); !slices.Equal(held, []string{b.other, b.issue}) {
+		if held := heldBranches(refs, b.fix2, b.other, b.issue); !slices.Equal(held, []string{b.other, b.issue}) {
 			t.Fatalf("after the task's row %v stand, want the other task's and the issue's alone", held)
 		}
 	})
@@ -186,7 +186,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		if len(notices) != 1 || notices[0].message != "message-refused on "+d.key || !strings.Contains(notices[0].payload, b.fix1[2]) {
 			t.Fatalf("architect notices = %+v, want one message-refused on %s naming %s", notices, d.key, b.fix1[2])
 		}
-		if held := standing(refs, b.fix1...); !slices.Equal(held, []string{b.fix1[2]}) {
+		if held := heldBranches(refs, b.fix1...); !slices.Equal(held, []string{b.fix1[2]}) {
 			t.Fatalf("after the refusal %v of fix 1 stand, want only the refused branch %s", held, b.fix1[2])
 		}
 	})
@@ -211,7 +211,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		if len(notices) != 1 || notices[0].message != "message-refused on "+d.key || !strings.Contains(notices[0].payload, "403") {
 			t.Fatalf("architect notices = %+v, want one message-refused on %s naming 403", notices, d.key)
 		}
-		if held := standing(refs, b.fix1...); !slices.Equal(held, []string{b.fix1[1]}) {
+		if held := heldBranches(refs, b.fix1...); !slices.Equal(held, []string{b.fix1[1]}) {
 			t.Fatalf("after the 403 %v of fix 1 stand, want only %s", held, b.fix1[1])
 		}
 	})
@@ -236,7 +236,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 			t.Fatalf("GitHub answered the deletes of %s %v, failed lines %v, the row failed %d times; want a 500 that kept the row, then its retry's delete",
 				b.fix1[1], deletes, d.besideLines(besideFailedLine, b.fix1[1]), len(d.ciLines(rowFailedLine, id)))
 		}
-		if held := standing(refs, b.fix1...); len(held) != 0 {
+		if held := heldBranches(refs, b.fix1...); len(held) != 0 {
 			t.Fatalf("after the retry %v of fix 1 stand, want none", held)
 		}
 	})
@@ -292,7 +292,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		d.until(architect, "the refused row to finish and tell its architect", func() bool {
 			return !d.rowLeft(id) && len(d.listener.takenTo(architect, "")) >= 1
 		})
-		if held := standing(refs, b.issue); len(held) != 1 {
+		if held := heldBranches(refs, b.issue); len(held) != 1 {
 			t.Fatalf("after the row the issue's own branch %s stands %v, want it standing: GitHub listed it outside fix 1's prefix", b.issue, held)
 		}
 		var deletes []string
@@ -321,7 +321,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 				t.Fatalf("the refusal lines of %s = %v, want one at WARN naming the ref", outside, refused)
 			}
 		}
-		if held := standing(refs, b.fix1...); len(held) != 0 {
+		if held := heldBranches(refs, b.fix1...); len(held) != 0 {
 			t.Fatalf("after the row %v of fix 1 stand, want none: the refusal leaves the list's own branches to their deletes", held)
 		}
 		if len(d.ciLines(besideDroppedLine, id)) != 1 || len(d.ciLines(rowFailedLine, id)) != 0 {
@@ -345,7 +345,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		}
 		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
 		d.until("", "the row to finish", func() bool { return !d.rowLeft(id) })
-		if held := standing(refs, append(slices.Clone(b.fix1), odd...)...); len(held) != 0 {
+		if held := heldBranches(refs, append(slices.Clone(b.fix1), odd...)...); len(held) != 0 {
 			t.Fatalf("after the row %v of fix 1 stand, want none: each delete names the branch GitHub listed", held)
 		}
 		for _, name := range odd {
@@ -355,7 +355,7 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 					name, deletes, len(d.besideLines(besideDeletedLine, name)))
 			}
 		}
-		if held := standing(refs, b.fix2, b.other, b.issue); len(held) != 3 {
+		if held := heldBranches(refs, b.fix2, b.other, b.issue); len(held) != 3 {
 			t.Fatalf("after the row %v stand, want every branch outside fix 1's", held)
 		}
 	})

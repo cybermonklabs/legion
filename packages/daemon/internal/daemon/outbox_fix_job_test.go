@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -201,7 +202,7 @@ func TestAFixJobReadThatNeverAnswersStartsTheFixAfterItsBound(t *testing.T) {
 				if left := outboxRowsOf(t, rig.pool, stepIssue); left != 1 {
 					t.Fatalf("rows left after attempt %d = %d, want the read kept for its retry", attempt+1, left)
 				}
-				rig.clock.advance(record.RetryBackoff(attempt))
+				rig.clock.advance(fault.Backoff(attempt))
 				continue
 			}
 			if len(applied) != 1 {
@@ -233,7 +234,7 @@ func TestAFixJobReadThatNeverAnswersStartsTheFixAfterItsBound(t *testing.T) {
 		})
 		for attempt := range 3 {
 			rig.drain()
-			rig.clock.advance(record.RetryBackoff(attempt))
+			rig.clock.advance(fault.Backoff(attempt))
 		}
 		want := intake.FixJobRead{Key: stepIssue, Generation: 1, Task: "default", Fix: 1, Name: "daemon-go (race)", URL: fixJobPage}
 		if got := rig.applied(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {

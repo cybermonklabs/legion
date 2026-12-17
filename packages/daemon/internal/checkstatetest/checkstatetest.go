@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -185,7 +186,7 @@ func Tested(t testing.TB, pool store.TxPool, issue, repo, head string, passes bo
 	}
 	defer tx.Rollback(ctx)
 	var serial int64
-	pr, err := record.NewStore().PullRequest(ctx, tx, issue)
+	pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, issue, claim.IssueBranch(issue))
 	if err == nil {
 		err = tx.QueryRow(ctx, `select coalesce(max(serial), 0) from check_state_serials where issue = $1`, issue).Scan(&serial)
 	}

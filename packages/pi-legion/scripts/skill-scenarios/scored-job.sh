@@ -358,10 +358,13 @@ bun_install() {
 }
 
 # rig_error_logs DIR: the tail of each log of the failed run in DIR, read through the map rather
-# than the random directory name.
+# than the random directory name. Its agent's and its services' logs are under
+# <work>/run-logs/<the run's own directory name>, the rest in DIR.
 rig_error_logs() {
-  local dir=$1 log
-  for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
+  local dir=$1 run_dir run_logs log
+  run_dir=$(readlink -f -- "$dir")
+  run_logs=$SKILL_SCENARIOS_WORK/run-logs/${run_dir##*/}
+  for log in "$run_logs"/logs/*.log "$run_logs"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
     "$SKILL_SCENARIOS_WORK/scored-logs/${dir##*/}.err"; do
     [ -s "$log" ] || continue
     say "rig error ${dir##*/}: the last lines of ${log#"$SKILL_SCENARIOS_WORK"/}"

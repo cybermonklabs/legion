@@ -3,8 +3,7 @@
 // map carries that name (rig.sh's header, "the map"). A scenario, a case and a label may each hold
 // a hyphen, so a name is read from the front: the longest scenario it starts with, then, for a
 // scenario of RUN_CASES, the longest of its cases, and the rest up to the number is the label. The
-// askgate and heads cases come from the catalogs rig.sh reads too: askgate-cases.txt and
-// heads-scenarios.txt.
+// heads cases come from the catalog rig.sh reads too: heads-scenarios.txt.
 //   bun run-names.ts fields <name>
 //     prints runFields(<name>) as JSON, its case null for a name of a scenario of RUN_CASES that
 //     names none of its cases and has no own world, or null for a name of no run. rig.sh's run_name
@@ -14,7 +13,6 @@
 //     for a name of no scored run: rig.sh's run_scenario.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { ASKGATE_CASES } from "./askgate-cases";
 import { HEADS_SCENARIOS, headsCases } from "./heads-scenarios";
 import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
 import {
@@ -32,7 +30,6 @@ export const BATCH_SCENARIOS = [
   "measure-before-ask",
   "tester-proof",
   "brainstorm",
-  "askgate",
   "spec-writing",
   "spec-rewrite",
   "reviewer-own-head",
@@ -99,12 +96,11 @@ export const FORWARD_WORLDS: Readonly<
   ],
 };
 
-/** The scenarios whose run's name carries a case before its label, each with its cases: askgate's
- * (askgate-cases.txt), each heads scenario's whose catalog worlds name one (heads-scenarios.txt,
- * with "" for the scenario's own world, whose run names none), the scored scenarios', and each
- * forward scenario's worlds (FORWARD_WORLDS). */
+/** The scenarios whose run's name carries a case before its label, each with its cases: each heads
+ * scenario's whose catalog worlds name one (heads-scenarios.txt, with "" for the scenario's own
+ * world, whose run names none), the scored scenarios', and each forward scenario's worlds
+ * (FORWARD_WORLDS). */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
-  askgate: ASKGATE_CASES,
   ...Object.fromEntries(
     HEADS_SCENARIOS.flatMap((scenario) => {
       const cases = headsCases(scenario);
@@ -133,9 +129,9 @@ const longestFirst = (names: readonly string[]) => names.toSorted((a, b) => b.le
 const SCENARIOS_LONGEST_FIRST = longestFirst([...BATCH_SCENARIOS, ...SCORED_SCENARIOS]);
 
 /** The fields of a run's name, `<scenario>[-<case>]-<label>-<n>`, or undefined for a name of no
- * scenario rig.sh runs, or one with no label or no number. A label that starts like a case's tail
- * is read wrong (under case nochange, the label block-x reads as case nochange-block and label x),
- * so rig.sh's run_name refuses to make such a name. */
+ * scenario rig.sh runs, or one with no label or no number. A label that starts like the rest of a
+ * longer case of its scenario is read as that case, so rig.sh's run_name refuses to make such a
+ * name. */
 export function runFields(name: string): RunFields | undefined {
   const numbered = /^(.+)-(\d+)$/.exec(name);
   if (numbered === null) return undefined;

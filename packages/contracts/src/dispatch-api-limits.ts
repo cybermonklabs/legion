@@ -4,13 +4,14 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
- * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
- * schema either: it
- * imports only types, the ones it derives from that module's constants. The dashboard takes a
- * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
- * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
- * modules' schemas with the value.
+ * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE`,
+ * `DISPATCH_ASKS_HEADER` and the GitHub snippet headers with their reader,
+ * `readGitHubSnippetMetadata`, here. Most other constants the dashboard reads are in
+ * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
+ * ones it derives from that module's constants. The dashboard takes a value of this module through
+ * its own subpath, `@legion/contracts/dispatch-api-limits`, never through
+ * `@legion/contracts/dispatch-api` or the package index: either would bring the area modules'
+ * schemas with the value.
  */
 import type {
   ASK_TURNS,
@@ -19,6 +20,53 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds the numeric GitHub repository id as a decimal string. */
+export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds remaining authority in whole milliseconds, rounded down, not a fresh lifetime.
+ * The browser measures this interval from request start. Cache hits do not restart it.
+ * Both versions send Cache-Control: private, no-store and keep the existing snippet JSON. */
+export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
+
+/** Authority received with a snippet. The deadline is request start plus the remaining interval,
+ * not response arrival plus that interval. It never changes on a browser cache hit. */
+export interface GitHubSnippetMetadata {
+  readonly repositoryId: string;
+  readonly deadline: number;
+}
+
+/** Read both headers after the body arrives. Missing, malformed, unsafe or spent values grant
+ * no reusable authority. `startedAt` and `now` use the same millisecond clock. */
+export function readGitHubSnippetMetadata(
+  headers: Pick<Headers, "get">,
+  startedAt: number,
+  now: number = Date.now()
+): GitHubSnippetMetadata | null {
+  const repositoryId = headers.get(GITHUB_SNIPPET_REPOSITORY_ID_HEADER);
+  const validity = headers.get(GITHUB_SNIPPET_VALIDITY_MS_HEADER);
+  if (
+    repositoryId === null ||
+    !/^[1-9][0-9]*$/.test(repositoryId) ||
+    validity === null ||
+    !/^[0-9]+$/.test(validity)
+  )
+    return null;
+  const milliseconds = Number(validity);
+  const deadline = startedAt + milliseconds;
+  if (
+    !Number.isSafeInteger(milliseconds) ||
+    milliseconds <= 0 ||
+    !Number.isSafeInteger(startedAt) ||
+    !Number.isSafeInteger(deadline) ||
+    !Number.isFinite(now) ||
+    now >= deadline
+  )
+    return null;
+  return { repositoryId, deadline };
+}
 
 /** Request header a dashboard press sends with value `1` to ask for a timing ID. */
 export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
@@ -51,6 +99,16 @@ export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 export type MessageDeliveryMode = DeliveryCapability;
 
 /**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
+
+/**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
  * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
  * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
@@ -60,6 +118,17 @@ export type MessageDeliveryMode = DeliveryCapability;
  * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
+ * The most minutes a write may set a typed block's `minutes` attribute to, a plan task's `size`
+ * among them, and it sets at least one. The plan document writes the value as a base-10 integer
+ * (`size="90"`), and the document holds the number. A write that sets or changes the value is held
+ * to 1..this, and refuses a unit, a fraction and a sign; a read takes any whole count a stored
+ * document holds, zero and counts above this among them. Generated into Go as
+ * `contracts.MinutesAttributeMax`, which pmdoc enforces; the document editor
+ * (`packages/proof-editor/src/minutes-attribute.ts`) refuses past the same number.
+ */
+export const MINUTES_ATTRIBUTE_MAX = 10_000;
 
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
@@ -316,6 +385,33 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  *  that document answer (`409 DOC_SCHEMA`). Generated into Go as
  *  `contracts.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
+
+/**
+ * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
+ * connection is not of the document its page read: the count of deletes it carries is lower than
+ * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the page read
+ * it, or the room it joined holds another document than the one that read answered, because the
+ * room was loaded before a delete the document has had since or has dropped an update. What the
+ * page holds of the document, and what it typed since, is not the document's to store. The page
+ * reads the count from the answer to its read of the document's text
+ * (`ArtifactText.delete_count`) and puts it on the socket's URL as `delete_count`; a page that
+ * carries none is admitted as before. The server closes with this code in place of any sync when
+ * a socket's admission finds the count lower, and, once the socket has joined a room, when the
+ * socket authenticates and the room is not the room the page's count names. The dashboard reads it
+ * as "this document was deleted since you opened it": it stops the provider, drops its copy of the
+ * document, and reads the document again, so the connection that follows carries the count of
+ * that read and sweeps the edits its browser kept at a lower count. The pinned
+ * `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
+ * stale count; the page stops it. It is in the private 4000-4999 range beside
+ * `DOCUMENT_SCHEMA_CLOSE_CODE`, and 410 is HTTP's "Gone", which a read of a deleted document
+ * answers (`410 ARTIFACT_DELETED`). Generated into Go as `contracts.DocumentDeletedCloseCode`.
+ */
+export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
+
+/** The reason the document websocket closes with `DOCUMENT_DELETED_CLOSE_CODE`. Generated into Go
+ *  as `contracts.DocumentDeletedCloseReason`. */
+export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) is to refuse one browser's update with

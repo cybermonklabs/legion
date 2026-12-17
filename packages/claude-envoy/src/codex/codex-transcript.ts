@@ -155,9 +155,9 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
 
 export interface TranscriptFollower {
   stop(): void
-  readonly caughtUp: boolean
-  /** Calls once after the initial read or stop. The returned function cancels the call. */
-  onCaughtUp(callback: () => void): () => void
+  /** Reads through a size snapshot taken after this call, even when another read is in flight.
+   *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
+  read(signal?: AbortSignal): Promise<void>
 }
 
 const TRANSCRIPT_POLL_MS = 500
@@ -182,17 +182,16 @@ export function followTranscript(
   let reading = false
   let again = false
   let watcher: FSWatcher | undefined
-  let caughtUp = false
-  const catchUpCallbacks = new Set<() => void>()
-  let decoder = new TextDecoder()
-  const finishCatchUp = (): void => {
-    if (caughtUp) return
-    caughtUp = true
-    for (const callback of catchUpCallbacks) {
-      catchUpCallbacks.delete(callback)
-      callback()
+  let requested = 0
+  const readers = new Map<number, () => void>()
+  const finishRead = (through: number): void => {
+    for (const [request, resolve] of readers) {
+      if (request > through) break
+      readers.delete(request)
+      resolve()
     }
   }
+  let decoder = new TextDecoder()
 
   const read = async (): Promise<void> => {
     if (stopped) return
@@ -204,6 +203,9 @@ export function followTranscript(
     try {
       do {
         again = false
+        // A request made after this pass starts needs another pass: this one's size snapshot
+        // may already be stale, even while its lines or its file close are still being awaited.
+        const through = requested
         let handle: Awaited<ReturnType<typeof open>> | undefined
         try {
           handle = await open(path, "r")
@@ -234,7 +236,7 @@ export function followTranscript(
               newline = partial.indexOf("\n")
             }
           }
-          finishCatchUp()
+          finishRead(through)
         } finally {
           await handle.close()
         }
@@ -258,24 +260,25 @@ export function followTranscript(
   timer.unref?.()
   void read()
   return {
-    get caughtUp() {
-      return caughtUp
-    },
-    onCaughtUp: (callback) => {
-      if (caughtUp) {
-        callback()
-        return () => undefined
+    read: (signal) => {
+      if (signal?.aborted) return Promise.reject(signal.reason)
+      if (stopped) return Promise.resolve()
+      const request = ++requested
+      const result = Promise.withResolvers<void>()
+      const abort = (): void => {
+        readers.delete(request)
+        result.reject(signal?.reason)
       }
-      catchUpCallbacks.add(callback)
-      return () => {
-        catchUpCallbacks.delete(callback)
-      }
+      readers.set(request, result.resolve)
+      signal?.addEventListener("abort", abort, { once: true })
+      void read()
+      return result.promise.finally(() => signal?.removeEventListener("abort", abort))
     },
     stop: () => {
       stopped = true
       clearInterval(timer)
       watcher?.close()
-      finishCatchUp()
+      finishRead(requested)
     },
   }
 }

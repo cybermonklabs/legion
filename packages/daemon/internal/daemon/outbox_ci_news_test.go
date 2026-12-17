@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -63,13 +64,18 @@ func (r *ciRig) tx(write func(ctx context.Context, tx pgx.Tx) error) {
 	}
 }
 
-// entry raises role's phases-row entry to entry.
+// entry writes role's phases row under its claim and raises the entry role stands on to entry, on
+// the run whose start raised it (recordtest.SeedEntry): a phase worker's entry is its run's, and
+// its phases row holds none.
 func (r *ciRig) entry(role claim.Role, entry int64) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, ciIssue, role)
 	r.tx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: ciIssue, Role: role, Claim: token, Entry: entry,
-			EntryTask: "work", EntryRaisedAt: time.Now().UTC()})
+		if err := r.runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: ciIssue, Role: role, Claim: token}); err != nil {
+			return err
+		}
+		_, err := recordtest.SeedEntry(ctx, tx, r.runner.records, ciIssue, role, record.RunEntry{Entry: entry, Task: "work"}, time.Now().UTC())
+		return err
 	})
 }
 

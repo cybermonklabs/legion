@@ -473,8 +473,8 @@ const KINDS: readonly Kind[] = [
     respond: (key) => refused(400, "CAP_EXCEEDED", "a block is longer than a comment takes", key),
   },
   {
-    // A test handoff's wait that ran out: the one 5xx Dispatch's keyed layer stores under the key
-    // (`storedAnswer` in request_keys.go), so it is Dispatch's verdict, never asked again.
+    // A test handoff's wait that ran out, which Dispatch's keyed layer stores under the key on
+    // every route (`storedAnswer` in request_keys.go), so it is Dispatch's verdict, never asked again.
     name: "503 handler CHECK_STATES_UNSETTLED fresh exact echo",
     role: "refusal",
     at: "attempt",
@@ -836,8 +836,8 @@ function storedFourXX(status: number | undefined): boolean {
  *   carries identical bytes, so a key held under another digest proves no attempt of this write
  *   claimed it. (`409 KEY_COMMITTED` is landed and `409 KEY_IN_FLIGHT` a retry, by their roles.)
  * - a handler after the claim: its replay, or a fresh answer under this request's exact key that
- *   `storedAnswer` keeps, a 4xx `storedStatus` keeps or `503 CHECK_STATES_UNSETTLED`, the one 5xx
- *   it keeps, and whose code is none of the keyed layer's own.
+ *   `storedAnswer` keeps, a 4xx `storedStatus` keeps or `503 CHECK_STATES_UNSETTLED`, which it
+ *   keeps on every route, and whose code is none of the keyed layer's own.
  * - before the claim, or something other than Dispatch: never, a replay mark included.
  */
 function finalAfterLanding(event: Kind): boolean {
@@ -1214,8 +1214,8 @@ test.each([
 });
 
 // The named callers read these fields: the dispatch command's duplicate list and docEdit's
-// callers read `candidates`, pi-envoy's typed-input reply falls back on a `fromDispatch` refusal,
-// and AskGate's decision record reads `422 KEY_REUSED` from Dispatch as "another writer made it".
+// callers read `candidates`, and pi-envoy's typed-input reply falls back on a `fromDispatch`
+// refusal.
 test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
   const duplicate = await drive([
     kind("502 page"),
@@ -1238,10 +1238,6 @@ test("after a gateway page, the callers' stored refusals keep what their callers
       fromDispatch: true,
       message: "a block is longer than a comment takes",
     })
-  );
-  const reused = await drive([kind("502 page"), kind("422 KEY_REUSED exact echo")]);
-  expect(reused.error).toEqual(
-    expect.objectContaining({ code: IDEMPOTENCY_KEY_REUSED, status: 422, fromDispatch: true })
   );
 });
 

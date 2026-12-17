@@ -46,12 +46,12 @@ daemon_go_main() {
     -c 'ALTER ROLE legion_test SUPERUSER'
   legion-testpg stop
   "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
-    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
+    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
   rolsuper=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'select rolsuper from pg_roles where rolname = current_user')
   max_connections=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_connections')
   max_prepared_transactions=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_prepared_transactions')
   [[ $rolsuper = t && $max_connections =~ ^[0-9]+$ && $max_prepared_transactions =~ ^[0-9]+$ ]] &&
-    [ "$max_connections" -ge 1030 ] && [ "$max_prepared_transactions" -ge 10 ] || {
+    [ "$max_connections" -ge 1039 ] && [ "$max_prepared_transactions" -ge 10 ] || {
       echo "invalid PostgreSQL settings: rolsuper=$rolsuper max_connections=$max_connections max_prepared_transactions=$max_prepared_transactions" >&2
       return 3
     }
@@ -65,10 +65,14 @@ daemon_go_main() {
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.3
-    "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >"$out/nats.log" 2>&1 &
+    # The log exists before the start: the server's own redirect opens it in the background child,
+    # which can run after the first grep below, and grep then says on stderr that it has no file.
+    : >"$out/nats.log"
+    "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &
     nats_pid=$!
     for _ in {1..120}; do
-      if grep -q 'Server is ready' "$out/nats.log"; then break; fi
+      # The backgrounded server opens nats.log, so the first iteration may find it absent and must not grep it.
+      if [ -f "$out/nats.log" ] && grep -q 'Server is ready' "$out/nats.log"; then break; fi
       kill -0 "$nats_pid" || { cat "$out/nats.log" >&2; return 3; }
       sleep 0.5
     done

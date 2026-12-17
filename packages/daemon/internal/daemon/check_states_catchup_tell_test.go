@@ -58,7 +58,7 @@ func TestTheCheckStatesCatchUpTellsOnlyTheFailuresItLeavesStanding(t *testing.T)
 		slog.New(slog.NewJSONHandler(logged, nil)))
 	w.handlers = []intake.Handler{w.engine}
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Reviewing, workflow.PhaseStatus(phase.Reviewing))); err != nil {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Reviewing, workflow.PhaseStatus(phase.Reviewing))); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-1", 7, statesHeadOne)

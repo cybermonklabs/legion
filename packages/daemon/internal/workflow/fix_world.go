@@ -43,16 +43,15 @@ var fixWorldSteps = []plan.Step{{Role: "implementer"}, {Role: "tester"}, {Role: 
 
 // FixTask is the task the start of fix 1 of world's task tells its implementer (fixTaskText), in
 // the phase of the task's first implementation step, the step a fix runs again (openFix), with the
-// facts of the fix's own start (ownFacts).
+// facts of the fix's own start (ownFacts): the walk stands at the fix's step, as the fix's start
+// stands it (startFix).
 func FixTask(world FixWorld) (string, error) {
 	at, err := world.records()
 	if err != nil {
 		return "", err
 	}
-	fixing := at.issue
-	fixing.Phase = at.w.steps()[at.fix.Place-1]
 	at.w.Place = record.TaskPlace{Kind: record.PlaceStep, Position: at.fix.Place}
-	return fixTaskText(fixing, at.w, nil, at.pr, at.fix, at.engine.ownFacts(fixing, at.w, at.fix, world.Case))
+	return fixTaskText(at.issue, at.w, nil, at.told, at.pr, at.fix, at.engine.ownFacts(at.issue, at.w, at.fix, world.Case))
 }
 
 // BesideFixTask is the task the start of the step after the fix's tells its worker while fix 1 of
@@ -68,27 +67,28 @@ func BesideFixTask(world FixWorld) (string, error) {
 	// The step after the fix's: step 2 of fixWorldSteps, the tester's.
 	place := at.fix.Place + 1
 	issue := at.issue
-	issue.Phase = at.w.steps()[place-1]
 	at.w.Place = record.TaskPlace{Kind: record.PlaceStep, Position: place}
 	// The implementer's phases row as its completion wrote it. The record's id is no part of any
 	// task, which names the record by its word and its version, so the word stands in for it.
 	report := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, HandoffRecord: handoffWord(claim.RoleImplementer),
 		HandoffVersion: world.Implemented, HandoffCommit: world.Head}
-	standing, err := standingText(issue, at.engine.cfg.WorkspaceDir, at.w, []record.PhaseRow{report}, pullRequestPart(issue, at.pr, scopedPulls{}))
+	standing, err := standingText(issue, at.engine.cfg.WorkspaceDir, at.w, []record.PhaseRow{report}, at.told, at.pr)
 	if err != nil {
 		return "", err
 	}
 	standing.lines += besideStepSentence(at.engine.unboundFacts(issue, at.w, place, at.fix))
-	return task(issue, standing, report, at.pr, "")
+	return task(issue, standing, report, ""), nil
 }
 
 // fixWorldAt is what the writers of a fix world's tasks read: an engine of the world's runtime and
 // of fixWorldSteps, which reads no store; the issue's record; the walk of its run on the plan of
-// the task default; its pull request; and its fix, running at the task's first step.
+// the task default; what that plan tells the task (planTold); its pull request; and its fix,
+// running at the task's first step.
 type fixWorldAt struct {
 	engine *Engine
 	issue  record.Issue
 	w      Walk
+	told   planTold
 	pr     *record.PullRequest
 	fix    record.TaskFix
 }
@@ -116,6 +116,10 @@ func (world FixWorld) records() (fixWorldAt, error) {
 		return fixWorldAt{}, fmt.Errorf("the world of %s holds no default task", world.Issue)
 	}
 	w := s.walk
+	told, err := planToldOf(issue, stored, defaultTask)
+	if err != nil {
+		return fixWorldAt{}, err
+	}
 	// The fix runs again step 1, the implementation step of fixWorldSteps, the place openFix opens a
 	// fix at (firstImplementation); TestAFixWorldsTasksAreTheTasksTheEngineWrites fails where the
 	// two differ.
@@ -123,5 +127,5 @@ func (world FixWorld) records() (fixWorldAt, error) {
 		Head: world.Head, Place: 1, JobName: world.Job, JobURL: world.Page}
 	pr := &record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: world.Repository, Number: world.PullRequest,
 		Branch: claim.IssueBranch(issue.Key), HeadSHA: world.Head}
-	return fixWorldAt{engine: engine, issue: issue, w: w, pr: pr, fix: fix}, nil
+	return fixWorldAt{engine: engine, issue: issue, w: w, told: told, pr: pr, fix: fix}, nil
 }

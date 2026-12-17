@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -92,13 +93,13 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	return r
 }
 
-// openBucket makes envoy_ci_state as the listener does, by opening its store (cistore.Open), with
-// an hour's MaxAge.
+// openBucket makes envoy_ci_state as a test fixture does, by opening the listener's store
+// (cistore.Open) on a fixture's connection (bustest.Fixture), with an hour's MaxAge.
 func (r *recordWatchRig) openBucket() {
 	r.t.Helper()
 	r.conn = testnats.Connect(r.t, r.url)
 	r.t.Cleanup(r.conn.Close)
-	listener, err := cistore.Open(r.ctx, r.conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	listener, err := cistore.Open(r.ctx, bustest.Fixture(r.conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
 	if err != nil {
 		r.t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -199,11 +200,11 @@ func (r *recordWatchRig) claim(number int, sha string) cistore.State {
 	return claimed
 }
 
-// settle marks the record's claimed generation settled, as the summary loop does once it has
+// settle marks the record's claimed state settled, as the summary loop does once it has
 // published the settlement (cistore.Store.MarkSettled).
-func (r *recordWatchRig) settle(number int, sha string, generation uint64) {
+func (r *recordWatchRig) settle(number int, sha string, claimed cistore.State) {
 	r.t.Helper()
-	if marked, err := r.listener.MarkSettled(watchKey(number, sha), generation); err != nil || !marked {
+	if marked, err := r.listener.MarkSettled(watchKey(number, sha), claimed); err != nil || !marked {
 		r.t.Fatalf("mark the settlement of acme/tools#%d at %.7s = %t, %v; want it marked", number, sha, marked, err)
 	}
 }
@@ -281,7 +282,7 @@ func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 	}
 	r.t.Cleanup(client.Close)
 	startIntake(r.t, newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor(renamesOf(r.t, r.ctx, r.pool))))
+		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor()))
 	return client
 }
 
@@ -295,7 +296,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 		var err error
 		client, err = bus.Connect([]string{url}, bus.WithName(name))
 		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(renamesOf(r.t, r.ctx, pool)), nil, nil)
+	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -389,7 +390,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatalf("mark the record verified: changed %t, %v", changed, err)
 			}
 		})
-		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed.Generation) })
+		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
 		r.row("a write of a verification the listener gave up", true, func() {
 			r.record(watchedPull, watchH3, "job-a", 931, "completed", "success")
@@ -467,7 +468,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		})
 		var claimed cistore.State
 		r.row("the claim of the current generation", false, func() { claimed = r.claim(watchedPull, watchH1) })
-		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed.Generation) })
+		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
 		r.row("an overflow after the settlement", true, func() {
 			overflowed := r.state(watchedPull, watchH1)
 			if !overflowed.SettledEmitted {
@@ -607,7 +608,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(renamesOf(t, r.ctx, r.pool)), nil, nil)
+		NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)

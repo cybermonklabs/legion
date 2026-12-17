@@ -180,7 +180,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (storeReads lists them from the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -207,19 +206,18 @@ var readsWithoutAViewer = map[string]string{
 		"holds - and a rule that skipped an issue it may not see would let a cycle through that issue, route an event short " +
 		"of its root or leave an ancestor out of work above an issue in work; the status change's plan names the ancestors " +
 		"it will move to the caller who asked to move them, in its dry run, its answer and its 403 PROJECT_SCOPE",
-	"IssueDescendantRows": "every caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
-		"issue under the parent so that the parent status rule (R24) holds, and the move check of who writes a Legion-run " +
-		"issue's spec, which judges each issue of the moved subtree that Legion runs - and a plan that skipped an issue it " +
-		"may not see would leave that issue open under a done parent, and a move check that skipped one would let a writer " +
-		"take that issue by moving the issue above it; the plan names the issues it will move or unlink to the caller who " +
-		"asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+	"IssueDescendantRows": "its caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
+		"issue under the parent so that the parent status rule (R24) holds - and a plan that skipped an issue it may not " +
+		"see would leave that issue open under a done parent; the plan names the issues it will move or unlink to the " +
+		"caller who asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
 	"IssueInheritingDescendantRows": "every caller is a rule of a write - the issues whose resolved priority a write of " +
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":  noNode,
-	"ItemBlockAt":      nodeDetail,
-	"ItemsOwedWindows": serverWork,
+	"IssueRepository":     noNode,
+	"ItemBlockAt":         nodeDetail,
+	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
+	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
 	"ListOwed":         serverWork,
@@ -249,10 +247,13 @@ var readsWithoutAViewer = map[string]string{
 	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
+	"QueueAskPartIDs":     nodeDetail,
+	"QueueHeldTargets":    serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
+	"QueueItemIndex":      serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
+	"QueueWholeItemIndex": serverWork + " - ReadItemIndex's reads, queued in a write's read phase with its other reads",
+	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts":   serverWork,
@@ -585,7 +586,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			{"block", Scope{Document: "CORE-1/spec"}}, {"block", Scope{Document: "CORE-1/spec", Version: 1}},
 		} {
 			record("ResolvePrefix", fmt.Sprintf("ResolvePrefix of kind %s in %+v", asked.kind, asked.scope), func() error {
-				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true})
+				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true, Projects: everyProject})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil
 				}
@@ -604,7 +605,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
 		} {
 			record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
-				_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, text.Origins{})
+				_, _, err := ResolvePrefixes(ctx, recorder, &who, Viewer{Projects: everyProject}, []ShortID{asked})
 				return err
 			})
 		}
@@ -678,6 +679,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("IssueDescendants", func(recorder *recordingQueryer, record recordCall) {
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
+			return err
+		})
+	})
+	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {
+		record("DeletedDocumentBlockNames", "DeletedDocumentBlockNames of current and pinned blocks", func() error {
+			_, err := DeletedDocumentBlockNames(ctx, recorder, who, []DocumentBlockAddress{
+				{Document: "CORE-1/spec", Block: "no-such-block"},
+				{Document: "CORE-1/spec", Block: "no-such-block", Pin: 1},
+			})
 			return err
 		})
 	})

@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -136,9 +137,10 @@ func (s servedResponse) main() bool {
 //     ends the step over the daemon's route while the claim sits idle.
 type stepModelsStep struct {
 	ended bool
-	// checksFail tells writeStepRecord to give the daemon a failing check state at the tested
-	// head. The state sends the issue back for another step of the same implementer.
-	checksFail bool
+	// verdict rides the handoff completion of an ended step. A tester's `fail` sends the issue back
+	// for a second step of the same implementer. That is how one issue gives each harness two steps
+	// its agent ended.
+	verdict string
 }
 
 // stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
@@ -355,6 +357,9 @@ func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, pl
 			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
 	case place == 3 && script.ended:
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
+		if script.verdict != "" {
+			completion["verdict"] = script.verdict
+		}
 		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
 	default:
 		return s.text(stepModelsWaiting), false, place == 3
@@ -659,9 +664,10 @@ const (
 	stepModelsCaptureServed  = "claude-served-model"
 )
 
-// stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
-// uploads whatever the result. Unset, the run writes under its own temporary directory, so a
-// developer's run leaves nothing behind.
+// stepModelsEvidenceEnv names the directory the run writes its evidence to. In CI the runner of
+// daemon_step_models_chain_test, step-models-chain-run.sh, sets it to a new directory of the
+// test's undeclared outputs, which the leg keeps whatever the result. Unset, as in a plain go
+// test, the run writes under its own temporary directory, so it leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
 // The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
@@ -779,7 +785,8 @@ type stepModelsLive struct {
 // TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
 // captures what a real Claude Code session writes. It prints each check between its `== name` and
 // `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the CI job requires of it.
+// which the runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test
+// (step-models-chain-run.sh) requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
@@ -1093,14 +1100,14 @@ func (r *stepModelsLive) personsShell() cliShell {
 //
 // Issue A: its implementer ends its first and second steps itself and has its third stopped by the
 // architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each tester completion
-// carries no verdict. The failing check state at the tested head sends the issue back for
-// another step of the same implementer. So one issue gives each harness two steps its agent ended.
+// second, and its tester ends its first and has its second stopped. Each tester's completion
+// carries the verdict `fail`, which sends the issue back for another step of the same implementer.
+// So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
 	ended := stepModelsStep{ended: true}
-	failed := stepModelsStep{ended: true, checksFail: true}
+	failed := stepModelsStep{ended: true, verdict: "fail"}
 	stopped := stepModelsStep{}
 	scripts := map[string][2][]stepModelsStep{
 		"A": {{ended, ended, stopped}, {failed, failed}},
@@ -1208,9 +1215,11 @@ func claudeStandinEnvironment(url string) []string {
 // startRuntime builds the local runtime every pane of the run is a child of. It takes the shim and
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
-// which the driver stands in for.
+// which the driver stands in for. Each issue's panes work where Provision puts the issue's working
+// copy, the one directory the legion tool completes a step from.
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
+	r.rt.canonicalWorkspaces(liveRepo)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
@@ -1354,11 +1363,12 @@ func (r *stepModelsLive) seed() {
 	ctx := context.Background()
 	for _, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
 			})
+
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}
@@ -1396,11 +1406,17 @@ func (r *stepModelsLive) boot() {
 // names the pinned Claude Code, the bun its MCP server runs on and the claude-envoy build. The boot
 // resolves its Claude Code launch from that environment (resolveClaude). That environment is the
 // daemon's alone, not the process's.
+//
+// The boot of a tmux deployment refuses a PATH that does not lead with its launcher directory
+// (readTmux, tmux.CheckLauncherFirst), so the environment ends with tmuxBootEnviron's PATH, which
+// outranks the process's own: a later entry of the same name is the one the daemon reads
+// (envValue).
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
+	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
 	return o
 }
 
@@ -1624,11 +1640,7 @@ func (r *stepModelsLive) driveTurns() {
 // writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
 // claim's session. That is the session the pane registered. The record has a body naming the pull
 // request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
-// since a completion that names a record an earlier completion named is refused. For a tester's
-// step that fails, the daemon is then given the check state of that head as no for a fail, through
-// the intake as Dispatch's check.state_changed event of a failed result gives it (testedAs): this
-// run's Dispatch has NATS off (startHandoffDispatch), so no event of it reaches the daemon, and the
-// testing move decides by the states at the head the test record names.
+// since a completion that names a record an earlier completion named is refused.
 func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	held := r.claim(event.token)
@@ -1645,10 +1657,6 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 	}
 	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
-	if r.panes[event.token].steps[event.step].checksFail {
-		testedAs(r.t, r.st.Pool(), issue.key, issue.head, false)
-		r.note("%s's checks fail at %s: the daemon holds the state of its check there as no for a fail", issue.key, issue.head)
-	}
 }
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends

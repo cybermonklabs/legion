@@ -282,9 +282,6 @@ func (r *fixRig) taskOf(c *stepClaimant) shimwire.Prompt {
 		held := r.d.claim(c.token)
 		r.t.Fatalf("%s was told no task within %s: its claim is %s at generation %d; %s", c.token, stepRecordsWait, held.State, held.Generation, r.readout())
 	}
-	c.mu.Lock()
-	c.taken = append(c.taken, prompt.Message)
-	c.mu.Unlock()
 	c.answer()
 	c.startTurn(prompt)
 	return prompt
@@ -633,7 +630,7 @@ func (r *fixRig) readout() string {
 	var pr *record.PullRequest
 	if err := store.TransactWith(ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequest(ctx, tx, r.key)
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
 		return err
 	}); err != nil {
 		issue += "; the pull request's read failed: " + err.Error()
@@ -921,7 +918,7 @@ func (w *fixRigWatch) pollIssue(ctx context.Context, key string) {
 			}
 			w.changed(key, "phase", fmt.Sprintf("%s stands in %s, hold %s, status %s, running fix %d", issue.Key, issue.Phase, hold, issue.Status, issue.RunningFix))
 		}
-		pr, err := r.records.PullRequest(ctx, tx, key)
+		pr, err := r.records.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}

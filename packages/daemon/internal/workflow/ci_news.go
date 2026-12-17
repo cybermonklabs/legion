@@ -23,41 +23,67 @@ import (
 // another: no report and no prompt assigns work, starts a fix or allows an approval, since
 // Dispatch's state of each check decides and each reader reads it itself.
 
-// ciReceivers is who is told of a settlement of issue's pull request: the architect that owns the
-// issue (owningArchitect), the role of the step the issue stands in, and the implementer, whose
-// code the checks ran on, except in merging, where the merge and what breaks it are the merger's.
-// A phase the architect itself holds (accepting) is the owner's own step, so the owner is told
-// once, as the owner. A step no worker holds (no role) and the implementer named twice, as the role
-// of its own step, are left to eachRecipient, which tells nobody for the one and each token once
-// (addressRoles). Who is told is not who reads: each receiver's row carries the work ciReaders
-// gives it (readerOf), so a receiver that reads for no current work gets a row the outbox finishes
-// undelivered.
-func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]roleRecipient, error) {
+// ciReceivers is who is told of a settlement of issue's pull request, w being the walk of the pull
+// request's task, nil where no one task is selected (reportRunsWithoutTask): the architect that
+// owns the issue (owningArchitect), the role of each step that runs where the task stands (each
+// running step of the task at its own standing, as settlementReachOn reads them; for no task, or
+// a run with no plan rows, each running step of the issue where it stands), the step the task's
+// stop ended (record.Store.StoppedStep), and the implementer, whose code the checks ran on, except
+// in merging, where the merge and what breaks it are the merger's. A phase the architect itself
+// holds (accepting) is the owner's own step, so the owner is told once, as the owner. A step no
+// worker holds (no role) and the implementer named twice, as the role of its own step, are left to
+// eachRecipient, which tells nobody for the one and each token once (addressRoles). Who is told is
+// not who reads: each receiver's row carries the work ciReaders gives it (readerOf), so a receiver
+// that reads for no current work gets a row the outbox finishes undelivered.
+func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Walk) ([]roleRecipient, error) {
+	at, hold, task, steps := issue.Phase, issue.Hold, "", issue.Running
+	if w != nil && w.Stored {
+		s := walkScope(issue, *w)
+		at, hold = s.standing()
+		task = w.Task
+		running, err := e.running(ctx, tx, s)
+		if err != nil {
+			return nil, err
+		}
+		steps = slices.DeleteFunc(running, func(step record.RunningStep) bool { return step.Task != task })
+	}
+	standsAt := record.StandsAtOf(at, hold)
 	owner := issue.Key
 	var err error
-	if issue.Phase != phase.Accepting {
+	if at != phase.Accepting {
 		owner, err = e.owningArchitect(ctx, tx, issue)
 	}
 	if err != nil {
 		return nil, err
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	for _, step := range ownSteps(issue.RunningAt(record.StandsAt(issue)), issue.ViewTask) {
-		if step.Role != claim.RoleArchitect {
+	for _, step := range steps {
+		if step.Phase == standsAt && step.Role != claim.RoleArchitect {
 			recipients = append(recipients, roleRecipient{issue: issue.Key, role: step.Role, row: issue.Key, agent: step.RunsAsAgent})
 		}
 	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
+	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
 	if err != nil {
 		return nil, err
 	}
-	if ok && (issue.ViewTask == "" || stopped.Task == issue.ViewTask) {
+	if ok {
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: stopped.Role, row: issue.Key})
 	}
-	if !record.StandsIn(issue, phase.Merging) {
+	if standsAt != phase.Merging {
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key})
 	}
 	return recipients, nil
+}
+
+// walkPullRequest is the own pull request of w's task of issue, read whole: the stored task's
+// (record.Store.PullRequestOfTask, by the task's stored identity, Walk.ID), and, for a run with no
+// plan rows, whose walk names no stored task, the issue's own (record.Store.MergePullRequest), as
+// scopePullRequest reads a scope with no task row.
+func (e *Engine) walkPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (*record.PullRequest, error) {
+	if !w.Stored {
+		return e.store.MergePullRequest(ctx, tx, issue.Key)
+	}
+	return e.store.PullRequestOfTask(ctx, tx, w.ID)
 }
 
 // ciNextOf is what Legion itself does next for a task, as one receiver of a settlement is told it
@@ -75,17 +101,17 @@ type ciNextOf struct {
 	stops               bool
 }
 
-// ciNext is what Legion itself does next for issue's task, w being the walk of its run, as to, a
-// receiver of a settlement, is told it: the first of these that applies. fix-runs: a fix of the
-// task reads its job or runs, and to is the implementer, which runs the fix, or the task is not
-// held at its end (a hold beside the fix, from a step before the end, among them). end-hold-ci:
-// the task is held before its retro for its CI. end-hold-fix: it is held there for its fix, for
-// every receiver but the fix's own implementer. testing-move: the issue stands in testing with its
-// tester's completion written, so the testing move waits for Dispatch's states. Else nothing. So
-// no receiver beside a running fix, and not the fix's own agent, is told that its own act is
-// asked for, and none is told that nothing is asked of it while it runs the fix.
+// ciNext is what Legion itself does next for issue's task, w being the walk of its run, where that
+// task stands (walkScope), as to, a receiver of a settlement, is told it: the first of these that
+// applies. fix-runs: a fix of the task reads its job or runs, and to is the implementer, which runs
+// the fix, or the task is not held at its end (a hold beside the fix, from a step before the end,
+// among them). end-hold-ci: the task is held before its retro for its CI. end-hold-fix: it is held
+// there for its fix, for every receiver but the fix's own implementer. testing-move: the task
+// stands in testing with its tester's completion written, so the testing move waits for Dispatch's
+// states. Else nothing. So no receiver beside a running fix, and not the fix's own agent, is told
+// that its own act is asked for, and none is told that nothing is asked of it while it runs the fix.
 func (e *Engine) ciNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to claim.Role) (ciNextOf, error) {
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, issue.ViewTask)
+	pr, err := e.walkPullRequest(ctx, tx, issue, w)
 	if err != nil {
 		return ciNextOf{}, err
 	}
@@ -97,17 +123,19 @@ func (e *Engine) ciNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 			return ciNextOf{}, err
 		}
 	}
+	at, hold := walkScope(issue, w).standing()
+	atEnd := atTaskEndOf(at, hold)
 	switch {
-	case fix != nil && (to == claim.RoleImplementer || !atTaskEnd(issue)):
+	case fix != nil && (to == claim.RoleImplementer || !atEnd):
 		next.Next = record.CINextFixRuns
-	case atTaskEnd(issue) && record.HeldFor(issue, record.HoldForCI):
+	case atEnd && record.HeldForOf(at, hold, record.HoldForCI):
 		// A task held for its CI takes a fix (retroHold), so one with no implementation step
 		// stops at a failure there.
 		next.Next, next.stops = record.CINextEndHoldCI, noStepTakesTheWork(w)
 		return next, nil
-	case atTaskEnd(issue):
+	case atEnd:
 		next.Next = record.CINextEndHoldFix
-	case issue.Phase == phase.Testing:
+	case at == phase.Testing:
 		return e.testingNext(ctx, tx, issue, w, pr, next)
 	default:
 		return ciNextOf{}, nil
@@ -283,7 +311,7 @@ func (e *Engine) reportRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	recipients, err := e.ciReceivers(ctx, tx, issue)
+	recipients, err := e.ciReceivers(ctx, tx, issue, &w)
 	if err != nil {
 		return err
 	}
@@ -315,7 +343,7 @@ func (e *Engine) reportRunsWithoutTask(ctx context.Context, tx pgx.Tx, issue rec
 	if len(runs) == 0 && len(statuses) == 0 {
 		return nil
 	}
-	recipients, err := e.ciReceivers(ctx, tx, issue)
+	recipients, err := e.ciReceivers(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}

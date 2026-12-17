@@ -21,9 +21,9 @@ filegroup(
     visibility = ["//packages/daemon/internal/store:__pkg__"],
 )
 
-# The frozen statement texts the claim walker compares.
+# The daemon's traced claims tests read the plan fixture's list of callers.
 # keep
 exports_files(
-    ["claims-statements-at-main.txt"],
-    visibility = ["//packages/daemon/internal/textcheck/claimwalk:__pkg__"],
+    ["claims-statements.txt"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

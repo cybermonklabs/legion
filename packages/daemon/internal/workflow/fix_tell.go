@@ -37,7 +37,7 @@ func (e *Engine) tellOwnerOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return err
 	}
-	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+	run, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
 	}
@@ -46,5 +46,5 @@ func (e *Engine) tellOwnerOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	return e.tellFixStarted(ctx, tx, issue, w, news, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key},
-		&record.CIReader{Phase: step.at}, start.PushBranch)
+		&record.CIReader{Phase: step.at}, run.PushBranch)
 }

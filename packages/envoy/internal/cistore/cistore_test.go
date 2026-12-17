@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,10 +26,11 @@ import (
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket.
+// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
+// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
@@ -171,13 +173,14 @@ func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 }
 
 // useKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches through
-// the handle's own jetstream one, so the store writes through kv from here on. The replaced watcher
-// is stopped first.
+// the handle's own jetstream one, so the store writes through kv from here on. A write the store
+// sends under its caller's context goes through the jetstream handle, so kv's jetstream twin is
+// installed there when kv has one (watchHandleFor). The replaced watcher is stopped first.
 func useKV(t testing.TB, s *Store, kv natsgo.KeyValue) {
 	t.Helper()
 	base := s.watcher.KV()
 	s.watcher.Stop()
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), ciCache{s})
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), ciCache{s})
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
@@ -463,7 +466,7 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -912,7 +915,7 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	if err != nil || !ok {
 		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
 	}
-	released, err := s.ReleaseClaim(key, claimed.Generation)
+	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
 		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
 	}
@@ -994,7 +997,7 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}

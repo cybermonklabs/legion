@@ -17,8 +17,8 @@ import (
 )
 
 // A daemon with no workflow sends a pending task that names a phase, as it sends every delivery:
-// it has no answer to whether the task's phase still holds. Its answer to supervise's
-// Deps.PhaseHolds is a function it leaves nil, which the field, an any, holds as no nil any, so
+// it has no answer to whether the task's step still stands. Its answer to supervise's
+// Deps.StepStands is a function it leaves nil, which the field, an any, holds as no nil any, so
 // the machine reads a nil function as no answer. Here a suspended implementer keeps the task a
 // daemon with a workflow queued it for its phase; the operator resumes it, its shim connects, its
 // agent is ready, and the shim's first prompt is that task. Read as an answer, the nil function

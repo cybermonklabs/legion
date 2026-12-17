@@ -7,16 +7,19 @@
 // of GitHub and its log of each request, check_states_live_listener_test.go the Envoy listener's
 // process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
 // the broker, the CI record, Dispatch and the daemon, and check_states_live_ci_results_test.go the
-// case group ci-results-from-record. The cases of the testing move that reads those states
-// (dispatch://INFRA-4843's component C1) are in the files beside them: check_states_live_panes_test.go
-// holds the real tester's pane, the driver's own tester and the daemon's proxy to Dispatch,
-// check_states_live_drive_test.go what a tester does, check_states_live_move_test.go and
-// check_states_live_ci_move_test.go the cases, check_states_live_serial_test.go the case group
-// serial-less-completion, check_states_live_move_reads_test.go and check_states_live_records_test.go
-// what those cases read of the daemon and of Dispatch, and check_states_live_broker_test.go the
-// broker's stop and continue.
+// case group ci-results-from-record. The cases of the testing move are in the files beside them:
+// check_states_live_panes_test.go holds the real tester's pane, the driver's own tester and the
+// daemon's proxy to Dispatch, check_states_live_drive_test.go what a tester does,
+// check_states_live_move_test.go the cases, check_states_live_serial_test.go the case group
+// serial-less-completion, and check_states_live_move_reads_test.go and
+// check_states_live_records_test.go what those cases read of the daemon and of Dispatch.
 //
-// Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
+// This release's Dispatch stores each check's state and appends no check.state_changed event, and
+// it stores no check states serial with a test record, so the daemon holds no state and moves a
+// tested issue by its tester's verdict. Every case holds that much: Dispatch stores the states and
+// sends them to nobody.
+//
+// Nothing between a GitHub webhook and Dispatch's stored state of a check is stood in for. The
 // listener is the real envoy-listener this checkout builds, with its GitHub webhook route on and
 // its CI record in the broker's bucket envoy_ci_state; Dispatch is the real envoy-dispatch, on a
 // database of its own, with its events on the run's broker, its delivery intake, its CI record
@@ -96,8 +99,8 @@ type statesCase struct {
 	run    func(r *statesProof)
 }
 
-// statesCaseOrder is every case, in the order a run makes them: B1's group, then the cases of the
-// testing move (statesMoveCaseOrder).
+// statesCaseOrder is every case, in the order a run makes them: the ci-results-from-record group,
+// then the cases of the testing move (statesMoveCaseOrder).
 var statesCaseOrder = append([]statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
 }, statesMoveCaseOrder...)
@@ -140,7 +143,7 @@ func (i *statesIssue) pullAt(head string, updated time.Time) statesPull {
 type statesProof struct {
 	liveAgentProof
 	dispatch *handoffDispatch
-	// dispatchDB is Dispatch's own database, which a case reads the states Dispatch published from.
+	// dispatchDB is Dispatch's own database, which a case reads the states Dispatch stores from.
 	dispatchDB *pgxpool.Pool
 	listener   *statesListener
 	github     *statesGitHub
@@ -340,8 +343,7 @@ func (r *statesProof) setUpDispatch() {
 
 // seed records each issue as the daemon would hold it while its tester works: a root handed to
 // Legion, in testing, on an open pull request, holding its tree's admission slot with its lifecycle
-// open, and a role prompt file of its tester, its implementer and its reviewer. The daemon holds
-// the check states of an issue it records alone (workflow's checkState).
+// open, and a role prompt file of its tester, its implementer and its reviewer.
 func (r *statesProof) seed() {
 	t := r.t
 	t.Helper()
@@ -359,11 +361,13 @@ func (r *statesProof) seed() {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			// The seed writes the issue at testing with the plan, the task and the tester's open run
+			// that put it there, as the daemon holds an issue whose tester works (seedIssueAt).
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
-			}); err != nil {
+			}, phase.Testing); err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{

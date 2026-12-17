@@ -26,7 +26,7 @@ import (
 func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testing.T) {
 	t.Parallel()
 	retroDone := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Claim: "implement-claim", Summary: "retro done", Commit: "head"}
+		Claim: "legion-legion-legion-208-implementer", Summary: "retro done", Commit: "head"}
 	ratedRetroDone := retroDone
 	ratedRetroDone.PlanRating = &record.PlanRating{Rating: 3, Reason: "The plan held no tester."}
 	mergerStart := func(t *testing.T, pool *pgxpool.Pool, key, what string) record.SuperviseRequest {
@@ -53,6 +53,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		t.Helper()
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, root, phase.Reviewing)
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
 		engine, clock := controlledEngine()
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -74,8 +75,8 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 	// merging (record.Store.TakeSignOff).
 	owed := func(t *testing.T, pool *pgxpool.Pool) []int64 {
 		t.Helper()
-		rows, err := pool.Query(t.Context(), `select sign_off_generation from step_starts
-			where issue = 'LEGION-208' and sign_off_generation is not null`)
+		rows, err := pool.Query(t.Context(), `select generation from step_sign_offs
+			where issue = 'LEGION-208'`)
 		if err != nil {
 			t.Fatalf("read LEGION-208's owed sign-offs: %v", err)
 		}
@@ -210,22 +211,27 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 	t.Run("a sign-off of an acceptance the boot opened with no start time marks the merger's start", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		stepRoot(t, pool, phase.Accepting)
+		seedAt(t, pool, stepRoot(t, pool, phase.Accepting), phase.Accepting)
+		startedUncounted(t, pool, "LEGION-208", placeOf(record.PlaceStep, 5))
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 		engine, clock := controlledEngine()
 		// The boot before the sign-off opens the acceptance no start of this release counted, as
 		// an issue in accepting at the deploy: the architect raises no entry, so its moment is unknown.
 		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
 		assertPhase(t, pool, phase.Retro)
-		var acceptance record.StepStart
+		var acceptance record.Run
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			var err error
-			acceptance, err = engine.store.StepStarts(t.Context(), tx, "LEGION-208", placeOf(record.PlaceStep, 5))
+			var found bool
+			acceptance, found, err = engine.store.LatestRun(t.Context(), tx, "LEGION-208", placeOf(record.PlaceStep, 5))
+			if err == nil && !found {
+				t.Fatal("the acceptance the sign-off ended has no stored run")
+			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if acceptance.Starts != 0 || !acceptance.StartedAt.IsZero() || acceptance.Run != record.RunEnded {
+		if acceptance.Ref.Starts() != 0 || !acceptance.StartedAt.IsZero() || acceptance.Mark != record.RunEnded {
 			t.Fatalf("the acceptance the sign-off ended = %+v, want the boot's run at the count 0 with no moment, so the case is a legacy one", acceptance)
 		}
 		outboxRan(t, pool)
@@ -271,7 +277,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			if err != nil {
 				return err
 			}
-			pr, err := engine.store.PullRequest(ctx, tx, "LEGION-208")
+			pr, err := engine.scopePullRequest(ctx, tx, s)
 			if err != nil {
 				return err
 			}
@@ -307,6 +313,9 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		}
 		// The issue's next run, as a re-admission that carries it at its retro writes it, finds the
 		// earlier run's sign-off on the acceptance's row, which a generation's clear keeps.
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.CarryPlan(t.Context(), tx, "LEGION-208", 1, 2, true)
+		})
 		if _, err := pool.Exec(t.Context(), `update issues set generation = 2 where key = 'LEGION-208'`); err != nil {
 			t.Fatal(err)
 		}

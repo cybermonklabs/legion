@@ -37,14 +37,15 @@ func (r *fixRig) claimGiven(role claim.Role, entry int64) {
 }
 
 // bootSuspended records LEGION-208's reviewer and implementer as claims the daemon's own rule
-// suspended, each level with the entry its phases row names where level and behind it otherwise,
-// takes out the starts the outbox holds, boots the daemon, and answers the starts the boot wrote.
+// suspended, each level with the entry the run of its step names (roleEntryOf) where level and
+// behind it otherwise, takes out the starts the outbox holds, boots the daemon, and answers the
+// starts the boot wrote.
 func (r *fixRig) bootSuspended(level bool) []record.SuperviseRequest {
 	r.t.Helper()
 	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleImplementer} {
 		seedRuleSuspendedOwner(r.t, r.pool, wakeProjectToken(r.t), "LEGION-208", role)
 		if level {
-			r.claimGiven(role, roleRowOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry)
+			r.claimGiven(role, roleEntryOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry.Entry)
 		}
 	}
 	r.clearStarts()
@@ -75,17 +76,17 @@ func assertReviewersStart(t *testing.T, start record.SuperviseRequest) {
 
 // assertFixResumed fails unless start resumes fix 1: the implementer's start in implementing,
 // carrying the fix's number, the head its working copy is made at and the fix's own branch, whether
-// or not a push of it is recorded, waiting for no slot, with the fix's stored task (the
-// implementer's row's) at entry.
+// or not a push of it is recorded, waiting for no slot, with the fix's stored task (the task its
+// run's entry holds, roleEntryOf) at entry.
 func (r *fixRig) assertFixResumed(start record.SuperviseRequest, entry int64) {
 	r.t.Helper()
-	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleImplementer)
+	run := roleEntryOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleImplementer)
 	if start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Fix != 1 || start.FixFrom != fixHead ||
 		start.FixBranch != besideFix1(r.t, claim.RoleImplementer) || start.NeedsSlot || start.Entry != entry || start.Generation != 1 {
 		r.t.Fatalf("the implementer's start = %+v, want fix 1's in implementing from %s on its own branch at entry %d, waiting for no slot", start, fixHead, entry)
 	}
-	if row.EntryTask == "" || start.Task != row.EntryTask {
-		r.t.Fatalf("the implementer's start carries task %q, want the fix's stored task %q", start.Task, row.EntryTask)
+	if run.Entry.Task == "" || start.Task != run.Entry.Task {
+		r.t.Fatalf("the implementer's start carries task %q, want the fix's stored task %q", start.Task, run.Entry.Task)
 	}
 }
 
@@ -213,12 +214,12 @@ func TestACISettlementWakesTheFixAndTheReviewer(t *testing.T) {
 var silentFixStep = stepClock.Add(-2 * time.Hour)
 
 // silentImplementer records LEGION-208's implementer as the silence repair finds a worker nothing
-// will prompt: up and between turns in the issue's tree, holding no task, level with the entry its
-// row names, its agent's last step two hours before the clock; and takes out the starts the
-// outbox holds, as its lanes ran them.
+// will prompt: up and between turns in the issue's tree, holding no task, level with the entry the
+// run of its step names (roleEntryOf), its agent's last step two hours before the clock; and takes
+// out the starts the outbox holds, as its lanes ran them.
 func (r *fixRig) silentImplementer() {
 	r.t.Helper()
-	entry := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleImplementer).Entry
+	entry := roleEntryOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleImplementer).Entry.Entry
 	if _, err := r.pool.Exec(r.t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, update_round, step_at, activity_background, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'ready', '', $3, false, $4, 0, 0, 0, 0)`,

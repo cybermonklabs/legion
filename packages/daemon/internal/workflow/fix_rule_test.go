@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// fixHead is the head of LEGION-208's pull request #42 in these tests, and formerHead a head the
+// fixHead is the head of LEGION-208's pull request #42 in these tests, and leftHead a head the
 // pull request has left, at which Dispatch still publishes states.
 const (
-	fixHead    = headOne
-	formerHead = headEarlier
+	fixHead  = headOne
+	leftHead = headEarlier
 )
 
 // fixOf is fixes' line of fix n in state for check at fixHead, at place 1.
@@ -274,7 +274,7 @@ func TestAFailureWhileTheImplementerRunsGoesToIt(t *testing.T) {
 func TestAFailureAtAFormerHeadStartsNothing(t *testing.T) {
 	t.Parallel()
 	r := reviewing(t)
-	r.fails(formerHead, "k-ci")
+	r.fails(leftHead, "k-ci")
 	assertStrings(t, "the fixes after a failure at a former head", r.fixes(), nil)
 	assertStrings(t, "the failures after a failure at a former head", r.failures(), nil)
 	assertStrings(t, "the implementer's messages", r.told(claim.RoleImplementer), nil)
@@ -807,11 +807,11 @@ func (r *fixRig) releaseBefore() {
 func (r *fixRig) moveFact(trigger TriggerKind, target phase.Phase, handoff record.PhaseRow) {
 	r.t.Helper()
 	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		pr, err := r.engine.store.PullRequest(ctx, tx, issue.Key)
+		s, err := firstScope(ctx, tx, r.engine, issue)
 		if err != nil {
 			return err
 		}
-		s, err := firstScope(ctx, tx, r.engine, issue)
+		pr, err := r.engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}
@@ -925,10 +925,11 @@ func besideFix1(t *testing.T, role claim.Role) string {
 	return branch
 }
 
-// stepReader is the reader line of role's own step in p, at the entry its phases row holds now.
+// stepReader is the reader line of role's own step in p, at the entry the run of its step holds now
+// (roleEntryOf: a phase worker's entry is its run's).
 func (r *fixRig) stepReader(role claim.Role, p phase.Phase) string {
 	r.t.Helper()
-	return fmt.Sprintf("%s@%d", p, roleRowOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry)
+	return fmt.Sprintf("%s@%d", p, roleEntryOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry.Entry)
 }
 
 // receivers is the role of each CI news row of purpose the outbox holds for LEGION-208, sorted.

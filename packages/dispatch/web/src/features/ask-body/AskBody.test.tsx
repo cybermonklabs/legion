@@ -36,7 +36,12 @@ beforeAll(warmMarkdownRenderer);
 function approvalAsk(): Ask {
   return openAsk({
     approval: {
-      approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
+      approved: {
+        at: "2026-10-05T14:30:00Z",
+        by: { id: "alice", kind: "user" },
+        carries_version: null,
+        version: 11,
+      },
       artifact_id: "artifact-1",
       documents: null,
       name: "spec.md",

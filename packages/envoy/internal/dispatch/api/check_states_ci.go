@@ -22,8 +22,8 @@ import (
 // check_states_ci.go is the check states settler's one read of CI evidence (checkStatesCIAt): the
 // listener's record of each head in its CI bucket, read through delivery.CIRecords, a
 // cistore.Reader opened WithSettlerLookup, and never GitHub. It is the one file of the settler
-// that names cistore's types, so dispatch://INFRA-7401 moves the read to the copy of the record
-// the intake keeps by changing this file alone.
+// that names cistore's types, so the read can move to another copy of the record by a change of
+// this file alone.
 
 // checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
 // `owner/name`), the checks to read there, each with the results recorded against it (validCICheck

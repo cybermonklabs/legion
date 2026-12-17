@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -97,10 +98,11 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
@@ -171,10 +173,11 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		return engine.Apply(ctx, tx, fact)
 	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{
+		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{
 			Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "edge", Tree: "LEGION-300", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
@@ -237,10 +240,11 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
@@ -286,10 +290,11 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
@@ -328,10 +333,11 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
@@ -343,8 +349,30 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
+	// The check must reject a short position applied while held, including a zero floor.
+	for _, control := range []struct {
+		name  string
+		floor int64
+	}{
+		{"zero", 0},
+		{"below-target", target - 1},
+	} {
+		positions := &positionCounter{admission: admission}
+		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:"+control.name,
+			intake.DispatchConsumerPosition{AckFloorStream: control.floor}, engine, admission, positions); err != nil {
+			t.Fatalf("apply the %s control position: %v", control.name, err)
+		}
+		if short := positions.shortOf(target); !slices.Equal(short, []int64{control.floor}) {
+			t.Fatalf("shortOf(%d) = %v, want [%d]: the check must reject the %s control position",
+				target, short, control.floor, control.name)
+		}
+		if !admission.Held() {
+			t.Fatalf("the %s short control position released the hold", control.name)
+		}
+	}
+
 	reader := &movingPositionReader{reach: target}
-	positions := &positionCounter{}
+	positions := &positionCounter{admission: admission}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, positions},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 5 * time.Millisecond,
@@ -357,9 +385,15 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	testwait.Eventually(t, "the poll releases the hold once the floor reaches the target", func() bool { return !admission.Held() })
 	cancel()
 	<-done
+	// The poll's closing pass applies an empty position once the hold clears, but only when a tick
+	// comes before cancel. Apply that position here, so the counter must omit it on every run.
+	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:released",
+		intake.DispatchConsumerPosition{}, engine, admission, positions); err != nil {
+		t.Fatalf("apply the released control position: %v", err)
+	}
 
 	if short := positions.shortOf(target); len(short) > 0 {
-		t.Fatalf("the poll applied %d position(s) short of target %d (ack floors %v), want none: each runs a whole pass and releases nothing",
+		t.Fatalf("counted %d position(s) short of target %d (ack floors %v), want none: the poll must apply no short position while held, and the counter must omit closing positions",
 			len(short), target, short)
 	}
 	if reached := positions.count(); reached == 0 {
@@ -382,16 +416,18 @@ func (r *movingPositionReader) DispatchPosition(context.Context) (intake.Dispatc
 	return intake.DispatchConsumerPosition{AckFloorStream: r.floor}, nil
 }
 
-// positionCounter records the ack floor of every DispatchConsumerPosition fact a transaction
-// applied it in, and nothing of any other fact.
+// positionCounter records the ack floor of each committed DispatchConsumerPosition applied while
+// admission was held, and nothing of any other fact.
 type positionCounter struct {
-	mu     sync.Mutex
-	floors []int64
+	admission *admit.Admission
+	mu        sync.Mutex
+	floors    []int64
 }
 
 func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	position, ok := fact.(intake.DispatchConsumerPosition)
-	if !ok {
+	// Admission clears its hold in an earlier commit hook, so decide before commit.
+	if !ok || !c.admission.Held() {
 		return intake.Result{}, nil
 	}
 	store.OnCommit(ctx, func() {
@@ -402,14 +438,14 @@ func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact)
 	return intake.Result{}, nil
 }
 
-// count is how many position facts committed.
+// count is how many position facts applied while held committed.
 func (c *positionCounter) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.floors)
 }
 
-// shortOf is the ack floors of the committed position facts below target.
+// shortOf is the ack floors below target of position facts applied while held and committed.
 func (c *positionCounter) shortOf(target int64) []int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -485,6 +521,9 @@ func (d *pilotDispatch) ListChildren(_ context.Context, parent string) ([]dispat
 func (d *pilotDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *pilotDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *pilotDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
@@ -494,7 +533,7 @@ func (d *pilotDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.
 func (d *pilotDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *pilotDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *pilotDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *pilotDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
@@ -576,6 +615,9 @@ func (d *filteringDispatch) ListChildren(_ context.Context, parent string) ([]di
 func (d *filteringDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *filteringDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *filteringDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
@@ -585,7 +627,7 @@ func (d *filteringDispatch) SetAcceptanceStatus(ctx context.Context, write dispa
 func (d *filteringDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *filteringDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *filteringDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *filteringDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
@@ -807,10 +849,11 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
@@ -1074,7 +1117,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
-			if err := record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 				Key: seed.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: seed.key, Tree: seed.key, Phase: phase.Admitted,
 				Generation: 1, Status: "todo", Rank: seed.rank, HandedOver: true, LastDispatchSeq: 1,
 			}); err != nil {

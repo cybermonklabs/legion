@@ -38,13 +38,13 @@ const firstImplementRecord = "handoff-LEGION-208-implement-v1-first"
 // implementer, the tester and the reviewer and takes a fix. Its pull request is at headSHA, and
 // the implementer's completion of the first step stands on its row, on firstEntry. With fixRuns,
 // fix 1 of the task runs: the check unit failed at headSHA, and the fix raised the implementer's
-// row to fixEntry, the entry its task carries, as the start of a fix does; that start ends the
-// handoff the row held and keeps the record the implementer last named.
+// entry to fixEntry, the entry its task carries, as the start of a fix does; that start ends the
+// handoff the row held and keeps the record the implementer last named. The plan is written
+// first, so the seed in reviewing places its task at the reviewer's step (recordtest.SeedAt), and
+// the implementer's entry is its run's at its step (seedEntryRun): its phases row holds none.
 func seedReviewStep(t *testing.T, h *harness, fixRuns bool) {
 	t.Helper()
 	ctx, records, key := context.Background(), record.NewStore(), "LEGION-208"
-	seedIssueAt(t, h, key, phase.Reviewing)
-	seedPullRequest(t, h, key, headSHA)
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting, FixesCI: true}}
@@ -52,24 +52,29 @@ func seedReviewStep(t *testing.T, h *harness, fixRuns bool) {
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing"},
 		{Issue: key, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review"}}
-	row := record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer-claim", Entry: firstEntry,
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	seedIssueAt(t, h, key, phase.Reviewing)
+	seedPullRequest(t, h, key, headSHA)
+	row := record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer-claim",
 		HandoffCommit: headSHA, HandoffRecord: firstImplementRecord, HandoffVersion: 1, LastHandoff: firstImplementRecord}
+	entry := firstEntry
 	if fixRuns {
-		row.Entry, row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = fixEntry, "", "", 0
+		entry, row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = fixEntry, "", "", 0
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning); err != nil {
-			return err
-		}
-		if err := records.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		if !fixRuns {
-			return nil
-		}
+		return records.PutPhase(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("seed %s's implementer row: %v", key, err)
+	}
+	seedEntryRun(t, h, key, claim.RoleImplementer, record.RunEntry{Entry: entry})
+	if !fixRuns {
+		return
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		fix := record.TaskFix{Issue: key, Generation: 1, Task: "a", Fix: 1, State: record.FixReading, Check: "unit", Head: headSHA, Place: 1}
 		if err := records.PutFix(ctx, tx, fix); err != nil {
 			return err
@@ -78,7 +83,7 @@ func seedReviewStep(t *testing.T, h *harness, fixRuns bool) {
 		fix.State, fix.Entry, fix.StartedAt = record.FixRunning, fixEntry, &started
 		return records.UpdateFix(ctx, tx, fix)
 	}); err != nil {
-		t.Fatalf("seed %s at its review step: %v", key, err)
+		t.Fatalf("seed fix 1 of %s's task: %v", key, err)
 	}
 }
 

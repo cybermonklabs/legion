@@ -823,7 +823,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	queuedAt := now
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "72", "9e0e72000000000000000000000000000000beef"}, queuedAt, stamped)
 
-	held, next, queued := z.pass(pub, logger, now)
+	held, next, queued := z.pass(t.Context(), pub, logger, now)
 	if held != 2 {
 		t.Fatalf("the pass over the old bucket held back %d records, want 2", held)
 	}
@@ -856,7 +856,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
 	}
 
-	held, next, queued = z.pass(pub, logger, now)
+	held, next, queued = z.pass(t.Context(), pub, logger, now)
 	if held != 1 {
 		t.Fatalf("the pass over the recreated bucket held back %d records, want 1, the new bucket's", held)
 	}

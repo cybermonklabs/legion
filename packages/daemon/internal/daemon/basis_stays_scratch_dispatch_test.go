@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -359,12 +360,10 @@ const basisReason = "The checks serve the ancestor's requirement; both fresh rev
 // ancestor creates an issue of the rig's project with fields, under title, and writes the
 // requirement blocks ids into its primary document as its next version, which it answers with the
 // issue: a primary document that marks requirements, as requirementsMarkdown's does. A session
-// creates it, unless fields name a parent: Dispatch refuses a session that is no architect a create
-// under a parent Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT), so the person files that one, as
-// createBlockersIssue files a child. The blocks come by an edit rather than the create's spec
-// because Dispatch refuses a create whose text its near-copy gate reads as an open issue's (409
-// POSSIBLE_DUPLICATE), and the blocks every ancestor of a proof that makes many of them marks read
-// so; an edit is no create.
+// creates it, unless fields name a parent: the person files that one, as createBlockersIssue files
+// a child. The blocks come by an edit rather than the create's spec because Dispatch refuses a
+// create whose text its near-copy gate reads as an open issue's (409 POSSIBLE_DUPLICATE), and the
+// blocks every ancestor of a proof that makes many of them marks read so; an edit is no create.
 func (r *personHandoverRig) ancestor(title string, fields map[string]any, ids ...string) (scratchIssue, int) {
 	r.t.Helper()
 	identity := asSession
@@ -410,7 +409,7 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // finished as the notice executor finishes a notice whose publish the architect's session took
 // (noticeAnswered), which deletes the row. The architect of a running root hears that approval
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
-// failing at each attempt of its backoff (record.RetryBackoff), for the rest of the run. An attempt
+// failing at each attempt of its backoff (fault.Backoff), for the rest of the run. An attempt
 // that lands while a person's move to the backlog has the tree linger finishes it undelivered
 // and keeps the approval as a decision made while nobody in the tree could hear it (the outbox's
 // stoppedWithTree, parkDecision), and the re-admission's start then names that decision
@@ -759,9 +758,9 @@ func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact
 	return result
 }
 
-// moveRecord writes key's record in phase to, as close_scratch_dispatch_test.go writes a record in
-// merging, once every write the daemon queued on key has run and every admission pass it owes has
-// been paid: a phase the rig runs no agent to reach. Its task is moved with it (recordTaskAt).
+// moveRecord stands key's record in phase to (seedIssueAt), once every write the daemon queued
+// on key has run and every admission pass it owes has been paid: a phase the rig runs no agent
+// to reach. Its task and its runs move with it.
 func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -781,34 +780,33 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
-		issue.Phase = to
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
-			return err
-		}
-		return recordTaskAt(ctx, tx, records, *issue)
+		_, err = seedIssueAt(ctx, tx, records, *issue, to)
+		return err
 	}); err != nil {
 		t.Fatalf("record %s in %s: %v", key, to, err)
 	}
 }
 
-// recordTaskAt moves the task of issue's run to the place that stands in issue.Phase, as the
+// recordTaskAt moves the task of issue's run that merges (record.StoredPlan.MergingTask), the one
+// task of the plans these proofs give, to the place that stands in issue.Phase, as the
 // workflow's own move does (workflow's moveTask), for a record a test writes in a phase by hand:
 // issues.phase and the task's place are two records of where the issue stands, and every later
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
 // admitted. A run with no plan rows has only its phase. It, seedTransact,
-// versionNewsPluginContract and versionNewsTesterPass are the four seams of the
-// approved-version-news driver that its negative control gives an older base a version of
-// (scripts/e2e/approved-version-news.sh, control_compat), so they live here, in a file the control
-// does not copy.
+// versionNewsPluginContract, seedLineRole and seedIssueAt are the five seams of the
+// approved-version-news driver that its control supplies on an older base
+// (scripts/e2e/approved-version-news.sh, control_compat). The first four live here. seedIssueAt
+// lives in seed_at_test.go. The control copies neither file.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return err
 	}
-	task, err := stored.Task()
-	if err != nil {
-		return err
+	merging, _ := stored.MergingTask()
+	task, ok := stored.TaskOf(merging)
+	if !ok {
+		return fmt.Errorf("the plan of %s at generation %d holds no one task that merges", issue.Key, issue.Generation)
 	}
 	place, state := record.TaskPlace{}, record.TaskRunning
 	switch issue.Phase {
@@ -819,14 +817,14 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 	case phase.Merging:
 		place.Kind = record.PlaceMerge
 	default:
-		roles, steps := planwords.BuiltinRoles(), stored.Steps[task.Task]
-		at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return roles[step.Role].Phase == issue.Phase })
+		steps := stored.Steps[task.Task]
+		at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return planwords.RunsAs(step.Role) == issue.Phase })
 		if at < 0 {
 			return fmt.Errorf("the task %s of %s runs no step as %s", task.Task, issue.Key, issue.Phase)
 		}
 		place = record.TaskPlace{Kind: record.PlaceStep, Position: steps[at].Position}
 	}
-	return records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, state)
+	return records.MoveTask(ctx, tx, task.ID, place, state)
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes
@@ -842,16 +840,11 @@ func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.
 // that driver too (recordTaskAt says why it lives here).
 func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
 
-// versionNewsTesterPass is the approved-version-news tester's completion of key's testing that
-// passes, naming the test record id at version. The completion names head and gives no verdict.
-// The store already holds a passing check state for head (testedAs), which moves the issue.
-// An older base's testing move reads the tester's verdict and no state, so this is a seam of
-// that driver too (recordTaskAt says why it lives here).
-func versionNewsTesterPass(t *testing.T, pool *store.Pool, key, head, id string, version int) api.HandoffCompleteRequest {
-	t.Helper()
-	testedAs(t, pool, key, head, true)
-	return api.HandoffCompleteRequest{Summary: "every check passes", Commit: head, HandoffID: id, HandoffVersion: version}
-}
+// seedLineRole is the role the approved-version-news seed starts as a member's phase worker in p,
+// the role that works p on the line of the task default (recordtest.LineRole). An older base reads
+// it from the phase alone and has no recordtest package, so it is a seam of that driver too
+// (recordTaskAt says why it lives here).
+func seedLineRole(p phase.Phase) claim.Role { return recordtest.LineRole(p) }
 
 // requestApprovalWithVerification asks the person, as an architect's session does with
 // `dispatch request-approval --include-verification`, to approve the latest version of
@@ -981,8 +974,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 		r.openedOnBasis(run.root, run.parent, 1, run.basisVersion)
 		r.dispatchRowsDone(run.root.Key)
 		if opt.member != "" {
-			// The person files the member: Dispatch refuses a session that is no architect a create
-			// under a parent Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT).
+			// The person files the member, as createBlockersIssue files a child.
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
 			r.setStatus(run.member.Key, "todo")
 			// The member is an open Dispatch child of the root, whose own phases have started, so

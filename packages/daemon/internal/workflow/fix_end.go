@@ -38,7 +38,7 @@ func (e *Engine) fixMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return refused("BACKWARD_REFUSED", fmt.Sprintf("a fix's move back is its report of a failure, which returns task %s of %s to a step before the fix's own, step %d; %s is no such step, so the implementer's move of fix %d changed nothing",
 			w.Task, issue.Key, fix.Place, fact.To, fix.Fix)), nil
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, w.ID)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -95,7 +95,7 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, s TaskScope, trigger 
 	}
 	open := fix.State == record.FixReading || fix.State == record.FixRunning
 	_, returns := endOf(trigger)
-	step, stands := standingStep(w, issue)
+	step, stands := standingStep(s)
 	if (open && !returns) || !stands {
 		return false, nil
 	}
@@ -105,9 +105,9 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, s TaskScope, trigger 
 		}
 	}
 	end := endOfTransition(w, trigger, step.at, placeNamed(row.ToPlace, row.To), handoff)
-	// The failed step's branch beside the fix is the one its start was bound to, read before its
-	// run ends.
-	stepStart, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+	// The failed step's branch beside the fix is the one its run was bound to, read before the run
+	// ends.
+	run, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return false, err
 	}
@@ -118,7 +118,7 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, s TaskScope, trigger 
 			// A fix that still reads its job has raised no entry, so no message can name it: the
 			// report waits on the fix's row, and the task of its start speaks it (fixTask).
 			if fix.State == record.FixReading {
-				fix.Reports += " " + reportSentence(step, handoff, stepStart.PushBranch)
+				fix.Reports += " " + reportSentence(step, handoff, run.PushBranch)
 			}
 		} else {
 			fix.ReturnTo = earlierReturn(fix.ReturnTo, *end.ReturnedTo)
@@ -127,34 +127,39 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, s TaskScope, trigger 
 			return false, err
 		}
 	}
-	drawn, err := e.variantOf(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	if _, err := e.endRun(ctx, tx, issue.Key, step.place, end, func(start record.StepStart) record.StepRecord {
-		return stepWrite(issue, drawn, step.place, step.role, step.typ, start.Agent, start.Starts)
-	}); err != nil {
-		return false, err
+	if ran && run.Mark == record.RunOpen {
+		drawn, err := e.variantOf(ctx, tx, issue.Key)
+		if err != nil {
+			return false, err
+		}
+		if _, err := e.endRun(ctx, tx, run, end, func(ended record.Run) record.StepRecord {
+			return stepWrite(issue, drawn, step.place, step.role, step.typ, string(ended.Claim), ended.Ref.Starts())
+		}); err != nil {
+			return false, err
+		}
 	}
 	if !open {
 		return true, e.afterFix(ctx, tx, issue, w, &rowMove{trigger: trigger, target: target, handoff: handoff, pr: pr, why: why})
 	}
 	if gotReport && fix.State == record.FixRunning {
-		if err := e.reportToFix(ctx, tx, issue, w, *fix, step, handoff, pr, stepStart.PushBranch); err != nil {
+		if err := e.reportToFix(ctx, tx, issue, w, *fix, step, handoff, pr, run.PushBranch); err != nil {
 			return false, err
 		}
 	}
-	from := issue.Phase
+	// The task is held for its fix from the phase of the step that failed (holdTask), which keeps
+	// that phase's slot, and the issue is written where its tasks put it (putScope): held for a plan
+	// of one task, and for a plan of several only where no other task runs. left is where the issue
+	// stood before, as the one writer last wrote it, which dates a hold that puts it in held.
+	from, left := s.at(), issue.Phase
 	if err := e.holdTask(ctx, tx, &s, record.HoldForFix); err != nil {
 		return false, err
 	}
-	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldForFix}
 	written, err := e.putScope(ctx, tx, &s)
 	if err != nil {
 		return false, err
 	}
-	if standsHeld(written) {
-		if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
+	if heldAsWritten(written) {
+		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return false, err
 		}
 	}

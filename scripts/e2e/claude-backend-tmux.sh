@@ -9,9 +9,9 @@
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
 # `dispatch handoff-write` under that session, beside its pushed code commit, which carries no
 # `.legion/` path, and, once its pane is killed, comes back with `--resume` into the same Claude
-# Code session, its transcript's earlier turns intact and in its context. The run needs a Dispatch
-# that publishes check.state_changed. The Oh My Pi tester records a failing before_merge result
-# at the tested head. That check state sends the issue back for a second implementer step, which
+# Code session, its transcript's earlier turns intact and in its context. The run then sends the
+# issue back from testing once (claude-implementer-second-step): the Oh My Pi tester's verdict fail
+# names one correction and returns the issue to implementing for a second implementer step, which
 # starts with the Claude Code implementer live in its relaunched pane, so the daemon reads its calls
 # at that step's start (it read none at the first step's, which began before the claim launched);
 # the implementer ends that step by pushing the correction to the same pull request and completing
@@ -61,11 +61,7 @@
 # refuses a credential that is not its id's App's, before the run writes anything and never in
 # this shell), and the smoke repository
 # sjawhar/legion-smoke, where the implementer pushes a branch and opens a pull request from it,
-# which the teardown closes.
-# Scratch Dispatch alone reads the existing loopback fake GitHub using a newly generated,
-# unregistered dummy App key. The fixture snapshots this run's real PR at its existing reads;
-# only the tester's normal result route learns and attributes the stored head.
-# The roles reach GitHub by one of two routes (read_role_apps):
+# which the teardown closes. The roles reach GitHub by one of two routes (read_role_apps):
 #   - the key route, where LEGION_E2E_REVIEW_APP_KEY_COMMAND is given: two Apps, the implement App's
 #     id and the name of the secrets broker github-app secret `agent-secrets` releases its
 #     installation tokens from, and the review App's id, this deployment's own unless
@@ -79,8 +75,8 @@
 #   - the proxy route, where none is given, as in a Legion issue pod, whose broker serves no review
 #     App: both roles act as the implement App (`one_app_for_both_roles: true` in legion.yaml), and
 #     every GitHub call made with a role's credential goes through the secrets broker's airlock
-#     proxy, so the role processes hold no real GitHub token or deployment App key, only placeholders
-#     the proxy alone replaces. Each role's token_command prints the placeholder of a nested
+#     proxy, so no process of the run holds a GitHub token or an App key, only placeholders the
+#     proxy alone replaces. Each role's token_command prints the placeholder of a nested
 #     `agent-secrets GITHUB_WRITE` run, or GITHUB_READ for a read-only request, narrowed to the smoke
 #     repository (lib/github-apps.sh, write_github_apps --proxy); the driver's proof of the App runs
 #     inside a proxy run of its own; the daemon starts inside one run of
@@ -99,20 +95,21 @@
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
-# own Claude launch installs it, and runs that binary (resolve_claude_code). Where mise pins no gh,
-# jj, tmux or bun, as in such a pod, the daemon's PATH starts with the first of each on PATH that
-# is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
-# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
-# installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
-# of .omp-pin (resolve_omp).
+# own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
+# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj, tmux and bun
+# stand right behind it (real_bin_path): each the one mise names, or, where mise pins no version of
+# it, as in such a pod, the first on PATH that is the program itself, past the pod's wrapper
+# scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
+# both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
+# installs no build of .omp-pin (resolve_omp).
 # LEGION_E2E_PREBUILT_INPUTS instead names a public output identity record made by
 # lib/built-from.sh --prepare-inputs and --record-inputs. With LEGION_E2E_PREBUILT_FIXTURE_REF
 # naming the expected harness revision, prerequisites checks the arm's production tree, every
 # declared fixture, each output's build-time tree and every output digest before any service,
-# broker or model work. This route builds/installs nothing. Its thirteen outputs include five
-# repository Go programs, including loopbackhost, pinned NATS, the installed checkout's frozen
-# dependencies, claude-envoy, both plugin packs, Claude Code, and Oh My Pi's pinned archive and
-# bin/omp. See scripts/e2e/docs/claude-backend-tmux.md for provisioning.
+# broker or model work. This route builds/installs nothing. Its fourteen outputs include six
+# repository Go programs, including loopbackhost and fixturebuckets, pinned NATS, the installed
+# checkout's frozen dependencies, claude-envoy, both plugin packs, Claude Code, and Oh My Pi's
+# pinned archive and bin/omp. See scripts/e2e/docs/claude-backend-tmux.md for provisioning.
 # NATS uses a loopback address of this run's own (127.0.0.1 off Linux). Ordinary startup claims
 # through packages/envoy/scripts/lib/nats-host.sh. Prebuilt startup invokes the attested loopbackhost
 # directly for this driver's PID, without building. Cleanup attempts release after services stop.
@@ -216,8 +213,6 @@ plugin_legion_pack=()
 daemon_pid=
 dispatch_pid=
 listener_pid=
-fake_github_pid=
-fake_github_base=
 daemon_keeper_pid=
 watcher_pid=
 port_daemon=
@@ -307,20 +302,13 @@ cleanup() {
   # the operator's key command into $work/app-key for the daemon to read, and $work itself is kept
   # when a run fails.
   rm -rf "$work/app-key" || true
-  # The unregistered fixture App's key is private runtime material too, even on a failed run.
-  rm -rf "$work/dispatch-app-key" || true
   stop_tree "$watcher_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
-  stop_pid "$fake_github_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
-  # A postmortem SELECT cannot teach Dispatch a head, and never changes the native verdict.
-  if [ -z "${ok:-}" ] && [ -n "${tested_head:-}" ]; then
-    observe_dispatch_pr_head "cleanup-after-$check" || true
-  fi
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
@@ -345,10 +333,6 @@ cleanup() {
   # The review App's private key must be gone, whatever else the teardown did: the lib's own check
   # of the directory the removals above were to take (lib/github-apps.sh, app_key_left).
   app_key_left "$work/app-key" || exit 1
-  if [ -e "$work/dispatch-app-key" ]; then
-    printf "FAIL cleanup: the dummy fixture App's private key remains in %s\n" "$work/dispatch-app-key" >&2
-    exit 1
-  fi
   # A run that passed and whose sweep failed ends on a FAIL line naming the sweep, not on its PASS.
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
@@ -364,8 +348,7 @@ trap 'exit 143' TERM
 
 # ---- the rig's Postgres and NATS, and the Claude Code and Oh My Pi it runs -----------------------
 # start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
-# db_value reads the daemon's database by default, or dispatch when named.
-# Each picks its way by whether docker is on PATH. With docker
+# db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
 # they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
 # pod's legion-testpg in $work and NATS a `go run` of nats-server. Either way start_postgres sets
 # pg_url, from which write_legion_config and start_dispatch build their DSNs.
@@ -377,7 +360,7 @@ start_postgres() {
     (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
       --env-file "$work/postgres.env" \
-      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c pg_textsearch.compress_segments=off >/dev/null
+      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
     until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
@@ -461,16 +444,16 @@ stop_rig_services() {
   stop_tree "$nats_pid" || true
 }
 
-# db_value SQL [DATABASE] prints what SQL reads from the run's database, defaulting to the daemon's
-# legion database as lib/workflow.sh expects. The passive PR-head observation names dispatch.
-# With docker it is that same `docker exec … psql`, since a host with docker need not have psql;
-# with none it is psql on legion-testpg's cluster, through the DSN start_postgres built.
+# db_value SQL prints what SQL reads from the daemon's database, one bare value a line, in place of
+# lib/workflow.sh's, which reads it inside the Postgres container alone. It picks its way by whether
+# docker is on PATH, as start_postgres does: with docker it is that same `docker exec … psql`, since
+# a host with docker need not have psql; with none it is psql on legion-testpg's cluster, through
+# the DSN start_postgres built, as start_postgres runs it.
 db_value() {
-  local database=${2:-legion}
   if command -v docker >/dev/null; then
-    docker exec "$pg_container" psql -U legion -d "$database" -tAc "$1"
+    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
   else
-    psql -X -w -tAq "$pg_url/$database?sslmode=disable" -c "$1"
+    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
   fi
 }
 
@@ -600,9 +583,9 @@ read_role_apps() {
 
 # write_role_apps writes $work/github-apps.yaml, the github_apps block of the route read_role_apps
 # chose (lib/github-apps.sh, write_github_apps): on the key route the two Apps, the review App's key
-# resolved here into $work/app-key, which cleanup removes; on the proxy route both roles as the
-# implement App, each with a token command whose placeholder is narrowed to $repo, and
-# one_app_for_both_roles, which also has check_github_apps prove the App inside a proxy run.
+# resolved here into $work/app-key, which cleanup removes; on the proxy route the implement App
+# alone, with a token command whose placeholder is narrowed to $repo, and one_app_for_both_roles,
+# which gives the review role that App and has check_github_apps prove it inside a proxy run.
 write_role_apps() {
   case $github_route in
     key) write_github_apps --key-dir "$work/app-key" implement review ;;
@@ -630,72 +613,10 @@ note_github_route() {
 }
 
 # ---- the scratch services ------------------------------------------------------------------------
-# The listener and Dispatch take held ports (lib/rig.sh's start_held).
-# The daemon's port has a keeper so legion.yaml can name it before the daemon starts.
-# Fake GitHub starts through start_process, binds port 0 and reports its port.
-# The services use rig_path, with realbin first for fake GitHub and the daemon.
-# No service or daemon pane finds the driver's proof-human gh (route_proof_human_gh).
-start_dispatch_github() {
-  # Like verification-results.sh: an unregistered RSA App, used only against the loopback fake.
-  # The driver never reads the PEM into a variable, argv or evidence; Dispatch's child reads it.
-  (umask 077 && mkdir -p "$work/dispatch-app-key" &&
-    openssl genrsa -out "$work/dispatch-app-key/key.pem" 2048 2>/dev/null) ||
-    fail "could not generate the dummy loopback GitHub App key"
-  start_process fake_github env -i PATH="$realbin:$rig_path" HOME="$work" TMPDIR="$work" \
-    LEGION_E2E_RUN="$work" bun "$root/packages/dispatch/e2e/fake-github.ts"
-  await_start fake_github "$fake_github_pid" 60 "the loopback fake GitHub to report its port" \
-    report_port "$evidence/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:'
-  local port
-  port=$(report_port "$evidence/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:') ||
-    fail "the fake GitHub logged no loopback port"
-  fake_github_base="http://127.0.0.1:$port"
-  note "scratch Dispatch GitHub: $fake_github_base, unregistered dummy client Iv1.e2efake; real role and driver GitHub routes unchanged"
-}
-
-# Seed the whole fixture map from one real PR snapshot. No lifecycle envelope, predecessor or
-# sender is invented. Each refresh replaces the map with only that snapshot's known head.
-seed_dispatch_github() {
-  local snapshot=$1 point=$2 actual_repo default_branch fixture=$evidence/github-fixture-$2.json
-  actual_repo=$(jq -er '.base.repo.full_name' <<<"$snapshot") ||
-    fail "the real pull request names no base repository"
-  default_branch=$(timeout 60 gh api "repos/$actual_repo" --jq .default_branch) ||
-    fail "could not read the actual default branch of $actual_repo"
-  jq --arg branch "$default_branch" '
-    . as $pr | {
-      ($pr.base.repo.full_name): {
-        installation_id: 256, contents: "read", actions: "read", pull_requests: "read",
-        default_branch: $branch, branches: [],
-        commits: [$pr.head.sha], commit_pulls: {($pr.head.sha): [$pr.number]},
-        pulls: {($pr.number | tostring): {
-          body: $pr.body, title: $pr.title, head_sha: $pr.head.sha, head_ref: $pr.head.ref,
-          head_repo: $pr.head.repo.full_name, base_ref: $pr.base.ref, state: $pr.state,
-          merged: $pr.merged, merge_commit_sha: $pr.merge_commit_sha,
-          merged_at: $pr.merged_at, updated_at: $pr.updated_at
-        }}
-      }
-    }' <<<"$snapshot" >"$fixture" || fail "could not prepare the $point PR fixture"
-  curl -fsS -X PUT -H 'Content-Type: application/json' --data-binary "@$fixture" \
-    "$fake_github_base/__fixture/repos" >/dev/null || fail "could not seed the $point PR fixture"
-  note "loopback GitHub snapshot $point: $actual_repo#$pr_number, head $(jq -r .head.sha <<<"$snapshot"), actual default branch $default_branch; installation 256/read permissions are local test configuration only ($fixture)"
-}
-
-# One SELECT, never a results GET (a writer's GET can itself learn a missing head). This is
-# evidence, not a predicate: even an absent row or failed read adds no wait and fails no check.
-observe_dispatch_pr_head() {
-  local point=$1 file=$evidence/dispatch-pr-head-$1.json
-  if db_value "select jsonb_build_object(
-      'point', '$point', 'observed_at_utc', clock_timestamp() at time zone 'UTC',
-      'expected_issue', '$issue', 'expected_sha', '$tested_head',
-      'rows', coalesce((select jsonb_agg(to_jsonb(h)) from pull_request_heads h
-        where lower(h.repo) = lower('$repo') and h.number = $pr_number), '[]'::jsonb))" dispatch \
-      >"$file" 2>"$file.err"; then
-    note "passive stored PR-head observation at $point: $file (not a 201/read-through success claim)"
-  else
-    printf 'passive stored PR-head observation unavailable at %s; see %s\n' "$point" "$file.err" >&2
-  fi
-  return 0
-}
-
+# Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
+# start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts. Each
+# runs on rig_path, set by its env, so no service, and no pane of the daemon's, finds the driver's
+# proof-human gh (route_proof_human_gh).
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
@@ -725,11 +646,7 @@ start_dispatch() {
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
-    sh -c 'set +x
-DISPATCH_APP_PEM_B64=$(cat "$1") || exit 1
-export DISPATCH_APP_PEM_B64
-shift
-exec "$@"' sh "$work/dispatch-app-key/key.pem" "$work/envoy-dispatch"
+    "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
   dispatch_base="http://127.0.0.1:$port_dispatch"
@@ -737,13 +654,17 @@ exec "$@"' sh "$work/dispatch-app-key/key.pem" "$work/envoy-dispatch"
 
 # The one setting under test is worker_backends; the design gate is off, so the architect's gate
 # registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. A named LEGION_E2E_MODEL_BASE_URL is every pane's
-# ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its profile's own
-# anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO names
-# airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so each
-# pane's git trusts the proxy: the daemon hands a pane no GIT_SSL_CAINFO of its own environment
-# (the tmux runtime's paneEnvAllowList), and the bundle holds CA certificates alone. jq quotes
-# each value as a JSON string, which YAML reads as a double-quoted scalar.
+# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
+# which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
+# inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
+# state directory, where an agent's configuration, cache, data and state belong to the run rather
+# than to the operator whose environment a pane inherits. A named LEGION_E2E_MODEL_BASE_URL is
+# every pane's ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its
+# profile's own anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO
+# names airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so
+# each pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle
+# holds CA certificates alone. jq quotes each value as a JSON string, which YAML reads as a
+# double-quoted scalar.
 write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -773,13 +694,17 @@ worker_backends:
   implementer: claude
 $(<"$work/github-apps.yaml")
 EOF
-  local -a pane_env=()
+  local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")
+  pane_env+=("XDG_CONFIG_HOME: $(jq -n --arg value "$state/home/.config" '$value')")
+  pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
+  pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
+  pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
   [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
-  if [ "${#pane_env[@]}" -gt 0 ]; then
+  {
     printf 'runtime:\n  tmux:\n    pane_env:\n'
     printf '      %s\n' "${pane_env[@]}"
-  fi >>"$work/legion.yaml"
+  } >>"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
@@ -812,12 +737,12 @@ start_daemon() {
 cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
-  # the held-port helper's that runs it. PATH is rig_path behind the real binaries, so it holds no
-  # proof-human gh (route_proof_human_gh).
+  # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
+  # then rig_path, so it holds no proof-human gh (route_proof_human_gh).
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$rig_path" \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
     "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
@@ -877,36 +802,66 @@ read_environ() {
     [ -n "${_env[${entry%%=*}]+set}" ] || _env[${entry%%=*}]=${entry#*=}
   done
 }
-# agent_descendant PANE_PID prints the pane's agent, read down from the pane's own process, the pid
-# the claim's locator recorded, by where each process stands and what it runs, never by its argv[0]:
-# the pane's `legion worker-shim` is its process's child that runs the run's legion
-# (child_running, lib/process-tree.sh); on a Claude Code pane that shim's own child that runs the
-# run's legion is its `legion claude-bridge`, and the agent is the Claude Code claude_pid finds; on
-# an Oh My Pi pane the agent is the one process below the shim that runs the Oh My Pi the daemon
-# launches ($omp_exe; launched). The backend is read from the pane's own tree first, so an Oh My Pi a
-# Claude Code runs as a tool is never taken for the agent, and a wrapper or an argv[0] of another
-# name cannot stand in for it or hide it.
-agent_descendant() {
-  local shim
-  shim=$(child_running "$1" "$work/legion") || {
-    printf 'pane process %s: %s\n' "$1" "$shim"
+# pane_shim INCARNATION prints the pid of the pane's `legion worker-shim`, which is the pane's own
+# process: the claim locator's incarnation `<pid>:<start ticks>` (incarnation_pid), since the
+# pane's shell execs the shim (shimShellCommand, packages/daemon/internal/runtime/tmux/prompt.go)
+# rather than running it as a child. It holds that pid to the recorded start before and after it
+# reads what the process runs, and takes it as the shim only when the kernel records it running
+# the run's legion (/proc/<pid>/exe) and its first argument is `worker-shim`, never by argv[0]. It
+# prints why and fails otherwise, a pane whose shell has not yet exec'd the shim among them.
+pane_shim() {
+  local pid legion seen
+  local -a args=()
+  pid=$(incarnation_pid "$1") || {
+    printf 'pane incarnation %s is no longer the process the claim recorded\n' "$1"
     return 1
   }
-  if child_running "$shim" "$work/legion" >/dev/null; then
-    claude_pid "$1"
-  else
-    launched "$shim" "$omp_exe"
+  legion=$(native_program "$work/legion") || {
+    printf '%s\n' "$legion"
+    return 1
+  }
+  seen=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
+  if [ "$seen" != "$legion" ] || ! process_args "$pid" args || [ "${args[1]-}" != worker-shim ]; then
+    printf 'pane incarnation %s runs %s with first argument %s, not the run'\''s %s worker-shim\n' \
+      "$1" "${seen:-nothing}" "${args[1]-none}" "$legion"
+    return 1
   fi
+  incarnation_pid "$1" || {
+    printf 'pane incarnation %s ended while what it runs was read\n' "$1"
+    return 1
+  }
 }
-# claim_pane_pid ISSUE ROLE prints the process the role's pane was launched as, out of the claim's
-# locator: the incarnation `<pid>:<start ticks>`, and only while that pid is still the process that
-# started then (incarnation_pid, lib/process-tree.sh), never a pid the kernel has since given to
-# another.
-claim_pane_pid() {
+# agent_descendant INCARNATION prints the pane's agent, read down from the pane's own process, the
+# shim (pane_shim), by where each process stands and what it runs, never by its argv[0]: on a
+# Claude Code pane the shim's one child that runs the run's legion is its `legion claude-bridge`,
+# and the agent is the Claude Code claude_pid finds below it; on an Oh My Pi pane the agent is the
+# one process below the shim that runs the Oh My Pi the daemon launches ($omp_exe; launched). The
+# backend is read from the pane's own tree first, so an Oh My Pi a Claude Code runs as a tool is
+# never taken for the agent, and a wrapper or an argv[0] of another name cannot stand in for it or
+# hide it. The shim is held to the incarnation again after the walk, so the children read were its
+# own.
+agent_descendant() {
+  local shim agent
+  shim=$(pane_shim "$1") || { printf '%s\n' "$shim"; return 1; }
+  if child_running "$shim" "$work/legion" >/dev/null; then
+    agent=$(claude_pid "$1") || { printf '%s\n' "$agent"; return 1; }
+  else
+    agent=$(launched "$shim" "$omp_exe") || { printf '%s\n' "$agent"; return 1; }
+  fi
+  pane_shim "$1" >/dev/null || {
+    printf 'pane incarnation %s ended while its tree was read\n' "$1"
+    return 1
+  }
+  printf '%s\n' "$agent"
+}
+# claim_incarnation ISSUE ROLE prints the pane's recorded incarnation `<pid>:<start ticks>`,
+# only while that process still runs. Readers keep the whole identity through their traversal.
+claim_incarnation() {
   local inc
   inc=$(daemon_state | jq -er --arg issue "$1" --arg role "$2" \
     '(if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end).locator.incarnation') || return 1
-  incarnation_pid "$inc"
+  incarnation_pid "$inc" >/dev/null || return 1
+  printf '%s\n' "$inc"
 }
 # endpoint_mismatch AGENT_PID checks the agent's environment, read once (read_environ), and
 # prints what it found: the first rig endpoint the agent does not carry, or a model credential
@@ -939,7 +894,7 @@ endpoint_mismatch() {
   done
   return 1
 }
-# pane_agent_read PANE_PID sets pane_agent to the pane's agent (agent_descendant), and where the
+# pane_agent_read INCARNATION sets pane_agent to the pane's agent (agent_descendant), and where the
 # pane's tree does not give one, appends why to $evidence/agent-reads-refused.txt, which
 # report_agent_reads_refused prints when the wait below runs out.
 pane_agent_read() {
@@ -956,12 +911,12 @@ report_agent_reads_refused() {
 # watcher had checked that same pane's agent, as the implementer's first turn began.
 # Each refused read is kept in the evidence, and a wait that runs out names the last ones.
 assert_claim_endpoints() {
-  local issue=$1 role=$2 pane_pid agent found status=0 hook
-  pane_pid=$(claim_pane_pid "$issue" "$role") || fail "$role pane on $issue has no process locator"
-  if ! pane_agent_read "$pane_pid"; then
+  local issue=$1 role=$2 inc agent found status=0 hook
+  inc=$(claim_incarnation "$issue" "$role") || fail "$role pane on $issue has no live process locator"
+  if ! pane_agent_read "$inc"; then
     hook=$timeout_hook
     timeout_hook=report_agent_reads_refused
-    until_true 30 "the agent process of the $role pane on $issue (pid $pane_pid), which a read of its tree did not find" pane_agent_read "$pane_pid"
+    until_true 30 "the agent process of the $role pane on $issue (incarnation $inc), which a read of its tree did not find" pane_agent_read "$inc"
     timeout_hook=$hook
   fi
   agent=$pane_agent
@@ -978,15 +933,14 @@ assert_claim_endpoints() {
 # its next poll, so an incarnation never read stays out of pane-endpoints-checked.txt and
 # every-launch-endpoint-checked fails naming it.
 pane_watcher() {
-  local claims inc issue role pane agent found status
+  local claims inc issue role agent found status
   trap - EXIT ERR
   set +e
   while kill -0 "$$" 2>/dev/null; do
     if claims=$("$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token" 2>/dev/null); then
       while IFS=$'\t' read -r inc issue role; do
         grep -qF "$inc " "$evidence/pane-endpoints-checked.txt" 2>/dev/null && continue
-        pane=$(incarnation_pid "$inc") || continue
-        agent=$(agent_descendant "$pane") || continue
+        agent=$(agent_descendant "$inc") || continue
         found=$(endpoint_mismatch "$agent")
         status=$?
         case $status in
@@ -1039,24 +993,20 @@ parent_pid() {
   read -r -a stat <<<"${stat##*) }"
   printf '%s\n' "${stat[1]}"
 }
-# claude_pid PANE_PID prints the pane's Claude Code process: the one child of the pane's
-# `legion claude-bridge`, which is the shim's child that runs the run's legion, the shim being the
-# pane's process's child that runs it (child_running and child_of, lib/process-tree.sh), once that
-# child runs Claude Code (claude_ready). bridged then holds its parent to
-# `legion claude-bridge -- <the run's claude>`. It prints why and fails when the pane has no such
-# process yet, an Oh My Pi pane among them.
+# claude_pid INCARNATION prints the pane's Claude Code process: the one child of the
+# `legion claude-bridge` below the pane's own worker-shim (pane_shim), once that child runs
+# Claude Code (claude_ready). bridged holds its parent to this run's executable and
+# `claude-bridge -- <the run's claude>`. The recorded pane identity is checked again after
+# traversal. It prints why and fails when no such process exists, including an Oh My Pi pane.
 claude_pid() {
   local shim bridge child
-  shim=$(child_running "$1" "$work/legion") || {
-    printf 'pane process %s: %s\n' "$1" "$shim"
-    return 1
-  }
+  shim=$(pane_shim "$1") || { printf '%s\n' "$shim"; return 1; }
   bridge=$(child_running "$shim" "$work/legion") || {
-    printf 'the shim %s of pane process %s: %s\n' "$shim" "$1" "$bridge"
+    printf 'the shim %s of pane incarnation %s: %s\n' "$shim" "$1" "$bridge"
     return 1
   }
   child=$(child_of "$bridge") || {
-    printf 'the bridge %s of pane process %s: %s\n' "$bridge" "$1" "$child"
+    printf 'the bridge %s of pane incarnation %s: %s\n' "$bridge" "$1" "$child"
     return 1
   }
   claude_ready "$child" || {
@@ -1065,6 +1015,10 @@ claude_pid() {
   }
   bridged "$child" || {
     printf 'process %s, the child of %s, is no claude of the run'\''s legion claude-bridge\n' "$child" "$bridge"
+    return 1
+  }
+  pane_shim "$1" >/dev/null || {
+    printf 'pane incarnation %s ended while its tree was read\n' "$1"
     return 1
   }
   printf '%s\n' "$child"
@@ -1130,13 +1084,15 @@ background_pair_started() {
 # daemon as agent_start…agent_end like any other. A claim working on a pending delivery is the
 # daemon's own task and is not one.
 unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
-# phase_task_reached OFFSET HEAD CHECK reads the delivered second implementer task from the
-# transcript and holds it to the failed check and its tested head.
+# phase_task_reached OFFSET: past OFFSET bytes the transcript holds the daemon's task of an
+# implementing step, the user entry that opens with `Working copy: ` and names
+# `Phase: implementing.`: the task that starts the implementer's second step, which the run's
+# instructions.md has it answer with one line and no tool.
 phase_task_reached() {
-  transcript_since "$1" | jq -R -s -e --arg failure "these checks do not pass at $2: $3: no (fail)" '
+  transcript_since "$1" | jq -R -s -e '
     any(split("\n")[] | fromjson? | objects | select(.type == "user") | .message.content
       | if type == "string" then . else [.[]? | select(.type == "text") | .text] | join("\n") end;
-      startswith("Working copy: ") and contains("Phase: implementing.") and contains($failure))' >/dev/null
+      startswith("Working copy: ") and contains("Phase: implementing."))' >/dev/null
 }
 # implementer_at_rest: the implementer's claim is idle and holds no task, so the turn the daemon's
 # last task started has ended: a claim holds its task (`pending` in `legion claims list`) until that
@@ -1284,7 +1240,7 @@ if [ "$model_route" = key-file ]; then
     fail "LEGION_E2E_ANTHROPIC_KEY_FILE names $agent_key_file, which is not a readable file"
 fi
 refuse_leftovers legion-e2ecc
-for tool in go jq curl python3 tmux bun mise gh jj openssl; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 # docker and claude each have a second way, which needs tools of its own (start_postgres,
 # start_nats, db_value, resolve_claude_code).
 if ! command -v docker >/dev/null; then
@@ -1352,10 +1308,12 @@ read_app_logins
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
 # to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
 # here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is the
-# program itself, past the pod's wrapper scripts, come first on the daemon's PATH, which every pane
-# inherits (lib/rig.sh, real_bin_path), and LEGION_BUN_PATH names the real bun. The real tmux is
-# among them because the tmux runtime runs tmux with the pane allow-list alone, where a shimmed
-# tmux finds the operator's mise config untrusted.
+# program itself, past the pod's wrapper scripts, come first on the daemon's PATH behind its
+# launcher directory, which must lead it (legion_path, lib/rig.sh), and which every pane inherits
+# with the rest of the daemon's own environment; LEGION_BUN_PATH names the real bun. The real tmux
+# is among them because the daemon runs the first tmux on its own PATH past the launcher
+# directory under the pane environment, where a shimmed tmux finds the operator's mise config
+# untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 route_proof_human_gh
 require_proof_human
@@ -1399,22 +1357,25 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
 if [ -n "$prebuilt_inputs" ]; then
-  for program in legion envoy-listener envoy-dispatch; do
+  for program in legion envoy-listener envoy-dispatch fixturebuckets; do
     cp -- "$(jq -r --arg name "$program" '.outputs[$name].path' "$prebuilt_inputs")" "$work/$program"
   done
 else
   (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
-  (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch)
+  (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch &&
+    go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
   built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
   while IFS= read -r line; do note "$line"; done <<<"$built"
 fi
 start_postgres
 start_nats
 note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 dispatch_identity_start "$prebuilt_issuer"
 start_listener
-start_dispatch_github
-DISPATCH_APP_CLIENT_ID=Iv1.e2efake DISPATCH_GITHUB_API_BASE="$fake_github_base" start_dispatch
+start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 if [ -n "$prebuilt_inputs" ]; then
@@ -1470,18 +1431,6 @@ pass
 
 begin admission
 issue=$(new_issue "Claude Code implementer proof")
-smoke_check=smoke-correction
-check_writer="$work/check-writer"
-mkdir -p "$check_writer/home"
-timeout 60 env -i PATH="$realbin:$rig_path" HOME="$check_writer/home" TMPDIR="$check_writer" \
-  XDG_CONFIG_HOME="$check_writer/config" XDG_STATE_HOME="$check_writer/state" XDG_CACHE_HOME="$check_writer/cache" \
-  ENVOY_CONFIG_FILE="$check_writer/envoy.json" DISPATCH_STATE_DIR="$check_writer/dispatch-state" DISPATCH_HOST=omp \
-  DISPATCH_SESSION_ID="ses_check_writer_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
-  bun "$root/packages/envoy-client/bin/dispatch.ts" artifact --issue "$issue" --name verification.md --content-file - <<EOF
-:::check{#$smoke_check when="before_merge" surface="cli" run="Read the last line of the smoke file at the pull request head."}
-The smoke file ends with the correction this proof requests.
-:::
-EOF
 write_claude_route
 set_status "$issue" todo
 until_true 180 "$issue to be admitted" sh -c \
@@ -1514,8 +1463,8 @@ case "$transcript" in
   *) fail "the implementer registered session file $transcript, want $state/claude/$token/projects/<cwd>/$session.jsonl" ;;
 esac
 [ -s "$transcript" ] || fail "the implementer's transcript $transcript is missing or empty"
-pane_pid=$(claim_pane_pid "$issue" implementer)
-cc=$(claude_pid "$pane_pid") || fail "the implementer pane (pid $pane_pid) runs no Claude Code"
+pane_incarnation=$(claim_incarnation "$issue" implementer)
+cc=$(claude_pid "$pane_incarnation") || fail "the implementer pane (incarnation $pane_incarnation) runs no Claude Code"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --session-id "$session" || fail "the implementer's claude was not started with --session-id $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 bridged "$cc" || fail "the implementer's claude (pid $cc) is not a child of legion claude-bridge; the pane's processes above it:"$'\n'"$(ancestry "$cc")"
@@ -1570,7 +1519,7 @@ pass
 # and no phase waits on them; its Stop hook is quiet for the same reason, which keeps the reminder
 # this proof measured in stop-hook-reminds-the-open-phase out of the way.
 begin claude-background-tasks
-cc=$(claude_pid "$(claim_pane_pid "$issue" implementer)") || fail "the implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the implementer pane runs no Claude Code"
 declare -A background_env=()
 # read_environ fills the array in this shell, so it is called directly: a command substitution's
 # subshell would print its reason and drop the array. A read that fails prints why on this run's
@@ -1622,7 +1571,7 @@ until_true 300 "the relaunched implementer to register" issue_worker_live "$issu
 claim=$(implementer_claim)
 [ "$(jq -r .session <<<"$claim")" = "$session" ] || fail "the relaunch registered session $(jq -r .session <<<"$claim"), want $session"
 [ "$(jq -r .sessionFile <<<"$claim")" = "$transcript" ] || fail "the relaunch registered session file $(jq -r .sessionFile <<<"$claim"), want $transcript"
-cc=$(claude_pid "$(claim_pane_pid "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --resume "$session" || fail "the relaunched claude was not started with --resume $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 [ "$(head -c "$size" "$transcript" | sha256sum)" = "$prefix" ] || fail "the transcript's first $size bytes changed across the relaunch"
@@ -1635,43 +1584,35 @@ pass
 # only on one read of its agent's calls at its start and one at its end, and the daemon reads at a
 # step's start only an agent whose launch is live then (keepStartTotals,
 # packages/daemon/internal/workflow/step_models.go): the implementer's first step started before
-# its claim launched, so it has no start read. The failed before_merge check at the tested head
-# sends the issue back for another implementer step. The new step starts with Claude Code live in
-# its relaunched pane. The check's result names the one correction the spec permits, a line
-# appended to the pull request's one file (smoke_spec, lib/workflow.sh). It is not a review round.
+# its claim launched, so it has no start read. A tester's verdict fail sends the issue back from
+# testing for another step of the same implementer, as the Go live proof gets its steps
+# (serveStandins, packages/daemon/internal/daemon/step_models_live_test.go), and here that step
+# starts with the implementer's Claude Code live in its relaunched pane. The Oh My Pi tester the
+# daemon started at the implementer's handoff is waited for here, where the run first instructs it.
+# Its fail names the one correction the spec permits, a line appended to the pull request's one
+# file (smoke_spec, lib/workflow.sh), and is no review round: the round stays 0.
 begin claude-implementer-second-step
 wait_for_worker "$issue" tester
-pr_number=$(timeout 60 gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
+pr_number=$(timeout 60 gh pr list -R "$repo" --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
   fail "could not list the open pull requests on $repo branch legion/$issue"
 [ -n "$pr_number" ] || fail "$repo has no pull request open on legion/$issue for the tester to fail"
-pr_snapshot=$(timeout 60 gh api "repos/$repo/pulls/$pr_number") ||
-  fail "could not read the tested head of $repo#$pr_number"
-tested_head=$(jq -r .head.sha <<<"$pr_snapshot")
-[[ $tested_head =~ ^[0-9a-f]{40}$ ]] || fail "$repo#$pr_number reports no full tested head"
 smoke_file=$(timeout 60 gh api --paginate "repos/$repo/pulls/$pr_number/files" --jq '.[].filename') ||
   fail "could not list the files $repo#$pr_number changes"
 if [ -z "$smoke_file" ] || [ "$(wc -l <<<"$smoke_file")" != 1 ]; then
   fail "$repo#$pr_number changes the files '$(tr '\n' ' ' <<<"$smoke_file")', want the spec's one file"
 fi
-seed_dispatch_github "$pr_snapshot" before-result
 correction="claude-proof-correction-$ptoken-$RANDOM$RANDOM"
 task_offset=$(stat -c %s "$transcript")
-observed=$(single_quoted "$smoke_file needs the final line $correction. Append it below the existing lines and change nothing else.")
-test_run=$(single_quoted "Read the last line of $smoke_file at $tested_head on $repo#$pr_number.")
-send_agent "$issue" tester "Inspect the last line of $smoke_file at $tested_head on pull request #$pr_number. Record the failed before_merge check with: dispatch result --issue $issue --check $smoke_check --role tester --verdict fail --commit $tested_head --surface cli --run $test_run --observed $observed --negative-control 'A different final line does not pass.' Then write the test handoff with head $tested_head. Include the one correction in its note. Call handoff_complete with a summary and no verdict or returnTo. Change no file and start no other role."
+send_agent "$issue" tester "Claude backend proof test operation: inspect the implementer's one-file change to $smoke_file on pull request #$pr_number, then fail it with one correction. Record the required test handoff with verdict fail, naming as its one correction: append the line \`$correction\` to the end of $smoke_file, below the lines already there, and change nothing else. The spec permits one more line in that file, so this correction is in scope. Then call the legion tool's handoff_complete with verdict fail and no return_to. Change no file yourself, and do not start another role."
 wait_for_phase "$issue" implementing 1200
-observe_dispatch_pr_head after-implementing-wait
 assert_handoff_record "$issue" tester testing 0
-[ "$(role_handoff "$issue" tester)" = "$tested_head" ] ||
-  fail "$issue's tester handoff does not name the tested head $tested_head"
 verdict=$(db_value "select verdict from phases where issue = '$issue' and role = 'tester'")
-[ -z "$verdict" ] || fail "$issue's tester row holds the verdict '$verdict', want none"
+[ "$verdict" = fail ] || fail "the tester's completion moved $issue back to implementing with the verdict '$verdict', want fail"
 until_true 120 "the daemon's read of the implementer's calls at its second step's start, its Claude Code live" implementer_start_read
 start_read=$(implementer_start_read)
 # The step's task reaches the implementer, which answers it with one line and no tool
 # (instructions.md); the correction is sent once that turn has ended.
-until_true 120 "the second step's task naming $smoke_check and $tested_head to reach the implementer's Claude Code session" \
-  phase_task_reached "$task_offset" "$tested_head" "$smoke_check"
+until_true 120 "the second step's task to reach the implementer's Claude Code session" phase_task_reached "$task_offset"
 until_true 300 "the implementer's answer to that task to end" implementer_at_rest
 # The completion ends the step, and the daemon reads the implementer's calls then (the end read).
 # Claude Code answers the tool's result with one more response, and step-models-check.sh refuses a
@@ -1693,15 +1634,12 @@ tip=$(timeout 60 gh api "repos/$repo/git/ref/heads/legion/$issue" --jq .object.s
   fail "could not read the tip of $repo branch legion/$issue"
 [ "$tip" = "$second_commit" ] ||
   fail "$repo branch legion/$issue is at $tip, want the commit the implementer's second completion reported, $second_commit"
-pr_snapshot=$(timeout 60 gh api "repos/$repo/pulls/$pr_number") ||
-  fail "could not refresh the real pull request $repo#$pr_number after the correction push"
-seed_dispatch_github "$pr_snapshot" after-correction-push
 last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .content | base64 -d | tail -n 1) ||
   fail "could not read $smoke_file at $tip on $repo"
 [ "$last_line" = "$correction" ] ||
   fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "the failed check $smoke_check at $tested_head sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
+note "the tester's verdict $verdict sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 
 begin every-launch-endpoint-checked

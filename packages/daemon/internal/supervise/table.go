@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -116,10 +117,15 @@ type StreamAnswered struct {
 // runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own, else
 // runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none: whether that turn ended
 // in the provider's error is read from AgentInvoked and Error (providerErrored).
+//
+// TurnSequence is the sequence of the turn report that names the prompt's turn, 0 where none does
+// (stream.PromptResult): the order of that turn's evidence against the claim's other reports
+// (promptResulted, providerErrored).
 type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
 	AgentInvoked bool
+	Status       string
 	Error        string
 	Retryable    bool
 	HTTPStatus   int
@@ -127,6 +133,7 @@ type StreamPromptResult struct {
 	Model        string
 	Code         string
 	Outcome      runtime.Outcome
+	TurnSequence uint64
 }
 
 // StreamClosed is the claim's connection closing. It says nothing about the process by itself.
@@ -338,10 +345,11 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
-// ReviewHeadMoved is a reviewer's process launched for a head other than the one its record holds
-// for the issue's pull request now (Deps.ReviewHead). Its launch's spec records that head
+// ReviewHeadMoved is a review role's process launched for a head other than the one Deps.ReviewHead
+// answers now: the task pull request head of the step its agent runs, or the issue pull request's
+// head where its agent runs no step. Its launch's spec records that head
 // (runtime.SpawnSpec.ReviewHead), which stays unchanged while the process runs. The machine posts
-// it to itself (raiseReviewRelaunch) where a send to the reviewer,
+// it to itself (raiseReviewRelaunch) where a send to the review role,
 // a message the daemon holds for it (ReviewHeadHolds) or the end of its turn (reviewTurnEnded)
 // finds the two heads apart, and the row replaces the process at that head as a stale plugin's is
 // replaced, on the same session: the launch's spec is built again, reading the record's head.
@@ -585,6 +593,13 @@ type PodUpdateEnded struct {
 	Round string
 }
 
+// RoundHoldReleased follows an acknowledged durable release. A delayed event cannot release
+// another operation's preparation, including one on the same incarnation.
+type RoundHoldReleased struct {
+	Claim claim.Token
+	Hold  PodReplacementHold
+}
+
 // PodUpdateSignalled is the worker's answer to the round's ask (api's claims/ready-for-update):
 // it has pushed everything it wants kept, and the process holding this claim may now be replaced.
 // Round is the round the worker answers for, which the ask it read named (UpdateTask): an answer
@@ -710,10 +725,8 @@ type RequestSuspend struct {
 	NeverHold bool
 	Pause     int64
 	Asked     bool
-	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
-	// left behind for the agent of the step, or of the retro after a close, that the start the
-	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
-	// Claim.StepSuspended owns.
+	// StepSuspend leaves the previous session behind for the agent of the step or retro that
+	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
 }
 
@@ -970,8 +983,19 @@ type RequestDeliver struct {
 	// task of no entry — an operator's own, and every start of no entry
 	// (record.SuperviseRequest.Entry, which lists them) — names none, and leaves the entry the
 	// claim is serving alone. It is also what decides a repeat: a request whose entry the claim
-	// has already been queued a task of (Claim.GivenEntry) queues nothing (queue).
+	// has already been queued a task of (Claim.GivenEntryOf, of Role below) queues nothing
+	// (queue).
 	Entry int64
+	// Role is the role of the step the task is of (record.SuperviseRequest.Role), whose entries
+	// Entry is numbered among. The claim weighs Entry against what it was given of that role
+	// alone (Claim.GivenEntryOf), since a claim whose agent works steps of two roles holds the
+	// entries of each apart (Claim.RoleEntries). "" names none, and is read as the claim's own
+	// role, as an operator's own task and the daemon's own are.
+	Role claim.Role
+	// PhaseAssignment identifies a workflow phase task independently of Entry, which is zero
+	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
 	// ResendEntry marks a request that hands the role the work of the entry its phases row
 	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
 	// entry test above would decline it, so queue decides such a request by its outbox row
@@ -1002,6 +1026,8 @@ type RequestDeliver struct {
 	// onto the delivery (Delivery.PlanTask). A start of a run with no plan rows, a retro after a
 	// close, an operator's own task and every other task name none.
 	PlanTask string
+	// WaitID identifies a wait-time task and survives queueing and relaunch.
+	WaitID string
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
 	// operator's own, the controller's start message). It decides a repeat of a request that
 	// carries no entry: such a row the claim already queued a task from (Claim.DeliveredRows)
@@ -1033,7 +1059,7 @@ type RequestDeliver struct {
 	NewsOnly bool
 	// Fix is the fix of the issue's task this task is of, from the start row that queued it
 	// (record.SuperviseRequest.Fix), 0 for a task of no fix: such a task is its issue's work while
-	// that fix runs, whatever phase the issue stands in (record.PhaseHolds). FixFrom is the head the
+	// that fix runs, whatever phase the issue stands in (Deps.StepStands). FixFrom is the head the
 	// fix's working copy is made at, and FixBranch the fix's own branch, which the adoption reads
 	// on origin where the copy holds nothing yet; only a fix's task names them. MoveTo is the head
 	// the task's working copy moves to before the task, "" for none. An operator's task names none
@@ -1135,6 +1161,7 @@ func (ReviewHeadMoved) isEvent()      {}
 func (TurnPastBound) isEvent()        {}
 func (PodUpdateOpen) isEvent()        {}
 func (PodUpdateEnded) isEvent()       {}
+func (RoundHoldReleased) isEvent()    {}
 func (PodUpdateSignalled) isEvent()   {}
 func (RequestSpawn) isEvent()         {}
 func (RequestRegister) isEvent()      {}
@@ -1158,6 +1185,7 @@ func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 func (SignOffMarked) isEvent()        {}
+func (PodSessionTaken) isEvent()      {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
@@ -1229,12 +1257,14 @@ const (
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
 	onPodUpdateEnded     eventKind = "pod_update_ended"
+	onRoundHoldReleased  eventKind = "round_hold_released"
 	onPodUpdateSignalled eventKind = "pod_update_signalled"
 
 	onResumePause eventKind = "resume_pause"
 
-	onMessageMarked eventKind = "message_marked"
-	onSignOffMarked eventKind = "sign_off_marked"
+	onMessageMarked   eventKind = "message_marked"
+	onSignOffMarked   eventKind = "sign_off_marked"
+	onPodSessionTaken eventKind = "pod_session_taken"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1281,6 +1311,8 @@ func kindOf(ev Event) eventKind {
 		return onPodUpdateOpen
 	case PodUpdateEnded:
 		return onPodUpdateEnded
+	case RoundHoldReleased:
+		return onRoundHoldReleased
 	case PodUpdateSignalled:
 		return onPodUpdateSignalled
 	case RequestSpawn:
@@ -1327,6 +1359,8 @@ func kindOf(ev Event) eventKind {
 		return onMessageMarked
 	case SignOffMarked:
 		return onSignOffMarked
+	case PodSessionTaken:
+		return onPodSessionTaken
 	}
 	return ""
 }
@@ -1730,6 +1764,10 @@ func fillTable(t *builder) {
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
 	t.ignore(onPodUpdateEnded, "the claim is retired; its update round ended with it", StateRetired)
+	// Release may arrive after the claim leaves the prepared process, so every state accepts it;
+	// its operation/incarnation/pod fence decides whether anything is still held.
+	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
 	// The worker's answer to the round's ask: its work is pushed and its process may be
 	// replaced. Answering is every state a claim whose agent is registered can give an answer
@@ -1903,6 +1941,11 @@ func fillTable(t *builder) {
 	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	// A taken registration changes no state. Stale incarnations and an inline success already
+	// recorded by its decision are no-ops, including after the process has been let go.
+	t.row(onPodSessionTaken, "record the current process's taken pod-session registration", podSessionTaken,
 		nil, slices.Concat(live, processless)...)
 
 	// The merger's start after the owner's sign-off reaching the claim (SignOffMarked), taken in
@@ -2162,12 +2205,17 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
-// state: it ends the send's own marks (helloDuringSend, heldSend), and records the prompt
-// outstanding with the news it carried (awaitResult). It answers the pending delivery.
+// state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
+// with the news it carried (awaitResult), and, for a phase task, records the agent working in
+// that task's working copy (agentCopy), since the agent took the prompt that puts it there. It
+// answers the pending delivery.
 func (m *Machine) takeAck(_ Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID, p.News)
+	if at, phase := p.phaseCopy(m.claim.Issue); phase {
+		m.agentCopy = at
+	}
 	return p
 }
 
@@ -2346,6 +2394,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// (Delivery.Carried, takeBackConfirmation).
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
+		m.disownTurn()
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
@@ -2461,7 +2510,9 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
 		m.answered(r.DeliveryID)
-		return true, m.takeBackPending(ctx, taskUnread)
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return true, err
 	case r.DeliveryID != p.ID && m.outstandingPrompt(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
 	case r.Replayed || r.DeliveryID != p.ID:
@@ -2717,7 +2768,7 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
-	news, basis := m.turnAnswers()
+	news, basis := m.turnAnswers(ctx)
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
@@ -3184,7 +3235,10 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // A turn that ended in a provider error does not retire its task (providerErrored): the work is
 // still owed, and the daemon owes the worker another prompt of it rather than an idle claim
 // (dispatch://INFRA-956 R2). A turn that ended with no error is the one that clears the claim's
-// run of provider-error turns.
+// run of provider-error turns, unless the newest report the claim's window holds is a refused
+// report of a turn numbered after this one (refusedTurnAfter): the provider failed that turn after
+// this one ended, so the run it is part of goes on. Only the Claude Code bridge numbers its result
+// (StreamPromptResult.TurnSequence); a result that names no report clears the run.
 //
 // A turn already ended is over for its delivery here, so this is where what was held for that
 // turn runs when the end found the result still outstanding (afterTurn): settle first, so the
@@ -3228,6 +3282,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		send.resulted = true
 	}
 	if !r.AgentInvoked {
+		if r.DeliveryID == m.claim.Pending.ID {
+			m.completedTask = ""
+		}
 		outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 		if r.DeliveryID != m.claim.Pending.ID {
 			why := "acknowledged, and Oh My Pi ran no turn for it"
@@ -3261,6 +3318,10 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
 		return err
 	}
+	m.completedTask = ""
+	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
+		m.completedTask = m.claim.Pending.ID
+	}
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {
 			return err
@@ -3275,8 +3336,12 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if again {
 		m.claim.EndedWork.SentAgain = ""
 	}
-	if m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
-		"delivery", r.DeliveryID) || again {
+	ended := false
+	if !m.refusedTurnAfter(r.TurnSequence) {
+		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
+			"delivery", r.DeliveryID)
+	}
+	if ended || again {
 		if err := m.persist(ctx); err != nil {
 			return err
 		}
@@ -3364,7 +3429,9 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 	case !p.ConfirmedAt.IsZero() && !m.sendUnanswered():
 		m.log.Warn("supervise: a prompt whose wait for its turn ran out was answered with no turn, so the turn taken for it was another's; the task goes back to waiting",
 			"delivery", id, "pending", p.ID, "outcome", string(o), "why", why)
-		if err := m.takeBackPending(ctx, read); err != nil {
+		err := m.takeBackPending(ctx, read)
+		m.disownTurn()
+		if err != nil {
 			return err
 		}
 		if m.claim.State == StateIdle {
@@ -3669,12 +3736,8 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""
-		if p := m.claim.Pending; p != nil && m.adopts(*p) {
-			if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-				if streaming, _ := m.streaming(ctx, conn); streaming {
-					return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
-				}
-			}
+		if m.adoptingPromptStreams(ctx) {
+			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
 		m.answered(id)
 		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
@@ -3688,6 +3751,33 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Warn("supervise: acknowledged, and no turn started within the wait", "wait", m.deps.Timeouts.RPC,
 		"delivery", pendingID(m.claim.Pending), "outcome", string(outcome))
 	return m.promptFailed(ctx, outcome, read)
+}
+
+// adoptingPromptStreams is whether the agent of a claim whose held prompt started no turn says it
+// is streaming (noTurn): asked only for a pending phase task that adopts the working copy (adopts,
+// by the claim's role's answer the send that held the prompt read for this launch and the task's
+// entry, roleCommits), and only where the claim has a connection to ask on. Where the store does
+// not answer, the agent is not asked: the send noTurn makes next holds the task on that same read,
+// and the next decision asks again.
+func (m *Machine) adoptingPromptStreams(ctx context.Context) bool {
+	p := m.claim.Pending
+	if p == nil {
+		return false
+	}
+	commits, err := m.roleCommits(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
+		return false
+	}
+	if !m.adopts(*p, commits) {
+		return false
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return false
+	}
+	streaming, _ := m.streaming(ctx, conn)
+	return streaming
 }
 
 // spawn launches a queued claim, in the place its caller took for it when it carries one
@@ -3729,7 +3819,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // process in no pod (a tmux pane) adds nothing.
 func register(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return err
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
@@ -3768,7 +3858,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // and refused the same way register's is (staleRegistration).
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return err
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
@@ -4131,8 +4221,9 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 // Sandbox is that claim's and nothing else (Runtime.Release, releaseControllerSandbox) — so an
 // issue's pod and the disk it owns go with the separately fenced IssueSuspend, or with the tree
 // cleanup once every claim of the tree has retired. That is why a merged close leaves the
-// implementer's pod standing: its five siblings take this close and no IssueSuspend is queued
-// (workflow/linger.go). A release that fails changes nothing, so the close can be asked again.
+// implementer's pod standing: every other claim of the issue takes this close and no IssueSuspend
+// is queued (workflow/linger.go). A release that fails changes nothing, so the close can be asked
+// again.
 //
 // The claim keeps the session it recorded, both halves of it. A done issue is reopened — a person
 // moves it back, a production check fails — and its roles are started again on the same issue,
@@ -4719,6 +4810,11 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
+	// The worker answered while this assignment's prompt could be in its turn. The later result
+	// cannot certify the interrupted work, even if the turn-start frame or round end arrives later.
+	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
+		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
+	}
 	return m.persist(ctx)
 }
 

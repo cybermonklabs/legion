@@ -297,9 +297,9 @@ Three envelope fields the server acts on and shows nowhere:
 ## Envoy tools
 
 The server exposes the shared Envoy messaging contract, every tool of `envoyToolSpecs`: the ten
-`envoy_*` tools, `envoy_inbox` and `envoy_role_get` among them, and `slack_post`, a reply in a Slack
-thread. It exposes no Dispatch tool: a `dispatch_*` call is an unknown
-tool.
+`envoy_*` tools, `envoy_inbox` and `envoy_role_get` among them, and `slack_post`, a new message in a
+Slack channel or a reply in one of its threads. It exposes no Dispatch tool: a `dispatch_*` call is
+an unknown tool.
 A tool that fails answers a tool result with `isError: true` whose text is the error, so the model
 reads the listener's own sentence for a refused send or publish, a refusal for the sender's rate
 among them. An unknown tool, and a call before the server has started, answer a JSON-RPC error.
@@ -516,17 +516,17 @@ and does not register.
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
-CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
-`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
-Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
+In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`): the default release in the repository root's `.codex-pin`, which Bazel downloads and checks against the integrity committed there before anything runs it, and whose path the target sets in `LEGION_TEST_CODEX`.
+`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both; `MODULE.bazel` holds the `linux-x64` tarball's integrity beside it.
+Of this package's targets only `bun_test_alone` sets `LEGION_TEST_CODEX`; outside it, the tool's own controls `//bazel/tools:tool_codex_test` and `tool_codex_x86_64_test` set it too.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -746,9 +746,9 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 ## Legion phase workers
 
-A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
-Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}` (tmux runtime only; see
-`docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+A Legion daemon can run a phase worker (planner, implementer, tester, reviewer, merger or a role
+the deployment defines) on Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
+under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/` (for a role the deployment defines,
 the implementer's Legion plugin alone), and a per-claim
@@ -835,10 +835,10 @@ every third-party package they inline, written from Bun's metafile by
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. Pull-request CI runs the private-name check of the build public-only in
-  `ci-job-claude-envoy.yaml`'s `claude-envoy` job, over the tarball that job packs; the release runs
-  it with the deployment's term list in `release.yaml`'s `claude_envoy_names`, a job of its own
-  after the pack, since no job that runs dependency code holds that list
-  (`verify-build.sh`'s header names both).
+  the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
+  the tarball that target packs; the release runs it with the deployment's term list in
+  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
+  dependency code holds that list (`verify-build.sh`'s header names both).
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two
@@ -921,27 +921,35 @@ mode, so Dispatch refuses a message to it rather than reporting it delivered. Th
 a session started with `--bare` or `--safe-mode`, and one whose settings turn hooks or mods off
 (`disableAllHooks`, or `allowManagedModsOnly` or `allowManagedHooksOnly` in managed settings).
 
-That socket is `claude-envoy/ce-<hash of the session id>.sock` under `XDG_RUNTIME_DIR`, and
-under Claude Code's own configuration directory — `CLAUDE_CONFIG_DIR`, else `$HOME/.claude` —
-where that variable is unset. Both are directories only their own user can create anything in,
-which is where ssh's `ControlPath` and gpg-agent put theirs; `TMPDIR` and `/tmp` are no bases,
+That socket is `claude-envoy/ce-<hash of the session id>.sock` under the first of
+`XDG_RUNTIME_DIR`, Claude Code's own configuration directory `CLAUDE_CONFIG_DIR`, and
+`$HOME/.claude` whose whole path fits. Each is a directory only its own user can create anything
+in, which is where ssh's `ControlPath` and gpg-agent put theirs; `TMPDIR` and `/tmp` are no bases,
 since whoever else can write a directory can bind the path first and then read the conversation
 and submit prompts as the person. The server also refuses a directory that is anyone else's or
 open to anyone else, rather than binding in it, and a session whose environment names no base of
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
-a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pane's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. A resolved path past that bound
-is refused with the reason too, never moved to a base other users share. One link serves one
-mod: the first mod instance to name itself holds it, and a second Claude Code process booted on
-the same session id is refused and stops, so one conversation is in the live view and a person's
-Send has one place to go.
+a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
+where the id spelled out passed 100 on a macOS temp directory. A base whose path passes that bound
+is passed over for the next, and the server says on stderr which path it passed over and where
+the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
+`<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
+together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
+whose every base passes the bound gets no link, with the reason on stderr, never a base other
+users share. One link serves one mod: the first mod instance to name itself holds it, and a
+second Claude Code process booted on the same session id is refused and stops, so one
+conversation is in the live view and a person's Send has one place to go.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
+Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits, so each such moment costs it up to one hold.
+`CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
+A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
 A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
@@ -1148,7 +1156,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
@@ -1161,7 +1169,8 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
-except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+except on GitHub Actions, where `bun_test_alone`'s declared `claude` tool (`bazel/tools/defs.bzl`)
+names the pin.
 
 The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The startup, resume, compaction and subagent cases need neither.
@@ -1172,11 +1181,11 @@ Without the variable only that case skips; a value that resolves to no executabl
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
 `(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
-set as the job sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
-one of the Bazel targets the `envoy-session-stall` job's step "Run the reached session-stall
-suites with Bazel" runs, with the one guard of that command, its `--timeout`, under the step's
-`--test_timeout=900`, and the row-deadline preload, where a bare `bun test` of the file gets
-Bun's 5 s.
+set as the target sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
+which CI runs in the `test-arm64` leg after that leg's prepare step has built natsd and the
+listener once and set `LEGION_ENVOY_STACK_BIN` to their directory, with the one guard of that
+command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload,
+where a bare `bun test` of the file gets Bun's 5 s.
 
 To run `tests/answers-claude.test.ts` locally:
 

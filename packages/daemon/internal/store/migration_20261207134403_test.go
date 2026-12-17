@@ -10,8 +10,12 @@ import (
 
 // checkStatesSeqVersion is the version of the migration that adds the cursor of the boot's
 // catch-up of check states, so the test can migrate through everything before it whatever lands
-// beside it.
-const checkStatesSeqVersion = 20261207134403
+// beside it; checkStatesSeqRelease names the release it adds, as a failure to read its way back
+// names it.
+const (
+	checkStatesSeqVersion = 20261207134403
+	checkStatesSeqRelease = "the release that keeps the cursor of the boot's catch-up of check states"
+)
 
 // runTheCheckStatesWaysBack runs on conn, newest first, the way back of this migration, which drops
 // issues.check_states_seq, and that of 20261207134402_check_states, which drops check_states and
@@ -23,9 +27,12 @@ const checkStatesSeqVersion = 20261207134403
 // migration stamps, the general rule of docs/kubernetes.md.
 func runTheCheckStatesWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
-	for _, version := range []int{checkStatesSeqVersion, checkStatesVersion} {
-		if _, err := conn.run(t, checkStatesWayBack(t, version), ""); err != nil {
-			t.Fatalf("run the way back of %d: %v", version, err)
+	for _, migration := range []struct {
+		version int
+		release string
+	}{{checkStatesSeqVersion, checkStatesSeqRelease}, {checkStatesVersion, checkStatesRelease}} {
+		if _, err := conn.run(t, wayBackOf(t, migration.version, migration.release), ""); err != nil {
+			t.Fatalf("run the way back of %s: %v", migration.release, err)
 		}
 	}
 }
@@ -75,7 +82,7 @@ func TestTheCheckStatesCursorMigrationAndItsWayBack(t *testing.T) {
 	}
 	must(`update issues set check_states_seq = 7 where key = 'ACME-1'`)
 
-	must(checkStatesWayBack(t, checkStatesSeqVersion))
+	must(wayBackOf(t, checkStatesSeqVersion, checkStatesSeqRelease))
 	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261207134403),
 		(select count(*) from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'check_states_seq'))::text`
 	if got, want := rowsAsText(t, store, left), []string{"(2,0,0)"}; !reflect.DeepEqual(got, want) {

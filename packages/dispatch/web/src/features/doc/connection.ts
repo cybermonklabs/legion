@@ -26,23 +26,23 @@ function savedEdits(count: number): string {
 }
 
 /** Whether the document is connected and the edits this browser keeps for it wait on nothing but
- *  the room's acknowledgement: kept (`stored`), sendable, and not given up for a rebuild. The
- *  notice says so of them only once that wait is late (`pendingNotice`'s
- *  `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`, from when the oldest edit
- *  still unacknowledged was recorded (`PendingState.oldestAt`, `ConnectionDot`). */
+ *  the room's acknowledgement: kept (`stored`), sendable, and some held. A row the page keeps but
+ *  cannot send, one that parks or one stamped below the document's count of deletes, is no such
+ *  edit, and `PendingState.count` leaves it out. The notice says so of them only once that wait
+ *  is late (`pendingNotice`'s `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`,
+ *  from when the oldest edit still unacknowledged was recorded (`PendingState.oldestAt`,
+ *  `ConnectionDot`). */
 export function awaitsAcknowledgement(
   connection: ConnectionState,
   pending: PendingState | undefined
 ): boolean {
   return (
-    connection === "connected" &&
-    pending?.stored === true &&
-    pending.count > 0 &&
-    !pending.readOnly &&
-    pending.rebuiltAt === undefined
+    connection === "connected" && pending?.stored === true && pending.count > 0 && !pending.readOnly
   );
 }
 
+/** The notice of the edits this browser holds for the document that the page can send. The rows
+ *  it keeps and cannot send are reached by their own link (`KeptEditsLink`). */
 export function pendingNotice(
   connection: ConnectionState,
   pending: PendingState | undefined,
@@ -50,9 +50,6 @@ export function pendingNotice(
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
-  }
-  if (pending.rebuiltAt !== undefined) {
-    return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
   }
   if (pending.readOnly) {
     return pending.count > 0

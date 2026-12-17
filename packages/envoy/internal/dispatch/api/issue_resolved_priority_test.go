@@ -212,7 +212,6 @@ func newResolvedRig(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
 	rig := newLegionStatusRigOn(t, serving)
 	createTestProject(t, rig.handler, legionOtherProject)
-	rig.otherProject = true
 	return rig
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -188,14 +189,14 @@ func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Mac
 // The claims reads, each the store's own with the harness's project in SQL, as the daemon's
 // supervisor reads them (internal/daemon's supervisor), and each recorded (noteRead).
 
-func (s *testSupervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	s.noteRead("EveryClaimOfProject()")
-	return s.store.EveryClaimOfProject(ctx, testProject)
+func (s *testSupervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	s.noteRead("ShownClaims()")
+	return s.store.ShownClaims(ctx, testProject, testDispatchProject, time.Now().UTC())
 }
 
-func (s *testSupervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	s.noteRead("ClaimsPage(%s, %d)", after, limit)
-	return s.store.ClaimsPage(ctx, testProject, after, limit)
+func (s *testSupervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	s.noteRead("ShownClaimsPage(%s, %d)", after, limit)
+	return s.store.ShownClaimsPage(ctx, testProject, testDispatchProject, time.Now().UTC(), after, limit)
 }
 
 func (s *testSupervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -315,9 +316,9 @@ func newHarnessUnrelaunchable(t *testing.T) *harness {
 
 // newHarnessDeps is newHarness with control over whether this daemon can relaunch a stale-plugin
 // claim at all (PluginRelaunchable, wired identically onto supervise.Deps and Options so the two
-// always agree, as daemon.go wires them in production). PluginContract is always this daemon's own
-// (DaemonAPIVersion): the stale-plugin trigger lives in internal/supervise, exercised by its own
-// tests.
+// always agree, as daemon_supervision.go and daemon_api.go wire them in production). PluginContract
+// is always this daemon's own (DaemonAPIVersion): the stale-plugin trigger lives in
+// internal/supervise, exercised by its own tests.
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	return newHarnessIn(t, relaunchable, plan.Deployment{})
 }
@@ -535,12 +536,11 @@ func (h *harness) stored(token claim.Token) supervise.Claim {
 	return c
 }
 
-// recordIssue writes a workflow issue, as admission would have.
+// recordIssue writes a workflow issue standing at its Phase, as the workflow's moves would have
+// left it there (recordtest.SeedAt).
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(h.ctx, tx, issue) }); err != nil {
-		h.t.Fatalf("record issue %s: %v", issue.Key, err)
-	}
+	recordtest.Seed(h.t, h.store.Pool(), issue, issue.Phase)
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {

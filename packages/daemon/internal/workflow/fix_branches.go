@@ -14,7 +14,7 @@ import (
 // While a fix of a task reads its job or runs, each other step of the task pushes its commits to a
 // branch of its own beside the fix, never to the task's branch (claim.BesideBranch): the step's
 // start or the fix's fix-started row names that branch (startFacts, tellStepsOfFix), the step's
-// open start keeps it (record.StepStart.PushBranch), an update round's ask names it
+// open run keeps it (record.Run.PushBranch), an update round's ask names it
 // (UpdatePushes), the daemon keeps the head each push left (RecordBesidePush, basePush), and the
 // fix takes the commits from there before its one push to the task's branch. The daemon deletes
 // the branches when the task moves past its steps with no hold (queueTaskEnd), or when a leave,
@@ -22,8 +22,8 @@ import (
 // generation defers that deletion until the last old start ends (queueDeletesAfterOldRuns).
 
 // UpdatePushes is where each role of issue key pushes at an update round's ask (supervise.UpdatePush,
-// the pod update's askRound): a step whose open start is bound to a branch beside a fix
-// (record.StepStart.PushBranch) pushes there, the accepting owner's named start among them, and its
+// the pod update's askRound): a step whose open run is bound to a branch beside a fix
+// (record.Run.PushBranch) pushes there, the accepting owner's named start among them, and its
 // binding stands until that step's run ends, also after the fix ended with its way pending; the
 // implementer pushes to its own branch F while its fix runs (OwnFix), and pushes nothing while the
 // fix reads its job (FixReads), since neither its copy nor F exists yet and the task's branch has
@@ -53,12 +53,12 @@ func (e *Engine) UpdatePushes(ctx context.Context, tx pgx.Tx, key string) (map[c
 			return nil, err
 		}
 		for i := range w.Steps {
-			start, err := e.store.StepStarts(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: i + 1})
+			run, _, err := e.store.LatestRun(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: i + 1})
 			if err != nil {
 				return nil, err
 			}
-			if start.Run == record.RunOpen && start.PushBranch != "" {
-				pushes[w.stepRole(i+1)] = supervise.UpdatePush{Branch: start.PushBranch}
+			if run.Mark == record.RunOpen && run.PushBranch != "" {
+				pushes[w.stepRole(i+1)] = supervise.UpdatePush{Branch: run.PushBranch}
 			}
 		}
 		if fix == nil {
@@ -76,15 +76,16 @@ func (e *Engine) UpdatePushes(ctx context.Context, tx pgx.Tx, key string) (map[c
 	return pushes, nil
 }
 
-// bindBesideFix writes what start number starts of place, a step of issue's task that role runs,
-// names of the fix of its task that reads its job or runs: the fix (record.Store.MarkStepBesideFix)
-// and, for a role whose step pushes beside a fix (besideBranchOf, which names the reviewer none),
-// the branch beside the fix it pushes to until its run ends (SetStepPushBranch). The task of that
-// start named the same (startFacts), and the fix's start tells no fix-started row to a step whose
-// start named the fix (tellStepsOfFix). A start of no step, of the fix's own place or of no role (a
-// fix's own start), and one while no fix is open, names no fix: the store wrote none at the start,
-// so a binding of an earlier start never reaches it.
-func (e *Engine) bindBesideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, place record.StepPlace, starts int64, role claim.Role) error {
+// bindBesideFix writes what the run ref names, the run a start of place began, a step of issue's
+// task that role runs, names of the fix of its task that reads its job or runs: the fix
+// (record.Store.MarkStepBesideFix) and, for a role whose step pushes beside a fix (besideBranchOf,
+// which names the reviewer none), the branch beside the fix it pushes to until its run ends
+// (SetStepPushBranch). The task of that start named the same (startFacts), and the fix's start
+// tells no fix-started row to a step whose start named the fix (tellStepsOfFix). A start of no
+// step, of the fix's own place or of no role (a fix's own start), and one while no fix is open,
+// names no fix: the store wrote none at the start (StartRun), so a binding of an earlier run never
+// reaches it.
+func (e *Engine) bindBesideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, place record.StepPlace, ref record.StepRef, role claim.Role) error {
 	if role == "" || place.Kind != record.PlaceStep {
 		return nil
 	}
@@ -92,14 +93,14 @@ func (e *Engine) bindBesideFix(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil || open == nil || open.Place == place.Place {
 		return err
 	}
-	if err := e.store.MarkStepBesideFix(ctx, tx, issue.Key, place, starts, open.Fix); err != nil {
+	if err := e.store.MarkStepBesideFix(ctx, tx, ref, open.Fix); err != nil {
 		return err
 	}
 	branch, ok := e.besideBranchOf(issue, place.Task, open.Fix, role)
 	if !ok {
 		return nil
 	}
-	return e.store.SetStepPushBranch(ctx, tx, issue.Key, place, starts, branch)
+	return e.store.SetStepPushBranch(ctx, tx, ref, branch)
 }
 
 // queueBesideDelete queues the deletion of the branches beside each fix of task in issue's

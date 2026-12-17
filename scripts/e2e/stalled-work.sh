@@ -2,6 +2,7 @@
 # stalled-work.sh runs part one of the stalled-work check and its negative controls:
 #
 #   bash scripts/e2e/stalled-work.sh --part one                            # part one
+#   STALLED_WORK_E2E_CASES=part-one bash scripts/e2e/stalled-work.sh       # part one, as an e2e case
 #   bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|conflict-counts>
 #
 # Part one feeds one issue scripted review events through a whole daemon from the head, in a
@@ -21,6 +22,12 @@
 # Each control's driver is built from a scratch copy of this checkout carrying one change to the
 # daemon's recordRound (scripts/e2e/scratch-world/mutate.mjs says which).
 #
+# With no --part, STALLED_WORK_E2E_CASES (a comma- or space-separated list of case names) chooses
+# the part as the e2e scripts of this repository choose a case: its one case is part-one, the check
+# of part one. The run then prints "== part-one" as the driver starts, and "ok part-one" when the
+# part passes or "FAIL part-one: <why>" when it fails, as scripts/red-at-base.sh's e2e line reads
+# them. A failure before the driver starts prints neither. A control runs with --part one alone.
+#
 # Inputs: LEGION_TEST_PG_DSN, as lib/live-daemon-proof.sh reads it. STALLED_WORK_EVIDENCE_DIR,
 # optional, is the evidence directory. STALLED_WORK_PREBUILT (or LIVE_RIG_PREBUILT), optional,
 # names a build Job's directory holding driver, and driver-<control> for each control,
@@ -31,7 +38,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"
 
-part='' arm=check
+part='' arm=check case_name='' case_started=''
 declare -A one_controls=(
   [tell-once]='FAIL counted-round-4-sends-it-again at notice-at-4'
   [cap-multiples]='FAIL counted-round-4-sends-it-again at notice-at-4'
@@ -61,8 +68,23 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+cases=${STALLED_WORK_E2E_CASES:-}
+if [ -z "$part" ] && [ -n "${cases//[, ]/}" ]; then
+  read -r -a case_names <<<"${cases//,/ }"
+  for name in "${case_names[@]}"; do
+    [ "$name" = part-one ] || {
+      echo "FAIL setup: STALLED_WORK_E2E_CASES names '$name', and stalled-work.sh has one case, part-one" >&2
+      exit 2
+    }
+  done
+  [ "$arm" = check ] || {
+    echo "FAIL setup: STALLED_WORK_E2E_CASES runs part one's check; a control runs with --part one" >&2
+    exit 2
+  }
+  part=one case_name=part-one
+fi
 [ -n "$part" ] || {
-  echo "FAIL setup: name the part to run with --part" >&2
+  echo "FAIL setup: name the part to run with --part, or its case with STALLED_WORK_E2E_CASES=part-one" >&2
   exit 2
 }
 if [ "$arm" != check ] && [ -z "${one_controls[$arm]+set}" ]; then
@@ -76,8 +98,10 @@ kit=$(mktemp -d "${TMPDIR:-/tmp}/stalled-work-kit.XXXXXXXX")
 trap 'rm -rf "$kit"' EXIT
 log=$evidence/run.log
 say() { echo "stalled-work[$part $arm]: $*" | tee -a "$log"; }
+# die <why> [<status>]: the run's FAIL, and the case's once its driver started.
 die() {
   say "FAIL $1"
+  [ -z "$case_started" ] || echo "FAIL $case_name: $1" | tee -a "$log"
   exit "${2:-1}"
 }
 started_at=$(date +%s)
@@ -112,6 +136,10 @@ elif [ "$arm" != check ]; then
   driver=$kit/driver
 fi
 
+if [ -n "$case_name" ]; then
+  echo "== $case_name" | tee -a "$log"
+  case_started=yes
+fi
 status=0
 (
   # lib/live-daemon-proof.sh empties `evidence` and `driver` as it loads.
@@ -132,5 +160,9 @@ if [ "$arm" != check ]; then
   fi
   die "the control $arm did not fail where it must: no line \"$want\" in $evidence/proof.log"
 fi
-[ "$status" -eq 0 ] || die "part one failed ($status); see $evidence/proof.log" "$status"
+if [ "$status" -ne 0 ]; then
+  failed_step=$(grep -m1 -E '^FAIL [a-z0-9-]+ ' "$evidence/proof.log" 2>/dev/null || true)
+  die "part one failed ($status)${failed_step:+ at its step: $failed_step}; see $evidence/proof.log" "$status"
+fi
 say "PASS (part one) in $(($(date +%s) - started_at))s; evidence $evidence"
+[ -z "$case_started" ] || echo "ok $case_name" | tee -a "$log"

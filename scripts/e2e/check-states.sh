@@ -17,6 +17,10 @@
 # check_states_live_*_test.go files beside it, which this script builds with `-tags e2e`; its
 # header and the group's comment in check_states_live_ci_results_test.go say each row and each
 # assertion.
+# It expects what this release's Dispatch does: it stores each check's state naming no event,
+# appends no check.state_changed event and stores no check states serial with a test record, so the
+# daemon holds no state and a tester's verdict moves its issue out of testing. A Dispatch that
+# appends the event or stores a serial fails it.
 #
 # The cases, chosen with CHECK_STATES_E2E_CASES (a comma- or space-separated list of case names;
 # every case when it is unset or empty):
@@ -25,54 +29,53 @@
 #     acme-unit, in this order:
 #       before-start: a terminal success the listener recorded while Dispatch was stopped, and whose
 #         settlement never reached the bus (the listener was killed before its summary loop
-#         settled it), is published yes by Dispatch's first settle after its start;
-#       record-only: a terminal success in the record publishes yes;
-#       late-terminal: a run in progress publishes a state that is not yes, and no yes comes until
-#         the terminal success reaches the listener and its settlement reaches the bus; then yes;
-#       former-head: #n moves from H1, where acme-unit runs, to H2, where it passed: H2 is yes, H1 is
-#         never yes, and once a CI reconcile pass has taken H2 up, nothing has read H1 from GitHub;
+#         settled it), is stored yes by Dispatch's first settle after its start;
+#       record-only: a terminal success in the record is stored yes;
+#       late-terminal: a run in progress is stored not yes, and no yes is stored until the terminal
+#         success reaches the listener and its settlement reaches the bus; then yes;
+#       former-head: #n moves from H1, where acme-unit runs, to H2, where it passed: H2 is stored
+#         yes, H1 is never stored yes, and once a CI reconcile pass has taken H2 up, nothing has
+#         read H1 from GitHub;
 #       recovered-current: a current head no webhook of acme-unit ever reached, and a current head
 #         whose record expired with the run in progress, are each read from GitHub by the CI
 #         reconcile pass, which writes the run into the record; the listener settles each, and each
-#         is published yes after that read.
-#     In every row the stand-in's log holds no request attributable to state settlement, and the
-#     daemon holds the row's yes in its store, its engine logging that it holds it.
+#         is stored yes after that read and never before it.
+#     In every row the stand-in's log holds no request attributable to state settlement, Dispatch
+#     stores the row's states naming no event and holds no serial of its issue, the broker carries
+#     no check.state_changed of the issue, and the daemon holds no state of it.
 #   - the cases of the testing move, each on issues of its own, whose tester is a real Oh My Pi pane
 #     under `legion worker-shim`, its model the driver's stand-in, which calls the real `legion`
 #     tool: the tester records its results with the real `dispatch result` and writes its test
-#     record with the real `dispatch handoff-write`, its tool completes testing with no verdict, and
-#     the daemon, which reaches Dispatch through a proxy the driver runs and takes Dispatch's
-#     check.state_changed events off the broker, moves the issue by the states alone
-#     (check_states_live_move_test.go's header says each assertion):
-#       one-record: a pass of k1 and a fail of k2 send the issue back to implementing, whatever the
-#         summary says; a second run's passes send its issue to reviewing;
+#     record with the real `dispatch handoff-write`, which carries no check states serial, and its
+#     tool completes testing with its verdict; the daemon, which reaches Dispatch through a proxy
+#     the driver runs, moves the issue by that verdict, and each move holds that Dispatch stored the
+#     issue's states and sent them to nobody (check_states_live_move_test.go's header says each
+#     assertion):
+#       one-record: a pass of k1, a fail of k2 and the verdict fail send the issue back to
+#         implementing, whatever the summary says; a second run's passes and the verdict pass send
+#         its issue to reviewing;
 #       daemon-records-nothing: the two runs of one-record, then no request of the daemon's through
 #         its proxy records or retracts a result, and every result Dispatch served and stores names
 #         a tester's or an implementer's session;
-#       dispatch-tells: a fail of k1 puts `workflow: a check state is held` for it in the daemon's
-#         log within 10 seconds;
-#       pass-goes-to-review, no-check: every check passing, and no before_merge check, send the
-#         issue to reviewing within 10 seconds of the completion, and the reviewer starts;
-#       fail-sends-back: the implementer's task names each check that does not pass, its state and
-#         its reason, and no check that passes;
-#       ci-terminal-late, ci-before-the-start, ci-former-head-missed: k3, whose ci_check names
-#         acme-unit, holds the move until its run's terminal event, lets it go on from a record held
-#         before Dispatch started, and sends the work back once the pull request moved from a head
-#         whose run never ends;
-#       completion-before-event: with the run's nats-server stopped (SIGSTOP), the completion waits
-#         for the fence 10 seconds and starts no worker, and the issue goes to reviewing within 10
-#         seconds of the SIGCONT;
-#       serial-less-completion: a group of six rows (check_states_live_serial_test.go): refusal, a
-#         new completion naming a test record with no serial refused CHECK_STATES_SERIAL_REQUIRED by
-#         the daemon, to the driver's own tester and through a real pane's tool, recording nothing,
-#         its rewrite taken; state-ready-refusal, the same completion from a real pane refused once
-#         the pull request is open and the daemon holds the head's set and each check's yes, the
-#         issue staying in testing for 10 seconds and recording nothing; resend, resend-after-pass
-#         and resend-after-fail, a completion the release before recorded, sent again from a real
-#         pane naming its record unchanged and with no serial, answered HANDOFF_ALREADY_RECORDED
+#       dispatch-tells: a fail of k1, which Dispatch stores, puts no check.state_changed on the
+#         broker and no `workflow: a check state is held` line in the daemon's log for 10 seconds,
+#         the issue staying in testing; then the tester's verdict pass sends it to reviewing within
+#         10 seconds;
+#       pass-goes-to-review, no-check: every check passing, and no before_merge check, with the
+#         verdict pass, send the issue to reviewing within 10 seconds of the completion, and the
+#         reviewer starts;
+#       fail-sends-back: the verdict fail sends the issue back, the implementer's task naming the
+#         test record at the version the daemon took and the head it tested, and giving no reason;
+#       serial-less-completion: a group of five rows (check_states_live_serial_test.go): refusal, a
+#         completion with no verdict refused TESTER_VERDICT_REQUIRED by the daemon, to the driver's
+#         own tester and through a real pane's tool, recording nothing, and the same completion with
+#         the verdict pass taken, that verdict moving the issue to reviewing; resend,
+#         resend-after-pass and resend-after-fail, a completion the release before recorded, sent
+#         again from a real pane naming its record unchanged, answered HANDOFF_ALREADY_RECORDED
 #         while the issue is in testing, after the pass moved it to reviewing and after the fail
-#         moved it back a pass on; rollback, the way back of this release's migrations reopening a
-#         tester whose completion waits in testing. Its last row stops the daemon, so it runs last.
+#         moved it back a pass on; rollback, the way back of this release's migrations keeping the
+#         completion of a tester whose verdict moved its issue. Its last row stops the daemon, so it
+#         runs last.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
 # each row of a group prints `== <row>`, what it drove and read, and `ok <row>` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
@@ -152,14 +155,5 @@ if [ -z "${selected//[, ]/}" ] || [ -n "$others" ]; then
     exit 1
   fi
 fi
-# completion-before-event stops the run's own broker by the pid the run started it with.
-# lib/live-daemon-proof.sh holds that pid in nats_pid; exported here, before the run assigns it, the
-# variable reaches the driver it starts. Job control puts that broker, which the run starts in the
-# background, in a process group of its own, whose parent, this shell, is in another group of the
-# session: a stopped process in a process group with no such parent (an orphaned group, as a run
-# under setsid or a build Job's entry point leaves this shell's) makes the kernel send every
-# process of that group SIGHUP, which would end this run.
-export nats_pid
-set -m
 live_daemon_proof 'check states' check-states TestCheckStatesLive \
   "${CHECK_STATES_EVIDENCE_DIR:-}" 90m "${CHECK_STATES_DRIVER:-}"

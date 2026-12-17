@@ -15,22 +15,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// boundBeside binds the open start of step place of LEGION-208's task a to role's branch beside fix
+// boundBeside binds the open run of step place of LEGION-208's task a to role's branch beside fix
 // 1 (record.Store.SetStepPushBranch), and answers that branch.
 func (r *fixRig) boundBeside(place int, role claim.Role) string {
 	r.t.Helper()
 	branch := besideFix1(r.t, role)
 	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		at := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place}
-		start, err := r.engine.store.StepStarts(ctx, tx, issue.Key, at)
+		run, _, err := r.engine.store.LatestRun(ctx, tx, issue.Key, at)
 		if err != nil {
 			return err
 		}
-		return r.engine.store.SetStepPushBranch(ctx, tx, issue.Key, at, start.Starts, branch)
+		return r.engine.store.SetStepPushBranch(ctx, tx, run.Ref, branch)
 	})
 	return branch
 }
@@ -189,7 +190,7 @@ func TestAContinuingStepKeepsItsBoundBranchUntilItEnds(t *testing.T) {
 		t.Fatalf("a resume of the tester after fix 1 ended with its way pending is told %+v, want fix 1 on the branch its start is bound to, %s", facts, tester)
 	}
 	bound := r.stepStartAt(2)
-	if bound.Run != record.RunOpen || bound.PushBranch != tester {
+	if bound.Mark != record.RunOpen || bound.PushBranch != tester {
 		t.Fatalf("UNKNOWN: the tester's start before its completion is %+v, want open and bound to %s", bound, tester)
 	}
 	// The testing move waits for the head's set of checks, so the set at headTwo comes first: the
@@ -200,8 +201,8 @@ func TestAContinuingStepKeepsItsBoundBranchUntilItEnds(t *testing.T) {
 	}
 	// The bound start must have ended, and no later start of the place may stand in its stead:
 	// otherwise the read below holds nothing about an ended step's binding.
-	if after := r.stepStartAt(2); after.Starts != bound.Starts || after.Run == record.RunOpen {
-		t.Fatalf("UNKNOWN: after its completion the tester's place holds start %+v, want the bound start %d ended, so this cannot read what boundBranch answers for an ended step", after, bound.Starts)
+	if after := r.stepStartAt(2); after.Ref.Starts() != bound.Ref.Starts() || after.Mark == record.RunOpen {
+		t.Fatalf("UNKNOWN: after its completion the tester's place holds start %+v, want the bound start %d ended, so this cannot read what boundBranch answers for an ended step", after, bound.Ref.Starts())
 	}
 	var branch, pushed string
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -217,13 +218,14 @@ func TestAContinuingStepKeepsItsBoundBranchUntilItEnds(t *testing.T) {
 	}
 }
 
-// stepStartAt is the newest start of step place of LEGION-208's task a, as the store holds it.
-func (r *fixRig) stepStartAt(place int) record.StepStart {
+// stepStartAt is the newest run of step place of LEGION-208's task a, as the store holds it (the
+// zero record.Run where the place has none).
+func (r *fixRig) stepStartAt(place int) record.Run {
 	r.t.Helper()
-	var start record.StepStart
+	var start record.Run
 	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		var err error
-		start, err = r.engine.store.StepStarts(ctx, tx, issue.Key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place})
+		start, _, err = r.engine.store.LatestRun(ctx, tx, issue.Key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place})
 		return err
 	})
 	return start
@@ -235,7 +237,7 @@ func (r *fixRig) stepStartAt(place int) record.StepStart {
 // step's run and starts the step again (splitAtProfile).
 func (r *fixRig) relaunchedOnOtherRoles(place int, role claim.Role) {
 	r.t.Helper()
-	agent := claim.Token(r.stepStartAt(place).Agent)
+	agent := r.stepStartAt(place).Claim
 	if _, err := r.pool.Exec(r.t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, $2, 'LEGION-208', 'LEGION-208', $3, 2, 'ses', '/sessions/ses.jsonl', 'working', 0, 0, 0, 0)`,
@@ -275,12 +277,12 @@ func TestARestartOnOtherRolesBindsTheBranchItsFirstStartBound(t *testing.T) {
 			r.approves()
 			want := "1 " + besideFix1(t, tc.role)
 			first := r.stepStartAt(3)
-			if got := r.besideMarks(3); first.Run != record.RunOpen || got != want {
+			if got := r.besideMarks(3); first.Mark != record.RunOpen || got != want {
 				t.Fatalf("UNKNOWN: step 3's first start is %+v naming %q, want it open and bound as %q, so no restart can be compared with it", first, got, want)
 			}
 			r.relaunchedOnOtherRoles(3, tc.role)
-			if again := r.stepStartAt(3); again.Starts != first.Starts+1 || again.Run != record.RunOpen {
-				t.Fatalf("UNKNOWN: after the relaunch step 3 holds start %+v, want start %d open: the relaunch started no step again", again, first.Starts+1)
+			if again := r.stepStartAt(3); again.Ref.Starts() != first.Ref.Starts()+1 || again.Mark != record.RunOpen {
+				t.Fatalf("UNKNOWN: after the relaunch step 3 holds start %+v, want start %d open: the relaunch started no step again", again, first.Ref.Starts()+1)
 			}
 			if got := r.besideMarks(3); got != want {
 				t.Fatalf("the restart of step 3 names %q, want %q, what its first start bound", got, want)
@@ -439,9 +441,9 @@ func TestBesideBranchesAreDeletedAtTheirEnds(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 		onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			issue.Generation++
-			issue.Phase, issue.Hold = phase.Admitted, nil
+			issue.Hold = nil
 			issue.Status, issue.DispatchStatus = "todo", "todo"
-			if err := r.engine.store.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, r.engine.store, issue, phase.Admitted); err != nil {
 				return err
 			}
 			return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock.Add(time.Hour))
@@ -531,9 +533,9 @@ func TestANewGenerationQueuesDeletionAfterItsLastOldStartEnds(t *testing.T) {
 
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		issue.Generation++
-		issue.Phase, issue.Hold = phase.Admitted, nil
+		issue.Hold = nil
 		issue.Status, issue.DispatchStatus = "todo", "todo"
-		if err := r.engine.store.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, r.engine.store, issue, phase.Admitted); err != nil {
 			return err
 		}
 		return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock.Add(time.Hour))
@@ -686,11 +688,11 @@ func TestNoFixOpensWhileTheWayOfTheLastIsPending(t *testing.T) {
 		// The tester's end and the fix rule at its tail, in one transaction, as applyAndFix runs a
 		// fact's handler and then the rule.
 		onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			pr, err := r.engine.store.PullRequest(ctx, tx, issue.Key)
+			s, err := firstScope(ctx, tx, r.engine, issue)
 			if err != nil {
 				return err
 			}
-			s, err := firstScope(ctx, tx, r.engine, issue)
+			pr, err := r.engine.scopePullRequest(ctx, tx, s)
 			if err != nil {
 				return err
 			}

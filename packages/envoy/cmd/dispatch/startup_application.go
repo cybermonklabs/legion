@@ -20,7 +20,7 @@ import (
 func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	broker, boot, built := startup.broker, startup.boot, startup.built
-	appCfg, natsClient, gitHubCalls, renames := startup.appCfg, startup.natsClient, startup.gitHubCalls, startup.renames
+	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
 	parentStatusFixLeases := startup.leases.parentStatusFix
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
@@ -76,7 +76,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 			closeWatch()
 		}
 	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
@@ -84,10 +84,10 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
 	// the merge window reconcile's, which startGitHubLoops gives the reconcile and which reads the
 	// one key a head's identity builds, and the check states settler's, which the API's
-	// dependencies carry (api.Deps.CIRecords) and which reads a head under every spelling and every
-	// old name of its repository. With NATS off the settler has no reader, and each check a CI job
+	// dependencies carry (api.Deps.CIRecords) and which reads a head under every case spelling of
+	// its repository's name. With NATS off the settler has no reader, and each check a CI job
 	// proves reads unknown for read_failed.
-	windowRecords, settlerRecords := ciRecordReaders(natsClient, renames)
+	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
 		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current

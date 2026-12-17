@@ -292,7 +292,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 				r := askedOfImplementer(t, returnEngine())
 				move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				pr := recordedPR(t, r.pool, "LEGION-208")
-				pr.MergeForward.Earlier = []record.LandedMergeForward{{Head: formerHead, Landed: fixHead}}
+				pr.MergeForward.Earlier = []record.LandedMergeForward{{Head: leftHead, Landed: fixHead}}
 				seedPR(t, r.pool, pr)
 				r.fails(fixHead, "k-ci")
 				if asked := r.asked(); asked == nil || !asked.Withdrawn || asked.Fix != nil || asked.Landed != "" {
@@ -317,7 +317,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 					asked.PassedByFix == nil || *asked.PassedByFix != *ownedByFix1 {
 					t.Fatalf("the fix's completion left ask %+v, want it passed by fix 1 without a landing or takeover", asked)
 				}
-				entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester).Entry
+				entry := roleEntryOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester).Entry.Entry
 				r.at(fixHead, stateOf("k-unit", stateYes, "", "tester"), ciPassing("k-ci2"))
 				if result := r.testerCompletesAt(fixHead, "test-at-x"); result.Refusal != nil {
 					t.Fatalf("the tester's report at X was refused: %+v", result.Refusal)
@@ -394,7 +394,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 				}
 				if asked := r.asked(); asked == nil || asked.Head != fixHead || asked.Fix != nil || asked.Landed != "" ||
 					asked.PassedByFix == nil || *asked.PassedByFix != *ownedByFix1 ||
-					len(asked.Earlier) != 1 || asked.Earlier[0].Head != formerHead || asked.Earlier[0].Landed != fixHead || asked.Earlier[0].Fix != nil {
+					len(asked.Earlier) != 1 || asked.Earlier[0].Head != leftHead || asked.Earlier[0].Landed != fixHead || asked.Earlier[0].Fix != nil {
 					t.Fatalf("the later move changed the passed ask or its prior ordinary landing: %+v", asked)
 				}
 				if got := len(mergeForwardMessages(t, r.pool)); got != queued {
@@ -403,7 +403,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 				if pr := recordedPR(t, r.pool, "LEGION-208"); pr.HeadSHA != headThree {
 					t.Fatalf("the later move left head %s, want %s", pr.HeadSHA, headThree)
 				}
-				if code := refusalCode(r.testerCompletesAt(formerHead, "test-before-x-again")); code != "HANDOFF_HEAD_MERGED_FORWARD" {
+				if code := refusalCode(r.testerCompletesAt(leftHead, "test-before-x-again")); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 					t.Fatalf("the preserved ordinary landing's completion fence answered %q, want HANDOFF_HEAD_MERGED_FORWARD", code)
 				}
 			})
@@ -473,7 +473,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 			}
 			// A pending start of a phase takes the place of the one before it, so the start the way
 			// makes is read by the planner's entry it raises.
-			entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RolePlanner).Entry
+			entry := roleEntryOf(t, r.pool, r.engine, "LEGION-208", claim.RolePlanner).Entry.Entry
 
 			result := r.apply("plan-at-x", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner,
 				Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RolePlanner)), Summary: "planned", Commit: fixHead, HandoffRecord: "plan-at-x", HandoffVersion: 1})

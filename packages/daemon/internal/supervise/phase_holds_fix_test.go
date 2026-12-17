@@ -10,9 +10,10 @@ import (
 
 // fixIssue is the issue record the fence of a delivery reads, as far as that fence reads it: the
 // phase it stands in, its run, and the fix of its task that runs beside the step of that phase (0
-// for none). holds answers as the daemon's answer does (record.PhaseHolds, which this package
-// cannot import): a task of a run holds on that run alone; a fix's task holds while that fix runs,
-// whatever phase the issue stands in; any other task holds while the issue is in its phase.
+// for none). holds answers as the daemon's answer does (internal/daemon's workflowRuntime.stepStands,
+// which this package cannot import): a task of a run holds on that run alone; a fix's task holds
+// while that fix runs, whatever phase the issue stands in; any other task holds while the issue is
+// in its phase.
 type fixIssue struct {
 	phase      phase.Phase
 	generation uint64
@@ -35,7 +36,7 @@ func heldShut(t *testing.T) (*harness, *fixIssue) {
 	t.Helper()
 	h := newBareHarness(t)
 	issue := &fixIssue{phase: phase.Reviewing, generation: 5, runningFix: 1}
-	h.deps.PhaseHolds = issue.holds
+	h.deps.StepStands = issue.holds
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func heldShut(t *testing.T) (*harness, *fixIssue) {
 // A fix's task is queued for implementing while the issue stands in reviewing, the step it runs
 // beside, and the issue moves on to held — for the fix, or for a step beside it that failed —
 // before the task is sent. The fence of the send asks whether the task is still the issue's work
-// with the task's fix (Deps.PhaseHolds): the fix still runs, so the task is not retired, and it is
+// with the task's fix (Deps.StepStands): the fix still runs, so the task is not retired, and it is
 // sent once the connection opens. The controls are the same move under a task of no fix queued for
 // reviewing, which is retired as any task whose phase the issue left is, and the fix's task once
 // its fix ended, which is retired too, so the hold is the running fix's.

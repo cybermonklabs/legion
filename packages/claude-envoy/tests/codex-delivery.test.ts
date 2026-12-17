@@ -111,13 +111,19 @@ describe("the Codex inbox", () => {
 })
 
 describe("createCodexDelivery", () => {
-  function harness(directory: string, failQueue = false, pollMs = 10) {
+  function harness(
+    directory: string,
+    failQueue = false,
+    pollMs = 10,
+    synchronize?: () => Promise<() => boolean>,
+  ) {
     const queued: string[] = []
     const taken: CodexInboxItem[] = []
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
       pollMs,
+      ...(synchronize === undefined ? {} : { synchronize }),
       queue: async ({ content }) => {
         if (failQueue) throw new Error("codex queue exited 1")
         queued.push(content)
@@ -207,6 +213,79 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("a replayed turn end leaves a newer running turn's card for the hook", async () => {
+    const directory = inbox()
+    const { delivery, queued, taken } = harness(directory, false, 3_600_000)
+    const landed = Promise.withResolvers<void>()
+    const put = duringPut(true, landed.resolve)
+    // If the old end tries to sweep, make it look only once the newer turn's card is in place.
+    // A correct sweep skips that newer running turn instead of taking its card.
+    spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
+      if (args[1] === "server") await landed.promise
+      return realTakeInbox(...args)
+    })
+    const ended = delivery.turnEnded()
+    delivery.turnStarted()
+    const written = delivery.deliver({ content: "new turn's card", dispatchMessageId: "new" })
+    written.catch(() => undefined)
+    try {
+      await put
+      await ended
+      expect(queued).toEqual([])
+      expect((await realTakeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
+        "new turn's card",
+      ])
+      await delivery.turnEnded()
+      await written
+      expect(taken).toEqual([{ content: "new turn's card", dispatchMessageId: "new" }])
+      expect(queued).toEqual([])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
+  test("a delivery waits behind an older sweep already taking the inbox before writing its card", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory, false, 3_600_000)
+    const landed = Promise.withResolvers<void>()
+    let landing: Promise<string> | undefined
+    spyOn(codexInbox, "putInbox").mockImplementation((...args) => {
+      landing = realPutInbox(...args).then((name) => {
+        landed.resolve()
+        return name
+      })
+      return landing
+    })
+    let written: Promise<void> | undefined
+    let interleaved = false
+    spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
+      if (args[1] === "server" && !interleaved) {
+        interleaved = true
+        // This sweep passed its idle check already. Start the new turn and request its card
+        // inside the take, before it lists the waiting files. If the write starts inside this
+        // old sweep, finish that filesystem write first so the wrong take is deterministic.
+        delivery.turnStarted()
+        written = delivery.deliver({ content: "after the old sweep" })
+        written.catch(() => undefined)
+        await landing
+      }
+      return realTakeInbox(...args)
+    })
+    try {
+      await delivery.turnEnded()
+      await landed.promise
+      expect(queued).toEqual([])
+      expect((await realTakeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
+        "after the old sweep",
+      ])
+      await delivery.turnEnded()
+      await written
+      expect(queued).toEqual([])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
   test("a codex queue failure rejects the write, so the frame is sent again", async () => {
     const idle = harness(inbox(), true)
     await expect(idle.delivery.deliver({ content: "x" })).rejects.toThrow("codex queue exited 1")
@@ -279,6 +358,29 @@ describe("createCodexDelivery", () => {
     expect(queued).toEqual(["late"])
     expect(failures).toBe(0)
     delivery.stop()
+  })
+
+  test("closed sessions refuse delivery before reading an unavailable transcript", async () => {
+    const unavailable = async (): Promise<never> => {
+      throw new Error("the transcript is unavailable")
+    }
+    const stopped = harness(inbox(), false, 10, unavailable)
+    await stopped.delivery.stop()
+    await expect(stopped.delivery.deliver({ content: "after stop" })).rejects.toThrow(
+      "delivery has stopped",
+    )
+    expect(stopped.queued).toEqual([])
+
+    const ended = harness(inbox(), false, 10, unavailable)
+    try {
+      ended.delivery.sessionEnded()
+      await expect(ended.delivery.deliver({ content: "after SessionEnd" })).rejects.toThrow(
+        "session ended",
+      )
+      expect(ended.queued).toEqual([])
+    } finally {
+      await ended.delivery.stop()
+    }
   })
 
   test("after SessionEnd every write is refused until the next session binds", async () => {

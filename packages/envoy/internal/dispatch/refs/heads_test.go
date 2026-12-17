@@ -26,7 +26,8 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	core := text.Ref{Kind: "issue", IssueKey: "CORE-1", ID: "CORE-1"}
 	t.Run("a first line", func(t *testing.T) {
 		lead := strings.Repeat("x", 151)
-		if got, want := FirstLine("\n  "+lead+" CORE-1234 decides it.\nMore.", text.Origins{}), lead+"…"; got != want {
+		got, _ := FirstLine("\n  "+lead+" CORE-1234 decides it.\nMore.", text.Origins{})
+		if want := lead + "…"; got != want {
 			t.Fatalf("FirstLine = %q, want %q", got, want)
 		}
 	})
@@ -52,10 +53,90 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	})
 }
 
+// A first line is cut as the whole text it starts only where it starts at its text's first byte,
+// and as a piece of that text everywhere else, so a U+FEFF it starts with is a byte order mark
+// there alone. As a piece, the line behind the mark holds the mark as its first character and an
+// address the bound falls inside is left out whole, so the line is the mark and `…`: a document
+// block's text is a piece of its document even where its first line starts the block, and an item
+// body's line after a blank line is a piece of the body. A body that starts with the mark drops it
+// before its references are read, so the head of the mark alone is a head of nothing and the cut by
+// length stands in: the same line is cut otherwise at the body's first byte than after a blank
+// line. Each candidate carries the rule its first line was cut by, which the read of its tree
+// follows.
+func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
+	t.Parallel()
+	line := "\ufeffdispatch://CORE-1/artifact/" + strings.Repeat("a", 200)
+	// whole is line cut by length to firstLineRunes, its ellipsis included.
+	whole := string([]rune(line)[:firstLineRunes-1]) + "…"
+	block := blockCandidate("p1", line, documentParent{}, text.Origins{})
+	if block.FirstLine != "\ufeff…" || !block.FirstLinePiece {
+		t.Errorf("the block candidate of %q has the first line %q (a piece: %v), want %q, a piece", line, block.FirstLine, block.FirstLinePiece, "\ufeff…")
+	}
+	for _, test := range []struct {
+		name, body, want string
+		piece            bool
+	}{
+		{"an item body whose first line follows a blank line", "\n" + line, "\ufeff…", true},
+		{"an item body that starts with the mark", line, whole, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
+				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
+			}
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			if err != nil {
+				t.Fatalf("itemCandidate: %v", err)
+			}
+			if candidate.FirstLine != test.want || candidate.FirstLinePiece != test.piece {
+				t.Errorf("the comment candidate of %q has the first line %q (a piece: %v), want %q (a piece: %v)",
+					test.body, candidate.FirstLine, candidate.FirstLinePiece, test.want, test.piece)
+			}
+			if !test.piece {
+				afterBlank, _ := FirstLine("\n"+test.body, text.Origins{})
+				if candidate.FirstLine == afterBlank {
+					t.Errorf("the line %q is cut to %q both at its body's first byte and after a blank line, want the two rules to differ", line, candidate.FirstLine)
+				}
+			}
+		})
+	}
+}
+
+// A first line is chosen after the one U+FEFF its whole text starts with is dropped, as the browser
+// reads the text: a body of the mark, a blank line and "Ship it" shows "Ship it", a piece of the
+// body, since it starts past the byte behind the mark. A second mark is no byte order mark but the
+// first line's text, so a body of two marks starts its first line at that byte: the line keeps
+// the dropped mark ahead of the second and is cut as the whole text it starts, whose tree read
+// drops that one mark. Each candidate carries the rule its first line was cut by.
+func TestAFirstLineIsChosenPastTheMarkItsTextStartsWith(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, body, want string
+		piece            bool
+	}{
+		{"a body of the mark, a blank line and a line", "\ufeff\nShip it", "Ship it", true},
+		{"a body of two marks, a blank line and a line", "\ufeff\ufeff\nShip it", "\ufeff\ufeff", false},
+		{"a body of two marks and a word", "\ufeff\ufeffX", "\ufeff\ufeffX", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
+				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
+			}
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			if err != nil {
+				t.Fatalf("itemCandidate: %v", err)
+			}
+			if candidate.FirstLine != test.want || candidate.FirstLinePiece != test.piece {
+				t.Errorf("the comment candidate of %q has the first line %q (a piece: %v), want %q (a piece: %v)",
+					test.body, candidate.FirstLine, candidate.FirstLinePiece, test.want, test.piece)
+			}
+		})
+	}
+}
+
 // TestEveryHeadCutOfDispatchTextIsListed is the inventory of the cuts that never split a
 // reference. A head of stored text a reader draws with its references is cut by heads.go
-// (FirstLine, itemExcerpt, BlockExcerpt), which cut where no reference crosses the cut. Every
-// other call of the plain cuts under internal/dispatch - text.HeadRunes, text.HeadWords and
+// (FirstLine, itemExcerpt, BlockExcerpt, findingExcerpt), which cut where no reference crosses the
+// cut. Every other call of the plain cuts under internal/dispatch - text.HeadRunes, text.HeadWords and
 // contracts.OneLineSummary - is listed here, by its file and function, with the reason no reader
 // draws its head with references. A new call is refused until it is one or the other, so a head
 // a reader draws is never cut by the plain rule unnoticed; a listed call that is gone is refused

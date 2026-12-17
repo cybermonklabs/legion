@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -205,8 +206,9 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
-// operator's is the hold row's phase's, which decideOperator reads, and is none of this
-// function's.
+// proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
+// proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
+// operator's grant is the hold row's phase's, which decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -224,6 +226,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Measure()
 	case config.NATSJSRead:
 		return natsgrant.JSRead()
+	case config.NATSProofFrontier:
+		if entry.AllProjects {
+			return natsgrant.Permissions{}
+		}
+		grant, _ := natsgrant.ProofFrontier(entry.Projects)
+		return grant
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
 	case config.NATSOSSVFind:
@@ -403,7 +411,9 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 // one account may name different issuers: the entry picked takes a Kubernetes token only from an
 // issuer it names (oidc.NamesIssuer), an edge listener's and the operator's as every other's,
 // since the same account name in another cluster is another ServiceAccount, and a token of
-// another issuer is refused as one whose account has no entry for the user sent.
+// another issuer is refused as one whose account has no entry for the user sent. A
+// proof-frontier entry admits only a verified Kubernetes ServiceAccount, an account of the pod
+// provider's kind (boot.IsPodKind).
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
@@ -428,7 +438,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) {
+	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) || (entry.Kind == config.NATSProofFrontier && !boot.IsPodKind(caller.Account.Kind)) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User

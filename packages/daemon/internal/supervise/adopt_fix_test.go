@@ -313,18 +313,19 @@ func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 }
 
 // An adoption that names a fix's head alone rewrites only the fix's own working copy where the
-// pod's shim makes that copy, and the shared copy where the shim was built before the members and
+// pod's shim makes that copy, and the task's copy where the shim was built before the members and
 // ignores the head. The shim says which it is in its hello (runtime.Conn.MakesFixCopy): a shim of
 // this release says that it makes the fix's copy, and an older one says nothing. So the fix's task
-// of an older shim waits for another claim's turn in the shared copy, as an adoption of that copy
-// does, and is published as touching both copies; it goes once that turn ends, and the older
-// shim's answer, with no echo, holds it unsent, still counting the shared copy. The fix's task of a
-// shim of this release is adopted and sent at once beside that turn, and published as touching the
-// fix's copy alone. Its red is the hold of copiesOf as it read the members alone, ignoring the
-// hello: the older shim's adoption then goes at once, under the other claim's turn in the copy that
-// shim rewrites.
+// of an older shim waits for another claim's turn in the task's copy, as an adoption of that copy
+// does (AdoptionCopy.Branch, Machine.adoptedCopy), and its agent is published as working in no
+// copy the machine knows, so any copy of the issue (ClaimView.AgentCopy ""); it goes once that turn
+// ends, and the older shim's answer, with no echo, holds it unsent. The fix's task of a shim of
+// this release is adopted and sent at once beside that turn, and its agent is published working
+// in the fix's copy. Its red is the adoption's copy read from the members alone, ignoring the
+// hello: the older shim's adoption then goes at once, under the other claim's turn in the copy
+// that shim rewrites.
 func TestAFixAdoptionWaitsForTheSharedCopyOnlyWhereTheShimSaysNothingOfTheFixsCopy(t *testing.T) {
-	other := claim.Token("legion-legion-legion-208-tester")
+	other := claim.Token("legion-legion-legion-209-tester")
 	for _, tc := range []struct {
 		name  string
 		older bool
@@ -335,9 +336,12 @@ func TestAFixAdoptionWaitsForTheSharedCopyOnlyWhereTheShimSaysNothingOfTheFixsCo
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
+			var mu sync.Mutex
 			sharedTurn := true
-			h.deps.IssueInTurn = func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool) {
-				if sharedTurn && copies&CopyIssue != 0 {
+			h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+				mu.Lock()
+				defer mu.Unlock()
+				if sharedTurn && adoption.Branch == issueCopy {
 					return other, true
 				}
 				return "", false
@@ -356,25 +360,21 @@ func TestAFixAdoptionWaitsForTheSharedCopyOnlyWhereTheShimSaysNothingOfTheFixsCo
 					t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
 				}
 				h.wantCalls("AdoptWorkingCopy", 1)
-				if copies := h.m.View().Copies; copies != CopyFix {
-					t.Fatalf("the claim is published touching copies %b beside the turn in the shared copy, want the fix's alone (%b)", copies, CopyFix)
-				}
+				h.wantAgentCopy(fixBranchName, "once the agent took the fix's task beside the turn in the task's copy")
 				return
 			}
 			h.wantPrompts(0)
 			h.wantCalls("AdoptWorkingCopy", 0)
-			if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
-				t.Fatalf("the claim is published touching copies %b while the older shim's task waits, want both (%b)", copies, CopyFix|CopyIssue)
-			}
+			h.wantAgentCopy("", "while the older shim's task waits for the turn in the task's copy")
 
+			mu.Lock()
 			sharedTurn = false
+			mu.Unlock()
 			h.must(IssueTurnEnded{Claim: testToken})
 
 			h.wantCalls("AdoptWorkingCopy", 1)
 			h.wantPrompts(0)
-			if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
-				t.Fatalf("the claim is published touching copies %b after an older shim's answer, want both (%b)", copies, CopyFix|CopyIssue)
-			}
+			h.wantAgentCopy("", "after an older shim's answer")
 		})
 	}
 }
@@ -382,21 +382,22 @@ func TestAFixAdoptionWaitsForTheSharedCopyOnlyWhereTheShimSaysNothingOfTheFixsCo
 // A fix runs beside the review (R7a of dispatch://INFRA-3570/spec), and a shim of this release says
 // in its hello that it makes the fix's working copy (shim.go's hello; fake.Conn's default). So the
 // first fix in a fresh pod, where no adoption has been made before it and so no shim has echoed a
-// fix's copy, is adopted and sent at once while the reviewer's turn in the shared working copy is
-// open: its hold asks only of turns in the fix's copy, and the claim is published touching that
-// copy alone. Its red is the hold keyed on the pod's echo of the fix's copy (count the shared copy
-// until the pod has once echoed it): the first fix then waits for the reviewer's turn.
+// fix's copy, is adopted and sent at once while the reviewer's turn in the task's working copy is
+// open: its hold asks only of turns in the fix's copy (AdoptionCopy.Branch), and its agent is
+// published working in that copy. Its red is the hold keyed on the pod's echo of the fix's copy
+// (the task's copy until the pod has once echoed it): the first fix then waits for the reviewer's
+// turn.
 func TestACurrentShimsFirstFixInAFreshPodStartsAtOnceBesideTheReviewersTurn(t *testing.T) {
-	reviewer := claim.Token("legion-legion-legion-208-reviewer")
+	reviewer := claim.Token("legion-legion-legion-209-reviewer")
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
 	var mu sync.Mutex
-	var asked []WorkingCopies
-	h.deps.IssueInTurn = func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool) {
+	var asked []string
+	h.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		asked = append(asked, copies)
-		if copies&CopyIssue != 0 {
+		asked = append(asked, adoption.Branch)
+		if adoption.Branch == issueCopy {
 			return reviewer, true
 		}
 		return "", false
@@ -419,10 +420,8 @@ func TestACurrentShimsFirstFixInAFreshPodStartsAtOnceBesideTheReviewersTurn(t *t
 	mu.Lock()
 	held := slices.Clone(asked)
 	mu.Unlock()
-	if len(held) == 0 || slices.ContainsFunc(held, func(copies WorkingCopies) bool { return copies != CopyFix }) {
-		t.Fatalf("the hold asked of turns in copies %v, want the fix's copy alone (%b), never the shared copy the reviewer's turn is in", held, CopyFix)
+	if len(held) == 0 || slices.ContainsFunc(held, func(branch string) bool { return branch != fixBranchName }) {
+		t.Fatalf("the hold asked of turns in copies %v, want the fix's copy alone (%s), never the task's copy the reviewer's turn is in", held, fixBranchName)
 	}
-	if copies := h.m.View().Copies; copies != CopyFix {
-		t.Fatalf("the claim is published touching copies %b beside the reviewer's turn, want the fix's alone (%b)", copies, CopyFix)
-	}
+	h.wantAgentCopy(fixBranchName, "once the agent took the fix's task beside the reviewer's turn")
 }

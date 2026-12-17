@@ -1,8 +1,10 @@
 package record
 
 import (
+	"cmp"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -98,9 +100,10 @@ type KeyName struct {
 //     that name, or a key holds it. A row that holds no name gives none: a row that names no
 //     agent holds the empty string, and a step named "" has no claim token, so such a step is
 //     named by pass 4.
-//  4. Each agent still with no name, in the order of its first step, takes the role of that first
-//     step, cut to 32 bytes (claim.RoleAgentName), where no agent of steps has that name, no key
-//     holds it and neither an earlier row nor the name's stored claim held it on another role; and
+//  4. Each agent still with no name, in the order of its first step by the one order of naming
+//     (stepOrder: task id byte for byte, then place), takes the role of that first step, cut to 32
+//     bytes (claim.RoleAgentName), where no agent of steps has that name, no key holds it and
+//     neither an earlier row nor the name's stored claim held it on another role; and
 //     otherwise a name of its own, `<role>-2`, `<role>-3` and so on, the first that no agent of
 //     steps and no key holds and that neither an earlier row nor its claim held on another role
 //     (claim.NumberedAgentName). So two agents never share a name, and so a claim and a session,
@@ -119,8 +122,16 @@ type KeyName struct {
 //     pass 2 names it first.
 //
 // The steps of one key are one agent (PlanStep.PlanAgent), so they share one name in every task.
+// Every pass reads steps in stepOrder, the order pods.AgentRoleSQL reads an agent's own role in
+// before its claim exists, so the role a new agent is named for is the role that owns it, whatever
+// order the plan's document lists its tasks in. The steps returned are steps in the caller's order,
+// each with its name: writers match them to their input by index.
 func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []PlanStep) []PlanStep {
 	named := slices.Clone(steps)
+	inOrder := named
+	if !slices.IsSortedFunc(named, stepOrder) {
+		inOrder = slices.SortedStableFunc(slices.Values(named), stepOrder)
+	}
 	// keyNames is the name each key holds. Each write of it names a key, so it holds no "" key, and
 	// an agent with no key finds no name in it (pass 2).
 	keyNames := map[string]claim.Agent{}
@@ -193,7 +204,7 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 			taken[name] = true
 		}
 	}
-	for _, step := range named {
+	for _, step := range inOrder {
 		agent := step.PlanAgent()
 		if _, done := names[agent]; done {
 			continue
@@ -204,7 +215,7 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 			give(agent, name)
 		}
 	}
-	for _, step := range named {
+	for _, step := range inOrder {
 		agent := step.PlanAgent()
 		if agent.Key != "" {
 			continue
@@ -213,7 +224,7 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 			give(agent, name)
 		}
 	}
-	for _, step := range named {
+	for _, step := range inOrder {
 		agent := step.PlanAgent()
 		if _, ok := names[agent]; ok {
 			continue
@@ -232,6 +243,13 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		named[i].Agent = names[named[i].PlanAgent()]
 	}
 	return named
+}
+
+// stepOrder is the one order of new naming (NameAgents) and of an agent's own role before its claim
+// exists (pods.AgentRoleSQL, which orders by the task id collated "C"): task id byte for byte, then
+// place. A plan stores no document order, so both readers take this one.
+func stepOrder(a, b PlanStep) int {
+	return cmp.Or(strings.Compare(a.Task, b.Task), cmp.Compare(a.Position, b.Position))
 }
 
 // earlierPlaceName is the name of the latest row of earlier at step's task and place, on step's

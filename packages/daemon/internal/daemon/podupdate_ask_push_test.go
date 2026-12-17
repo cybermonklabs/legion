@@ -73,7 +73,7 @@ func TestAnUpdateAskIsPublishedOnlyWhileTheRolesPushIsTheOneItNames(t *testing.T
 		rig.seedBesideTask(2, phase.Testing)
 		rig.openFix(record.FixRunning)
 		rig.startStanding()
-		if start := rig.startAt(2); start.Starts != 1 || start.Run != record.RunOpen || start.PushBranch != bound {
+		if start := rig.startAt(2); start.Ref.Starts() != 1 || start.Mark != record.RunOpen || start.PushBranch != bound {
 			t.Fatalf("the tester's first start = %+v, want start 1 open and bound to %s", start, bound)
 		}
 		if ask := rig.askedPushes(besideRoles...)[claim.RoleTester]; pushOf(ask) != (supervise.UpdatePush{Branch: bound}) {
@@ -88,7 +88,7 @@ func TestAnUpdateAskIsPublishedOnlyWhileTheRolesPushIsTheOneItNames(t *testing.T
 		rig.endFix()
 		rig.endStart(2)
 		rig.startStanding()
-		if start := rig.startAt(2); start.Starts != 2 || start.Run != record.RunOpen || start.PushBranch != "" {
+		if start := rig.startAt(2); start.Ref.Starts() != 2 || start.Mark != record.RunOpen || start.PushBranch != "" {
 			t.Fatalf("the tester's later start = %+v, want start 2 open and bound to no branch", start)
 		}
 

@@ -68,10 +68,10 @@ func approvedCapture(t *testing.T, pool *store.Pool) {
 
 // approvedCaptureAfterFix seeds CAPTURE-1 as approvedCapture does, with a plan of one task
 // (`implementer reviewer`) standing in reviewing and an ended fix 1 of that task: an approval
-// waiting on GitHub's merge state after a fix.
+// waiting on GitHub's merge state after a fix. The plan is written first, so the seed in reviewing
+// places its task at the reviewer's step (recordtest.SeedAt).
 func approvedCaptureAfterFix(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	approvedCapture(t, pool)
 	ctx := context.Background()
 	records := record.NewStore()
 	started := time.Date(2026, 10, 8, 22, 0, 0, 0, time.UTC)
@@ -82,12 +82,12 @@ func approvedCaptureAfterFix(t *testing.T, pool *store.Pool) {
 		steps := []record.PlanStep{
 			{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"}}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
+		return records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1's plan: %v", err)
+	}
+	approvedCapture(t, pool)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		fix := record.TaskFix{Issue: "CAPTURE-1", Generation: 1, Task: "a", Fix: 1, State: record.FixReading, Check: "unit", Head: "prev", Place: 1}
 		if err := records.PutFix(ctx, tx, fix); err != nil {
 			return err

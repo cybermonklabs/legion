@@ -58,5 +58,6 @@
       "suite": 44,
       "status": "in_progress"
     }
-  }
+  },
+  "botLogin": "legion-reviewer[bot]"
 }

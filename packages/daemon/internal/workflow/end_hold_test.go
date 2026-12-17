@@ -95,7 +95,7 @@ func TestTheRetroStartsWhenTheJobPassesAtTheHead(t *testing.T) {
 	r.approves()
 	statuses := len(statusWrites(t, r.pool, "LEGION-208"))
 
-	r.at(formerHead, ciPassing("k-ci"))
+	r.at(leftHead, ciPassing("k-ci"))
 	r.assertEndHold(record.HoldForCI)
 
 	r.at(fixHead, ciPassing("k-ci"))
@@ -182,7 +182,7 @@ func TestTheCIEndHoldReleasesTheMergerAndRetroTogether(t *testing.T) {
 				}
 			}
 			requireHeld()
-			r.at(formerHead, ciPassing("k-ci"))
+			r.at(leftHead, ciPassing("k-ci"))
 			requireHeld()
 			r.at(fixHead, ciPassing("k-ci"))
 			if withFix {
@@ -358,12 +358,12 @@ func TestTheOwnersMoveBackEndsACIHold(t *testing.T) {
 		r := noPlanRows(t, retroReturnEngine())
 		held := issueOf(t, r.pool, r.engine, "LEGION-208")
 		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldEscalated}
-		seedIssue(t, r.pool, held)
+		seedAt(t, r.pool, held, phase.Held)
 		move := rootsMoveBack(t, r.pool, r.engine, "LEGION-208", phase.Implementing, "the check fails for the plan's design")
 
 		result := r.apply("owner-back", move)
 
-		if refusalCode(result) != "BACKWARD_REFUSED" || result.Refusal.Message != backwardRefusal(held, todaysWalk(), move, false, nil) {
+		if refusalCode(result) != "BACKWARD_REFUSED" || result.Refusal.Message != backwardRefusal(held, phase.Held, todaysWalk(), move, false, nil) {
 			t.Fatalf("the owner's move from an escalated hold = %+v, want BACKWARD_REFUSED as a move from held is refused", result.Refusal)
 		}
 		if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Hold == nil || *issue.Hold != *held.Hold {
@@ -443,11 +443,11 @@ func TestAnEndHoldKeepsOnlyItsBoundSlot(t *testing.T) {
 					if bound {
 						issue := issueOf(t, r.pool, r.engine, "LEGION-208")
 						task := taskOf(t, r.pool, r.engine, issue.Key)
-						reviewer := roleRowOf(t, r.pool, r.engine, issue.Key, claim.RoleReviewer)
+						reviewer := roleEntryOf(t, r.pool, r.engine, issue.Key, claim.RoleReviewer)
 						seedRecord(t, r.pool, func(tx pgx.Tx) error {
 							return record.NewStore().BindSlot(t.Context(), tx, issue.Key, record.SlotBinding{
 								Tree: issue.Tree, Generation: issue.Generation, Task: task.Task, PullRequest: 42,
-								ReviewEntry: reviewer.Entry, Head: fixHead, ApprovedAt: r.engine.now(),
+								ReviewEntry: reviewer.Entry.Entry, Head: fixHead, ApprovedAt: r.engine.now(),
 							})
 						})
 					}
@@ -465,7 +465,7 @@ func TestAnEndHoldKeepsOnlyItsBoundSlot(t *testing.T) {
 						t.Fatalf("the held task's live binding = %+v, want present %t", binding, bound)
 					}
 					if binding != nil && (binding.Task != "a" || binding.PullRequest != 42 || binding.Head != fixHead ||
-						binding.ReviewEntry != roleRowOf(t, r.pool, r.engine, held.Key, claim.RoleReviewer).Entry) {
+						binding.ReviewEntry != roleEntryOf(t, r.pool, r.engine, held.Key, claim.RoleReviewer).Entry.Entry) {
 						t.Fatalf("the held task's binding = %+v, want its matching review approval at %s", binding, fixHead)
 					}
 					if keeps := record.KeepsSlot(held); keeps != wantSlot {
@@ -585,7 +585,7 @@ func TestARetryOfTheCIHoldIsRefused(t *testing.T) {
 		r := reviewing(t)
 		held := issueOf(t, r.pool, r.engine, "LEGION-208")
 		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldEscalated}
-		seedIssue(t, r.pool, held)
+		seedAt(t, r.pool, held, phase.Held)
 
 		if result := r.releaseOf(intake.RetryDecision); result.Refusal != nil {
 			t.Fatalf("the retry of an escalated hold was refused: %+v", result.Refusal)

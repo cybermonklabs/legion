@@ -149,9 +149,10 @@ func TestJudgeStates(t *testing.T) {
 }
 
 // Each pair of a state of the issue and an event the testing move meets, each its own row, run
-// once on a run that takes no fix, whose testing move reads every check (newStatesRig), and once
-// on a run that takes a fix (statesRigAt marked, record.Store.RunFixesCI), so both
-// testing moves are held and none is skipped. A completion that waits tells the architect once, in
+// once on a run that takes no fix, whose testing move reads every check (newStatesRig), once
+// on a run that takes a fix (statesRigAt marked, record.Store.RunFixesCI), and once on a run that
+// takes no fix with the engine's TestingLeavesCI true, so each testing move is held and none is
+// skipped. A completion that waits tells the architect once, in
 // one phase-finished notice carrying what it waits for as fields; a later event that still leaves
 // it waiting tells nothing more. The move decides only once every check it reads holds a conclusive
 // state, so a fail waits while another check has no state or a CI run with no result goes on, and
@@ -181,6 +182,9 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 		then  func(r *statesRig)
 		// leaving is the outcome on a run that takes a fix, nil where it is then's.
 		leaving func(r *statesRig)
+		// leavingAll is the outcome with the engine's TestingLeavesCI true on a run that takes no
+		// fix, nil where it is leaving's (then's where that is nil too).
+		leavingAll func(r *statesRig)
 	}{
 		{
 			name: "testing, tester not completed | a state of k1 at the tested head | held, nothing moves", at: phase.Testing,
@@ -286,8 +290,9 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			leaving: reviewing,
 		},
 		// k1 and k2 read yes from the tester, and k3 is a check a CI job runs. On a run that takes
-		// a fix the first three cases go to reviewing at completion; on one that takes none the
-		// second waits for k3's event, and the first and third go back naming k3.
+		// a fix, and with TestingLeavesCI true, the first three cases go to reviewing at completion;
+		// on a run that takes none and reads every check the second waits for k3's event, and the
+		// first and third go back naming k3.
 		{
 			name: "testing, tester completed, k1 and k2 yes, k3 no for fail, ci_case failure | the completion | implementing, the task names k3", at: phase.Testing,
 			given:   func(r *statesRig) { r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Failed) },
@@ -318,13 +323,14 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			leaving: reviewing,
 		},
 		{
-			name: "testing, tester completed, k2 no for fail, k3 no for fail, ci_case failure | the completion | implementing, the task names k2 and k3, reading every check; the move waits for the fix k3 opened, in a run that takes a fix", at: phase.Testing,
+			name: "testing, tester completed, k2 no for fail, k3 no for fail, ci_case failure | the completion | implementing, the task names k2 and k3, reading every check; the move waits for the fix k3 opened, in a run that takes a fix; implementing, the task names k2 alone, with TestingLeavesCI true", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, passOf("k1", "tester"), stateOf("k2", "no", "fail", "tester"), k3Failed)
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 3) },
-			then:    backNaming(nil, failingOf("k2", "no", "fail"), failingOf("k3", "no", "fail")),
-			leaving: func(r *statesRig) { r.waitsForItsFix("k3") },
+			event:      func(r *statesRig) { r.complete(headOne, 3) },
+			then:       backNaming(nil, failingOf("k2", "no", "fail"), failingOf("k3", "no", "fail")),
+			leaving:    func(r *statesRig) { r.waitsForItsFix("k3") },
+			leavingAll: backNaming([]string{"k3"}, failingOf("k2", "no", "fail")),
 		},
 		{
 			name: "testing, tester completed, k1 and k2 yes, k3 of the set has no state | the completion | waits for k3", at: phase.Testing,
@@ -434,7 +440,7 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 		{
 			name: "reviewing | a state of k1, no for fail | held, nothing moves", at: phase.Reviewing,
 			given: func(r *statesRig) {
-				seedPhase(r.t, r.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", HandoffCommit: headOne,
+				seedPhase(r.t, r.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: r.tester, HandoffCommit: headOne,
 					HandoffRecord: "test-1", HandoffVersion: 1, LastHandoff: "test-1", StatesSerial: new(int64(0)), Summary: "Every check passes."})
 			},
 			event: func(r *statesRig) { r.states(headOne, 1, stateOf("k1", "no", "fail")) },
@@ -475,18 +481,26 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			},
 		},
 	} {
-		for _, leaveCI := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s (takes a fix %t)", tc.name, leaveCI), func(t *testing.T) {
-				r := statesRigAt(t, tc.at, leaveCI)
+		for _, run := range []struct {
+			name     string
+			marked   bool
+			leaveAll bool
+		}{{"takes a fix false", false, false}, {"takes a fix true", true, false}, {"TestingLeavesCI true", false, true}} {
+			t.Run(fmt.Sprintf("%s (%s)", tc.name, run.name), func(t *testing.T) {
+				r := statesRigAt(t, tc.at, run.marked)
+				r.engine.cfg.TestingLeavesCI = run.leaveAll
 				if tc.given != nil {
 					tc.given(r)
 				}
 				tc.event(r)
-				if then := tc.leaving; leaveCI && then != nil {
-					then(r)
-					return
+				then := tc.then
+				if (run.marked || run.leaveAll) && tc.leaving != nil {
+					then = tc.leaving
 				}
-				tc.then(r)
+				if run.leaveAll && tc.leavingAll != nil {
+					then = tc.leavingAll
+				}
+				then(r)
 			})
 		}
 	}

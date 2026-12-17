@@ -35,12 +35,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -94,10 +96,12 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
 // set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
-// was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
-// on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
-// Dispatch call is a test failure: a read-back fails t (IssueEvent), and every other call panics
-// on the embedded nil Client.
+// was fenced on, in the same order. Each issue stands at a last_seq (standsAt; the issues these
+// tests write start where statusWritesAtTheirReadings places them), the sequence a read answers,
+// and a write fenced on any other sequence is refused ISSUE_CHANGED and keeps none of it, as
+// Dispatch does. An issue placed nowhere is one Dispatch does not have. Any other Dispatch call is
+// a test failure: a read-back fails t (IssueEvent), and every other call panics on the embedded
+// nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu        sync.Mutex
@@ -111,6 +115,12 @@ func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json
 	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
+// statusWritesAtTheirReadings is the Dispatch every controller daemon of these tests starts with:
+// LEGSMOKE-3 at last_seq 5 and DEMO-1 at last_seq 3, the sequences the operator read each at.
+func statusWritesAtTheirReadings(t testing.TB) *statusWrites {
+	return &statusWrites{t: t, lastSeq: map[string]int64{"LEGSMOKE-3": 5, "DEMO-1": 3}}
+}
+
 // standsAt has Dispatch hold issue at lastSeq from here on.
 func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
@@ -121,10 +131,20 @@ func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.lastSeq[issue] = lastSeq
 }
 
-func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if at, ok := s.lastSeq[reading.Key]; ok && reading.LastSeq != at {
+	at, ok := s.lastSeq[key]
+	if !ok {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
+	}
+	return dispatch.Issue{Key: key, LastSeq: at}, nil
+}
+
+func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at := s.lastSeq[reading.Key]; reading.LastSeq != at {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
 	}
 	s.writes = append(s.writes, reading.Key+"="+status)
@@ -282,7 +302,7 @@ func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (super
 // and Dispatch, on a loopback port, with every request that reached it recorded.
 func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
 	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
+	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: statusWritesAtTheirReadings(t)}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -460,7 +480,7 @@ readlink /proc/self/fd/0 >%[1]s/stdin
 env -0 >%[1]s/env
 pwd >%[1]s/cwd
 exit %[2]d
-`, record, opts.exitCode, waitForFileScript(opts.waitForFile), releaseWait(`"$LEGION_TEST_HOLD"`, `"$hold_dir"`))
+`, shellprefix.Literal(record), opts.exitCode, waitForFileScript(opts.waitForFile), releaseWait(`"$LEGION_TEST_HOLD"`, `"$hold_dir"`))
 	if err := execfile.Write(omp, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the recording omp: %v", err)
 	}
@@ -518,11 +538,12 @@ func (c *operatorMachine) installPlugin(contract int) {
 
 // loads has the recording Oh My Pi report pi-legion loaded from the package directory dir, and
 // pi-envoy from the pi-envoy package beside it, as the probe extension renders each: a file URL of
-// its dist/legion.js or dist/envoy.js with a cache-busting query.
+// its dist/legion.js or dist/envoy.js, percent-encoded as Oh My Pi encodes it (testbin.FileURL),
+// with a cache-busting query.
 func (c *operatorMachine) loads(dir string) {
 	c.t.Helper()
-	c.tells("loaded-from", "file://"+filepath.Join(dir, "dist", "legion.js")+"?mtime=1")
-	c.tells("envoy-loaded-from", "file://"+filepath.Join(filepath.Dir(dir), "pi-envoy", "dist", "envoy.js")+"?mtime=1")
+	c.tells("loaded-from", testbin.FileURL(filepath.Join(dir, "dist", "legion.js"))+"?mtime=1")
+	c.tells("envoy-loaded-from", testbin.FileURL(filepath.Join(filepath.Dir(dir), "pi-envoy", "dist", "envoy.js"))+"?mtime=1")
 }
 
 // loadsNothing has the recording Oh My Pi report pi-legion not loaded.
@@ -703,10 +724,10 @@ func modeOf(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// The repositories block is read before anything mints a capability: GET /legion/v1/state, then
-// the one call that mints it, POST /legion/v1/controller/secret with the operator token as a
-// bearer and the contract the probe held the plugin to as the body, then the github-credential
-// fetch.
+// The repositories block is read before anything mints a capability: GET /legion/v1/state with the
+// operator token as a bearer, which every state read presents (contract entry 20261130025255), then the
+// one call that mints it, POST /legion/v1/controller/secret with the same bearer and the contract
+// the probe held the plugin to as the body, then the github-credential fetch.
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
@@ -719,8 +740,8 @@ func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 		t.Fatalf("%d requests reached the daemon, want the state read, the secret request, and the github-credential fetch", len(requests))
 	}
 	state := requests[0]
-	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "" || state.status != http.StatusOK {
-		t.Fatalf("state request = %s %s auth %q → %d, want an unauthenticated GET", state.method, state.path, state.authorization, state.status)
+	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "Bearer "+controllerOperatorToken || state.status != http.StatusOK {
+		t.Fatalf("state request = %s %s auth %q → %d, want a GET with the operator bearer", state.method, state.path, state.authorization, state.status)
 	}
 	got := requests[1]
 	if got.method != http.MethodPost || got.path != "/legion/v1/controller/secret" ||
@@ -774,7 +795,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
-	t.Setenv(ghconfig.SessionRESTBudgetVariable, "731")
 	baseline := map[string]string{}
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
@@ -803,11 +823,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 
 	env := c.env()
-	for kind, environment := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": env} {
-		if value, set := environment[ghconfig.SessionRESTBudgetVariable]; set {
-			t.Errorf("the %s inherits %s=%q, want it unset so legion gh uses the built-in default", kind, ghconfig.SessionRESTBudgetVariable, value)
-		}
-	}
 	added := map[string]string{}
 	for name, value := range env {
 		if old, ok := baseline[name]; !ok || old != value {
@@ -877,9 +892,10 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// Three lines: the probe, named before it runs so a prompt or a wait can be tied to it; the
 	// no-App line, since this default daemon has no Tokens; then the launch. The probe line shows
 	// the launch prefix as its program and how many arguments follow (omplaunch.WithPrefixShown),
-	// never the `LEGION_TEST_PREFIX_RAN=1` it sets.
+	// never the `LEGION_TEST_PREFIX_RAN=1` it sets, and the invocation as the shell runs it, the
+	// omp's path one shell word.
 	wantProbe := fmt.Sprintf("[legion] checking the controller's Oh My Pi (env (1 argument, not shown) %s) in %s before the daemon mints a capability\n",
-		filepath.Join(c.record, "omp"), filepath.Join(c.defaultDir, "controller"))
+		shellprefix.Word(filepath.Join(c.record, "omp")), filepath.Join(c.defaultDir, "controller"))
 	wantNoApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
 	wantLog := fmt.Sprintf("[legion] starting the controller for demo against %s; state in %s\n", d.url, c.defaultDir)
 	if errb != wantProbe+wantNoApp+wantLog {
@@ -974,8 +990,15 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
-	left, err := filepath.Glob(filepath.Join(c.defaultDir, "secrets", "*-system-prompt.md"))
-	if err != nil || len(left) != 0 {
+	secrets := filepath.Join(c.defaultDir, "secrets")
+	entries, err := os.ReadDir(secrets)
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("*-system-prompt.md", entry.Name()); matched {
+			left = append(left, filepath.Join(secrets, entry.Name()))
+		}
+	}
+	if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(left) != 0 {
 		t.Errorf("prompt files left once both runs ended: %q (%v), want none", left, err)
 	}
 }
@@ -1393,18 +1416,21 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 	}
 }
 
-// A 403 names the URL and the one cause the route has: every Go daemon serves it, since none boots
-// without operator_token_file. Nothing is written and nothing launched.
+// A wrong operator token is refused at the first request it reaches, the state read that comes
+// before the mint: a 403 that names the URL and the credential the state read takes, since every
+// state read presents one (contract entry 20261130025255). Nothing is minted, written or launched.
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
 	code, _, errb := c.run()
-	want := d.url + "/legion/v1/controller/secret: the daemon answered 403 Forbidden: Invalid operator token — the operator token does not match the daemon's operator_token_file\n"
+	want := d.url + "/legion/v1/state: the daemon answered 403: {\"error\":\"Invalid state read credential: present the operator's bearer, the daemon's read-only bearer (state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim\"}" +
+		" — the operator token does not match the daemon's operator_token_file\n"
 	if code != 1 || !strings.HasSuffix(errb, want) {
 		t.Fatalf("legion controller start = %d, stderr %q; want 1 and a refusal ending %q", code, errb, want)
 	}
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
+	c.wantNoMintRequest()
 }
 
 // A daemon from before contract 12 decodes the secret request strictly into an empty body, so it
@@ -1660,7 +1686,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 			testCase.loads(c)
 			code, _, errb := c.run()
 			for _, want := range testCase.want {
-				want = strings.ReplaceAll(want, "@HOME", c.home)
+				want = strings.ReplaceAll(strings.ReplaceAll(want, "file://@HOME", testbin.FileURL(c.home)), "@HOME", c.home)
 				if code != 1 || !strings.Contains(errb, want) {
 					t.Fatalf("legion controller start = %d, stderr %q; want 1 and %q", code, errb, want)
 				}
@@ -1884,7 +1910,7 @@ func TestControllerStartDropsAnInheritedSessionExclusive(t *testing.T) {
 // `dispatch_token_broker` and its Envoy credential wherever no bearer names one, and on a machine
 // where the operator ran `agent-secrets login` it would trade that person's sign-in, found under
 // the operator's HOME, which the controller keeps. So under either Dispatch credential the load
-// probe and the controller are told PERSON_SIGNIN_TRADE=off (controllerPersonTradeVar), and
+// probe and the controller are told PERSON_SIGNIN_TRADE=off (runtime.PersonTradeVariable), and
 // nothing else about how agent-secrets signs: the sign-in directory, the key directory and the
 // helper socket of the operator's shell reach both exactly as that shell has them, so the
 // controller's own agent-secrets reads are signed as they are without the setting.
@@ -2333,7 +2359,7 @@ func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
 	c := newControllerStart(t, d, controllerOptions{})
 	ghDir := filepath.Join(c.defaultDir, "gh")
 	stale := ghconfig.Render("ghs_stale_from_an_earlier_run", "review", time.Now().Add(time.Hour))
-	if _, err := ghconfig.WriteBundle(ghDir, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": stale}}); err != nil {
+	if _, err := ghconfig.WriteBundle(ghDir, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": stale}}, paneuser.Modes{}); err != nil {
 		t.Fatalf("seed the stale gh bundle: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte(stale.Hosts), 0o600); err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -43,7 +44,7 @@ const (
 // fixStartRig is an issue whose task's fix 1 runs beside the step the issue stands in: the record
 // holds the issue, the implementer's phases row at the fix's entry and the fix itself, and the
 // outbox runs over a supervisor of its own, whose machines ask the daemon's own answer whether a
-// task is still its issue's work (workflowRuntime.phaseHolds) and adopt a phase task's working copy
+// task is still its issue's work (workflowRuntime.stepStands) and adopt a phase task's working copy
 // under the role's App as the daemon wires them (adoptingAsTheDaemonDoes). The implementer's agent
 // answers on a fake connection of its own, and its log is kept.
 type fixStartRig struct {
@@ -75,8 +76,13 @@ func newFixStartRig(t *testing.T, stands func(*record.Issue)) *fixStartRig {
 		t.Fatalf("claim token: %v", err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: fixStartIssue, Role: claim.RoleImplementer, Claim: token,
-			Entry: fixStartEntry, EntryTask: fixStartTask, EntryRaisedAt: time.Now().UTC()}); err != nil {
+		// The implementer's entry, the fix's, is its run's (recordtest.SeedEntry), as the fix's
+		// start raises it: its phases row holds none.
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: fixStartIssue, Role: claim.RoleImplementer, Claim: token}); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, fixStartIssue, claim.RoleImplementer,
+			record.RunEntry{Entry: fixStartEntry, Task: fixStartTask}, time.Now().UTC()); err != nil {
 			return err
 		}
 		fix := record.TaskFix{Issue: fixStartIssue, Generation: 1, Task: "default", Fix: 1, State: record.FixReading,
@@ -90,7 +96,7 @@ func newFixStartRig(t *testing.T, stands func(*record.Issue)) *fixStartRig {
 		t.Fatalf("record the implementer's entry and the running fix: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records, log: quietLogger()}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records, log: quietLogger()}).stepStands
 	// The two deps a phase task's adopting send needs, and not the background read: this
 	// supervisor is built over no store (newOutboxSupervisor), and no agent of the rig reports
 	// background work, so the read would have nothing to answer from (adoptingWithNoBackgroundRead).
@@ -100,9 +106,9 @@ func newFixStartRig(t *testing.T, stands func(*record.Issue)) *fixStartRig {
 	logs := &syncBuffer{}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + fixStartIssue}, nil
-		},
+		}},
 	}
 	if got := readIssue(t, pool, fixStartIssue); got.RunningFix != 1 {
 		t.Fatalf("the record names running fix %d, want 1: the case's own premise", got.RunningFix)
@@ -176,9 +182,9 @@ func (r *fixStartRig) tookTheTask(row record.OutboxRow) {
 
 // sentTheFixsTask holds that the fix's task the implementer's claim took reaches its agent once
 // the claim is ready, whatever phase the issue stands in. The machine's own fence of the send asks
-// the daemon's answer with the task's fix (workflowRuntime.phaseHolds), so the task is not retired
-// for the phase the issue stands in; and the send adopts first, naming the fix's head and the move,
-// under the implementer's App, before the agent is prompted with the fix's task.
+// the daemon's answer with the task's fix (workflowRuntime.stepStands, fixStands), so the task is
+// not retired for the phase the issue stands in; and the send adopts first, naming the fix's head
+// and the move, under the implementer's App, before the agent is prompted with the fix's task.
 func (r *fixStartRig) sentTheFixsTask() {
 	t := r.t
 	t.Helper()
@@ -237,12 +243,13 @@ func (r *fixStartRig) finishedByTheFence(line string, fix int) {
 }
 
 // A fix's start names phase implementing while the issue stands in reviewing, the step beside it.
-// The start fence holds it to the fix instead of the phase (record.PhaseHolds): with fix 1 running,
-// the start passes, and the implementer's claim takes the fix's task, with the row and the fix's
-// entry; once the claim is ready, the machine's fence of the send holds it to the fix too, and the
-// task reaches the agent after an adoption that names the fix's head. The controls are the same
-// start of no fix, which the fence finishes as it finishes any start of a phase the issue has left,
-// and a start of fix 1 once fix 1 ended, which it finishes too, with a line that names the fix.
+// The start fence holds it to the fix instead of the phase (outboxStartStands, fixStands): with
+// fix 1 running, the start passes, and the implementer's claim takes the fix's task, with the row
+// and the fix's entry; once the claim is ready, the machine's fence of the send holds it to the
+// fix too, and the task reaches the agent after an adoption that names the fix's head. The
+// controls are the same start of no fix, which the fence finishes as it finishes any start of a
+// phase the issue has left, and a start of fix 1 once fix 1 ended, which it finishes too, with a
+// line that names the fix.
 func TestAFixStartRunsWhileTheIssueIsInReviewing(t *testing.T) {
 	t.Parallel()
 

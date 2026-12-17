@@ -155,7 +155,7 @@ type unreadHolderClaims struct {
 	reads int
 }
 
-func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _ string) ([]record.HolderClaim, error) {
+func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _, _ string) ([]record.HolderClaim, error) {
 	s.reads++
 	var quotient int
 	if err := tx.QueryRow(ctx, "select 1/0").Scan(&quotient); err != nil {

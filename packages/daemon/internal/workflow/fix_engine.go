@@ -33,22 +33,22 @@ func (e *Engine) takeOwedMerge(ctx context.Context, tx pgx.Tx, pass *fixPass, nu
 	return nil
 }
 
-// reviewBesideFix is ReviewBesideFix of issue as the fact's transaction holds it.
+// reviewBesideFix is ReviewBesideFix of s's task as the fact's transaction holds it.
 func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	issue, w := s.issue, s.walk
 	if !w.Stored {
 		return "", nil
 	}
-	step, ok := standingStep(w, issue)
+	step, ok := standingStep(s)
 	if !ok || step.typ != plan.TypeReview || step.place.Kind != record.PlaceStep {
 		return "", nil
 	}
-	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
-	if err != nil || start.Run != record.RunOpen || start.StartCommit == "" {
+	run, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+	if err != nil || run.Mark != record.RunOpen || run.StartCommit == "" {
 		return "", err
 	}
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil || fix.StartedAt == nil || start.BesideFix != fix.Fix {
+	if err != nil || fix == nil || fix.StartedAt == nil || run.BesideFix != fix.Fix {
 		return "", err
 	}
 	if fix.State != record.FixRunning {
@@ -60,14 +60,14 @@ func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, s TaskScope) (s
 			return "", nil
 		}
 	}
-	return start.StartCommit, nil
+	return run.StartCommit, nil
 }
 
 // ReviewBesideFix is the commit the running review step of issue's task started at, where the
 // task's latest fix (record.Store.LatestFix) has started, ran beside that step's run, and the
 // task's branch stands where that fix left it. The step started while the fix read its job or ran
 // (bindBesideFix), or the fix started while the step ran (tellStepsOfFix); both are marked on the
-// step's start (record.StepStart.BesideFix), so no clock decides it. It is "" otherwise: an issue
+// step's run (record.Run.BesideFix), so no clock decides it. It is "" otherwise: an issue
 // with no record or no plan rows, one that stands in no step of type review, a run of that step
 // that has ended or names no start commit, a task whose latest fix has not started, a step that
 // started after that fix ended, and a head no fix made.

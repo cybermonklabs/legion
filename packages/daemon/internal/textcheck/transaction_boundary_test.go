@@ -81,6 +81,11 @@ var allowances = []allowance{
 	// transaction, taken with pg_try_advisory_lock and given back with pg_advisory_unlock.
 	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
 	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
+	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
+	// only outside a transaction, on the build's own connection. Its other statements run in
+	// read-only TransactWiths on that connection.
+	{"internal/store", "concurrently", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
@@ -375,14 +380,17 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact.
-// Each takes a context first and answers, as its first result, that context with its hooks added,
-// so the context it answers is still in the body's commit scope. A derivation no body uses is not
-// admitted: the body that first needs one names it here.
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
+// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
+// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
+// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
+// context with its hooks or its value added, so the context it answers is still in the body's
+// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
+// here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
 	modulePath + "/internal/intake.beforeNextFact",
+	modulePath + "/internal/intake.withRecording",
 }
 
 // bodyContexts is what R4 admits as a context argument in one transaction body: the body's own

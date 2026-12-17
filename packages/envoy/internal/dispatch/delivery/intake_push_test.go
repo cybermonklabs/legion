@@ -3,10 +3,12 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -43,6 +45,21 @@ func (r *recordingPushes) recorded() []recordedPush {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.pushes)
+}
+
+// failingPushes is a PushImports whose first failures calls answer an error, as the importer's
+// Pushed does when its read of the sources fails, and which records every push it is handed.
+type failingPushes struct {
+	recordingPushes
+	failures atomic.Int32
+}
+
+func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
+	_ = f.recordingPushes.Pushed(ctx, repo, branch)
+	if f.failures.Add(-1) >= 0 {
+		return errors.New("read the architecture sources: the test refuses it")
+	}
+	return nil
 }
 
 // pushEnvelope is the one envelope Envoy's webhook publishes for GitHub's push of ref to
@@ -100,7 +117,7 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	}
 	fake := newFakeGitHub(t)
 	pushes := &recordingPushes{}
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, NewAttributor())
 	intake.pushes = pushes
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -152,5 +169,41 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	})
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("minted %d installation tokens, want none: no envelope of this test is one the intake reads GitHub for", mints)
+	}
+}
+
+// A push the importer could not take, because its read of the sources failed, is handed back to
+// NATS rather than acknowledged, and the importer is handed it again at its redelivery: the
+// envelope is the push's only record once GitHub saw its delivery succeed, and the importer's pass
+// leaves a source a recent sync covers unread for an hour. The redelivery's hand-over succeeds, and
+// the envelope is acknowledged then. It fails where the intake acknowledges a push the importer
+// refused.
+func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	redeliverHeadWritesSoon(t)
+	// The second delivery must be the hand-back's, so the server's own redelivery at the ack wait
+	// never comes inside the run.
+	ackWaitPastTheRun(t)
+	natsClient := intakeTestClient(t)
+	pushes := &failingPushes{}
+	pushes.failures.Store(1)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.pushes = pushes
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	branch := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if err := natsClient.Publish(branch); err != nil {
+		t.Fatalf("publish %s: %v", branch.Topic, err)
+	}
+	waitFor(t, func() bool { return len(pushes.recorded()) >= 2 }, func() string {
+		return fmt.Sprintf("the importer was handed %+v, want the push twice: once refused, and again at the redelivery the hand-back asked for", pushes.recorded())
+	})
+	awaitAcknowledged(t, natsClient)
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
 	}
 }

@@ -352,7 +352,7 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", "GitHub token exchange failed")
 		return
 	}
-	app, err := appauth.AppRoleFor(claim.RoleController, nil)
+	app, err := appauth.AppRoleFor(claim.RoleController, nil, appauth.Planned{})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the controller's GitHub App")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", err.Error())
@@ -463,14 +463,18 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 // (controllerSkills), which no read of GitHub repeats here.
 func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	if err := m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	}); err != nil {
+	})
+	if !ended {
+		return
+	}
+	defer decided()
+	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
@@ -534,13 +538,20 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 }
 
 // controllerSessionRegistered is the one authentication of a controller session against its
-// record: the current capability's registration, naming this session, whose secret hashes to the
-// recorded one. controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it.
-// The record holds the session as the store keeps it, so the caller's is compared as the store
-// would keep it (storetext.Text).
+// record: the controller's secret (controllerSecretHeld), held by the session the record names.
+// controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it. The record
+// holds the session as the store keeps it, so the caller's is compared as the store would keep it
+// (storetext.Text).
 func controllerSessionRegistered(stored controller.Record, session, secret string) bool {
-	return stored.Registered() && stored.Session == storetext.Text(session) &&
-		subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
+	return controllerSecretHeld(stored, secret) && stored.Session == storetext.Text(session)
+}
+
+// controllerSecretHeld is the one check of a secret against the controller's record: the current
+// capability's registration, whose secret hashes to the recorded one. controllerSessionRegistered
+// adds the session to it, and a state read presenting the controller token in Legion-Claim
+// (readsState) checks the bearer by it alone.
+func controllerSecretHeld(stored controller.Record, secret string) bool {
+	return stored.Registered() && subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
 }
 
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record
@@ -566,7 +577,7 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	c := m.Claim()
-	got, stale := s.staleClaim(c)
+	got, stale := s.staleClaim(r.Context(), c)
 	if !stale {
 		return false
 	}

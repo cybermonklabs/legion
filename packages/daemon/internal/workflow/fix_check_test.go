@@ -273,9 +273,9 @@ var vfixRows = []vfixRow{
 	{8, "changes after the fix ended with no commit", "changes_requested", true, fixHead, wayReturn, phase.Implementing, claim.RoleImplementer, reviewingImplementing},
 }
 
-// runRow walks one row: the fix starts beside the review, then the review ends with row's decision
-// of fixHead, before or after the fix's end at row's head.
-func runRow(t *testing.T, row vfixRow) {
+// runVFixRow walks one row: the fix starts beside the review, then the review ends with row's
+// decision of fixHead, before or after the fix's end at row's head.
+func runVFixRow(t *testing.T, row vfixRow) {
 	r := newVFix(t, "implementer", "tester", "reviewer")
 	r.toReview()
 	r.fixStartsBesideTheReview()
@@ -349,7 +349,7 @@ func runRow(t *testing.T, row vfixRow) {
 func TestVFix(t *testing.T) {
 	t.Parallel()
 	for _, row := range vfixRows {
-		t.Run(fmt.Sprintf("case %d: %s", row.n, row.name), func(t *testing.T) { runRow(t, row) })
+		t.Run(fmt.Sprintf("case %d: %s", row.n, row.name), func(t *testing.T) { runVFixRow(t, row) })
 	}
 
 	t.Run("case 10: the check fails while the tester runs, and the testing step passes", func(t *testing.T) {
@@ -453,7 +453,7 @@ func TestVFix(t *testing.T) {
 		r := newVFix(t, "implementer", "tester", "reviewer")
 		r.toReview()
 
-		r.ciFails(formerHead, "k-ci")
+		r.ciFails(leftHead, "k-ci")
 
 		assertStrings(t, "the fixes", r.fixes(), nil)
 		assertStrings(t, "the failures", r.failures(), nil)

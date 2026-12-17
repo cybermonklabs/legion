@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -26,7 +27,7 @@ func reopensAt(head string, d time.Duration) intake.PullRequestOpened {
 func wantOwed(t *testing.T, pool *pgxpool.Pool, when string, want claim.Role) {
 	t.Helper()
 	issue := storedIssue(t, pool, "LEGION-208")
-	ask, owed := record.OwedMergeForward(recordedPR(t, pool, issue.Key), record.StandsAt(issue))
+	ask, owed := record.OwedMergeForward(recordedPR(t, pool, issue.Key), issue, nil, record.StandsAt(issue))
 	if owed != (want != "") || (owed && ask.Asked() != want) {
 		t.Fatalf("%s the recorded merge forward is %+v (owed %t), want it owed to %q", when, ask, owed, want)
 	}
@@ -158,7 +159,7 @@ func TestTheAskOfImplementingReopenedInItsRetroQueuesNothing(t *testing.T) {
 	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
 	confirmsConflict(t, pool, &record.BaseRules{Unread: "HTTP 502"})
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
+		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the implementer's completion the issue is in %s, want retro", got)
 	}
@@ -273,10 +274,13 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 		{closeHead: forwardHead},
 		{planned: true, closeHead: forwardHead},
 	} {
-		t.Run(fmt.Sprintf("plan rows=%t/close at %s", tc.planned, tc.closeHead), func(t *testing.T) {
+		t.Run(fmt.Sprintf("own plan=%t/close at %s", tc.planned, tc.closeHead), func(t *testing.T) {
 			t.Parallel()
 			var pool *pgxpool.Pool
-			task := ""
+			// The read names the task of the pull request's row: a of the owner's plan, or the one
+			// task of today's plan (plan.DefaultTask), which the seed of an issue with no plan of its
+			// own writes.
+			task := plan.DefaultTask
 			if tc.planned {
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester", "reviewer")
 				task = "a"
@@ -343,11 +347,11 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			}
 			wantOwed(t, pool, "after the reopen", "")
 			for _, commit := range []string{conflictHead, headThree} {
-				if _, refused := mergedForwardRefusal(storedIssue(t, pool, "LEGION-208"), task, claim.RoleTester, phase.Testing, commit, &reopened); !refused {
+				if _, refused := mergedForwardRefusal(storedIssue(t, pool, "LEGION-208"), task, nil, claim.RoleTester, phase.Testing, commit, &reopened); !refused {
 					t.Fatalf("the completion fence accepted %s after the reopen, want both the new and earlier ordinary landings fenced", commit)
 				}
 			}
-			if _, refused := mergedForwardRefusal(storedIssue(t, pool, "LEGION-208"), task, claim.RoleTester, phase.Testing, forwardHead, &reopened); refused {
+			if _, refused := mergedForwardRefusal(storedIssue(t, pool, "LEGION-208"), task, nil, claim.RoleTester, phase.Testing, forwardHead, &reopened); refused {
 				t.Fatal("the completion fence refused the reopened current head")
 			}
 			if tc.closeHead == forwardHead {

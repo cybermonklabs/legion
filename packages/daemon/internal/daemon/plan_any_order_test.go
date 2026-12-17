@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -32,16 +32,11 @@ import (
 
 // A plan in another order than the default steps' runs to done: the issue whose plan is
 // `implementer reviewer tester` launches its implementer, its reviewer and its tester in that order.
-// The tester's step fails on its check's state at the head it tested and its completion through
-// the completion route, the tester's row keeping the handoff record and that head, the tester's
-// notice of the move back naming that head and the check as fields, and the implementer takes the
-// task again in the session it registered, with no launch of its own, the task carrying the reason
-// that notice gives and the version of the handoff record the tester's row holds. The tester's
-// session writes its report three times before the record its completion names, so that record
-// is version 4, a number the implementer's task carries only where it names the record. The
-// reviewer and the tester then run again, the tester's pass moves the issue to merging with the
-// retro beside the merge, the retro rates the plan, and the merge ends the walk at done. The
-// control is a second issue given the same steps as `implementer tester reviewer`: it launches
+// The tester fails the task through the completion route, and the implementer takes it again in
+// the session it registered, with no launch of its own, told the tester's handoff record. The
+// reviewer and the tester then run again, the tester's pass moves the issue to merging
+// with the retro beside the merge, the retro rates the plan, and the merge ends the walk at done.
+// The control is a second issue given the same steps as `implementer tester reviewer`: it launches
 // its tester before its reviewer, and the same check of the order must fail.
 func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Parallel()
@@ -52,10 +47,6 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Reviewing)
 	r.runStep("reviewer", answerPass, phase.Testing)
-	tester := r.worker(claim.RoleTester)
-	for range 3 {
-		r.writeHandoff(tester.session, "test")
-	}
 	r.runStep("tester", answerFail, phase.Implementing)
 	r.implementAfterTheTestersFail()
 	r.runStep("reviewer", answerPass, phase.Testing)
@@ -77,51 +68,65 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
 }
 
-// implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed step
-// returned to it: the tester's row holds its handoff record and the head it tested, and the
-// tester's one phase-finished notice of the move back, as the architect's topic received it, names
-// as fields that head and k1, the check that does not pass there, with its state and reason. The
-// claim that implemented the task takes the task in the session it registered, with no launch
-// after its first, and the task it takes carries the reason that notice gives and the version of
-// the handoff record the tester's row holds: the reason is read from the notice and the version
-// from the row, each found in the task as a value, and no word of the task is compared with a
-// literal. The implementer's first task, taken before the tester wrote anything, and the reason
-// carry no such version, nor is it the pull request's number, so a task that names no record of
-// the tester's fails here. It implements again, and the task moves on to its reviewer.
+func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
+	for i, tc := range []struct {
+		name  string
+		steps []string
+		fail  int
+	}{
+		{"joined defaults with a tester failure", ownerStepsDefault, 2},
+		{"joined defaults with reviewer changes", ownerStepsDefault, 3},
+		{"reviewer first with reviewer changes", []string{"planner", "implementer", "reviewer", "tester", "acceptance:owner"}, 2},
+	} {
+		r.on(r.issues[i].key)
+		t.Logf("%s: %s", r.key, tc.name)
+		version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: r.key, Generation: 1, Task: stepplan.DefaultTask, BlockText: "The project's default steps.",
+			StepsByDefault: true, State: record.TaskWaiting}
+		reviewerFirst := tc.steps[2] == "reviewer"
+		if reviewerFirst {
+			version.Version, version.Source, version.GivenBy = 1, record.PlanSourceOwner, r.token(claim.RoleArchitect)
+			version.ArtifactID = r.document("plan.md", planOf("planner", "implementer", "reviewer+tester", "acceptance:owner"))
+			task.Task, task.PlanVersion, task.StepsByDefault = "a", 1, false
+			task.BlockText = "Make the change the issue asks for."
+		}
+		seedStoredReviewJoin(t, r.st.Pool(), version, task, reviewerFirst)
+		r.openGate(phase.Planning)
+		answers := []stepAnswer{answerPass, answerPass, answerPass, answerPass}
+		answers[tc.fail] = answerFail
+		r.walkSteps(tc.steps, answers...)
+		r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
+	}
+}
+
+// implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
+// verdict returned to it: the tester's row holds its record and the verdict fail, and the claim
+// that implemented the task takes it in the session it registered, with no launch after its
+// first, its task naming the tester's handoff record and the command that reads it. A task names
+// no tester's verdict (workflow's effects_tasks.go): the record holds the tester's report. It
+// implements again, and the task moves on to its reviewer.
 func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	t := r.t
 	t.Helper()
 	tested := r.phaseOf(claim.RoleTester)
-	if tested.HandoffRecord == "" || tested.HandoffCommit != stepRecordsHead {
-		t.Fatalf("%s's tester row holds the handoff record %q and the head %q after its step failed, want a record and %s: this check proves nothing",
-			r.key, tested.HandoffRecord, tested.HandoffCommit, stepRecordsHead)
-	}
-	var back []record.Notice
-	testwait.Eventually(t, r.key+"'s tester's phase-finished notice of the move back on its architect's topic", func() bool {
-		back = nil
-		for _, notice := range r.testerNotices(r.key) {
-			if notice.WaitsFor == "" {
-				back = append(back, notice)
-			}
-		}
-		return len(back) > 0
-	})
-	if want := []record.FailingCheck{{Check: "k1", State: "no", Reason: "fail"}}; len(back) != 1 || back[0].Phase != phase.Testing ||
-		back[0].Head != stepRecordsHead || !slices.Equal(back[0].Failing, want) || len(back[0].Waiting) != 0 {
-		t.Fatalf("%s's tester's phase-finished notices of the move back = %+v, want one with the head %s and failing %+v", r.key, back, stepRecordsHead, want)
+	if tested.HandoffRecord == "" || tested.Verdict != "fail" {
+		t.Fatalf("%s's tester row holds the handoff record %q and the verdict %q after it failed the task, want a record and fail: this check proves nothing",
+			r.key, tested.HandoffRecord, tested.Verdict)
 	}
 	implementer := r.worker(claim.RoleImplementer)
-	task := implementer.take().Message
-	if back[0].Reason == "" || !strings.Contains(task, back[0].Reason) {
-		t.Fatalf("%s's implementer took the task %q, which does not carry the reason %q its tester's notice of the move back gives", r.key, task, back[0].Reason)
+	told := implementer.take().Message
+	for _, want := range []string{
+		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d);", tested.HandoffVersion, r.key, tested.HandoffVersion),
+		fmt.Sprintf("the newest version of that record: dispatch handoff-read --issue %s --phase test.", r.key),
+	} {
+		if !strings.Contains(told, want) {
+			t.Fatalf("%s's implementer was told %q after the tester failed the task, want the tester's report %q", r.key, told, want)
+		}
 	}
-	taken, version, pr := implementer.tasksTaken(), tested.HandoffVersion, r.pullRequest()
-	if len(taken) < 2 || carriesNumber(taken[0], version) || carriesNumber(back[0].Reason, version) || (pr != nil && pr.Number == version) {
-		t.Fatalf("%s's tester's row holds its record at version %d, which the implementer's first task %q, the reason %q or the pull request %+v carries already: this check proves nothing",
-			r.key, version, taken[0], back[0].Reason, pr)
-	}
-	if !carriesNumber(task, version) {
-		t.Fatalf("%s's implementer took the task %q, which does not carry %d, the version of the handoff record %q its tester's row holds", r.key, task, version, tested.HandoffRecord)
+	if strings.Contains(told, "Tester's verdict") {
+		t.Fatalf("%s's implementer was told %q after the tester failed the task, want no tester's verdict: the tester's record holds its report", r.key, told)
 	}
 	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
 		t.Fatalf("%s's implementer was launched %v by the time it took the task again, want its first launch alone: it starts again in its session", r.key, launches)
@@ -130,13 +135,6 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 		t.Fatalf("%s's implementer holds the session %q when it takes the task again, want %q, the one it implemented in", r.key, got, implementer.session)
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-}
-
-// carriesNumber says whether s carries n as a number of its own: a run of digits that spells n
-// with no letter or digit beside it, so the 4 of `#42`, of `k4`, of a commit or of an issue key's
-// prefix is not n.
-func carriesNumber(s string, n int) bool {
-	return slices.Contains(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), strconv.Itoa(n))
 }
 
 // launchedInOrder says whether the daemon first launched the workers of the walk's issue in the
@@ -223,7 +221,7 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 	var pr *record.PullRequest
 	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequest(ctx, tx, r.key)
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the pull request of %s: %v", r.key, err)
@@ -322,13 +320,16 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before leaves, every migration applied, seeded with
-// the walk's issue and the control in reviewing on the plan `implementer reviewer`
+// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
+// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
 // (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
 // Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
+	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
+	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 16
@@ -365,6 +366,9 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	r.control, r.walks = r.walks[1], r.walks[:1]
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
 		r.exec("delete from "+table+" where issue = $1", r.control.key)
+	}
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("upgrade the owner-plan release's rows: %v", err)
 	}
 	// Dispatch holds no check of these issues: their heads' sets are empty, so a task's end waits
 	// for no CI (noChecksAt).

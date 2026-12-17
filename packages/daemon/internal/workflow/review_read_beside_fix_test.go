@@ -30,23 +30,23 @@ func (r *fixRig) listedReviewOfX() intake.PullRequestReview {
 }
 
 // listRead is the judgement of review that the daemon's read of the list makes before it applies
-// one (daemon's reviewToApply): the session of the reviewer's claim (ReviewerSession) and the
-// commit the review step started at beside a fix (ReviewBesideFix), read in one read-only
-// transaction, then RefusesRound of review against the pull request's record. It answers that
-// commit and the refusal.
+// one (daemon's reviewToApply): the review's pull request as the record holds it, the session of
+// the reviewer of that pull request's task (ReviewerSession) and the commit the review step
+// started at beside a fix (ReviewBesideFix), read in one read-only transaction, then RefusesRound
+// of review against the pull request's record. It answers that commit and the refusal.
 func (r *fixRig) listRead(review intake.PullRequestReview) (string, RoundRefusal) {
 	r.t.Helper()
 	var session, besideFix string
 	var pr *record.PullRequest
 	if err := store.TransactWith(r.t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if pr, err = r.engine.store.PullRequest(ctx, tx, "LEGION-208"); err != nil {
+		if pr, err = r.engine.pullRequest(ctx, tx, review.Repo, review.Number); err != nil || pr == nil {
 			return err
 		}
-		if session, err = r.engine.ReviewerSession(ctx, tx, "LEGION-208"); err != nil {
+		if session, err = r.engine.ReviewerSession(ctx, tx, *pr); err != nil {
 			return err
 		}
-		besideFix, err = r.engine.ReviewBesideFix(ctx, tx, "LEGION-208")
+		besideFix, err = r.engine.ReviewBesideFix(ctx, tx, pr.Issue)
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the reviewer's session and the commit beside the fix: %v", err)

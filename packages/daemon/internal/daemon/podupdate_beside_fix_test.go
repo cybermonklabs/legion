@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -82,10 +83,12 @@ func (r *podUpdateRig) inTx(what string, write func(ctx context.Context, tx pgx.
 
 // seedBesideTask writes the plan of the rig's issue: task a, which fixes its CI, with the steps
 // implementer, tester, reviewer and the owner's acceptance, standing at place in phase p, and its
-// pull request open at besideX.
+// pull request open at besideX. The plan replaces the run's default plan the rig seeded
+// (seedRunningPlan, which ends that plan's open run), and task a is moved to place running with no
+// run of place started, so the first start of place a test makes is its start 1; the seed in p
+// then finds the task standing there and starts no run of its own (recordtest.SeedAt).
 func (r *podUpdateRig) seedBesideTask(place int, p phase.Phase) {
 	r.t.Helper()
-	r.movesTo(p)
 	r.inTx("seed task a", func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: podUpdateIssue, Generation: 1, Version: 1, ArtifactID: "plan-" + podUpdateIssue,
 			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: podUpdateStart.Add(-time.Hour)}
@@ -97,15 +100,20 @@ func (r *podUpdateRig) seedBesideTask(place int, p phase.Phase) {
 			{Issue: podUpdateIssue, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review"},
 			{Issue: podUpdateIssue, Generation: 1, Task: "a", Position: 4, Role: "acceptance", AgentKey: "owner", Type: "review"},
 		}
-		if err := r.records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := seedRunningPlan(ctx, tx, r.records, v, tasks, steps, nil, nil); err != nil {
 			return err
 		}
-		if err := r.records.MoveTask(ctx, tx, podUpdateIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning); err != nil {
+		task := storedTaskID(r.t, tx, r.records, podUpdateIssue, 1, "a")
+		if err := r.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := r.records.AssignTaskBranch(ctx, tx, task); err != nil {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: podUpdateIssue,
 			Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(podUpdateIssue), HeadSHA: besideX, Failing: []string{}})
 	})
+	r.movesTo(p)
 }
 
 // openFix writes fix 1 of task a for the check k-ci failed at besideX, at the implementer's place:
@@ -125,24 +133,35 @@ func (r *podUpdateRig) openFix(state record.FixState) {
 }
 
 // seededStart counts one start of place for role's claim with the store's writers, open, and, where
-// branch is not "", binds it beside fix 1 to branch (MarkStepBesideFix, SetStepPushBranch).
+// branch is not "", binds it beside fix 1 to branch (MarkStepBesideFix, SetStepPushBranch). An
+// open run of place ends first, as a start settles the open run of its own place (workflow's
+// settleStart).
 func (r *podUpdateRig) seededStart(place int, step, typ string, role claim.Role, branch string) {
 	r.t.Helper()
 	at := besidePlace(place)
 	started := podUpdateStart.Add(-5 * time.Minute)
 	r.inTx("count a start of "+step, func(ctx context.Context, tx pgx.Tx) error {
-		var starts int64
-		if _, err := r.records.RaiseStepStarts(ctx, tx, podUpdateIssue, at, func(count int64) record.StepRecord {
-			starts = count
-			return record.StepRecord{ID: workflow.StepID(podUpdateIssue, 1, at, count), Task: "a", Step: place, Kind: record.PlaceStep,
-				Role: step, Type: typ, Agent: string(r.tokens[role]), Generation: 1, StartedAt: &started}
-		}); err != nil || branch == "" {
+		latest, found, err := r.records.LatestRun(ctx, tx, podUpdateIssue, at)
+		if err != nil {
 			return err
 		}
-		if err := r.records.MarkStepBesideFix(ctx, tx, podUpdateIssue, at, starts, 1); err != nil {
+		if found && latest.Mark == record.RunOpen {
+			if _, _, err := r.records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
+				return err
+			}
+		}
+		run, err := r.records.StartRun(ctx, tx, storedTaskID(r.t, tx, r.records, podUpdateIssue, 1, "a"), at.TaskPlace(),
+			record.RunStart{Claim: r.tokens[role], StartedAt: started, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(podUpdateIssue, 1, ref.Place(), ref.Starts()), Task: "a", Step: place, Kind: record.PlaceStep,
+					Role: step, Type: typ, Agent: string(r.tokens[role]), Generation: 1, StartedAt: &started}
+			}})
+		if err != nil || branch == "" {
 			return err
 		}
-		return r.records.SetStepPushBranch(ctx, tx, podUpdateIssue, at, starts, branch)
+		if err := r.records.MarkStepBesideFix(ctx, tx, run.Ref, 1); err != nil {
+			return err
+		}
+		return r.records.SetStepPushBranch(ctx, tx, run.Ref, branch)
 	})
 }
 
@@ -266,8 +285,10 @@ func (r *podUpdateRig) startStanding() {
 	if issue.Phase != phase.Accepting {
 		// The worker takes no carried slot here: this rig moves the issue into its phase
 		// itself, so no promotion of a re-admitted tree carries one. The start's first
-		// answer says whether the issue is held, which this rig never leaves it.
-		if err := startPromoted(r.ctx, r.pool, r.engine, issue, workflow.RoleFor(issue.Phase)); err != nil {
+		// answer says whether the issue is held, which this rig never leaves it. Task a's
+		// line names the role of testing and reviewing as today's line does
+		// (recordtest.LineRole).
+		if err := startPromoted(r.ctx, r.pool, r.engine, issue, recordtest.LineRole(issue.Phase)); err != nil {
 			r.t.Fatalf("start the step of %s: %v", issue.Phase, err)
 		}
 		return
@@ -313,28 +334,38 @@ func (r *podUpdateRig) latestFix() record.TaskFix {
 	return *fix
 }
 
-// startAt is the latest start of place of task a (record.Store.StepStarts).
-func (r *podUpdateRig) startAt(place int) record.StepStart {
+// startAt is the latest run of place of task a (record.Store.LatestRun), the zero Run where the
+// place has none.
+func (r *podUpdateRig) startAt(place int) record.Run {
 	r.t.Helper()
-	var start record.StepStart
+	var run record.Run
 	r.inTx(fmt.Sprintf("read the start of place %d", place), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		start, err = r.records.StepStarts(ctx, tx, podUpdateIssue, besidePlace(place))
+		run, _, err = r.records.LatestRun(ctx, tx, podUpdateIssue, besidePlace(place))
 		return err
 	})
-	return start
+	return run
 }
 
 // endStart ends the open run of place at besideX, as the end of its step does
-// (record.Store.EndStepStart), and fails where the place has no open run.
+// (record.Store.EndRun), and fails where the place has no open run.
 func (r *podUpdateRig) endStart(place int) {
 	r.t.Helper()
 	r.inTx(fmt.Sprintf("end the run of place %d", place), func(ctx context.Context, tx pgx.Tx) error {
-		_, ended, err := r.records.EndStepStart(ctx, tx, podUpdateIssue, besidePlace(place), besideX)
-		if err == nil && !ended {
-			err = fmt.Errorf("place %d of task a has no open run to end", place)
+		run, found, err := r.records.LatestRun(ctx, tx, podUpdateIssue, besidePlace(place))
+		if err != nil {
+			return err
 		}
-		return err
+		ended := false
+		if found && run.Mark == record.RunOpen {
+			if _, ended, err = r.records.EndRun(ctx, tx, run.Ref, besideX); err != nil {
+				return err
+			}
+		}
+		if !ended {
+			return fmt.Errorf("place %d of task a has no open run to end", place)
+		}
+		return nil
 	})
 }
 
@@ -499,7 +530,7 @@ func TestAnUpdateAfterTheFixEndsKeepsEachOpenStepsBranch(t *testing.T) {
 				t.Fatalf("fix 1 after its end = %+v, want it ended at %s with its way still to take (Way 0)", fix, besideY)
 			}
 			own := besideBranch(t, tc.role)
-			if start := rig.startAt(tc.place); start.Run != record.RunOpen || start.PushBranch != own {
+			if start := rig.startAt(tc.place); start.Mark != record.RunOpen || start.PushBranch != own {
 				t.Fatalf("the start of the %s after fix 1 ended = %+v, want it open and bound to %s", tc.role, start, own)
 			}
 			if entry := rig.entryOf(tc.role); tc.role == claim.RoleArchitect && entry != 0 {
@@ -534,7 +565,7 @@ func TestAnUpdateAfterTheFixEndsKeepsEachOpenStepsBranch(t *testing.T) {
 		rig := newBesideRig(t)
 		rig.seedBesideTask(2, phase.Testing)
 		rig.startStanding()
-		if start := rig.startAt(2); start.Starts != 1 || start.Run != record.RunOpen || start.PushBranch != "" {
+		if start := rig.startAt(2); start.Ref.Starts() != 1 || start.Mark != record.RunOpen || start.PushBranch != "" {
 			t.Fatalf("the tester's start with no fix = %+v, want start 1 open and bound to no branch", start)
 		}
 		wantPushes(t, rig.askedPushes(besideRoles...), map[claim.Role]supervise.UpdatePush{})
@@ -548,7 +579,7 @@ func TestAnUpdateAfterTheFixEndsKeepsEachOpenStepsBranch(t *testing.T) {
 		rig.endFix()
 		rig.endStart(2)
 		own := besideBranch(t, claim.RoleTester)
-		if start := rig.startAt(2); start.Run != record.RunEnded || start.PushBranch != own {
+		if start := rig.startAt(2); start.Mark != record.RunEnded || start.PushBranch != own {
 			t.Fatalf("the tester's ended start = %+v, want it ended with its binding %s still on it", start, own)
 		}
 		wantPushes(t, rig.askedPushes(besideRoles...), map[claim.Role]supervise.UpdatePush{})
@@ -562,7 +593,7 @@ func TestAnUpdateAfterTheFixEndsKeepsEachOpenStepsBranch(t *testing.T) {
 		rig.endFix()
 		rig.endStart(2)
 		rig.startStanding()
-		if start := rig.startAt(2); start.Starts != 2 || start.Run != record.RunOpen || start.PushBranch != "" {
+		if start := rig.startAt(2); start.Ref.Starts() != 2 || start.Mark != record.RunOpen || start.PushBranch != "" {
 			t.Fatalf("the tester's later start = %+v, want start 2 open and bound to no branch", start)
 		}
 		wantPushes(t, rig.askedPushes(besideRoles...), map[claim.Role]supervise.UpdatePush{})

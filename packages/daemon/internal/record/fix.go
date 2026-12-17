@@ -27,7 +27,7 @@ const (
 	// (Issue.RunningFix).
 	FixReading FixState = "reading"
 	// FixRunning is a fix whose entry is raised on the implementer's phases row (TaskFix.Entry):
-	// its task is the work of its issue whatever phase the issue stands in (PhaseHolds).
+	// its task is the work of its claim whatever phase the issue stands in (supervise.Deps.StepStands).
 	FixRunning FixState = "running"
 	// FixEnded is a fix that is over, however it ended (TaskFix.Result, TaskFix.Way).
 	FixEnded FixState = "ended"
@@ -198,7 +198,7 @@ func (s *Postgres) RecordBesidePush(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // FixAt is fix number fix of task, in any state, nil where the store holds none: the fix a step's
-// bound branch beside a fix names (StepStart.PushBranch), whichever fix of the task is the latest.
+// bound branch beside a fix names (Run.PushBranch), whichever fix of the task is the latest.
 func (s *Postgres) FixAt(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, fix int) (*TaskFix, error) {
 	stored, err := scanFix(tx.QueryRow(ctx, `select `+fixColumns+` from task_fixes
 		where `+fixKey+` and fix = $4`, issue, int64(generation), task, fix))

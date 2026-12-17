@@ -68,7 +68,7 @@ func (e *Engine) fixRule(ctx context.Context, tx pgx.Tx, key string) error {
 //     some fix took already needs nothing. No second fix starts while one is open.
 //   - the task stands at its retro or its merge: the failure goes to the merger, which reads
 //     GitHub, and nothing else is done.
-//   - the task is held at its end (atTaskEnd): where no fix ran for the check at that head and
+//   - the task is held at its end (atTaskEndOf): where no fix ran for the check at that head and
 //     the task takes a fix and has an implementation step, a fix starts (openFix); a task with no
 //     implementation step stops, once for all the checks that fail there (stopAtFailedChecks);
 //     else its owner is told once (endFailure).
@@ -156,17 +156,20 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		return err
 	}
 	failure := record.CIFailure{Issue: issue.Key, Generation: issue.Generation, Task: w.Task, Check: state.Check, Head: pass.head, At: e.now()}
+	// Where the task stands is its own (walkScope), never the issue's copy of its phase.
+	at, hold := walkScope(issue, w).standing()
+	standsAt, atEnd := record.StandsAtOf(at, hold), atTaskEndOf(at, hold)
 	switch {
 	case pass.open != nil:
 		return e.joinFix(ctx, tx, pass, state, row, failure)
-	case record.StandsIn(issue, phase.Retro, phase.Merging) && !atTaskEnd(issue):
+	case (standsAt == phase.Retro || standsAt == phase.Merging) && !atEnd:
 		if row != nil {
 			return nil
 		}
 		failure.WentTo = record.CIFailureToMerger
 		_, err := e.store.PutCIFailure(ctx, tx, failure)
 		return err
-	case atTaskEnd(issue):
+	case atEnd:
 		return e.endFailure(ctx, tx, pass, state, row, failure)
 	case !w.Stored || !pass.fixesCI || row != nil:
 		return nil
@@ -194,7 +197,7 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 	return nil
 }
 
-// endFailure is the fix rule's branch of a task held at its end (atTaskEnd) with no fix open,
+// endFailure is the fix rule's branch of a task held at its end (atTaskEndOf) with no fix open,
 // row being the failure's row at the head, nil for none. A fix runs once for each check at each
 // head, and the end is judged by the row's fix and whether its owner was told, never by whether a
 // row exists, so a row of the implementer's or the merger's blocks neither: where no fix ran for
@@ -280,9 +283,10 @@ func noStepTakesTheWork(w Walk) bool {
 // ciFailedNotice is the ci-failed notice to the owner of issue, on w, the walk of its run, of
 // check failing at head where no fix takes it, why saying what keeps a fix from it: what failed,
 // and the owner's acts (acts, ciActsOf): the move back, and the stop of its task only where that
-// stop is taken. The check is quoted, as tellChecks quotes a check's name (strconv.Quote).
+// stop is taken. The check is quoted, as tellChecks quotes a check's name (strconv.Quote). Its
+// phase is where w's task stands (walkScope).
 func ciFailedNotice(issue record.Issue, w Walk, check, head, why string, acts ciActs) record.Notice {
-	return record.Notice{Kind: "ci-failed", Role: claim.RoleArchitect, Phase: record.StandsAt(issue), Reason: fmt.Sprintf(
+	return record.Notice{Kind: "ci-failed", Role: claim.RoleArchitect, Phase: walkScope(issue, w).standsAt(), Reason: fmt.Sprintf(
 		"Check %s fails at %s of task %s of %s, and %s. Decide with the person: %s.", strconv.Quote(check), head, w.Task, issue.Key, why, acts.decide())}
 }
 
@@ -365,7 +369,10 @@ func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, place in
 	if err := e.enqueue(ctx, tx, issue.Key, record.FixJobRead{Generation: issue.Generation, Task: w.Task, Fix: number, Check: check, Head: pass.head}); err != nil {
 		return err
 	}
-	if record.HeldFor(issue, record.HoldForCI) {
+	if walkScope(issue, w).heldFor(record.HoldForCI) {
+		// The task held at its end for its CI is held for its fix from then on (holdTask takes the
+		// new reason and keeps where the hold is from), and the issue is written where its tasks put
+		// it (putScope).
 		s, err := e.scopeOf(ctx, tx, issue, w.Task)
 		if err != nil {
 			return err
@@ -373,17 +380,14 @@ func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, place in
 		if err := e.holdTask(ctx, tx, &s, record.HoldForFix); err != nil {
 			return err
 		}
-		next := *s.issue.Hold
-		next.Reason = record.HoldForFix
-		s.issue.Hold = &next
 		if _, err := e.putScope(ctx, tx, &s); err != nil {
 			return err
 		}
-		pass.issue = s.issue
+		pass.issue, pass.w = s.issue, s.walk
 	}
 	pass.open = &fix
 	e.logOnCommit(ctx, "workflow: a failed CI check starts a fix beside the task's steps", "issue", issue.Key, "task", w.Task,
-		"fix", number, "check", check, "head", pass.head, "place", place, "phase", issue.Phase)
+		"fix", number, "check", check, "head", pass.head, "place", place, "phase", walkScope(pass.issue, pass.w).at())
 	return nil
 }
 
@@ -490,7 +494,7 @@ func (e *Engine) copyMoveAfterFix(ctx context.Context, tx pgx.Tx, issue record.I
 	case !fixMadeCommits(*fix):
 		return "", nil, nil
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, w.ID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -518,7 +522,7 @@ func (e *Engine) fixNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, n 
 	var walk Walk
 	var found *record.TaskFix
 	for _, s := range scopes {
-		if !s.walk.Stored || issue.ViewTask != "" && s.walk.Task != issue.ViewTask {
+		if !s.walk.Stored {
 			continue
 		}
 		fix, err := e.store.RunningFix(ctx, tx, issue.Key, issue.Generation, s.walk.Task)
@@ -565,7 +569,7 @@ func (e *Engine) fixClaimFailed(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || fix == nil {
 		return false, err
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, w.ID)
 	if err != nil {
 		return false, err
 	}
@@ -588,7 +592,7 @@ func (e *Engine) fixClaimFailed(ctx context.Context, tx pgx.Tx, issue record.Iss
 	case wayOn:
 		next = "Each step keeps its result."
 	}
-	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact),
+	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: walkScope(issue, w).at(), Failure: noticeFailure(fact),
 		Reason: fixClaimFailedReason(*fix, failure, besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix), next)})
 }
 
@@ -657,7 +661,7 @@ func (e *Engine) endFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 	// The way can finish before the synchronize arrives, and a later fix can
 	// replace this one as latest, so the ask must retain its own disposition.
 	if fixMadeCommits(*fix) {
-		pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, fix.Task)
+		pr, err := e.store.PullRequestOfTask(ctx, tx, w.ID)
 		if err != nil {
 			return err
 		}
@@ -668,18 +672,24 @@ func (e *Engine) endFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: fix.Place}
 	if _, role, typ, ok := stepOfWalk(w, place); ok && recordsSteps(issue) {
 		at := place.StepPlace(w.Task)
-		drawn, err := e.variantOf(ctx, tx, issue.Key)
+		run, ran, err := e.store.LatestRun(ctx, tx, issue.Key, at)
 		if err != nil {
 			return err
 		}
-		if _, err := e.endRun(ctx, tx, issue.Key, at, end, func(start record.StepStart) record.StepRecord {
-			return stepWrite(issue, drawn, at, role, typ, start.Agent, start.Starts)
-		}); err != nil {
-			return err
+		if ran && run.Mark == record.RunOpen {
+			drawn, err := e.variantOf(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if _, err := e.endRun(ctx, tx, run, end, func(ended record.Run) record.StepRecord {
+				return stepWrite(issue, drawn, at, role, typ, string(ended.Claim), ended.Ref.Starts())
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	e.logOnCommit(ctx, "workflow: a fix ends", "issue", issue.Key, "task", fix.Task, "fix", fix.Fix, "result", fix.Result,
-		"check", fix.Check, "head", fix.Head, "endHead", fix.EndHead, "returnTo", fix.ReturnTo, "phase", issue.Phase)
+		"check", fix.Check, "head", fix.Head, "endHead", fix.EndHead, "returnTo", fix.ReturnTo, "phase", walkScope(issue, w).at())
 	return e.afterFix(ctx, tx, issue, w, nil)
 }
 
@@ -704,7 +714,7 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	if runs, err := e.taskStepRuns(ctx, tx, issue, w); err != nil || runs {
 		return err
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, w.ID)
 	if err != nil {
 		return err
 	}
@@ -735,7 +745,7 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 				return err
 			}
 		}
-		return e.mergeForwardAfterFix(ctx, tx, issue.Key, w.Task)
+		return e.mergeForwardAfterFix(ctx, tx, w.ID)
 	}
 	ctx = context.WithValue(context.WithValue(ctx, wayMoveKey{}, wayMove{moveTo: moveTo}), moverKey{}, mover{fix: fix.Fix})
 	fixWalk := w
@@ -748,7 +758,7 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	if err := e.moveFromHold(ctx, tx, s, record.TaskPlace{Kind: record.PlaceStep, Position: place}, steps[fix.Place-1], handoff, pr, wayMoveReason(*fix)); err != nil {
 		return err
 	}
-	return e.mergeForwardAfterFix(ctx, tx, issue.Key, w.Task)
+	return e.mergeForwardAfterFix(ctx, tx, w.ID)
 }
 
 // wayMoveReason is the reason of the move the way after fix makes (afterFix), which the started
@@ -782,13 +792,15 @@ func earlierReturn(stored, reported int) int {
 }
 
 // moveFromHold is the one move that returns a held task, and the move of the way after a fix
-// (afterFix): where issue is held for its fix or its CI (fixOrCIHold), the phase the hold stands
-// in is put back and the hold cleared in one write; then, where target is another phase than
-// that one, the task moves back to target on TriggerBackward, which transition counts as a return
-// by the pair of the two phases, firing the deployment's hooks there. Where target is the phase
-// the issue stands in, no row moves the task: the step there starts again as a return to it, its
-// task naming handoff's report, and the return is counted by the pair (rerunFrom, target), the act
-// that sends the task back being the fix's, out of its step into the step after it.
+// (afterFix): where s's task is held for its fix or its CI (fixOrCIHoldOf, on the task's own
+// standing), the task is released (releaseTask) and the issue written where its tasks put it
+// (putScope), in one write; then, where target is another place than the one the task stands at,
+// the task moves back to target on TriggerBackward, which transition counts as a return by the pair
+// of the two phases, firing the deployment's hooks there. Where target is the place the task stands
+// at, no row moves the task: the step there starts again as a return to it, its task naming
+// handoff's report, and the return is counted by the pair (rerunFrom, target), the act that sends
+// the task back being the fix's, out of its step into the step after it. pr is the task's own pull
+// request, which that start names (decidedPull).
 func (e *Engine) moveFromHold(ctx context.Context, tx pgx.Tx, s TaskScope, target record.TaskPlace, rerunFrom phase.Phase, handoff record.PhaseRow,
 	pr *record.PullRequest, reason string) error {
 	current, err := e.scopeAgain(ctx, tx, s)
@@ -796,18 +808,16 @@ func (e *Engine) moveFromHold(ctx context.Context, tx pgx.Tx, s TaskScope, targe
 		return err
 	}
 	s = current
-	issue, w := s.issue, s.walk
-	from := issue.Phase
-	if fixOrCIHold(issue) {
+	from := s.at()
+	if fixOrCIHoldOf(s.standing()) {
 		if err := e.releaseTask(ctx, tx, &s); err != nil {
 			return err
 		}
-		s.issue.Phase, s.issue.Hold = record.StandsAt(issue), nil
 		if _, err := e.putScope(ctx, tx, &s); err != nil {
 			return err
 		}
-		issue, w = s.issue, s.walk
 	}
+	issue, w := s.issue, s.walk
 	if target != w.Place {
 		return e.transition(ctx, tx, s, TriggerBackward, target, handoff, pr, moveWhy{Reason: reason})
 	}
@@ -816,14 +826,12 @@ func (e *Engine) moveFromHold(ctx context.Context, tx pgx.Tx, s TaskScope, targe
 		return err
 	}
 	role := w.endingRole(to)
-	if _, err := e.clearHandoff(ctx, tx, issue, w, role); err != nil {
+	if err := e.clearHandoff(ctx, tx, issue, w, role); err != nil {
 		return err
 	}
-	report, err := startReport(issue, handoff, pr)
-	if err != nil {
-		return err
-	}
-	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: report, StartReason: reason, StepWaitFrom: from, StartMovedBack: true}); err != nil {
+	report := startReport(issue, handoff, priorReportsOf(w))
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: report, StartReason: reason, StepWaitFrom: from, StartMovedBack: true},
+		decidedPull(pr)); err != nil {
 		return err
 	}
 	return e.queueMovedNews(ctx, tx, issue)
@@ -866,8 +874,8 @@ func fixWayOf(fix record.TaskFix, steps int, taskHead string) (way fixWay, place
 // taskStepRuns says whether a step of w's task runs: the latest run of one of its places is open.
 func (e *Engine) taskStepRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (bool, error) {
 	for place := range w.Steps {
-		start, err := e.store.StepStarts(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: place + 1})
-		if err != nil || start.Run == record.RunOpen {
+		run, _, err := e.store.LatestRun(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: place + 1})
+		if err != nil || run.Mark == record.RunOpen {
 			return err == nil, err
 		}
 	}

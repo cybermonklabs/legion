@@ -1,9 +1,10 @@
 // Codex's pre-approved `dispatch` MCP tool (`src/codex/codex-server.ts`):
 // - runs only subcommands explicitly allowed in `DISPATCH_TOOL_COMMANDS`, refusing unknown
 //   subcommands by default and refusing any subcommand or option that starts a caller-named host
-//   process, replaces the shared sign-in, writes a caller-named host file, or acts as another
-//   session; the configured sign-in's routine refresh still uses the CLI's own lock and save path;
-// - classifies every subcommand the bundled `dispatch.js` exposes under all three host-boundary
+//   process, replaces the shared sign-in, writes a caller-named host file, prints a live
+//   credential, or acts as another session; the configured sign-in's routine refresh still uses
+//   the CLI's own lock and save path;
+// - classifies every subcommand the bundled `dispatch.js` exposes under all four host-boundary
 //   rules, so a newly added subcommand fails the suite until classified;
 // - attributes every call only to Codex's calling thread (`_meta.threadId`), so no tool argument,
 //   stdin, file or `dispatch api` call can write as another session.
@@ -67,7 +68,8 @@ beforeAll(async () => {
   if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
 })
 
-/** Parses the subcommand names listed by `dispatch --help` (`Usage: dispatch <command> [flags]`). */
+/** Parses the subcommand names listed by `dispatch --help` (`Usage: dispatch <command> [flags]`),
+ *  a name of more than one word whole: its words are one space apart, and two spaces end it. */
 function parseHelpSubcommands(help: string): string[] {
   const lines = help.split("\n")
   const headerIndex = lines.findIndex((line) => line.startsWith("Usage: dispatch "))
@@ -75,7 +77,7 @@ function parseHelpSubcommands(help: string): string[] {
   const names: string[] = []
   for (const line of lines.slice(headerIndex + 1)) {
     if (line.trim() === "") break
-    const match = /^ {2}([a-z][a-z0-9-]*)\s{2,}/.exec(line)
+    const match = /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)\s{2,}/.exec(line)
     if (match?.[1] === undefined) throw new Error(`unexpected dispatch --help line: ${line}`)
     names.push(match[1])
   }
@@ -245,7 +247,7 @@ const OTHER_THREAD = "thread-victim-9999"
 describe("Codex dispatch tool subcommand classification", () => {
   const scratch = temporaryDirectory("codex-dispatch-classify")
 
-  test("classifies every subcommand of bundled dispatch.js under process, sign-in, and host-file rules", async () => {
+  test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
     const cliSubcommands = await readBundledDispatchSubcommands(scratch)
     const specSubcommands = [
       ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
@@ -257,11 +259,12 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect([...cliSubcommands].sort()).toEqual([...specSubcommands].sort())
     expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual([...cliSubcommands].sort())
 
-    // Each of the three rules is null or a stated reason, and the tool runs exactly the commands
-    // whose three rules are all null. Each refused option is a flag its command really takes,
+    // Each of the four rules is null or a stated reason, and the tool runs exactly the commands
+    // whose four rules are all null. Each refused option is a flag its command really takes,
     // refused in both spellings.
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
-      expect(dispatchToolRefusal([name]) === undefined).toBe(dispatchCommandAllowed(entry))
+      const argv = name.split(" ")
+      expect(dispatchToolRefusal(argv) === undefined).toBe(dispatchCommandAllowed(entry))
       if (entry.refusedOptions === undefined) continue
       const tool = toolForCommand(name)
       expect(tool).toBeDefined()
@@ -269,10 +272,16 @@ describe("Codex dispatch tool subcommand classification", () => {
       const flags = new Set(commandFlags(tool))
       for (const flag of Object.keys(entry.refusedOptions)) {
         expect(flags.has(flag)).toBe(true)
-        expect(dispatchToolRefusal([name, flag, "x"])).toContain(flag)
-        expect(dispatchToolRefusal([name, `${flag}=x`])).toContain(flag)
+        expect(dispatchToolRefusal([...argv, flag, "x"])).toContain(flag)
+        expect(dispatchToolRefusal([...argv, `${flag}=x`])).toContain(flag)
       }
     }
+
+    // The two predicates above read one table, so a command both read wrongly passes them: the
+    // command that prints a live credential is refused by name, in its own reason.
+    expect(
+      dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
+    ).toContain("prints this machine's live Envoy credential")
   })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
@@ -405,6 +414,17 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal(["whoami"])).toBeUndefined()
     expect(dispatchToolRefusal(["api", "--path", "/api/v1/whoami"])).toBeUndefined()
     expect(dispatchToolRefusal(["result", "--issue", "DSP-1", "--check", "k1"])).toBeUndefined()
+    // A name of more than one word runs as its own command; `issue` with any other words is the
+    // create, and words of such a name short of its last one name no command.
+    expect(
+      dispatchToolRefusal(["issue", "blocker", "add", "--issue", "DSP-1", "--blocked-by", "DSP-2"]),
+    ).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "blocker", "remove", "--issue", "DSP-1"])).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "--project", "DSP", "--title", "Blocker"])).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "blocker", "move", "--issue", "DSP-1"])).toContain(
+      '"issue blocker move"',
+    )
+    expect(dispatchToolRefusal(["issue", "blocker"])).toContain('"issue blocker"')
 
     expect(dispatchToolRefusal(["proxy", "--socket", "/tmp/x.sock", "--", "true"])).toContain(
       '"proxy"',

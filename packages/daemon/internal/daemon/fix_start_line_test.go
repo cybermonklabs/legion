@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -36,7 +37,7 @@ const (
 // takes a fix, with fix 1 reading its failed CI job at fixLineHead; the engine and the admission a
 // fact is applied through, the outbox's own list of handlers; and the outbox's start executor over
 // a supervisor of its own, whose machines answer whether a task is still its issue's work as the
-// daemon wires them (workflowRuntime.phaseHolds) and adopt the implementer's working copy but
+// daemon wires them (workflowRuntime.stepStands) and adopt the implementer's working copy but
 // leave the reviewer's unchanged, with each agent on a fake connection.
 type fixLineRig struct {
 	t        *testing.T
@@ -63,6 +64,20 @@ func newFixLineRig(t *testing.T) *fixLineRig {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	// The plan is written first, so the seed of the tree in reviewing places task a at the
+	// reviewer's step (recordtest.SeedAt), its implementer's step's run ended and the reviewer's
+	// open.
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: fixLineIssue, Generation: 1, Version: 1, ArtifactID: "plan-" + fixLineIssue, Source: record.PlanSourceOwner,
+			GivenBy: "owner", GivenAt: time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: fixLineIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting, FixesCI: true}}
+		steps := []record.PlanStep{
+			{Issue: fixLineIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: fixLineIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"}}
+		return records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", fixLineIssue, err)
+	}
 	// An admitted tree, as admission leaves a root it promoted: its slot and its lifecycle. Without
 	// them the admission among the fact's handlers reads the tree as not running.
 	seedWorkflowTreeIn(t, st, "legion", record.Issue{Key: fixLineIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -77,25 +92,18 @@ func newFixLineRig(t *testing.T) *fixLineRig {
 		tokens[role] = token
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: fixLineIssue, Generation: 1, Version: 1, ArtifactID: "plan-" + fixLineIssue, Source: record.PlanSourceOwner,
-			GivenBy: "owner", GivenAt: time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)}
-		tasks := []record.PlanTask{{Issue: fixLineIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting, FixesCI: true}}
-		steps := []record.PlanStep{
-			{Issue: fixLineIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-			{Issue: fixLineIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"}}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, fixLineIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: fixLineIssue, Repo: "acme/widgets", Number: 42,
 			Branch: "legion/" + fixLineIssue, HeadSHA: fixLineHead, MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
 			return err
 		}
+		// Each role's entry 1 is its run's (recordtest.SeedEntry): the reviewer's open run at its
+		// step, and the implementer's ended run at its own; the phases rows hold no entry.
 		for role, token := range tokens {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: fixLineIssue, Role: role, Claim: token, Entry: 1,
-				EntryTask: "the " + string(role) + "'s step", EntryRaisedAt: time.Now().UTC()}); err != nil {
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: fixLineIssue, Role: role, Claim: token}); err != nil {
+				return err
+			}
+			if _, err := recordtest.SeedEntry(ctx, tx, records, fixLineIssue, role,
+				record.RunEntry{Entry: 1, Task: "the " + string(role) + "'s step"}, time.Now().UTC()); err != nil {
 				return err
 			}
 		}
@@ -109,7 +117,7 @@ func newFixLineRig(t *testing.T) *fixLineRig {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 2, "LEGION", log)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records, log: log}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records, log: log}).stepStands
 	// The two deps a phase task's adopting send needs, and not the background read: this
 	// supervisor is built over no store (newOutboxSupervisor), and no agent of the rig reports
 	// background work, so the read would have nothing to answer from (adoptingWithNoBackgroundRead).
@@ -121,9 +129,9 @@ func newFixLineRig(t *testing.T) *fixLineRig {
 	}
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records,
 		supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + fixLineIssue}, nil
-		},
+		}},
 	}
 	return &fixLineRig{t: t, ctx: ctx, pool: pool, records: records, handlers: []intake.Handler{engine, admission}, runner: runner,
 		sup: sup, rt: rt, tokens: tokens, conns: conns, logs: logs}

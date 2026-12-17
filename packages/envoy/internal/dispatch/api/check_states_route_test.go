@@ -45,8 +45,8 @@ func (g *routeGitHub) set(repo, sha string, runs ...map[string]any) {
 	g.runs[strings.ToLower(repo)+"@"+sha] = runs
 }
 
-// newRouteServer is a server of the results route on the rig's database, with the rig's rename
-// pairs, whose GitHub is a routeGitHub.
+// newRouteServer is a server of the results route on the rig's database, whose GitHub is a
+// routeGitHub.
 func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitHub) {
 	t.Helper()
 	github := &routeGitHub{runs: map[string][]map[string]any{}, database: rig.database}
@@ -102,8 +102,8 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitH
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: rig.database, renames: rig.served.deps.Renames,
-		app: &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
+		store: rig.database,
+		app:   &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
 	})
 	return handler, github
 }
@@ -198,8 +198,6 @@ var (
 //     basis of an open one's result), and a fail left at the commit beside the linked repository's
 //     pass is unknown for pass_and_fail there; once it merges there, its merged head stays a basis
 //     and the linked head keeps yes, with nothing published at the merged head;
-//   - a project whose default repository is stored under the old name of a renamed repository
-//     places a pass naming no repository at the head under the new name;
 //   - an issue whose parent chain loops resolves to no repository, and a pass at a head of another
 //     repository counts there by its commit alone;
 //   - of two blocks naming one job, the one holding a recorded fail is decided by it and the other
@@ -288,17 +286,6 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		if at := eventsAt(events, own, eachHeadH1); len(at) != 0 {
 			t.Fatalf("the merge published %v at the merged head, want nothing", eventLines(at))
 		}
-	})
-
-	t.Run("a default repository stored under a renamed repository's old name", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesTwoChecks, checkStatesRigOptions{pairs: []store.RepoRename{{From: own, To: "acme/tools"}}})
-		rig.exec(t, `update projects set default_repo = $1 where key = $2`, own, ciJobProject)
-		route, _ := newRouteServer(t, rig)
-		writeHead(t, rig.database, "acme/tools", 70, eachHeadH1, "open", rig.issue)
-		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
-		settleOwed(t, rig)
-		wantBoth(t, "a pass naming no repository", rig, route, "k1", "acme/tools", eachHeadH1, "acme/tools", routeYes)
 	})
 
 	t.Run("an issue whose parent chain loops", func(t *testing.T) {

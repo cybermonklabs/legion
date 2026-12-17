@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,10 +22,9 @@ import (
 // check_states_former_heads_test.go holds the former heads of an issue's open pull requests
 // (pull_request_former_heads) as the head writes leave them, the marks those writes add for the
 // check states settler (check_states_owed), and what the settler computes and publishes at them:
-// which heads a pull request's pushes record as former heads, how its close, merge and reopen end
-// them, and how a rename of its repository carries them. Each write goes through the writer the
-// intake, the delivery reconcile and the read-through share (delivery.UpsertPullRequestHead), as
-// each of them makes it.
+// which heads a pull request's pushes record as former heads, and how its close, merge and reopen
+// end them. Each write goes through the writer the intake, the delivery reconcile and the
+// read-through share (delivery.UpsertPullRequestHead), as each of them makes it.
 
 // The heads of the cases: whole commits in lower-case hex, none GitHub's zero commit.
 var (
@@ -93,7 +91,8 @@ func writeHeadOf(t *testing.T, database *store.Store, repo string, number int, i
 
 // newSettlingMarksRig is newMarksRig whose issues each hold marksVerification as their
 // Verification document, with a settler built of the deps of a second server on its database
-// (newSettlerServer), settled once, so the first settle a case runs is of its own writes.
+// (newSettlerServer), settled once, so the first settle a case runs is of its own writes; its
+// settles tell the rig's stored what they stored.
 func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	t.Helper()
 	r := newMarksRig(t, issues)
@@ -101,7 +100,8 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 		uploadDocument(t, r.handler, fmt.Sprintf("/api/v1/issues/%s-%d", marksProject, n), "verification.md", marksVerification)
 	}
 	awaitSettledDocuments(t, r.database)
-	served, _ := newSettlerServer(t, r.database, settlerServerOptions{})
+	served, _, stored := newSettlerServer(t, r.database, settlerServerOptions{})
+	r.stored = stored
 	callers, err := r.database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -110,15 +110,15 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, r.stored.hooks())
 	r.settle(t)
 	return r
 }
 
-// settle runs the rig's settler until no mark is due and answers the events it published.
+// settle runs the rig's settler until no mark is due and answers the changes it stored.
 func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 	t.Helper()
-	return settleOwedBy(t, r.database, r.settler)
+	return settleOwedBy(t, r.database, r.stored, r.settler)
 }
 
 // subjects is each head a fresh compute of issue's states holds, as commit, with the pull requests
@@ -219,8 +219,8 @@ func abbreviated(commits []string) []string {
 }
 
 // TestAFormerHeadIsAHeadAPushEventNamed holds which heads become former heads of an open pull
-// request (D2 of INFRA-7090): the head a delivered `synchronize` names as its `before`, and nothing
-// else. A push records its `before` and not the head stored before it; a push delivered after the
+// request: the head a delivered `synchronize` names as its `before`, and nothing else. A push
+// records its `before` and not the head stored before it; a push delivered after the
 // delivery reconcile learned a newer head records its `before` alone, and the push's own head is
 // never one; a same-second force push back keeps both heads it replaced, also once the reconcile
 // reads the head back; a duplicate delivery records once and marks nothing more; a head the
@@ -338,8 +338,8 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 }
 
 // TestAPullRequestsFormerHeadsEndWithItsOpenLifetime holds the end of a pull request's former
-// heads to its open lifetime (D2 of INFRA-7090): a merge and a close end them, a reopen ends those
-// of the lifetime before it, and a push belongs to the lifetime only when it is strictly after the
+// heads to its open lifetime: a merge and a close end them, a reopen ends those of the lifetime
+// before it, and a push belongs to the lifetime only when it is strictly after the
 // later of the close and the reopen, in whatever order the events arrive. A reopen that ends a
 // former head another pull request's open head shares marks the issue from the reopen alone, and a
 // close of a pull request an issue links marks that issue; each publishes the head's new state
@@ -430,8 +430,6 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, []string{"ACME-2"})
 		r.settle(t)
 		r.requireSubjects(t, "the reopen of #84", "ACME-1", repo, map[string][]int{formerA: {85}, formerB: {84}})
-		// The state at A moves from the reopen alone where only #84's CI record proved it there:
-		// TestALinkedIssuePublishesBeforeTheRenamePassRewritesTheHeadRow holds that with k3.
 	})
 
 	t.Run("a close of a linked pull request at a shared head marks the linking issue", func(t *testing.T) {
@@ -629,8 +627,7 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
-	// Not parallel: rows 5a and 5b must read their records before ciShortTTL.
-	// Every child calls t.Parallel() first and runs only beside this parent's other children.
+	t.Parallel()
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -879,194 +876,32 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	}
 	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		wantCISuccess(t, "k3 at H1", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		settleOwed(t, rig)
 		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		wantEvents(t, "the former head H1 once its record expired", eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	})
 	t.Run("5b a former pull request's key expires beside an open one's at the same head", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
-		awaitPutsApart(t, rig.ci, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 71, eachHeadH1, "other-job", 702, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		pushHead(t, rig.database, ciJobRepository, 71, "", eachHeadH1, rig.issue, formerSecond(20))
 		wantCISuccess(t, "k3 at H1 from #70's key", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		at := eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1)
 		if len(at) != 1 || at[0].state() == "yes" {
 			t.Fatalf("k3 at H1 once #70's key expired: %v, want one event that is not yes", eventLines(at))
 		}
-	})
-}
-
-// TestALinkedIssuePublishesBeforeTheRenamePassRewritesTheHeadRow: acme/widgets is renamed to
-// acme/tools, and the boot's rename pass has not rewritten the head rows yet. The rig's issue
-// holds a pull request of acme/tools by its external link alone, the head row still under
-// acme/widgets and credited to nobody.
-//
-//  1. With the link under either name, a tester's pass of k1 and k3's success in the record under
-//     acme/widgets each mark the issue, and the settler publishes both at (acme/tools, H1), with
-//     no call to GitHub; LinkedPullRequests answers the link once, under the canonical name, while
-//     HeadsAttributedTo finds the row under the old one.
-//  2. With a row under each name, acme/widgets#70 at H1 and acme/tools#70 at H2, only
-//     (acme/tools, H2) is an open head.
-//  3. The lifetime of the pull request is that of all its rows: acme/tools#70 closed and reopened
-//     at T, so a former head stored under acme/widgets at T-1s is of the lifetime before, and a
-//     result there publishes nothing, while one at a former head under acme/tools at T+1s
-//     publishes.
-//  4. A delayed reopen of acme/tools#70, already open at H2, ends the former head H1 stored under
-//     acme/widgets, which alone proved k3 at H1 beside acme/tools#71: the reopen alone publishes
-//     #71's new state there, and other/repo#70's former head stays.
-//  5. A row inserted under the canonical name displaces the old name's row: one credited to
-//     another issue takes the pull request from the issue the old row was credited to, and a
-//     closed one takes it from an issue that holds the old row by its link, each publishing the
-//     state #71 keeps alone at H1 from the insert alone.
-//
-// It fails at main, which has no settler.
-func TestALinkedIssuePublishesBeforeTheRenamePassRewritesTheHeadRow(t *testing.T) {
-	t.Parallel()
-	pairs := []store.RepoRename{{From: "acme/widgets", To: "acme/tools"}}
-	at := formerSecond(100)
-
-	for _, link := range []string{"acme/widgets", "acme/tools"} {
-		t.Run("a link under "+link+" to a row under the old name", func(t *testing.T) {
-			t.Parallel()
-			rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{pairs: pairs})
-			rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-				rig.issue, "https://github.com/"+link+"/pull/70")
-			storeHead(t, rig.database, "acme/widgets", 70, eachHeadH1, "open", "", at)
-			settleOwed(t, rig)
-			linked, err := rig.served.deps.Attributor.LinkedPullRequests(t.Context(), rig.database.Pool, rig.issue)
-			if err != nil || len(linked) != 1 || linked[0].Repo != "acme/tools" || linked[0].Number != 70 {
-				t.Fatalf("the pull requests %s links are %v, %v; want acme/tools#70 alone", rig.issue, linked, err)
-			}
-			heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{})
-			if err != nil || len(heads) != 1 || heads[0].Repo != "acme/widgets" || heads[0].LinkedRepo != "acme/tools" {
-				t.Fatalf("the heads of %s are %+v, %v; want the row under acme/widgets, linked as acme/tools", rig.issue, heads, err)
-			}
-			before := lastMark(t, rig.database)
-			storedResult(t, rig, "k1", "tester", "pass", eachHeadH1, "acme/tools")
-			requireMarks(t, marksAfter(t, rig.database, before), []string{rig.issue}, nil)
-			rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 710, "completed", "success", "2026-11-21T10:01:40Z")
-			rig.owe(t, rig.issue)
-			events := settleOwed(t, rig)
-			wantEventSet(t, "a pass of k1 and k3's success at H1", events, stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k3", eachHeadH1, "yes", ""})
-			for _, event := range events {
-				if event.Payload.Repo != "acme/tools" {
-					t.Fatalf("the event %s names %s, want acme/tools", event.line(), event.Payload.Repo)
-				}
-			}
-		})
-	}
-
-	t.Run("a row under each name", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesTwoChecks, checkStatesRigOptions{pairs: pairs})
-		rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-			rig.issue, "https://github.com/acme/tools/pull/70")
-		storeHead(t, rig.database, "acme/widgets", 70, eachHeadH1, "open", "", at)
-		storeHead(t, rig.database, "acme/tools", 70, eachHeadH2, "open", "", at)
-		events := settleOwed(t, rig)
-		wantEventSet(t, "a row under each name", events, stateWant{"k1", eachHeadH2, "no", "no_result"}, stateWant{"k2", eachHeadH2, "no", "no_result"})
-		if got := publishedHeads(t, rig.database, rig.issue); !slices.Equal(got, []string{"acme/tools@" + eachHeadH2}) {
-			t.Fatalf("the published heads are %v, want acme/tools at H2 alone", got)
-		}
-	})
-
-	t.Run("the lifetime of the pull request is that of all its rows", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesTwoChecks, checkStatesRigOptions{pairs: pairs})
-		rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-			rig.issue, "https://github.com/acme/tools/pull/70")
-		storeHead(t, rig.database, "acme/widgets", 70, eachHeadH4, "open", "", at.Add(-time.Hour))
-		storeHead(t, rig.database, "acme/tools", 70, eachHeadH3, "open", "", at.Add(time.Second))
-		rig.exec(t, `update pull_request_heads set closed_at = $1, opened_at = $1 where repo = 'acme/tools' and number = 70`, at)
-		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('acme/widgets', 70, $1, $2), ('acme/tools', 70, $3, $4)`,
-			eachHeadH1, at.Add(-time.Second), eachHeadH2, at.Add(time.Second))
-		settleOwed(t, rig)
-		storedResult(t, rig, "k1", "tester", "pass", eachHeadH1, "acme/tools")
-		if events := settleOwed(t, rig); len(events) != 0 {
-			t.Fatalf("a pass at H1, a former head of the lifetime before the reopen, published %v, want nothing", eventLines(events))
-		}
-		storedResult(t, rig, "k1", "tester", "pass", eachHeadH2, "acme/tools")
-		events := settleOwed(t, rig)
-		wantEvents(t, "a pass at H2, a former head after the reopen", events, stateWant{"k1", eachHeadH2, "yes", ""})
-		if events[0].Payload.Repo != "acme/tools" {
-			t.Fatalf("the event %s names %s, want acme/tools", events[0].line(), events[0].Payload.Repo)
-		}
-	})
-
-	t.Run("a delayed reopen ends an old name's former head from the reopen alone", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{pairs: pairs})
-		const otherHead = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
-		storeHead(t, rig.database, "acme/widgets", 70, eachHeadH4, "open", rig.issue, formerSecond(0))
-		storeHead(t, rig.database, "acme/tools", 70, eachHeadH2, "open", rig.issue, formerSecond(10))
-		storeHead(t, rig.database, "acme/tools", 71, eachHeadH1, "open", rig.issue, formerSecond(0))
-		storeHead(t, rig.database, "other/repo", 70, eachHeadH3, "open", "", formerSecond(0))
-		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('acme/widgets', 70, $1, $2), ('other/repo', 70, $3, $2)`,
-			eachHeadH1, formerSecond(5), otherHead)
-		rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 720, "completed", "success", "2026-11-21T10:00:05Z")
-		if at := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1); len(at) != 1 || at[0].state() != "yes" || !slices.Equal(at[0].Payload.PullRequests, []int{70, 71}) {
-			t.Fatalf("k3 at H1, which acme/widgets#70's record alone proves, published %v, want yes naming [70 71]", eventLines(at))
-		}
-		writeHeadOf(t, rig.database, "acme/tools", 70, rig.issue, prEventOf("reopened", eachHeadH2, 40))
-		events := settleOwed(t, rig)
-		wantEvents(t, "the delayed reopen of acme/tools#70", events, stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
-		if !slices.Equal(events[0].Payload.PullRequests, []int{71}) || events[0].Payload.Repo != "acme/tools" {
-			t.Fatalf("k3 at H1 after the reopen names %s %v, want acme/tools [71]", events[0].Payload.Repo, events[0].Payload.PullRequests)
-		}
-		var kept bool
-		if err := rig.database.Pool.QueryRow(context.Background(),
-			`select exists (select 1 from pull_request_former_heads where repo = 'other/repo' and number = 70 and head_sha = $1)`, otherHead).Scan(&kept); err != nil || !kept {
-			t.Fatalf("other/repo#70's former head is kept: %v, %v; want it kept", kept, err)
-		}
-	})
-
-	t.Run("a canonical row displaces the old name's row from an attributed and a linking issue", func(t *testing.T) {
-		t.Parallel()
-		t.Run("credited to another issue", func(t *testing.T) {
-			t.Parallel()
-			rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{pairs: pairs})
-			other := rig.fileIssue(t, "Another change")
-			storeHead(t, rig.database, "acme/widgets", 70, eachHeadH1, "open", rig.issue, at)
-			storeHead(t, rig.database, "acme/tools", 71, eachHeadH1, "open", rig.issue, at)
-			rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 730, "completed", "success", "2026-11-21T10:01:40Z")
-			if at := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1); len(at) != 1 || at[0].state() != "yes" || at[0].Issue != rig.issue {
-				t.Fatalf("k3 at H1 published %v, want yes on %s", eventLines(at), rig.issue)
-			}
-			storeHead(t, rig.database, "acme/tools", 70, eachHeadH2, "open", other, at.Add(time.Second))
-			events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
-			if len(events) != 1 || events[0].Issue != rig.issue || events[0].state() == "yes" || !slices.Equal(events[0].Payload.PullRequests, []int{71}) {
-				t.Fatalf("after the canonical row credited to %s, k3 at H1 published %v, want one state of %s that is not yes, naming [71]", other, eventLines(events), rig.issue)
-			}
-		})
-		t.Run("closed, beside a linking issue", func(t *testing.T) {
-			t.Parallel()
-			rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{pairs: pairs})
-			for _, url := range []string{"https://github.com/acme/widgets/pull/70", "https://github.com/acme/tools/pull/71"} {
-				rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, rig.issue, url)
-			}
-			storeHead(t, rig.database, "acme/widgets", 70, eachHeadH1, "open", "", at)
-			storeHead(t, rig.database, "acme/tools", 71, eachHeadH1, "open", "", at)
-			rig.ci.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 740, "completed", "success", "2026-11-21T10:01:40Z")
-			if at := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1); len(at) != 1 || at[0].state() != "yes" {
-				t.Fatalf("k3 at H1 published %v, want yes", eventLines(at))
-			}
-			storeHead(t, rig.database, "acme/tools", 70, eachHeadH2, "closed", "", at.Add(time.Second))
-			events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
-			if len(events) != 1 || events[0].state() == "yes" || !slices.Equal(events[0].Payload.PullRequests, []int{71}) {
-				t.Fatalf("after the closed canonical row, k3 at H1 published %v, want one state that is not yes, naming [71]", eventLines(events))
-			}
-		})
 	})
 }
 
@@ -1146,67 +981,5 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 			wantEventSet(t, "the change of "+change.name, eventsAt(settleOwed(t, rig), linked, h7),
 				stateWant{"k1", h7, "no", "no_result"}, stateWant{"k2", h7, "no", "no_result"}, stateWant{"k3", h7, "yes", ""})
 		})
-	}
-}
-
-// TestARenameCarriesAFormerHeadWithItsPullRequest: a push moves acme/widgets#70 from H1 to H2,
-// and the settler publishes there; then the boot's rename pass renames acme/widgets to
-// acme/tools while #70 stays open, and the settler, now of a process booted with the pair,
-// settles the rename. A tester's fail of k1 at H1 then publishes at (acme/tools, H1), and no state
-// stays under the old name. The former head's row itself moved with its pull request's row
-// (on update cascade): it is stored under acme/tools and no longer under acme/widgets. It fails at
-// main, where no former head is stored and no settler publishes.
-func TestARenameCarriesAFormerHeadWithItsPullRequest(t *testing.T) {
-	t.Parallel()
-	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	rig.exec(t, `update projects set default_repo = 'acme/widgets' where key = $1`, ciJobProject)
-	pushHead(t, rig.database, "acme/widgets", 70, "", eachHeadH1, rig.issue, formerSecond(0))
-	pushHead(t, rig.database, "acme/widgets", 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
-	settleOwed(t, rig)
-	if got := publishedHeads(t, rig.database, rig.issue); !slices.Equal(got, []string{"acme/widgets@" + eachHeadH1, "acme/widgets@" + eachHeadH2}) {
-		t.Fatalf("before the rename the published heads are %v, want acme/widgets at H1 and H2", got)
-	}
-
-	pairs := []store.RepoRename{{From: "acme/widgets", To: "acme/tools"}}
-	rig.exec(t, `insert into repo_projects (repo, project, created_by, renamed_to) values ('acme/widgets', $1, '{"kind":"user","id":"alice"}', 'acme/tools')`, ciJobProject)
-	if err := store.RewriteRenamedRepositories(t.Context(), rig.database.Pool, pairs).Err(); err != nil {
-		t.Fatalf("the rename pass: %v", err)
-	}
-	renamed := rig.settler
-	deps := rig.served.deps
-	deps.Renames = refs.NewRenames(pairs)
-	deps.Attributor = delivery.NewAttributor(deps.Renames)
-	renamed = newCheckStatesSettler(deps, renamed.leases, renamed.schedule, checkStatesHooks{})
-	rig.settler = renamed
-	settleOwed(t, rig)
-	if got := publishedHeads(t, rig.database, rig.issue); !slices.Equal(got, []string{"acme/tools@" + eachHeadH1, "acme/tools@" + eachHeadH2}) {
-		t.Fatalf("after the rename the published heads are %v, want acme/tools at H1 and H2 alone", got)
-	}
-
-	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
-	events := settleOwed(t, rig)
-	wantEvents(t, "a fail of k1 at H1 after the rename", events, stateWant{"k1", eachHeadH1, "no", "fail"})
-	if events[0].Payload.Repo != "acme/tools" {
-		t.Fatalf("the event %s names %s, want acme/tools", events[0].line(), events[0].Payload.Repo)
-	}
-	var under []string
-	rows, err := rig.database.Pool.Query(context.Background(), `select repo from pull_request_former_heads where number = 70 and head_sha = $1 order by repo`, eachHeadH1)
-	if err != nil {
-		t.Fatalf("read the former head H1: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var repo string
-		if err := rows.Scan(&repo); err != nil {
-			t.Fatalf("read the former head H1: %v", err)
-		}
-		under = append(under, repo)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the former heads: %v", err)
-	}
-	rows.Close()
-	if !slices.Equal(under, []string{"acme/tools"}) {
-		t.Fatalf("the former head H1 of #70 is stored under %v, want acme/tools alone", under)
 	}
 }

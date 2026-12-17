@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -279,15 +280,20 @@ func (d *ciDaemon) launchingReader(role claim.Role, entry int64) supervise.Claim
 	return c
 }
 
-// entry writes role's phases row of the issue at entry.
+// entry writes role's phases row of the issue under its claim and raises the entry role stands on
+// to entry, on the run whose start raised it (recordtest.SeedEntry): a phase worker's entry is its
+// run's, and its phases row holds none.
 func (d *ciDaemon) entry(role claim.Role, entry int64) {
 	d.t.Helper()
 	token := d.token(d.key, role)
 	if err := store.Transact(d.ctx, d.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.PutPhase(ctx, tx, record.PhaseRow{Issue: d.key, Role: role, Claim: token, Entry: entry,
-			EntryTask: "work", EntryRaisedAt: time.Now().UTC()})
+		if err := d.records.PutPhase(ctx, tx, record.PhaseRow{Issue: d.key, Role: role, Claim: token}); err != nil {
+			return err
+		}
+		_, err := recordtest.SeedEntry(ctx, tx, d.records, d.key, role, record.RunEntry{Entry: entry, Task: "work"}, time.Now().UTC())
+		return err
 	}); err != nil {
-		d.t.Fatalf("write the %s's phases row: %v", role, err)
+		d.t.Fatalf("raise the %s's entry: %v", role, err)
 	}
 }
 

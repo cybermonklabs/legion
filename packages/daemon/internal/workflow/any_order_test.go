@@ -48,8 +48,8 @@ func lastStartOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 // step that comes before it in the task. The step after the owner's acceptance is told the report
 // of the step the owner accepted, which is the reviewer's only in today's order; a planner after
 // the implementer moves the task on into Legion's own retro; and a child's first notice names the
-// phase of its first step. The twin of each: the default steps, which an issue with no plan rows
-// runs, stay as today.
+// phase of its first step. The twin of each: the default steps, the plan an issue that ran with no
+// plan rows takes at the upgrade (seedAt), stay as today.
 func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: the reviewer after the owner's acceptance is told the implementer's report", func(t *testing.T) {
@@ -119,10 +119,10 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 	t.Run("the twin: the default steps' sign-off starts the retro told the review", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
-		stepRoot(t, pool, phase.Accepting)
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim",
+		seedAt(t, pool, stepRoot(t, pool, phase.Accepting), phase.Accepting)
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
 			HandoffRecord: "implement-LEGION-208", HandoffVersion: 3, HandoffCommit: "head"})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 			HandoffRecord: "review-LEGION-208", HandoffVersion: 2, HandoffCommit: "head"})
 		if result := signsOff(t, pool, engine, "LEGION-208"); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
@@ -139,7 +139,8 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		root := stepRoot(t, pool, phase.Planning)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "planner")
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a",
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
 				record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 		})
 		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})

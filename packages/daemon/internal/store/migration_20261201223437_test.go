@@ -384,6 +384,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // to a release that holds that migration does not run that way back. So the test queues a
 // branch-refused notice and controller notice after that way back ran, and block A deletes both.
 //
+// Before the way back the test checks that the store holds check_state_cursors, so the chain it
+// runs takes this release's check-state ways back and the comparison after them covers their drops.
+//
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks. Block A without
 // branch-refused among its notice kinds leaves the two branch-refused rows, and the test fails at
@@ -392,6 +395,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, phaseReturnToVersion)
+	if !tableExists(t, store, "check_state_cursors") {
+		t.Fatal("the store migrated through 20261207134406 lacks check_state_cursors, so the way back runs no check-state migration's way back")
+	}
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
@@ -459,9 +465,6 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, and seeded runs the way back of each above this one first,
-	// newest first, as a rollback past them runs them (runTheWaysBack). This test compares the
-	// store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
@@ -548,7 +551,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
 // version recorded. The migrations it lacks are this one and each migration above it, and the
-// upgrade applies them in version order, as a fresh database does. The test of a migration above
+// upgrade applies them in version order, as a fresh database does. Both then build the indexes of
+// claims the daemon builds once it serves (Store.BuildClaimIndexes). The test of a migration above
 // this one that builds a database through the version below it and migrates it is in that
 // migration's own file (migration_<version>_test.go).
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
@@ -558,6 +562,9 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	migrateThrough(t, upgraded, doneByChecksVersion-1)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database of every migration below 20261201223437: %v", err)
+	}
+	if err := upgraded.BuildClaimIndexes(t.Context()); err != nil {
+		t.Fatalf("build the indexes of claims the daemon builds once it serves: %v", err)
 	}
 	if got, want := schemaShape(t, upgraded), schemaShape(t, fresh); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)

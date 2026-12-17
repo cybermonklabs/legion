@@ -91,7 +91,7 @@ func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
 	fake := newFakeGitHub(t)
 	return &formerHeadsRig{
 		t: t, ctx: ctx, pool: pool, fake: fake, issue: seedHeadIssue(t, ctx, pool, issueNumber),
-		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, unrenamed()),
+		intake: newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor()),
 	}
 }
 
@@ -213,8 +213,8 @@ func orders(events []prEvent) [][]prEvent {
 }
 
 // TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead holds the intake's record of a pull
-// request's former heads to decision B of INFRA-7090: a `synchronize` envelope's `before` is a
-// former head of the pull request while the push belongs to its current open lifetime, which is
+// request's former heads: a `synchronize` envelope's `before` is a former head of the pull request
+// while the push belongs to its current open lifetime, which is
 // while the push's updated_at is strictly after the later of the pull request's last close and its
 // last reopen (closed_at, opened_at), in every order the events can arrive in. Each case delivers
 // its events in each order that can differ, each order on a pull request of its own:
@@ -356,7 +356,7 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 			body := rig.webhook(repo, number, opened(formerH1, at(20)))
 			mustEncode(t, w, body["pull_request"])
 		})
-		if err := unrenamed().RefreshPullRequestHead(rig.ctx, rig.pool, rig.fake.newTestClient(), nil, repo, number, time.Now()); err != nil {
+		if err := NewAttributor().RefreshPullRequestHead(rig.ctx, rig.pool, rig.fake.newTestClient(), nil, nil, repo, number, time.Now()); err != nil {
 			t.Fatalf("the delivery reconcile's read of #%d: %v", number, err)
 		}
 		if row := rig.lifetime(repo, number); row.head != formerH1 || row.headBefore != nil {

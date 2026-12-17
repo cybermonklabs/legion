@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -61,7 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -117,6 +118,12 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// supervising, where set, is handed the supervisor each boot builds and the function that
+	// applies one fact with the workflow's own handlers, once that boot has built both and before
+	// it restores any claim (overrides.supervising): a proof posts an event to a claim's machine
+	// through the supervisor, as the daemon's own passes post one (supervisor.post). Unset, the
+	// boot hands them to nobody, as it does for every other proof.
+	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// headListener builds the listener from this checkout for a proof of an unreleased listener.
 	// The production-pin proofs leave this false.
 	headListener bool
@@ -155,6 +162,19 @@ type rig struct {
 	// root is the top-level test, whose life the daemon's is: a daemon a step restarts must outlive
 	// that step, which r.t is while it runs.
 	root *testing.T
+	// afterPanes are the cleanups a proof gave cleanupAfterPanes.
+	afterPanes []func()
+}
+
+// cleanupAfterPanes registers cleanup to run once the runtime's cleanup has stopped every pane,
+// where a test's own t.Cleanup runs before it, since startRig registers the runtime's first. A
+// server the panes reach, such as a proof's proxy in front of the daemon, closes there:
+// httptest.Server.Close waits for every request it serves, and a pane's request that nothing
+// answers, held by the proxy or forwarded to the daemon's API socket, which the rig holds after
+// the daemon stopped (apiSocket), ends only when its pane stops. These cleanups run last added,
+// first called, each one even when an earlier one fails or panics.
+func (r *rig) cleanupAfterPanes(cleanup func()) {
+	r.afterPanes = append(r.afterPanes, cleanup)
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
@@ -209,7 +229,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
 		// instead be answered by the front itself, with a 502, which is an answer.
-		held, err := testnats.ListenLoopback()
+		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
 		}
@@ -265,6 +285,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
+	// Registered before the runtime, so its cleanup has stopped every pane when this runs
+	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
+	t.Cleanup(func() {
+		for _, cleanup := range r.afterPanes {
+			defer cleanup()
+		}
+	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
@@ -437,11 +464,11 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 		}
@@ -453,14 +480,7 @@ func (r *rig) seed(seeds ...rigSeed) {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, s.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", s.issue, err)
 		}
-		token := r.token(s.issue, s.role)
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: token, Project: r.project, Tree: s.issue, Issue: s.issue, Role: s.role,
-			Generation: 1, State: supervise.StateLaunching,
-			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("record the unfinished launch of %s: %v", token, err)
-		}
+		token := r.admitLaunching(s.issue, s.role)
 		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of an
 		// agent, so the relaunched pane is sent it once it reports ready.
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
@@ -479,6 +499,23 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 	token, err := claim.NewToken(r.project, key, role)
 	if err != nil {
 		r.t.Fatal(err)
+	}
+	return token
+}
+
+// admitLaunching records role's claim on issue, a root, mid-launch, as a launch the boot finds
+// interrupted leaves it: generation 1, launching, with a boot token no process holds, so the boot
+// launches it again. It answers the claim's token.
+func (r *rig) admitLaunching(issue string, role claim.Role) claim.Token {
+	t := r.t
+	t.Helper()
+	token := r.token(issue, role)
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
+		Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+	}); err != nil {
+		t.Fatalf("record the unfinished launch of %s: %v", token, err)
 	}
 	return token
 }
@@ -526,14 +563,15 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 // overrides is the daemon the rig boots: the local runtime's own wiring (daemonOverrides) over the
 // rig's runtime, whose factory also records what the daemon handed it (built), points every shim's
 // worker-shim command at the relay (localRuntime.stream, which agentCommand reads) and hands the
-// daemon's own stream address to the relay; the API listener on the socket the rig holds; and the
-// workflow's App tokens stood in for.
+// daemon's own stream address to the relay; the API listener on the socket the rig holds; the
+// workflow's App tokens stood in for; and, where the proof asks for them (rigOptions.supervising),
+// the supervisor the boot builds and its function that applies a fact, handed to the proof.
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		rt, err := build(ctx, listener, address, apps, repository, st, cached)
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached)
 		if err != nil {
 			return nil, err
 		}
@@ -546,6 +584,7 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.supervising = r.opts.supervising
 	return o
 }
 

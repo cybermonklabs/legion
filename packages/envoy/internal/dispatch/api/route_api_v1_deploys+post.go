@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 		"Use dispatch deploy or send {repo, program, commit, deployed_at?, url?, generation?, image_digest?, " +
 		"config_fingerprint?} directly to this route. generation is an integer of 1 or more; each of the three is " +
 		"optional, and a value that breaks its rule is 400 DEPLOY_INPUT.\n\n" +
-		"Use owner/repo for repo. Dispatch converts it to lowercase and applies known repository renames.\n\n" +
+		"Use owner/repo for repo. Dispatch converts it to lowercase.\n\n" +
 		fmt.Sprintf("program must match %s. commit must have %d lowercase hexadecimal characters.\n\n",
 			deployProgram.String(), resultCommitHexLength) +
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +

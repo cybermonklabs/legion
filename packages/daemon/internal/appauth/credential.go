@@ -24,17 +24,22 @@ import (
 // DEFAULT_OWNER_NOT_INSTALLED (internal/api's controllerGitHubCredential).
 var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App is installed on")
 
-// RoleCredential is a role's gh bundle for repo. The daemon's is GitHubCredential, whose doc is
-// the contract; a runtime reaches it only through a walk's memo (Bundles.Bundle), and a test's
-// stub through BundlesOf.
-type RoleCredential func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
+// RoleCredential is a role's gh bundle for repo on issue, the claim's issue key, minted as the App
+// the role acts as there (RoleApps.Of). GitHubCredential is its one-call form, which tests use;
+// the daemon's runtimes reach a bundle only through a walk's memo (Bundles.Bundle), which
+// GitHubBundles builds over mintAs, the mint GitHubCredential wraps, and a test's stub through
+// BundlesOf or BundlesOver.
+type RoleCredential func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
-// GitHubCredential is the one function every role's gh files come from (RoleCredential)
-// over source: a bundle whose directories (GitHubDirs, built from the same description) each hold
-// one lease of the role's App — AppRoleFor over deployed, the roles the deployment defines, so a
-// role of the deployment's acts as the App its github_app names and a role nothing defines is
-// refused before anything is minted — rendered as gh's hosts.yml and config.yml and named for the
-// App and its expiry so a log can say whose token it wrote. A directory is an owner account and
+// GitHubCredential is every role's gh files (RoleCredential) over source in the form with no memo,
+// which tests call; the daemon's runtimes mint the same files through GitHubBundles, a walk's memo
+// over mintAs, the mint this wraps. A role's files are a bundle whose directories (GitHubDirs, built
+// from the same description) each hold
+// one lease of the role's App — apps.Of on the claim's issue (RoleApps, AppRoleFor), so a role of
+// the deployment's acts as the App its github_app names, a role of the issue's plan as the App of
+// its type there, and a role nothing defines is refused before anything is minted — rendered as
+// gh's hosts.yml and config.yml and named for the App and its expiry so a log can say whose token
+// it wrote. A directory is an owner account and
 // nothing smaller, because a lease is: every token this package mints reaches every repository its
 // installation holds and names no repository at all (INFRA-2543), so the installation is the
 // whole of what a role reaches and the bundle holds at most one directory per owner the role's App
@@ -120,44 +125,70 @@ type RoleCredential func(ctx context.Context, role claim.Role, repo ghrepo.Repos
 // A Manager holds every lease and re-mints it as it nears its expiry, so a launch and every
 // refresh ask GitHub only when a lease turns over, and one lease is minted per scope however many
 // directories carry it: a configured rename's two owner directories hold the one lease.
+//
+// It reads the role's App on the claim's issue (apps.Of) at every ask and mints as it (mintAs); a
+// walk's memo reads that App once per ask and mints as the App it read (GitHubBundles).
 func GitHubCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
-	installed *Installed, left *LeftOut, deployed DeploymentApps, log *slog.Logger) RoleCredential {
-	return func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		appRole, err := AppRoleFor(role, deployed)
+	installed *Installed, left *LeftOut, apps RoleApps, log *slog.Logger) RoleCredential {
+	mint := mintAs(source, served, renames, installed, left, log)
+	return func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := apps.Of(ctx, issue, role)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		layout, err := installedLayout(ctx, source, appRole, role, served, renames, installed, repo)
+		return mint(ctx, app, issue, role, repo)
+	}
+}
+
+// appMint is a role's gh bundle for repo on issue minted as app, the App its caller read the role
+// acting as on issue (RoleApps.Of), which it reads no plan to find again.
+type appMint func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
+
+// mintAs is GitHubCredential's mint once the App is read: the installed layout of app's App for
+// repo, minted at role's permissions (installedLayout, mintBundle).
+func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
+	installed *Installed, left *LeftOut, log *slog.Logger) appMint {
+	return func(ctx context.Context, app AppRole, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		layout, err := installedLayout(ctx, source, app, role, served, renames, installed, repo)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mintBundle(ctx, source, appRole, role, false, layout.dflt, layout, left, log)
+		return mintBundle(ctx, source, app, role, false, layout.dflt, layout, left, log)
 	}
 }
 
 // GitHubBundles is the daemon's source of every role's gh bundle for a runtime
 // (sandbox.Options.GitHubBundles, tmux.Options.GitHubBundles): each call is a fresh memo
-// (Bundles) over GitHubCredential of these arguments, and the memo keys each role over the same
-// deployed. The runtime holds this one value, so the App a walk's memo keys a role by is the App
-// its credential mints that role as.
+// (Bundles) that reads a role's App over apps and mints as that App, as GitHubCredential of these
+// arguments does. The runtime holds this one value, so the App a walk's memo keys a role by is the
+// App it mints that role as.
 func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
-	installed *Installed, left *LeftOut, deployed DeploymentApps, log *slog.Logger) func() *Bundles {
-	return bundlesOver(GitHubCredential(source, served, renames, installed, left, deployed, log), deployed)
+	installed *Installed, left *LeftOut, apps RoleApps, log *slog.Logger) func() *Bundles {
+	return memosOver(mintAs(source, served, renames, installed, left, log), apps)
 }
 
 // BundlesOf is the source of memos over credential for a deployment that defines no role of its
-// own, each keying a role by the App AppRoleFor gives it among Legion's roles: a test's source
-// over a stub of its own. The memo refuses any other role (ErrRoleNotDefined) before credential
-// is asked, so a stub that answers a role of the deployment's is refused rather than keyed by
-// an App its stub may not mint it as.
-func BundlesOf(credential RoleCredential) func() *Bundles { return bundlesOver(credential, nil) }
+// own and an issue whose plan defines none, each keying a role by the App AppRoleFor gives it
+// among Legion's roles: a test's source over a stub of its own. The memo refuses any other role
+// (ErrRoleNotDefined) before credential is asked, so a stub that answers a role of the
+// deployment's or of a plan's is refused rather than keyed by an App its stub may not mint it as.
+func BundlesOf(credential RoleCredential) func() *Bundles { return BundlesOver(credential, RoleApps{}) }
 
-// bundlesOver is the source of memos over credential, each keying a role by the App AppRoleFor
-// gives it over deployed, which must be the deployment's roles credential answers for:
-// GitHubBundles pairs the daemon's own, and BundlesOf a test's stub with none.
-func bundlesOver(credential RoleCredential, deployed DeploymentApps) func() *Bundles {
+// BundlesOver is the source of memos over credential, each keying a role by the App apps gives it
+// on the claim's issue (RoleApps.Of), which must be the App credential answers that role as: a
+// test's stub over the roles of a deployment or of a plan that apps names. credential is asked
+// with no App, so it reads the role's App as it chooses.
+func BundlesOver(credential RoleCredential, apps RoleApps) func() *Bundles {
+	return memosOver(func(ctx context.Context, _ AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		return credential(ctx, issue, role, repo)
+	}, apps)
+}
+
+// memosOver is the source of memos over mint, each keying a role by the App apps gives it, which
+// it then hands mint: GitHubBundles pairs the daemon's own, and BundlesOver a test's stub.
+func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 	return func() *Bundles {
-		return &Bundles{credential: credential, deployed: deployed, built: map[bundleKey]ghconfig.Bundle{}}
+		return &Bundles{mint: mint, apps: apps, built: map[bundleKey]ghconfig.Bundle{}}
 	}
 }
 
@@ -167,12 +198,12 @@ func bundlesOver(credential RoleCredential, deployed DeploymentApps) func() *Bun
 // one for each launch's mint of a tmux pane.
 //
 // It is worth having because a bundle is a function of two things and no more: the App role the
-// claim role runs as (AppRoleFor) and the repository it is built for. The six roles of an issue pod
-// are therefore two bundles, and a role of the deployment shares the bundle of its App's roles,
-// where each build opens with a live read of every page of its App's installations under a fresh
-// JWT (GitHubCredential) — the walk of a twenty-pod project made 120 of those reads a minute where
-// 40 answer every bundle it needs, and a pod's launch made six serial round trips to GitHub before
-// its first role could start.
+// claim role runs as on its issue (RoleApps.Of, AppRoleFor) and the repository it is built for.
+// The six roles of an issue pod are therefore two bundles, and a role of the deployment or of the
+// issue's plan shares the bundle of its App's roles, where each build opens with a live read of
+// every page of its App's installations under a fresh JWT (mintAs) — the walk of a
+// twenty-pod project made 120 of those reads a minute where 40 answer every bundle it needs, and a
+// pod's launch made six serial round trips to GitHub before its first role could start.
 //
 // It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, as
 // INFRA-2543 R2 asks, and what stops is one walk asking the same question four times. A build
@@ -182,24 +213,30 @@ func bundlesOver(credential RoleCredential, deployed DeploymentApps) func() *Bun
 // A controller's bundle is asked for by owner (ControllerCredential) and belongs here not at
 // all: a controller pod and a controller pane hold the one role.
 type Bundles struct {
-	credential RoleCredential
-	deployed   DeploymentApps
-	built      map[bundleKey]ghconfig.Bundle
+	mint  appMint
+	apps  RoleApps
+	built map[bundleKey]ghconfig.Bundle
 }
 
 // bundleKey is what one bundle of a walk is held under: the App role it is minted as and the
-// repository it is built for, lowercased as GitHub compares a repository's two halves.
+// repository it is built for, lowercased as GitHub compares a repository's two halves. The App is
+// the one the ask read (RoleApps.Of), which the build mints as, and nothing read back from the
+// bundle it built.
 type bundleKey struct {
 	app  AppRole
 	repo string
 }
 
-// Bundle is role's gh bundle for repo, built once per App role and repository of the walk: a role
-// of the deployment is held under the App its setting names, beside Legion's roles of that App,
-// and a role nothing defines is AppRoleFor's error before credential is asked. A walk is one
-// goroutine, so the memo needs no lock of its own.
-func (b *Bundles) Bundle(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := AppRoleFor(role, b.deployed)
+// Bundle is role's gh bundle for repo on issue, the claim's issue key, built once per App role and
+// repository of the walk: a role of the deployment is held under the App its setting names, and a
+// role the issue's plan defines under the App of its type there, which wins for a name it defines,
+// each beside Legion's roles of that App; a role nothing defines is RoleApps.Of's error before
+// anything is minted. The memo reads the role's App once per ask (RoleApps.Of), in a transaction
+// of its own (RoleApps.Plan), and mints with that App, reading no plan again: a bundle is held
+// under the App it was minted as, and a version of the plan taken during the build changes nothing
+// of it. A walk is one goroutine, so the memo needs no lock of its own.
+func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	app, err := b.apps.Of(ctx, issue, role)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -207,7 +244,7 @@ func (b *Bundles) Bundle(ctx context.Context, role claim.Role, repo ghrepo.Repos
 	if built, held := b.built[key]; held {
 		return built, nil
 	}
-	built, err := b.credential(ctx, role, repo)
+	built, err := b.mint(ctx, app, issue, role, repo)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -243,7 +280,7 @@ func (b *Bundles) Bundle(ctx context.Context, role claim.Role, repo ghrepo.Repos
 func ControllerCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, log *slog.Logger) runtime.ControllerCredential {
 	return func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-		appRole, err := AppRoleFor(claim.RoleController, nil)
+		appRole, err := AppRoleFor(claim.RoleController, nil, Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}

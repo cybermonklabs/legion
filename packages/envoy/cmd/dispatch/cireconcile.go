@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -97,19 +96,10 @@ func (r *registeredInstance) get() string {
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 //
-// renames is the rename pairs the boot read. The pass and the verify loop read a pull request's
-// rows under every name of its repository and read GitHub under the canonical one
-// (cireconcile.Reconciler.Renames). Each writer a pass binds reads a head's records under each
-// name renames gives the repository beside the name it is asked (cistore.WithWriterAliases,
-// refs.Renames.RepoAliases), as the check states settler's reader does (ciRecordReaders). The
-// carriage decision then uses the same effective waiting state and each record's eligibility for
-// the listener's read requests; aliases supply no carrier, put time or overflow flag
-// (cistore.Writer.CarriesHead). After its heads, each pass reads the CI-results runs an event missed
-// with a reader of CI-results runs (delivery.NewCIResults) built here on the pass's own App client,
-// which reads each project's default repository under those pairs; the pass lists the runs under
-// the same pairs, which it reads from that reader.
+// After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
+// runs (delivery.NewCIResults) built here on the pass's own App client.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -130,7 +120,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, cistore.WithWriterAliases(renames.RepoAliases))
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
 		if err != nil {
 			return nil, err
 		}
@@ -146,8 +136,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
-		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
-		Renames:      renames,
+		CIResults:    delivery.NewCIResults(database.Pool, github),
 	}, nil
 }
 
@@ -174,11 +163,10 @@ func newCIRecords(client *bus.Client, opts ...cistore.ReaderOption) *windowCIRec
 // one each, so neither's lookup reaches the other. window is the merge window reconcile's
 // (delivery.NewWindowReconcile): it reads the one key a head's identity builds, as it always has.
 // settler is the check states settler's (api.Deps.CIRecords): it reads every key of the head under
-// any case of the repository's name and under each name renames gives the repository
-// (cistore.WithSettlerLookup, refs.Renames.RepoAliases), since the listener keys a record by the
-// name as each webhook spells it and keeps a record written before a rename under the old name.
-func ciRecordReaders(client *bus.Client, renames refs.Renames) (window, settler *windowCIRecords) {
-	return newCIRecords(client), newCIRecords(client, cistore.WithSettlerLookup(renames.RepoAliases))
+// any case of the repository's name (cistore.WithSettlerLookup), since the listener keys a record
+// by the name as each webhook spells it.
+func ciRecordReaders(client *bus.Client) (window, settler *windowCIRecords) {
+	return newCIRecords(client), newCIRecords(client, cistore.WithSettlerLookup())
 }
 
 func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {

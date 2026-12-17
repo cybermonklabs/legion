@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -74,7 +75,8 @@ const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n"
 // longer rides an argument, and one the daemon must meet itself. The daemon sets no bound of its
 // own on a model's context, which it cannot read; Oh My Pi answers a request too large for its
 // model. Nothing of the launch was started, and every try composes the same text from the same
-// files until the deployment changes them, so supervise charges it no launch failure and fails the
+// files until the deployment changes them, or, for a role of the issue's plan, until a later
+// version of the plan changes its prompt, so supervise charges it no launch failure and fails the
 // claim at once with this sentence, which names the role, the prompt's size and the limit
 // (promptRefused).
 type PromptTooLarge struct {
@@ -90,13 +92,14 @@ func (e *PromptTooLarge) Error() string {
 
 // WriteSystemPrompt writes text, a composed system prompt, to `<state_dir>/secrets/<owner>-system-prompt.md`
 // as every secret file under stateDir is written (WriteSecretFile: 0600 in the 0700 secrets
-// directory, replaced whole), and returns that path, the one the caller hands the agent. A tmux
+// directory, replaced whole, and under a pane user the group's instead), and returns that path,
+// the one the caller hands the agent. A tmux
 // launch names the file for its claim token, so the daemon prunes it with the claim's other files
 // (SecretsDir) and every launch of the claim rewrites it once its previous process is gone;
 // `legion controller start` names it for its run (controllerStart), since two runs of it may
 // overlap. It is written before the command that names it runs: Oh My Pi reads a value with no
 // newline as a file once, at startup, and takes one it cannot open as the prompt's text itself,
 // saying nothing.
-func WriteSystemPrompt(stateDir, owner, text string) (string, error) {
-	return WriteSecretFile(stateDir, owner+"-"+SystemPromptFile, "system prompt", text)
+func WriteSystemPrompt(stateDir, owner, text string, modes paneuser.Modes) (string, error) {
+	return WriteSecretFile(stateDir, ClaimFile(claim.Token(owner), SystemPromptFile), "system prompt", text, modes)
 }

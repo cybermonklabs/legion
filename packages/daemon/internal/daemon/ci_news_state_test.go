@@ -55,7 +55,10 @@ func newCIStateRig(t *testing.T) *ciStateRig {
 		t.Fatalf("settle the enabled run's first plan: %v", err)
 	}
 	// The producer fixture begins at the review, after the first step's startup work was
-	// delivered. Keep its real first-plan mark, then establish that final standing and entry.
+	// delivered. Keep its real first-plan mark, then establish that final standing and entry: the
+	// seed in reviewing moves task a from the implementer's step, where the first plan's start left
+	// it, to the reviewer's (recordtest.SeedAt), ending the implementer's open run and opening the
+	// reviewer's.
 	r.tx(func(ctx context.Context, tx pgx.Tx) error {
 		records := r.runner.records
 		issue, err := records.Issue(ctx, tx, ciIssue)
@@ -63,13 +66,10 @@ func newCIStateRig(t *testing.T) *ciStateRig {
 			return err
 		}
 		issue.Phase, issue.Status = phase.Reviewing, workflow.PhaseStatus(phase.Reviewing)
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, *issue, phase.Reviewing); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1`, ciIssue); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, ciIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 			return err
 		}
 		seq := checkstatetest.Seq(1)

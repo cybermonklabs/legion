@@ -495,7 +495,7 @@ func TestAStateAtAFormerHeadPromptsNobody(t *testing.T) {
 	t.Parallel()
 	t.Run("nobody at a former head", func(t *testing.T) {
 		r := reviewing(t)
-		r.at(formerHead, ciPassing("k-ci"))
+		r.at(leftHead, ciPassing("k-ci"))
 		assertStrings(t, "the prompts of a former head", r.news(record.CINewsState), nil)
 		r.at(fixHead, ciPassing("k-ci"))
 		assertStrings(t, "the prompts of the head", r.news(record.CINewsState), []string{"reviewer " + r.stepReader(claim.RoleReviewer, phase.Reviewing)})
@@ -839,11 +839,11 @@ func (r *fixRig) reviewedX() {
 }
 
 // nextStart applies trigger and answers the start of role it makes: the latest start of role the
-// outbox holds for LEGION-208, in at, of the entry after the one role's row held before. The test
-// fails where there is none.
+// outbox holds for LEGION-208, in at, of the entry after the one role's run held before
+// (roleEntryOf: a phase worker's entry is its run's). The test fails where there is none.
 func (r *fixRig) nextStart(trigger TriggerKind, role claim.Role, at phase.Phase) record.SuperviseRequest {
 	r.t.Helper()
-	entry := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry
+	entry := roleEntryOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry.Entry
 	r.move(trigger, "", record.PhaseRow{})
 	starts := r.startsOf(role)
 	if len(starts) == 0 || starts[len(starts)-1].Phase != at || starts[len(starts)-1].Entry != entry+1 {

@@ -13,10 +13,12 @@ const FixBesideSteps = 20261210194455
 // (20261210194455_fix_beside_steps). A fix that still reads its failed job is none yet, since its
 // entry is not raised. Package record's issue read selects it as record.Issue.RunningFix, and a
 // read of package store over issues reads it by the same text. It lives beside the schema it reads
-// because record and store cannot import each other and both import this package. A generation
-// holds one task (plan.Supported) and a task one fix in state running (task_fixes_one_open), so the
-// subquery answers one row at most.
+// because record and store cannot import each other and both import this package. A task holds one
+// fix in state running (task_fixes_one_open), but a generation's plan can run several tasks at
+// once, each with a fix of its own: the expression answers the fix of the first such task in task
+// id order, so it answers one number whatever the plan holds. It says whether a fix runs on the
+// issue; a reader of one task's fix reads that task's (record.Store.RunningFix).
 func RunningFixSQL(row string) string {
 	return `coalesce((select f.fix from task_fixes f where f.issue = ` + row + `.key and f.generation = ` + row +
-		`.generation and f.state = 'running'), 0)`
+		`.generation and f.state = 'running' order by f.task limit 1), 0)`
 }

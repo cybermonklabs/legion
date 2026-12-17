@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A stop while the review runs beside the fix ends both: the fix ends stopped and takes no way,
@@ -194,9 +195,9 @@ func TestANewGenerationEndsTheOldFixAndJudgesTheHeadAgain(t *testing.T) {
 
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		issue.Generation++
-		issue.Phase, issue.Hold = phase.Admitted, nil
+		issue.Hold = nil
 		issue.Status, issue.DispatchStatus = "todo", "todo"
-		if err := r.engine.store.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, r.engine.store, issue, phase.Admitted); err != nil {
 			return err
 		}
 		return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock.Add(time.Hour))

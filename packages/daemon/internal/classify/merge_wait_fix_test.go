@@ -45,7 +45,7 @@ func TestARunningFixEndsTheWaitOfABlockedApproval(t *testing.T) {
 		if tc.read != nil {
 			tc.read(pr)
 		}
-		if got := RoundWaitsOnMergeState(issue, reviewer, pr); got != tc.waits {
+		if got := RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), issue.RunningFix > 0, reviewer, pr); got != tc.waits {
 			t.Errorf("%s: an approval at merge state %q with running fix %d waits = %v, want %v", tc.name, tc.state, tc.fix, got, tc.waits)
 		}
 	}
