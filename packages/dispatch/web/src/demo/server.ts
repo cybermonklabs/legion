@@ -1,6 +1,6 @@
 // The Rewrite with instructions demo's stubbed Dispatch (packages/dispatch/e2e/
 // rewrite-instructions-demo/README.md): every `/api/` and `/auth/` request the page makes,
-// answered in the browser from the invented fixtures (`fixtures.ts`). A write changes this
+// answered in the browser from the invented asks (`seed.ts`). A write changes this
 // in-memory state, which the tab keeps in sessionStorage across a reload, and goes out on the
 // event feed as the server's own event would.
 //
@@ -10,7 +10,8 @@
 // fixtures' own, chosen by the kind of instruction (`instructionKind`), not a model's.
 
 import blockSchema from "../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
-import type { AskRead, Comment, DispatchEvent, InboxRow, TextRewrite } from "../api/types";
+import type { AskRead, Comment, DispatchEvent, InboxRow } from "../api/types";
+import type { RewriteRead } from "../features/inbox/ask-rewrite";
 import {
   AGENTS,
   ASKS,
@@ -24,7 +25,7 @@ import {
   READER,
   USERS,
   type Wording,
-} from "./fixtures";
+} from "./seed";
 import { type DemoAnswer, type DemoRoute, goTime, notFound, ok } from "./http";
 
 /** How long a rewrite waits before its first words, as a model's first token does. */
@@ -36,7 +37,7 @@ const STREAM_STEP_WORDS = 3;
 const INSTRUCTIONS_MAX = 2_000;
 const KEPT_STATE = "dispatch-rewrite-instructions-demo.state";
 
-type DemoRow = InboxRow & { rewrite?: TextRewrite };
+type DemoRow = InboxRow & { rewrite?: RewriteRead };
 
 interface KeptState {
   asks: Record<string, DemoRow>;
@@ -326,7 +327,7 @@ export class DemoServer {
           options: [...(held.rewrite.original.options ?? [])],
         }
       : { body: held.question, question: held.question, options: [...(held.options ?? [])] };
-    const rewrite: TextRewrite = {
+    const rewrite: RewriteRead = {
       at: goTime(new Date()),
       by: "person",
       ...(instructions === undefined ? {} : { instructions }),

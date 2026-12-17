@@ -1,7 +1,7 @@
-// The Rewrite with instructions demo's fixtures (packages/dispatch/e2e/rewrite-instructions-demo/
+// The Rewrite with instructions demo's asks (packages/dispatch/e2e/rewrite-instructions-demo/
 // README.md): one invented project, PANE, with the open questions the demo turns on, and the
 // rewrite each gives for each kind of instruction. Every word here is invented; no production
-// read went into it, so the fixtures live in the repository and the single file inlines them.
+// read went into it, so it lives in the repository and the single file inlines it.
 import type { Agent, InboxRow, IssueSummary, Project } from "../api/types";
 
 /** The moment the page's clock starts from (`clock.ts`), so every age reads the same. */

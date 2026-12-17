@@ -5,6 +5,14 @@
 import type { TextRewrite, TextWording } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 
+/** A read's `rewrite` with what Rewrite with instructions adds to it (dispatch://INFRA-8756): the
+ *  run's `instructions`, and its words so far while it runs (`draft`), which this prototype's stub
+ *  puts in the read where the server streams them on a route of their own. */
+export type RewriteRead = TextRewrite & {
+  readonly draft?: string;
+  readonly instructions?: string;
+};
+
 /**
  * The wording a rewritten text shows while its badge shows the original: the read's `original`,
  * where the rewrite is in place (`rewritten`) and the reader asked for it (`shown`). A rewrite

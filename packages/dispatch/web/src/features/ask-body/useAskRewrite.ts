@@ -2,8 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
-import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
-import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
+import type { Ask, AskRewriteAnswer, TextWording } from "../../api/types";
+import { newerRewrite, originalWording, type RewriteRead } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
@@ -111,7 +111,7 @@ export function useAskRewrite({
   // failed press at the instant it was sent - and what the ask's read carries, since the read is
   // refreshed behind the answer or by a live event.
   const pressInstructions = rewriteOfShown ? rewriting.variables?.instructions : undefined;
-  const pressRewrite: TextRewrite | undefined = !rewriteOfShown
+  const pressRewrite: RewriteRead | undefined = !rewriteOfShown
     ? undefined
     : rewriting.isError
       ? {
@@ -123,7 +123,7 @@ export function useAskRewrite({
           state: "failed",
         }
       : (rewriting.data?.rewrite ?? undefined);
-  const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
+  const shownRewrite: RewriteRead | undefined = newerRewrite(pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
   // In a decision block the agent's wording stands in place of the document's text: the block's

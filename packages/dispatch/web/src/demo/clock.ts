@@ -3,7 +3,7 @@
 // so every age it draws ("42 minutes ago") is the same whenever the demo is opened. install.ts
 // imports this first, so the app's modules all read the demo's Date. `performance.now()` is left
 // alone: the app reads it only to measure intervals, never as a time of day.
-import { DEMO_CLOCK } from "./fixtures";
+import { DEMO_CLOCK } from "./seed";
 
 const origin = Date.parse(DEMO_CLOCK);
 const NativeDate = Date;
