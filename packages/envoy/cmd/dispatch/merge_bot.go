@@ -20,10 +20,11 @@ import (
 )
 
 // mergeWindowEvaluator is the merge window's evaluator of repos the boot runs: it loads each
-// repository's snapshot through the process's attributor, asks the conflict worker the boot
-// names, posts the merge-window check run through gitHub at each repository's queue cap, and hands
-// each evaluation of a pass that judges a repository to bot (Evaluator.OnEvaluation), which only
-// keeps it.
+// repository's snapshot through the process's attributor, every open pull request that is not a
+// draft for a repository whose bot mode is not off (LoadEveryWindowSnapshot), asks the conflict
+// worker the boot names, posts the merge-window check run through gitHub at each repository's
+// queue cap, and hands each evaluation of a pass that judges a repository to bot
+// (Evaluator.OnEvaluation), which only keeps it.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
 		Pool:      pool,
@@ -33,7 +34,11 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		QueueCaps: boot.MergeWindowQueueCaps,
 		Log:       slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			snapshot, err := attributor.LoadWindowSnapshot(ctx, pool, repo, now)
+			load := attributor.LoadWindowSnapshot
+			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
+				load = attributor.LoadEveryWindowSnapshot
+			}
+			snapshot, err := load(ctx, pool, repo, now)
 			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
 			return snapshot, err
 		},
