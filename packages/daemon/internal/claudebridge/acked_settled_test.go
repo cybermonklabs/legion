@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -8,6 +9,32 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
+
+// Refusing an earlier batch could leave the ack queued behind a fake-clock retry rather than
+// written locally, so only the ack's own append starts this store's outage.
+type unconfirmedSettledAckStore struct {
+	journalStore
+	refuseAck bool
+}
+
+func (s *unconfirmedSettledAckStore) Append(ctx context.Context, data []byte) error {
+	entries, err := parseJournal(data)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.refuseAck {
+		for _, entry := range entries {
+			r := entry.record
+			if r.Kind == JournalAck && r.ID == "send" && r.UUID == dispatchUUID && r.Of == JournalAckSettled {
+				s.failure = errors.New("the store cannot confirm the ack")
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	return s.journalStore.Append(ctx, data)
+}
 
 func ackedSend(t *testing.T) []JournalRecord {
 	t.Helper()
@@ -63,11 +90,17 @@ func TestADurableSettledAckAnswersARedeliveryWithoutAnotherReceipt(t *testing.T)
 }
 
 func TestAnUnconfirmedSettledAckStillOwesARedeliveryItsReceipt(t *testing.T) {
-	files, sink, clock := &journalFiles{}, &journalStore{}, &stopClock{}
+	files, sink, clock := &journalFiles{}, &unconfirmedSettledAckStore{refuseAck: true}, &stopClock{}
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
 		cfg.journalFile, cfg.JournalSink = files.open, sink
 	}, "-p", "--resume", sessionID)
-	t.Cleanup(func() { storeRecordsAgain(files, sink, clock) })
+	recordsAgain := func() {
+		sink.mu.Lock()
+		sink.refuseAck = false
+		sink.mu.Unlock()
+		storeRecordsAgain(files, &sink.journalStore, clock)
+	}
+	t.Cleanup(recordsAgain)
 	inbox := r.dialInbox()
 	line := marked("send", dispatchUUID, sendScript)
 	inbox.writeLine(line)
@@ -77,14 +110,22 @@ func TestAnUnconfirmedSettledAckStillOwesARedeliveryItsReceipt(t *testing.T) {
 	}
 	receipts := r.receiptsReading("before the unconfirmed ack")
 	receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
-	sink.refuse(errors.New("the store cannot confirm the ack"))
 	receipts.writeLine(map[string]string{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": JournalAckSettled})
 	r.logged("the ack of send's settled line waits for the journal")
+	ack := r.journalHolds(JournalAck, dispatchUUID)
+	if ack == nil || ack.ID != "send" || ack.Of != JournalAckSettled {
+		t.Fatalf("the refused ack was not written locally: %+v", ack)
+	}
+	for _, record := range sink.stored(t) {
+		if record.Kind == JournalAck && record.ID == "send" && record.UUID == dispatchUUID && record.Of == JournalAckSettled {
+			t.Fatalf("the store confirmed the ack before the resend: %+v", record)
+		}
+	}
 	inbox.writeLine(line)
 	if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
 		t.Fatalf("redelivery with an unconfirmed ack = %+v, want take_unrecorded, not a take from an ack the store lacks", got)
 	}
-	storeRecordsAgain(files, sink, clock)
+	recordsAgain()
 	r.logged("the settled line of Envoy delivery send is acknowledged")
 	r.waitFor("the redelivery's owed mark after the ack", func() bool {
 		var ack uint64
