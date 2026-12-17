@@ -39,7 +39,7 @@ const recordRun = `
 // RecordRun writes run, received at receivedAt, as its run's row where the row holds no newer
 // state of the run, and answers whether it wrote. The row only chooses which runs the worker
 // reads from GitHub by their IDs, so a run whose row is wrong, or that has none, costs at most a
-// read or the worker's cancel of it, which CI's own act makes then.
+// read or the worker's cancel of it, and that run is then left to CI.
 func RecordRun(ctx context.Context, db DB, run RunRecord, receivedAt time.Time) (bool, error) {
 	tag, err := db.Exec(ctx, recordRun, run.Repo, run.Workflow, run.ID, run.Attempt, run.Event, run.HeadBranch, run.HeadSHA,
 		run.Status, run.UpdatedAt, receivedAt)

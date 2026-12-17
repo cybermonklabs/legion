@@ -76,8 +76,8 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 // under the entry's repository and workflow, received now. The worker reads those rows to choose
 // which runs it reads from GitHub by their IDs, and decides on those reads alone. It makes no
 // GitHub request. A payload it cannot read and a record that fails are logged at WARN and cost the
-// envelope nothing more: a run with no row costs the worker at most its cancel of that run, which
-// CI's own act makes then, so the envelope is not handed back to repeat the reads its other
+// envelope nothing more: a run with no row costs the worker at most its cancel of that run, and
+// that run is then left to CI, so the envelope is not handed back to repeat the reads its other
 // handlers made.
 func (in *Intake) recordMergeGroupCancelRun(ctx context.Context, payload map[string]string) {
 	repo, branch := payload["repo"], payload["head_branch"]

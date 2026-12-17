@@ -239,7 +239,7 @@ func (in *Intake) Run(ctx context.Context) {
 // workflow run of a workflow the cancel's entries name, on a merge queue branch, is recorded for
 // the cancel too (recordMergeGroupCancelRun), after the run's own handler: a record that fails is
 // logged and changes neither answer, since a run with no row costs the cancel at most its cancel of
-// that run, which CI's own act makes then.
+// that run, and that run is then left to CI.
 //
 // A GitHub authority event (contracts.IsGitHubAuthorityKind: a repository's lifecycle or
 // visibility, an installation's removal or suspension, an authorization's revocation) is handed to
