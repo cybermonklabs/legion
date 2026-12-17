@@ -1,10 +1,11 @@
 -- 20261217060357_drop_pull_request_texts.up.sql
 --
 -- No release reads or writes pull_request_texts: no statement of the server names the table, and
--- no trigger or function of the schema writes it. So the release before this one serves beside
--- this migration unchanged, the drop needs no earlier release that stops reading the table
--- (cmd/dispatch/README.md, "Database migrations"), and rolling back past it is an image rollback
--- alone, to any release.
+-- no function of the schema writes it. The only writes the table can take are the cascades of its
+-- foreign key, on a delete or a re-key of a pull_request_heads row, and they write nothing to a
+-- table with no row. So the release before this one serves beside this migration unchanged, the
+-- drop needs no earlier release that stops reading the table (cmd/dispatch/README.md, "Database
+-- migrations"), and rolling back past it is an image rollback alone, to any release.
 --
 -- The statements, in the order the catalog's dependencies need:
 --
@@ -43,12 +44,17 @@
 -- TestMigrationDropsThePullRequestTextsAndWhatOnlyTheyUsed reads the catalog, before the drop, for
 -- anything else that refers to a dropped function.
 --
--- Locks: the drop takes ACCESS EXCLUSIVE on pull_request_texts and on pull_request_heads, whose
--- foreign-key triggers it removes. It reads no row, so it holds both for the catalog write alone,
--- each wait bounded by pgmigrate.LockTimeout and tried again within the run's budget.
--- pull_request_heads is not among the tables that long reads hold
--- (store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation, which holds this
--- migration to exactly those two locks). The function drops lock no table.
+-- Locks: the migration first takes ACCESS EXCLUSIVE on pull_request_heads and then on
+-- pull_request_texts, the order a head write that deletes or re-keys a head row takes them in (the
+-- row, then the cascade into the texts). The drop alone would lock pull_request_texts first and
+-- pull_request_heads second, as it removes the foreign key's action triggers there, and a head
+-- write in flight would then close a deadlock cycle with it, which the runner does not retry. It
+-- reads no row, so it holds both for the catalog write alone, each wait bounded by
+-- pgmigrate.LockTimeout and tried again within the run's budget. pull_request_heads is not among
+-- the tables that long reads hold (store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation,
+-- which holds this migration to exactly those two locks). The function drops lock no table.
+lock table public.pull_request_heads, public.pull_request_texts in access exclusive mode;
+
 -- squawk-ignore ban-drop-table
 drop table public.pull_request_texts;
 
