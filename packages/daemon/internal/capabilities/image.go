@@ -30,7 +30,7 @@ type Image struct {
 	// `exec <Launch> <args>` under `sh -c` (launch), and ReadModelFallback's and CheckOverlays'
 	// errors name it as it stands. Two callers build it. `legion probe-image` gives its --omp or
 	// LEGION_OMP_PATH, a path, as one shell word (shellprefix.Word). The daemon's boot gate
-	// (daemon.go) gives omplaunch.ResolveInvocation's invocation with the operator's
+	// (daemon_tmux.go) gives omplaunch.ResolveInvocation's invocation with the operator's
 	// OmpLaunchPrefix before it (omplaunch.WithPrefix), as a pane launches Oh My Pi. The shell
 	// parses it as a pod's shim parses its launch, so a prefix runs as it would there.
 	Launch string
@@ -529,7 +529,7 @@ func pluginEnabled(lock, name string) (string, bool) {
 // packages/daemon/internal/runtime/sandbox/plugins.go), so a role whose image lacks it
 // fails every installing launch. psql is on it because `bun run e2e`, the Dispatch browser suite a
 // reader-facing Dispatch change must pass before it merges, reaches psql through
-// packages/dispatch/e2e/psql.ts, which seed.ts calls for every spec's database reset, and the
+// packages/dispatch/e2e/psql.ts, which reset.ts calls for every spec's database reset, and the
 // local stack `bun run dispatch:local` (packages/dispatch/e2e/local-instance.ts) refuses to start
 // without psql on PATH, so a role whose image lacks psql cannot run the suite its own change owes.
 // redis-cli, sqlite3, nc and dig are the clients a role's own work needs and an unprivileged

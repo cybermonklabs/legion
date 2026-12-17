@@ -173,17 +173,17 @@ func scanOf(bound Bound, index string) (Scan, bool) {
 }
 
 // equalityOn reports whether cond, an index condition as the plan writes it, holds an equality
-// on column: `column = ...` or `column = ANY (...)`, the column qualified or not, and an expression
-// key such as md5(session) the same, its column qualified or not; or a pair of row comparisons
-// that pins column, `ROW(column, b) >= ROW(x, y)` and `ROW(column, b) <= ROW(x, y)` with the same
-// rows, which is column = x and b = y.
+// on column: `column = ...` or `column = ANY (...)`, the column qualified or not and optionally
+// cast, and an expression key such as md5(session) the same, its column qualified or not; or a
+// pair of row comparisons that pins column, `ROW(column, b) >= ROW(x, y)` and
+// `ROW(column, b) <= ROW(x, y)` with the same rows, which is column = x and b = y.
 func equalityOn(cond, column string) bool {
 	var pattern string
 	if open := strings.IndexByte(column, '('); open > 0 && strings.HasSuffix(column, ")") {
 		function, inner := column[:open], column[open+1:len(column)-1]
 		pattern = `\b` + regexp.QuoteMeta(function) + `\(\(?(?:\w+\.)?` + regexp.QuoteMeta(inner) + `\)?\)\s*=[^=]`
 	} else {
-		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?\s*=[^=]`
+		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\)?\s*=[^=]`
 	}
 	return regexp.MustCompile(pattern).MatchString(cond) || rowPinned(cond, column)
 }

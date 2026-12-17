@@ -126,12 +126,13 @@ probes; one sent to its process group ends it at once.
 
 ## Its tests
 
-From this directory, run the three test files with:
+From this directory, run the four test files with:
 
 ```bash
 bun test --randomize --timeout 60000 ./outside-edge-refusals.test.ts
 bun test --randomize --timeout 60000 ./outside-edge-refusals-input.test.ts
 bun test --randomize --timeout 60000 ./outside-edge-refusals-signal.test.ts
+bun test --randomize --timeout 60000 ./outside-edge-refusals-blackhole.test.ts
 ```
 
 The fixtures are in `outside-edge-refusals-fixtures.ts`:
@@ -146,10 +147,15 @@ The fixtures are in `outside-edge-refusals-fixtures.ts`:
   or `403` is a line reached, and an unmarked `404` with a backend's own body, or with an empty
   body where the edge's own 404 is empty too, is `UNKNOWN`.
 - `outside-edge-refusals-input.test.ts`, the inputs, tools and shells it refuses before any probe.
-  Its rows that run the script under dash and zsh skip where either is missing; the CI job
-  that runs this file installs zsh.
+  Its rows that run the script under dash and zsh skip where either is missing; ci.yaml's
+  test-arm64 legs, which run this file in
+  //packages/envoy/scripts:dispatch_acceptance_outside_edge_refusals_input_test, install zsh.
 - `outside-edge-refusals-signal.test.ts`, a signal while it reads a list, while it probes, after a
   line was reached, and during the exit's cleanup.
+- `outside-edge-refusals-blackhole.test.ts`, an edge address that answers nothing (TEST-NET-1,
+  `192.0.2.1`) read under the script's own bounds. A network may drop the connect or refuse it,
+  so its CI target is tagged requires-network and sets `DISPATCH_REQUIRE_BLACKHOLE=1`, under
+  which GitHub Actions must drop it: each control then reads curl's exit 28, never a refusal.
 
 The rows run it against a stand-in edge on the loopback (`outside-edge-refusals-edge.ts`, served
 for each stand-in from a process of its own, so a row that passes its timeout takes down no other

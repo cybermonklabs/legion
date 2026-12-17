@@ -251,7 +251,7 @@ test.skipIf(process.platform !== "linux")(
         env: {
           PATH: `${join(work, "bin")}${delimiter}${process.env.PATH ?? ""}`,
           broker_database_url: url,
-          work,
+          bin_dir: work,
         },
       }
     );
