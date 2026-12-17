@@ -751,8 +751,8 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 // whose read lacks an input (readLacksInput) or which no read can serve (unreadable). A head cannot
 // change, so only new work can: a task that implements goes back to its last implementation step
 // through the ordinary start, naming its head and what it lacks, and a task that merges reaches the
-// gate again only through a read of its new head; a passed task that implements nothing is joined
-// again (rejoinAttester), so its own step runs again. A task whose own pull request merged is not
+// gate again only through a read of its new head; a task that implements nothing, passed or at the
+// gate, is joined again (rejoinAttester), so its own step runs again. A task whose own pull request merged is not
 // sent back: it stands as merged (inputDone).
 func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
@@ -796,10 +796,8 @@ func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error
 				continue
 			}
 			if !stored.Implements(task.Task) {
-				if task.State == record.TaskPassed {
-					if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
-						return err
-					}
+				if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
+					return err
 				}
 				continue
 			}
