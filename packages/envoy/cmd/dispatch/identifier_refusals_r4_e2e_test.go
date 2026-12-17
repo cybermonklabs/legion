@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -931,8 +932,11 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 
 // r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
 // each call on the probes probesOf answers as the call arrives, a token mint's with the token its
-// answer carried (githubProxyCall.Answered), which the call log holds no other way. A call that
-// arrives while it answers none is refused with 502, so no process's call goes unlogged.
+// answer carried (githubProxyCall.Answered), which the call log holds no other way, and each with
+// the process's connection it arrived on (githubProxyCall.Connection), which only the front sees:
+// the stand-in reads each call on a connection of the front's own. A call that arrives while it
+// answers none is refused with 502, so no process's call goes unlogged. The front is one of
+// r4GitHubFronts while it serves.
 func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
 	t.Helper()
 	target, err := url.Parse(standIn)
@@ -956,8 +960,11 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received := time.Now()
+		conn := r.Context().Value(r4FrontConnKey{}).(*r4FrontConn)
+		connection := identifierCallConnection{Remote: conn.remote, Request: conn.read.Add(1), Received: received,
+			Digest: sha256HexString(r.Method + " " + r.URL.RequestURI() + " " + r.Header.Get("Authorization"))}
 		probes := probesOf()
 		if probes == nil {
 			http.Error(w, "no stack of the case runs on this GitHub front", http.StatusBadGateway)
@@ -974,6 +981,7 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 		defer func() {
 			call := githubProxyCall{
 				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
+				Connection: connection,
 			}
 			var minted struct {
 				Token string `json:"token"`
@@ -985,8 +993,51 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 		}()
 		forward.ServeHTTP(rec, r)
 	}))
-	t.Cleanup(server.Close)
+	server.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, r4FrontConnKey{}, &r4FrontConn{remote: c.RemoteAddr().String()})
+	}
+	server.Start()
+	r4GitHubFrontsMu.Lock()
+	r4GitHubFronts[server.URL] = true
+	r4GitHubFrontsMu.Unlock()
+	t.Cleanup(func() {
+		server.Close()
+		r4GitHubFrontsMu.Lock()
+		delete(r4GitHubFronts, server.URL)
+		r4GitHubFrontsMu.Unlock()
+	})
 	return server.URL
+}
+
+// r4FrontConn is a connection a GitHub front accepted: the client's address and how many requests
+// the front has read on it.
+type r4FrontConn struct {
+	remote string
+	read   atomic.Int64
+}
+
+type r4FrontConnKey struct{}
+
+var (
+	r4GitHubFrontsMu sync.Mutex
+	// r4GitHubFronts is the URL of every R4 GitHub front that serves: a stack's process writes its
+	// own front's into the texts it stores, so a text that holds another front's is another stack's
+	// (r4NativeFrontText).
+	r4GitHubFronts = map[string]bool{}
+)
+
+// r4OtherGitHubFronts is every R4 GitHub front that serves but own, in order.
+func r4OtherGitHubFronts(own string) []string {
+	r4GitHubFrontsMu.Lock()
+	defer r4GitHubFrontsMu.Unlock()
+	var others []string
+	for front := range r4GitHubFronts {
+		if front != own {
+			others = append(others, front)
+		}
+	}
+	slices.Sort(others)
+	return others
 }
 
 // r4CaseGitHubFront is the one GitHub front every prepared stack of a case that calls one stand-in
