@@ -232,7 +232,9 @@ Each control removes the rule under test inside its row, after the row's claim p
 
 - `first-response-kept`, in `auxiliary-rewrite`: the journal's rewrite keeps the first response record after a hand-over whatever its kind, so it keeps the token count's and drops the model answer's, and the restart after the rewrite hands the frame over.
 
-- `output-takes`, in `refused-fold`: a restart takes an attempt after whose hand-over the journal holds output or a model answer, and the claim of `undecided` fails.
+- `output-takes`, in `refused-fold`: a restart takes an attempt after whose hand-over the journal holds output or a model answer, so the restart takes D2 from P1's output and the claim of one safe hand-over fails.
+
+- `hook-removal-decides-nothing`, in `refused-fold`: a restart decides nothing on a hook's removal of a Send from Claude Code's queue, so it leaves D2 undecided on P1's output, hands nothing over, and the claim of one safe hand-over fails.
 
 - `answer-before-take`, in both `taken-` rows: the bridge answers a take before its record is durable; with that record's sync held, the kill comes at the answer, so the journal holds no take, the restart does not list the message taken, and the claim fails.
 

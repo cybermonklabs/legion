@@ -2685,6 +2685,19 @@ def refused_fold(c):
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
                          decided_taken=[r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]))
     require(any('takes attempt' in l for l in c.restart_lines()), 'the control did not take D2: ' + repr(c.restart_lines()))
+    c.crash()
+
+    c.restore_journal(durable)
+    c.restore_projects(authentic)
+    c.start(control='hook-removal-decides-nothing')
+    c.last_answer = None
+    refuted(c, 'hook-removal-decides-nothing', "a restart decides nothing on a hook's removal of a Send from Claude Code's queue",
+            "a frame a hook removed, which nothing descends from, gets one safe handoff after the restart", safe_handoff,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
+                         decided=[r for _, r in c.committed('decided', uuid=c.uuid)]))
+    restart = c.restart_lines()
+    require(restart and 'leaves attempt' in restart[0] and 'undecided' in restart[0] and (c.last_answer or {}).get('code') == 'undecided'
+            and not c.committed('decided', uuid=c.uuid), 'the control did not leave D2 undecided: ' + repr(restart) + ' ' + repr(c.last_answer))
 
 
 def refused_fold_identical(c):
