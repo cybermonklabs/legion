@@ -122,6 +122,9 @@ export interface UserTurnState {
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
+  /** Resolves once every write queued so far has landed. It returns the same promise until a new
+   *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
+   *  (`routerWrites`, `./user-turn-router`). */
   idle(): Promise<void>
 }
 

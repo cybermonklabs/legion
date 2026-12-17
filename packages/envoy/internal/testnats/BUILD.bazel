@@ -32,7 +32,6 @@ go_library(
         "relay.go",
         "replicating_write.go",
         "reply_hold.go",
-        "replyprefix.go",
         "responsetimer.go",
         "routed_subscription.go",
         "serverwrite.go",
@@ -176,7 +175,6 @@ go_test(
         "proxy_test.go",
         "relay_test.go",
         "reply_test.go",
-        "replyprefix_test.go",
         "responsetimer_test.go",
         "routes_settled_test.go",
         "silent_websocket_test.go",
@@ -323,6 +321,18 @@ go_tagged_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 
