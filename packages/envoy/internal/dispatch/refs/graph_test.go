@@ -1236,8 +1236,14 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 }
 
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
-// the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
-// with to_kind, so block_refs keeps one index of targets.
+// the B-tree on (to_kind, to_id, ((artifact_id)::text)), block_refs' one index of targets, which the
+// edge read and every equality read of block_refs by its target read. The one other index of
+// block_refs that starts with to_kind it admits is block_refs_to_block_range, by its name and its
+// exact definition, the B-tree on (to_kind, to_id COLLATE "C") partial on the block kinds of
+// to_kind: the range index of the closure's in statement (linksInQuery, migration 20261215080458),
+// which reads the links into the blocks of each of the issue's own documents and items by a range
+// of their node ids in "C", and which an equality in the database's collation cannot read. Any
+// other index of block_refs that starts with to_kind is refused.
 func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1256,10 +1262,17 @@ func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	found := false
 	for _, index := range definitions {
 		name, definition := index[0], index[1]
-		if name == "block_refs_to_source" {
+		switch name {
+		case "block_refs_to_source":
 			found = true
 			if !strings.HasSuffix(definition, ".block_refs USING btree (to_kind, to_id, ((artifact_id)::text))") {
 				t.Errorf("block_refs_to_source is %q; want the B-tree on (to_kind, to_id, ((artifact_id)::text))", definition)
+			}
+			continue
+		case "block_refs_to_block_range":
+			if !strings.HasSuffix(definition, `.block_refs USING btree (to_kind, to_id COLLATE "C") WHERE `+
+				`(to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`) {
+				t.Errorf("block_refs_to_block_range is %q; want the B-tree on (to_kind, to_id COLLATE \"C\") where to_kind is a block kind", definition)
 			}
 			continue
 		}
@@ -2065,4 +2078,43 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		members = append(members, member)
 	}
 	return members
+}
+
+func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
+	t.Parallel()
+	edge := Edge{GraphEdge: model.GraphEdge{Kind: "mentions", Direction: "in",
+		Node: model.GraphNode{Kind: "artifact", ID: "origin"}}}
+	head := model.GraphExcerpt{Text: "The document name"}
+	edge.ReplaceExcerpt(&head, ExcerptSource{Head: head.Text})
+	if edge.Excerpt != &head || edge.Source().Head != head.Text {
+		t.Fatalf("the edge lost its head or source: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	held := edge
+	stored := model.GraphExcerpt{BlockID: "task", Text: "- [ ] <!-- -->"}
+	edge.ReplaceExcerpt(&stored, ExcerptSource{})
+	if edge.Excerpt != &stored || edge.Source() != (ExcerptSource{}) {
+		t.Fatalf("replacing the excerpt retained its head's proof: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	if held.Excerpt != &head || held.Source().Head != head.Text {
+		t.Fatalf("replacing one edge changed a copy's excerpt or proof: %+v, %+v", held.GraphEdge, held.Source())
+	}
+	written := held
+	other := model.GraphExcerpt{Text: "Another head"}
+	written.Excerpt = &other
+	if written.Source() != (ExcerptSource{}) {
+		t.Fatalf("an excerpt written without ReplaceExcerpt kept the earlier excerpt's proof: %+v", written.Source())
+	}
+	for _, read := range []Edge{held, edge} {
+		got, err := json.Marshal(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(read.GraphEdge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("the edge's source changed its JSON:\n%s\nwant model.GraphEdge's JSON:\n%s", got, want)
+		}
+	}
 }

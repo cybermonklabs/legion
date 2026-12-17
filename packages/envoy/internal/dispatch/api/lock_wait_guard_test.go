@@ -53,8 +53,8 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/delivery/changes.go":                {"lockChangesStatement", "queueLockChanges"},
 	"internal/dispatch/delivery/deploys.go":                {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                 {"lockSessionGroups"},
-	"internal/dispatch/delivery/pull_request_heads.go":     {"lockHeadLinkRead", "lockHeadLinkReadOf"},
-	"internal/dispatch/delivery/window_reconcile.go":       {"lockParkableLinkReads", "lockParkableLinkReadsOf"},
+	"internal/dispatch/delivery/pull_request_heads.go":     {"lockHeadLinkReadOf"},
+	"internal/dispatch/delivery/window_reconcile.go":       {"lockParkableLinkReadsOf"},
 	"internal/dispatch/docs/conditional_edit_queue.go":     {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                {"lockProjectCopies", "projectCopiesLock"},
 	"internal/dispatch/docs/decision_step.go":              {"lock"},
@@ -85,6 +85,11 @@ var lockWaitHelperSites = map[string][]string{
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
 	"internal/dispatch/store/search_items.go":   {"lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
+
+	"internal/dispatch/delivery/stored_attribution.go":              {"lockStoredPullRequests"},
+	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"StartStaging"},
+	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"RetireStagingHalf"},
+	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text

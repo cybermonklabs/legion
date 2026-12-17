@@ -19,7 +19,7 @@ import (
 // copies, over a selection bucket conn makes as the operator's create-bucket does.
 func forcedListenerClient(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *bus.Client {
 	t.Helper()
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	client, err := bus.ConnectOwningStream(urls, bus.WithReplicas(replicas), bus.WithConsumerNames(consumernames.ModeFresh))

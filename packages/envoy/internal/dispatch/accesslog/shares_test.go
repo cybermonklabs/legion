@@ -149,13 +149,13 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 			Handler("/r", http.HandlerFunc(noteAndSpend), shares).ServeHTTP(w, r)
 		}, "person", "alice", "caller_kind=user caller=alice "},
 		{"HandlerOn", func(shares *Shares, clk clock.Clock, w http.ResponseWriter, r *http.Request) {
-			HandlerOn("/r", http.HandlerFunc(noteAndSpend), clk, shares).ServeHTTP(w, r)
+			HandlerOn("/r", http.HandlerFunc(noteAndSpend), clk, nil, shares).ServeHTTP(w, r)
 		}, "person", "alice", "caller_kind=user caller=alice "},
 		{"HandlerFunc", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
 			HandlerFunc("/r", noteAndSpend, shares)(w, r)
 		}, "person", "alice", "caller_kind=user caller=alice "},
 		{"HandlerFuncOn", func(shares *Shares, clk clock.Clock, w http.ResponseWriter, r *http.Request) {
-			HandlerFuncOn("/r", noteAndSpend, clk, shares)(w, r)
+			HandlerFuncOn("/r", noteAndSpend, clk, nil, shares)(w, r)
 		}, "person", "alice", "caller_kind=user caller=alice "},
 		{"Refused", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
 			Refused(w, r, spendOnly, shares)

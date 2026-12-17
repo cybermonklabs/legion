@@ -9,7 +9,9 @@ import {
   composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
+  PROGRAM_TEST,
   RIG_GH_TOKEN,
+  runDaemonPane,
   workerPane,
 } from "./daemon-pane";
 import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
@@ -77,9 +79,26 @@ const inherited = {
 // a builds Job does. Under 8 busy loops on 2 CPUs the first row took 381,115.42 ms on a cold cache
 // (builds Job d2-c9-pl, run 1, 2026-11-19; 5,313.71 ms warm in its run 2) and 592,009.53 ms with an
 // empty GOCACHE (builds Job d4-final2, 2026-11-20), the slowest, so the guard is twice that plus
-// 30 s. CI's pi-legion job restores the go-daemon cache before it, so CI runs it warm. No row waits
-// through the shared wait, so none sets a row guard for it.
+// 30 s. ci.yaml's test-x86_64 leg restores the go-daemon cache before //packages/pi-legion:bun_test
+// runs it, so CI runs it warm. No row waits through the shared wait, so none sets a row guard
+// for it.
 const DAEMON_PANE_GUARD_MS = 1_215_000;
+
+test.skipIf(skip)(
+  "the phase command gives a merger merging with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the phase command gives an architect admitted with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
 
 test.skipIf(skip)(
   "gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file",
@@ -293,6 +312,10 @@ test.skipIf(skip)(
 const promptPart = (name: string) =>
   readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
 
+// The sentence an owner of a deployment that lists no model is told after the roles of its
+// deployment (daemon.ModelsFragment), as a pattern.
+const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
+
 // A step of a role the deployment defines is told the pod part every role in an issue is told,
 // then the role's own prompt file, then the common part every role ends with, and its addressing
 // after a blank line, as the daemon composes such a launch.
@@ -315,61 +338,66 @@ test.skipIf(skip)(
 );
 
 // Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
-// goes on with them: Legion's five, then the rig's checker and critic, each with its type. Its
+// goes on with them: Legion's five, then the rig's checker and critic, each with its type, then
+// with the models a role of its plan can name, of which the rig's deployment lists none. Its
 // production check line comes after them (the row below).
 test.skipIf(skip)(
   "tells an architect the roles of the rig's deployment after its addressing",
   () => {
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. Production check: [^\n]+\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.$`
+      )
     );
   },
   600_000
 );
 
 // Every architect's addressing ends with the project's production check line, after the roles of
-// the deployment and, for a root's architect, after the design gate steps, as a launch's does
-// (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the line names the
-// tester.
+// the deployment and its models and, for a root's architect, after the design gate steps, as a
+// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
+// line names the tester.
 test.skipIf(skip)(
   "ends an architect's addressing with the production check line of a deployment that leaves it unset",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. Design gate steps: [^\n]+\. Production check: tester\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
+      )
     );
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. Production check: tester\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.$`
+      )
     );
   },
   600_000
 );
 
 // daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
-// of the deployment, the sentence of the deployment's roles and the sentence of its production
-// check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its
-// join of a prompt. daemon-pane_test.go holds each to the daemon's own in this checkout's module,
-// compiled once with the program inside it. A test binary exits 0 on a -test.run that selects no
-// test, so the row reads each test's own PASS line.
+// of the deployment, the sentence of the deployment's roles, the sentence of its models and the
+// sentence of its production check, its rule of an owner's launch, its read and its copy of the
+// plan guidance file, and its join of a prompt. daemon-pane_test.go holds each to the daemon's own
+// in this checkout's module, and holds the models sentence to architects' addressing alone, after
+// the roles of the deployment, compiled once with the program inside it. A test binary exits 0 on
+// a -test.run that selects no test, so the row reads each test's own PASS line.
 test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {
     const names = [
       "TestTheRigsRestatementsAreTheDaemons",
       "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolGivesModelsToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",
     ];
     const out = goInDaemonModule(
       DAEMON_MODULE,
       {
         "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
+        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
       },
       "test",
       ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]

@@ -345,7 +345,8 @@ func TestWebhookListenerWithoutAnAlarmTopicMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.AlarmTopicArn = nil
 	children, _ := runListenerOK(t, args)
-	require.Equal(t, map[string]any{"tags": tags("example-listener")}, inputsOf(t, children, "example-listener-alarms"))
+	require.Equal(t, map[string]any{"tags": tags("example-listener"), "kmsMasterKeyId": "arn:example:example-listener-alarms-key"},
+		inputsOf(t, children, "example-listener-alarms"))
 	requireRegistered(t, children, topicType, "example-listener-alarms")
 	alarm := inputsOf(t, children, "example-listener-publish-failure")
 	require.Equal(t, []any{"arn:example:example-listener-alarms"}, alarm["alarmActions"])

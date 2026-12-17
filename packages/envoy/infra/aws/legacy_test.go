@@ -100,8 +100,11 @@ func legacyRegistrations(t *testing.T, children map[string]pulumitest.Registrati
 }
 
 func TestLegacyInputsReproduceMain(t *testing.T) {
-	for _, component := range []string{"nats", "listener", "dispatch"} {
+	for _, component := range []string{"nats", "listener", "dispatch", "broker"} {
 		for _, placement := range []string{"made", "named"} {
+			if component == "broker" && placement == "named" {
+				continue // the broker's one case is its made store on a tailnet
+			}
 			t.Run(component+"-"+placement, func(t *testing.T) {
 				var children map[string]pulumitest.Registration
 				switch component {
@@ -117,7 +120,7 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					_, children = runNats(t, args)
 				case "listener":
 					args := minimalListenerArgs()
-					args.EcsExec = true
+					args.EcsExec, args.AlarmTopicEncryption = true, "none"
 					if placement == "named" {
 						args.VpcId = pulumi.String("vpc-example")
 						args.SubnetIds = []pulumi.StringInput{pulumi.String("subnet-a"), pulumi.String("subnet-b")}
@@ -138,12 +141,21 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 							MasterUsername: "postgres", SecurityGroupId: pulumi.String("sg-database"),
 						}
 					}
-					args.EcsExec, args.DatabaseTls = true, "require"
+					args.EcsExec, args.DatabaseTls, args.DatabaseClientImage = true, "require", "postgres:16.11-alpine"
+					off := false
+					args.AlarmTopicEncryption, args.RunningTaskAlarm = "none", &off
 					if placement == "made" {
 						args.DatabaseMasterSecretProtection = "none"
 					}
 					var err error
 					children, err = runDefaultDispatch(t, args)
+					require.NoError(t, err)
+				case "broker":
+					args := minimalBrokerArgs()
+					off := false
+					args.DatabaseClientImage, args.AlarmTopicEncryption, args.RunningTaskAlarm = "postgres:17.11-alpine", "none", &off
+					var err error
+					children, err = runDefaultBroker(t, args)
 					require.NoError(t, err)
 				}
 				for name, registration := range children {
