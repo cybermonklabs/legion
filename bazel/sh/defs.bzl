@@ -26,11 +26,6 @@ image build, the Lean build): its command, from its working directory of the che
 tagged no-sandbox, and its data names every file the command reads, which is what
 the tool hashes.
 
-job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
-actions it uses, the scripts its steps run and the files those read in turn, each in data.
-job-steps.sh checks each of them: an action parses and names files that exist, a shell script
-passes bash -n, a Python script compiles.
-
 deadline: each macro here, and those of bazel/go/defs.bzl and bazel/bun/defs.bzl, takes a hard
 outer deadline in whole seconds. deadline.sh bounds setup, execution and cleanup, and the public
 test carries deadline:<seconds> and the shortest Bazel timeout category that covers it.
@@ -374,26 +369,5 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
-        **kwargs
-    )
-
-def job_steps_test(name, data, deadline = None, **kwargs):
-    """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job>.
-
-    Args:
-      name: <ci.yaml job id>_steps, the id as ci.yaml writes it.
-      data: each local action the job's steps use (its filegroup of what it reads), each script
-        the steps run, and each file those read in turn.
-      deadline: the hard outer deadline of the check, in seconds (deadline_test).
-      **kwargs: passed to sh_test.
-    """
-    tags = test_tags(kwargs.pop("tags", None))
-    deadline_test(
-        name = name,
-        src = "//bazel/sh:job-steps.sh",
-        deadline = deadline,
-        data = data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
-        tags = tags,
         **kwargs
     )

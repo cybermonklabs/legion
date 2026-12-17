@@ -7,7 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
-# packages/envoy. Each target's comment names the job and the unit that run it; each harness takes
+# packages/envoy. Each target's comment names the job that runs it; each harness takes
 # its paths from its own (BASH_SOURCE[0]).
 #
 # Not a target: dev-airlock-lease.test.sh, which no job runs (bazel/test-inventory.sh's
@@ -324,51 +324,29 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the database skip counter's test. It plants skips into real tests of five packages
-# through Go overlays and runs the counter, whose go list and go test run in a git worktree of the
-# checkout (git stash create, git worktree add), against both databases of the job's Postgres
-# service: it runs in the checkout, outside the sandbox, and holds what those runs compile and read:
-# the sources of each package's tests and of every package they import, test-only helpers among them
-# (database_skips_go_srcs), and each package's own files, its testdata among them; and
-# bazel_patterns.py, which database-skips-targets.py, run by control 7, imports.
-# The Envoy tree also supplies the counter's wildcard ./internal/cipher/... listing/test sources.
+# Job test-arm64: the reader contract of database-skips.sh, over the recorded test2json reports in
+# fixtures/database-skips/ (no go command, database or network).
 harness_test(
-    name = "database_skips_test",
-    timeout = "long",
-    src = "database-skips.test.sh",
-    checkout = True,
-    data = [
-        ":database_skips_go_srcs",
-        ":files",
-        "//:go_work",
-        "//bazel:bazel_patterns.py",
-        "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipherd:all_files",
-        "//packages/envoy/internal/cipher/api:all_files",
-        "//packages/envoy/internal/dispatch/api:all_files",
-        "//packages/envoy/internal/fold:all_files",
-        "//packages/envoy/internal/holdrecord:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    name = "database_skips_report_test",
+    src = "database-skips-report.test.sh",
+    data = ["database-skips.sh"] + glob(["fixtures/database-skips/*.jsonl"]),
 )
 
-# The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
-# which holds its test files, its library and every package both import (their visibility names
-# this package). The API's is api_test_inner, the go_test its api_test runs with its tools.
-go_srcs(
-    name = "database_skips_go_srcs",
-    testonly = True,
-    deps = [
-        "//packages/envoy/cmd/cipherd:cipherd_test",
-        "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test_inner",
-        "//packages/envoy/internal/fold:fold_test",
-        "//packages/envoy/internal/holdrecord:holdrecord_test",
-    ],
+# Job test-arm64: the three checks that convert a Go test's log (database-skips-check.sh,
+# backend-count-check.sh and require-one-go-test-pass.sh), each as wrapper.sh runs it over the
+# recorded logs in fixtures/check-logs/: an expected skip passes and a planted one fails, a test
+# that passed on every store passes and one with a store skipped fails, the one test passed passes
+# and skipped fails; each converts with the test2json its runfiles hold and never runs a go on
+# PATH. Its data is the checks' targets, so a check whose target lost //bazel/go:test2json fails
+# here.
+harness_test(
+    name = "go_test_checks_test",
+    src = "go-test-checks.test.sh",
+    data = [
+        ":backend_count_check",
+        ":database_skips_check",
+        ":require_one_go_test_pass",
+    ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
 # Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
@@ -408,9 +386,9 @@ go_srcs(
     ],
 )
 
-# The local acceptance step, with the same frozen install and host Go as its native job. A
-# private copy keeps out/e2e and node_modules apart from every other target; the wrapper saves
-# the acceptance evidence on success or failure.
+# Job test-arm64: the local acceptance step, with the frozen install and the host Go. A private
+# copy keeps out/e2e and node_modules apart from every other target; the wrapper saves the
+# acceptance evidence on success or failure.
 step_test(
     name = "e2e_local",
     timeout = "long",
@@ -615,10 +593,11 @@ exports_files(
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
 # listener durable's (cmd/listener), and the linked run also the consumer remake's row
-# (internal/topology), under the job's 10-minute GO_TEST_TIMEOUT: every row of internal/bus and
-# consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the longest of them,
-# took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits the target's
-# 900-second bound when compilation and listing take at most five minutes; on an empty Go cache
+# (internal/topology), under the 10-minute GO_TEST_TIMEOUT each of those targets sets (env):
+# every row of internal/bus and consumernames runs on one copy, an R1 cluster and R3, and
+# internal/bus, the longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute
+# package deadline fits the target's 900-second bound when compilation and listing take at most
+# five minutes; on an empty Go cache
 # the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
 # end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
@@ -916,20 +895,16 @@ bun_script_test(
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the envoy-go step target (//.github/ci/jobs:envoy-go_steps) reads (the backend-count and
-# database-skips step scripts), the historical web builder //packages/dispatch:e2e_data reads, and
-# the database URL helper the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) run.
+# The historical web builder //packages/dispatch:e2e_data reads build-dispatch-build.sh, and the
+# browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run the
+# database URL helper.
 # keep
 exports_files(
     [
-        "backend-count.sh",
         "build-dispatch-build.sh",
-        "database-skips.sh",
         "lib/pg-url.sh",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
     ],
@@ -955,13 +930,19 @@ filegroup(
     ],
 )
 
-# The runner of each two-build scenario's public test, and the check of a scenario that runs one
-# named test (dispatch_build_test, defs.bzl).
+# The runner of each two-build scenario's public test (dispatch_build_test, defs.bzl).
 exports_files(
-    [
-        "dispatch-build-test.sh",
-        "require-one-go-test-pass.sh",
-    ],
+    ["dispatch-build-test.sh"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# The check of a two-build scenario that runs one named test (dispatch_build_test's `test`,
+# defs.bzl): require-one-go-test-pass.sh, and the Go SDK's test2json, with which it converts the
+# inner's output.
+sh_binary(
+    name = "require_one_go_test_pass",
+    srcs = ["require-one-go-test-pass.sh"],
+    data = ["//bazel/go:test2json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
@@ -1018,14 +999,18 @@ exports_files(
 # The checks Go targets of packages/envoy run after their tests pass (their `check`,
 # bazel/go/defs.bzl), each a count taken over the target's own run: backend-count-check.sh counts
 # the store-form rows on each backend for the two store-form targets, and database-skips-check.sh
-# counts the database skips of the Dispatch API's four race targets with a database.
-# backend-count.sh reads the store registry's files from the runfiles, and database-skips.sh runs
-# from them, where it lists the package with the go its target declares.
+# counts the database skips of every Go target of the broker's packages (internal/cipher/**,
+# cmd/cipherd and internal/holdrecord), of the Dispatch API's race targets and of
+# mergebotgithub_test.
+# Each converts the target's log with the Go SDK's test2json, //bazel/go:test2json in its data, and
+# reads only its runfiles: backend-count.sh reads the store registry's files, and database-skips.sh,
+# named the target's package (--package), runs no go command, so each runs in the sandbox.
 sh_binary(
     name = "backend_count_check",
     srcs = ["backend-count-check.sh"],
     data = [
         "backend-count.sh",
+        "//bazel/go:test2json",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
     visibility = [
@@ -1037,8 +1022,17 @@ sh_binary(
 sh_binary(
     name = "database_skips_check",
     srcs = ["database-skips-check.sh"],
-    data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    data = [
+        "database-skips.sh",
+        "//bazel/go:test2json",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/holdrecord:__pkg__",
+    ],
 )
 
 # The API no-database part counts skips from its own test.xml without a checkout or host Go.

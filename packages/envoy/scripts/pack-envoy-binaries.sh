@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/pack-envoy-binaries.sh
 #
-# The release's envoy listener archives, packed as envoy-go-build's step "Pack envoy binaries"
-# packs them (.github/workflows/ci-job-envoy-go-build.yaml) and as release-envoy-listener.yaml
-# builds them: for each envoy target of .github/go-release-targets.json, a GOOS=linux build of
-# ./cmd/listener with no CGO_ENABLED, its THIRD_PARTY_NOTICES (scripts/go-third-party-notices.sh),
-# and legion-envoy-<arch>.tar.gz of the two, which tar tzvf then lists.
+# The release's envoy listener archives, packed as release-envoy-listener.yaml builds them: for each
+# envoy target of .github/go-release-targets.json, a GOOS=linux build of ./cmd/listener with no
+# CGO_ENABLED, its THIRD_PARTY_NOTICES (scripts/go-third-party-notices.sh), and
+# legion-envoy-<arch>.tar.gz of the two, which tar tzvf then lists.
 #
 # Usage, from packages/envoy: scripts/pack-envoy-binaries.sh <out>
-#   <out>  the directory that takes each legion-envoy-<arch>.tar.gz, as the step's out/pr-artifacts
-#          took them for its legion-envoy-binaries-pr artifact. Each archive's two files are built
-#          in a directory of their own under TMPDIR first, which the script removes.
+#   <out>  the directory that takes each legion-envoy-<arch>.tar.gz. Each archive's two files are
+#          built in a directory of their own under TMPDIR first, which the script removes.
 # //packages/envoy:pack_envoy_binaries runs it with <out> under the test's undeclared outputs.
 #
 # Go turns cgo on for a native build where gcc is present and off for a cross build, so on an
