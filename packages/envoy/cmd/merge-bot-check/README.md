@@ -91,17 +91,24 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Failed targets must occur at the same input key in the complete main record selected at the
   landed commit's merge time. Evidence comes from the exact tree's bound staging run or its own CI
   run, never a later descendant.
-  Every GitHub read of the collection stops once a response of GitHub's core budget, whose
-  `X-RateLimit-Resource` is `core` or absent, says fewer than 5,000 calls remain, the part of the
-  shared App budget kept for other sessions: the merged searches, the pull-request facts, the run
-  slices, the main records' publications, each landed commit's tree, evidence run, jobs, artifacts
-  and downloads, and the job-minutes reads. The job-minutes reads come last: a read stopped before
-  them makes the check UNKNOWN, and a stopped job-minutes read makes only that week's job-minutes
-  UNKNOWN. The merged searches spend GitHub's search budget instead, 30 calls a minute that every
-  session on the identity shares, whose calls left never stop the core reads. Each search page
-  carries the search's total, so no count request is sent. A search waits for that budget's reset
-  when the last search response said no call was left, and a search GitHub refuses because another
-  session spent the budget is sent again after the reset.
+  Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
+  sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
+  absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that
+  response names, or an hour on when it names none, and then goes on. This covers the pull-request
+  facts, the run slices, the main records' publications, each landed commit's tree, evidence run,
+  jobs, artifacts and downloads, and the job-minutes reads, which come last. The run may therefore
+  wait for the hourly reset, several times on a busy repository: cybermonklabs/legion starts about
+  2,000 `ci.yaml` runs a day, and their jobs take about 30,000 calls for both weeks, so a run takes
+  about three hours. A core read GitHub refuses because the budget is spent (403 or 429, none left)
+  is sent again after the reset. A token whose core limit is 5,000 an hour or less never rises above
+  the floor, so the collection stops at once and is UNKNOWN. The job-minutes stay UNKNOWN only when
+  a job cannot be read. The GitHub token must stay valid for the whole run, so a GitHub App
+  installation token, which lasts an hour, does not do for the job-minutes of a busy repository.
+  The merged searches spend GitHub's search budget instead, 30 calls a minute that every session on
+  the identity shares, whose calls left never hold the core reads. Each search page carries the
+  search's total, so no count request is sent. A search waits for that budget's reset when the last
+  search response said no call was left, and a search GitHub refuses because another session spent
+  the budget is sent again after the reset.
 
 ## In ci.yaml: a failure the group did not cause
 

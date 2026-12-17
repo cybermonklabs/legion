@@ -18,15 +18,12 @@ const inputLimit = 64 << 20
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
-	// budget, when set, stops every GitHub request once the shared core budget is spent, and holds
-	// each search while the shared search budget is spent (goal).
+	// budget, when set, holds each GitHub core read while the shared core budget is at its floor,
+	// and each search while the shared search budget is spent, until the budget's reset (goal).
 	budget *goalBudget
 }
 
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	if err := c.budget.spent(); err != nil {
-		return nil, nil, err
-	}
 	if err := c.budget.pace(ctx, path); err != nil {
 		return nil, nil, err
 	}

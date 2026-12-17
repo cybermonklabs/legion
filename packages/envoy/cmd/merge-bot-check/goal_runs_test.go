@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -131,45 +132,59 @@ func TestGoalAllRunsListsEveryEventAndHalvesABusyDay(t *testing.T) {
 	}
 }
 
-// The job-minutes reads share the GitHub App installation's hourly budget with every other
-// session, so they stop once a response's X-RateLimit-Remaining falls under goalBudgetFloor: run 1
-// leaves 6000, run 2 leaves 4999, and run 3 is not read but marked UNKNOWN. A refusal is a read
-// error, never an empty job list: run 7's 403 leaves its week's job-minutes UNKNOWN. A job list
-// shorter than its total_count is an error too.
-func TestGoalJobReadsStopAtTheSharedBudget(t *testing.T) {
+// The job-minutes reads share the GitHub App installation's hourly core budget with every other
+// session, so once a response says goalBudgetFloor or fewer calls are left they wait for that
+// budget's reset and go on: run 1 leaves 6000, run 2 leaves 4999 until a reset 2 seconds on, and run
+// 3 is read after the reset, so the week's job-minutes are read whole. A refusal that is no rate
+// limit is a read error, never an empty job list: run 7's 403, with calls left, leaves its week's
+// job-minutes UNKNOWN. A job list shorter than its total_count is an error too.
+func TestGoalJobReadsWaitAtTheSharedBudget(t *testing.T) {
 	t.Parallel()
+	reset := time.Now().Truncate(time.Second).Add(2 * time.Second)
+	var mu sync.Mutex
 	var read []string
+	early := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		read = append(read, r.URL.Path)
 		if r.URL.Query().Get("filter") != "all" {
 			t.Errorf("%s reads one attempt's jobs, not every attempt's", r.URL)
 		}
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Remaining", "6000")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
 		job := `{"id":1,"status":"completed","started_at":"2026-12-09T06:00:00Z","completed_at":"2026-12-09T06:30:00Z"}`
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/runs/1/jobs":
-			w.Header().Set("X-RateLimit-Remaining", "6000")
 			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[`+job+`]}`)
 		case "/repos/acme/widgets/actions/runs/2/jobs":
 			w.Header().Set("X-RateLimit-Remaining", "4999")
 			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[`+job+`]}`)
+		case "/repos/acme/widgets/actions/runs/3/jobs":
+			if time.Now().Before(reset) {
+				early++
+			}
+			w.Header().Set("X-RateLimit-Remaining", "14000")
+			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[`+job+`]}`)
 		case "/repos/acme/widgets/actions/runs/7/jobs":
-			w.Header().Set("X-RateLimit-Remaining", "0")
-			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			w.Header().Set("X-RateLimit-Remaining", "9000")
+			http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
 		case "/repos/acme/widgets/actions/runs/8/jobs":
 			_, _ = fmt.Fprint(w, `{"total_count":2,"jobs":[`+job+`]}`)
 		default:
-			t.Errorf("read %s after the budget fell under %d", r.URL, goalBudgetFloor)
+			t.Errorf("read %s", r.URL)
 		}
 	}))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
 	got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: 1}, {ID: 2}, {ID: 3}})
-	if len(got) != 3 || len(got[0].Jobs) != 1 || len(got[1].Jobs) != 1 || got[2].Jobs != nil || !strings.Contains(got[2].ReadError, "4999") || len(read) != 2 {
-		t.Fatalf("reads %v gave %+v; want runs 1 and 2 read and run 3 stopped at 4999 left", read, got)
-	}
 	week := goalJobWeek{From: time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC), Runs: got}
-	if minutes := goalJobMinutes([]goalJobWeek{week}, week.From); !strings.HasPrefix(minutes, "UNKNOWN") {
-		t.Errorf("a week with a run not read reads %s job-minutes", minutes)
+	mu.Lock()
+	reads, readEarly := len(read), early
+	mu.Unlock()
+	if minutes := goalJobMinutes([]goalJobWeek{week}, week.From); minutes != "90 over 3 runs" || reads != 3 || readEarly != 0 {
+		t.Fatalf("%d reads, %d before the reset, gave %+v and %s job-minutes; want runs 1 to 3 read, run 3 after the reset, and 90 over 3 runs", reads, readEarly, got, minutes)
 	}
 	for _, run := range []int64{7, 8} {
 		client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
@@ -181,30 +196,77 @@ func TestGoalJobReadsStopAtTheSharedBudget(t *testing.T) {
 	}
 }
 
-// The budget stops only the client that carries one, which collectGoal sets: every other
-// subcommand's client has none, and reads on after a response that says no calls remain.
-func TestGoalBudgetStopsOnlyAClientThatCarriesIt(t *testing.T) {
+// The budget holds only the client that carries one, which collectGoal sets: every other
+// subcommand's client has none and reads on after a response that says no calls remain. A budgeted
+// client sends nothing while the core budget is at goalBudgetFloor or under it: after a response
+// that leaves exactly 5000, its next read waits for the reset and a second more, since GitHub names
+// the reset in whole seconds of its own clock; here the budget resets half a second into the
+// second it names, and no read comes before that. A reset the response names that is already past
+// by this clock, 10 seconds, still holds the next read a second, since it has not always passed by
+// GitHub's: here the budget resets half a second after the response. A core read GitHub refuses
+// with none left is sent again after the reset.
+func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 	t.Parallel()
-	var reads atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reads.Add(1)
-		w.Header().Set("X-RateLimit-Remaining", "0")
-		_, _ = fmt.Fprint(w, `{}`)
-	}))
-	defer server.Close()
-	var answer struct{}
-	plain := apiClient{http: server.Client(), github: server.URL}
-	for range 2 {
-		if err := plain.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
-			t.Fatalf("a client with no budget stopped: %v", err)
-		}
-	}
-	budgeted := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
-	if err := budgeted.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
-		t.Fatal(err)
-	}
-	if err := budgeted.get(t.Context(), "/repos/acme/widgets", &answer); err == nil || !strings.Contains(err.Error(), "0 calls left") || reads.Load() != 3 {
-		t.Fatalf("the budgeted client's second read gave %v after %d reads; want a stop before the fourth", err, reads.Load())
+	for _, tc := range []struct {
+		name   string
+		budget bool
+		status int
+		left   string
+		reads  int
+		held   bool
+		past   bool
+	}{
+		{"a client with no budget", false, http.StatusOK, "0", 2, false, false},
+		{"5000 left", true, http.StatusOK, "5000", 2, true, false},
+		{"4999 left until a reset already past by this clock", true, http.StatusOK, "4999", 2, true, true},
+		{"refused with none left", true, http.StatusForbidden, "0", 1, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reset := time.Now().Truncate(time.Second).Add(2 * time.Second)
+			resets := reset.Add(500 * time.Millisecond)
+			if tc.past {
+				reset, resets = time.Now().Add(-10*time.Second).Truncate(time.Second), time.Now().Add(500*time.Millisecond)
+			}
+			var mu sync.Mutex
+			requests, early := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requests++
+				w.Header().Set("X-RateLimit-Resource", "core")
+				w.Header().Set("X-RateLimit-Limit", "15000")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+				if time.Now().Before(resets) {
+					if requests > 1 {
+						early++
+					}
+					w.Header().Set("X-RateLimit-Remaining", tc.left)
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, `{}`)
+					return
+				}
+				w.Header().Set("X-RateLimit-Remaining", "14000")
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL}
+			if tc.budget {
+				client.budget = &goalBudget{remaining: -1}
+			}
+			var answer struct{}
+			for range tc.reads {
+				if err := client.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+					t.Fatalf("read: %v", err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if requests != 2 || (tc.held && (early != 0 || time.Now().Before(resets))) || (!tc.held && early != 1) {
+				t.Errorf("%d requests, %d of them while the budget was at or under the floor, done at %v (the budget resets at %v); want 2 requests, held %t",
+					requests, early, time.Now(), resets, tc.held)
+			}
+		})
 	}
 }
 
@@ -269,10 +331,11 @@ func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 	return true
 }
 
-// The budget goal stops at is the core budget, which a response whose X-RateLimit-Resource is core,
-// or that names no resource, sets. Another resource's calls left never stop a read: a search
-// response's 5 left and a graphql response's 0 leave the core reads going, and a core response's
-// 4999, or the 4999 of a response that names no resource, stops the next read.
+// The budget goal holds at is the core budget, which a response whose X-RateLimit-Resource is core,
+// or that names no resource, sets. Another resource's calls left are not the core budget's: after
+// a core response's 6000, a search response's 5 left and a graphql response's 0 leave it at 6000,
+// while a core response's 4999, or the 4999 of a response that names no resource, set it. Each
+// response names a reset of now, so a hold from a wrong reading ends within a second.
 func TestGoalBudgetNotesOnlyTheCoreBudget(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -282,27 +345,27 @@ func TestGoalBudgetNotesOnlyTheCoreBudget(t *testing.T) {
 			w.Header().Set("X-RateLimit-Resource", resource)
 		}
 		w.Header().Set("X-RateLimit-Remaining", left)
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Unix(), 10))
 		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer server.Close()
 	for _, tc := range []struct {
-		reads   []string
-		stopped bool
+		reads []string
+		left  int
 	}{
-		{[]string{"/search/5", "/graphql/0", "/core/6000"}, false},
-		{[]string{"/core/4999"}, true},
-		{[]string{"/none/4999"}, true},
+		{[]string{"/core/6000", "/search/5", "/graphql/0"}, 6000},
+		{[]string{"/core/6000", "/core/4999"}, 4999},
+		{[]string{"/core/6000", "/none/4999"}, 4999},
 	} {
 		client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
 		var answer struct{}
 		for _, path := range tc.reads {
 			if err := client.get(t.Context(), path, &answer); err != nil {
-				t.Fatalf("after %v, %s stopped: %v", tc.reads, path, err)
+				t.Fatalf("after %v, %s: %v", tc.reads, path, err)
 			}
 		}
-		err := client.get(t.Context(), "/core/14000", &answer)
-		if stopped := err != nil; stopped != tc.stopped || (stopped && !strings.Contains(err.Error(), "4999 calls left")) {
-			t.Errorf("after %v the next read gave %v; want a stop %t", tc.reads, err, tc.stopped)
+		if left := client.budget.remaining; left != tc.left {
+			t.Errorf("after %v the core budget has %d left; want %d", tc.reads, left, tc.left)
 		}
 	}
 }
@@ -371,11 +434,11 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 	}
 }
 
-// A request is sent again only when GitHub refused it for the spent search budget: 403 or 429 with
-// X-RateLimit-Resource search and no call left. Another resource's refusal, a search refusal with
-// calls left (a secondary limit) and a search answered with no call left are not, and a client with
-// no budget sends nothing again.
-func TestGoalBudgetResendsOnlyASearchRefusedForTheSpentSearchBudget(t *testing.T) {
+// A request is sent again only when GitHub refused it for a spent budget: 403 or 429 with no call
+// left, of the search budget, or of the core budget (X-RateLimit-Resource core, or none named).
+// Another resource's refusal, a refusal with calls left (a secondary limit or a permission) and an
+// answer with no call left are not, and a client with no budget sends nothing again.
+func TestGoalBudgetResendsOnlyARequestRefusedForASpentBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		status         int
@@ -384,40 +447,94 @@ func TestGoalBudgetResendsOnlyASearchRefusedForTheSpentSearchBudget(t *testing.T
 	}{
 		{http.StatusForbidden, "search", "0", true},
 		{http.StatusTooManyRequests, "search", "0", true},
-		{http.StatusForbidden, "core", "0", false},
+		{http.StatusForbidden, "core", "0", true},
+		{http.StatusTooManyRequests, "core", "0", true},
+		{http.StatusForbidden, "", "0", true},
 		{http.StatusForbidden, "graphql", "0", false},
 		{http.StatusForbidden, "search", "3", false},
+		{http.StatusForbidden, "core", "9000", false},
 		{http.StatusOK, "search", "0", false},
+		{http.StatusOK, "core", "0", false},
 	} {
 		resp := &http.Response{StatusCode: tc.status, Header: http.Header{}}
-		resp.Header.Set("X-RateLimit-Resource", tc.resource)
+		if tc.resource != "" {
+			resp.Header.Set("X-RateLimit-Resource", tc.resource)
+		}
 		resp.Header.Set("X-RateLimit-Remaining", tc.left)
 		if resend := (&goalBudget{remaining: -1}).refused(resp); resend != tc.resend {
-			t.Errorf("%d of %s with %s left: sent again %t, want %t", tc.status, tc.resource, tc.left, resend, tc.resend)
+			t.Errorf("%d of %q with %s left: sent again %t, want %t", tc.status, tc.resource, tc.left, resend, tc.resend)
 		}
 		if tc.resend && (*goalBudget)(nil).refused(resp) {
-			t.Errorf("a client with no budget sends %d of %s again", tc.status, tc.resource)
+			t.Errorf("a client with no budget sends %d of %q again", tc.status, tc.resource)
 		}
 	}
 }
 
-// A search response that says the search budget is spent and names no readable reset holds the next
-// search a minute, GitHub's search window, rather than sending it into the spent budget.
-func TestGoalBudgetHoldsAMinuteForAnUnreadableSearchReset(t *testing.T) {
+// A budget's reset is the one its response names. A search response that says the search budget
+// is spent and names no readable reset holds the next search a minute, GitHub's search window; a
+// core response that names none holds the next read, once the core budget is at the floor, an
+// hour, GitHub's core window. Neither sends a request into a spent budget.
+func TestGoalBudgetReadsEachBudgetsReset(t *testing.T) {
 	t.Parallel()
-	for _, reset := range []string{"", "soon"} {
+	named := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	for _, tc := range []struct {
+		resource, reset string
+		window          time.Duration
+	}{
+		{"search", "", time.Minute},
+		{"search", "soon", time.Minute},
+		{"core", "", time.Hour},
+		{"core", "soon", time.Hour},
+		{"search", strconv.FormatInt(named.Unix(), 10), 0},
+		{"core", strconv.FormatInt(named.Unix(), 10), 0},
+	} {
 		headers := http.Header{}
-		headers.Set("X-RateLimit-Resource", "search")
+		headers.Set("X-RateLimit-Resource", tc.resource)
 		headers.Set("X-RateLimit-Remaining", "0")
-		if reset != "" {
-			headers.Set("X-RateLimit-Reset", reset)
+		if tc.reset != "" {
+			headers.Set("X-RateLimit-Reset", tc.reset)
 		}
 		b := goalBudget{remaining: -1}
 		before := time.Now()
 		b.note(headers)
-		if b.searchReset.Before(before.Add(time.Minute)) || b.searchReset.After(time.Now().Add(time.Minute)) {
-			t.Errorf("reset %q holds the next search until %v, want a minute from %v", reset, b.searchReset, before)
+		got := b.searchReset
+		if tc.resource == "core" {
+			got = b.coreReset
 		}
+		switch {
+		case tc.window == 0 && !got.Equal(named):
+			t.Errorf("%s reset %q reads as %v, want %v", tc.resource, tc.reset, got, named)
+		case tc.window != 0 && (got.Before(before.Add(tc.window)) || got.After(time.Now().Add(tc.window))):
+			t.Errorf("%s reset %q holds until %v, want %s from %v", tc.resource, tc.reset, got, tc.window, before)
+		}
+	}
+}
+
+// A token whose core budget is goalBudgetFloor an hour or less never has calls above the floor, so a
+// wait for its reset would never end: the next request is refused at once, naming the limit. A
+// limit above the floor holds and goes on (TestGoalBudgetHoldsOnlyAClientThatCarriesIt).
+func TestGoalBudgetRefusesATokenWhoseLimitIsAtTheFloor(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "4990")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+	var answer struct{}
+	if err := client.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := client.get(ctx, "/repos/acme/widgets", &answer)
+	if err == nil || !strings.Contains(err.Error(), "5000 calls an hour") || requests.Load() != 1 {
+		t.Fatalf("the second read gave %v after %d requests; want a refusal naming the limit of 5000 calls an hour, and no second request", err, requests.Load())
 	}
 }
 

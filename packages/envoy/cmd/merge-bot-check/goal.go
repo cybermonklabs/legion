@@ -89,9 +89,9 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // day before the earliest creation among the pull requests merged in the window or ready in it;
 // GitHub's facts of each of those pull requests; the window's group runs; each landed commit's
 // exact-tree evidence and main record; and last, since they gate nothing, the jobs of every ci.yaml
-// run of each week. Every GitHub read stops at the shared rate budget (goalBudget): a stop before
-// the jobs stops the collection, which is UNKNOWN, and a stop in the jobs leaves that week's
-// job-minutes UNKNOWN.
+// run of each week. Every GitHub read keeps to the shared rate budgets (goalBudget): a core read
+// waits for the core budget's reset while the budget is at its floor, which on a busy repository
+// makes the job reads wait for several hourly resets.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)

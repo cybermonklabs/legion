@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -254,36 +255,40 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Groups[i].Judgement++
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
-	var saturated, lowBudget atomic.Bool
+	var saturated atomic.Bool
 	// mergedFact, when set, is #3's merged_at in its own facts while GitHub's merged search still
 	// lists it in the window.
 	var mergedFact atomic.Pointer[time.Time]
-	// lowOn, when set, is the GitHub path whose first response says 4999 calls remain, under
-	// goalBudgetFloor; readsAfterLow counts the GitHub requests that reach the stand-in after it.
-	var lowOn atomic.Pointer[string]
+	// lowOn, when set, is the GitHub path whose first response says lowLeft calls of the core budget
+	// remain, at or under goalBudgetFloor, until its reset at lowReset; heldReads counts the core
+	// reads that reach the stand-in after that response and before the reset.
+	var lowOn, lowLeft atomic.Pointer[string]
+	var lowReset atomic.Pointer[time.Time]
 	var lowServed atomic.Bool
-	var readsAfterLow atomic.Int64
+	var heldReads atomic.Int64
 	// The stand-in sends GitHub's rate headers as GitHub does: the search budget's, a limit of 30,
-	// on /search/issues (goalSearchBudget), and the core budget's on every other GitHub read.
+	// on /search/issues (goalSearchBudget), and the core budget's on every other GitHub read, with a
+	// reset an hour on.
 	var search goalSearchBudget
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
-		if !strings.HasPrefix(path, "/api/v2/") {
-			if lowServed.Load() {
-				readsAfterLow.Add(1)
+		switch {
+		case path == "/search/issues":
+			if !search.serve(w) {
+				return
 			}
-			if path == "/search/issues" {
-				if !search.serve(w) {
-					return
-				}
-			} else {
-				w.Header().Set("X-RateLimit-Resource", "core")
-				w.Header().Set("X-RateLimit-Limit", "15000")
-				w.Header().Set("X-RateLimit-Remaining", "14000")
+		case !strings.HasPrefix(path, "/api/v2/"):
+			if reset := lowReset.Load(); lowServed.Load() && reset != nil && time.Now().Before(*reset) {
+				heldReads.Add(1)
 			}
+			w.Header().Set("X-RateLimit-Resource", "core")
+			w.Header().Set("X-RateLimit-Limit", "15000")
+			w.Header().Set("X-RateLimit-Remaining", "14000")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 			if on := lowOn.Load(); on != nil && *on == path && !lowServed.Load() {
-				w.Header().Set("X-RateLimit-Remaining", "4999")
+				w.Header().Set("X-RateLimit-Remaining", *lowLeft.Load())
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(lowReset.Load().Unix(), 10))
 				lowServed.Store(true)
 			}
 		}
@@ -310,9 +315,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
 		case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
-			if lowBudget.Load() {
-				w.Header().Set("X-RateLimit-Remaining", "4999")
-			}
 			for _, pr := range fixture.PullRequests {
 				if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", pr.Number) {
 					mergedAt := pr.MergedAt
@@ -427,20 +429,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
-	// A pull-request read that leaves under goalBudgetFloor of the shared budget stops the next one:
-	// the collection is UNKNOWN, never a verdict on part of the population.
-	saturated.Store(false)
-	lowBudget.Store(true)
-	search.fresh()
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "#2 not read: stopped: GitHub's rate budget has 4999 calls left") || strings.Contains(stdout.String(), "PASS") {
-		t.Fatalf("low budget exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
-	}
 	// GitHub's merged search lists #3 in the window while its own facts give no merge time in it:
 	// merged_at null, or an hour before the window. Each is UNKNOWN naming #3, never a verdict
 	// that drops it or reads it as not merged.
-	lowBudget.Store(false)
+	saturated.Store(false)
 	early := fixture.From.Add(-time.Hour)
 	for _, fact := range []time.Time{{}, early} {
 		mergedFact.Store(&fact)
@@ -451,36 +443,37 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("#3 merged_at %v while the search lists it: exit=%d stdout=%s stderr=%s", fact, code, &stdout, &stderr)
 		}
 	}
-	// Each bulk GitHub read stops at the shared budget: once one response of it says 4999 calls
-	// remain, under goalBudgetFloor, no further GitHub request reaches the stand-in. A stop before
-	// the reads the verdict needs are done makes the check UNKNOWN; the job-minutes reads come last,
-	// and a stop there makes only their line UNKNOWN.
+	// Each bulk GitHub read holds at the shared core budget: once one response of it says 4999 calls
+	// remain, or exactly 5000, at or under goalBudgetFloor, no core read reaches the stand-in until
+	// the reset that response names, 2 seconds on. Then the run goes on and reads everything, the
+	// job-minutes of both weeks whole too, also when the floor comes mid-way through the job reads.
 	mergedFact.Store(nil)
-	for _, tc := range []struct {
-		path string
-		code int
-	}{
-		{"/repos/acme/widgets/actions/workflows/ci.yaml/runs", 3},
-		{"/repos/acme/widgets/actions/artifacts", 3},
-		{"/repos/acme/widgets/actions/runs/700", 3},
-		{"/repos/acme/widgets/git/commits/landed-c", 3},
-		{"/repos/acme/widgets/actions/runs/201/attempts/1", 3},
-		{"/repos/acme/widgets/actions/runs/201/attempts/1/jobs", 3},
-		{"/repos/acme/widgets/actions/runs/201/artifacts", 3},
-		{"/repos/acme/widgets/actions/artifacts/702/zip", 3},
-		{"/repos/acme/widgets/actions/runs/5000/jobs", 0},
+	for _, tc := range []struct{ path, left string }{
+		{"/repos/acme/widgets/pulls/1", "5000"},
+		{"/repos/acme/widgets/actions/workflows/ci.yaml/runs", "4999"},
+		{"/repos/acme/widgets/actions/artifacts", "4999"},
+		{"/repos/acme/widgets/actions/runs/700", "4999"},
+		{"/repos/acme/widgets/git/commits/landed-c", "4999"},
+		{"/repos/acme/widgets/actions/runs/201/attempts/1", "4999"},
+		{"/repos/acme/widgets/actions/runs/201/attempts/1/jobs", "4999"},
+		{"/repos/acme/widgets/actions/runs/201/artifacts", "4999"},
+		{"/repos/acme/widgets/actions/artifacts/702/zip", "4999"},
+		{"/repos/acme/widgets/actions/runs/5000/jobs", "4999"},
 	} {
+		reset := time.Now().Truncate(time.Second).Add(2 * time.Second)
 		lowOn.Store(&tc.path)
+		lowLeft.Store(&tc.left)
+		lowReset.Store(&reset)
 		lowServed.Store(false)
-		readsAfterLow.Store(0)
+		heldReads.Store(0)
 		search.fresh()
 		stdout.Reset()
 		stderr.Reset()
 		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr)
 		output := stdout.String() + stderr.String()
-		if !lowServed.Load() || readsAfterLow.Load() != 0 || code != tc.code || !strings.Contains(output, "stopped: GitHub's rate budget has 4999 calls left") ||
-			(tc.code == 0 && !strings.Contains(stdout.String(), "job-minutes, the window: UNKNOWN")) {
-			t.Errorf("4999 left after %s: served %t, %d GitHub reads after it, exit=%d (want %d); output %s", tc.path, lowServed.Load(), readsAfterLow.Load(), code, tc.code, output)
+		if !lowServed.Load() || heldReads.Load() != 0 || code != 0 || strings.Contains(output, "stopped") ||
+			!strings.Contains(stdout.String(), "runner job-minutes, the week before: 60 over 2 runs") || !strings.Contains(stdout.String(), "runner job-minutes, the window: 42060 over 1402 runs") {
+			t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 0); output %s", tc.left, tc.path, lowServed.Load(), heldReads.Load(), code, output)
 		}
 	}
 	// The searches keep to GitHub's search budget, which every session on the identity shares. With
