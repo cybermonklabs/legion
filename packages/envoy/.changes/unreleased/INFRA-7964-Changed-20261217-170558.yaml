@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The merge bot's group holds at most its own N and never more pull requests than the default
+  branch's merge_queue rule allows to build (`max_entries_to_build`) or to merge
+  (`max_entries_to_merge`). The merge window's rules read records both settings in
+  `merge_window_repositories` (migration `20261217163451`, two nullable columns). While a read has
+  found no merge_queue rule or either setting, the bot records a group with no member and leaves
+  each ready pull request out `fact_not_read` with fact `queue_settings`.
+time: 2026-12-17T17:05:58Z
+custom:
+  Issue: INFRA-7964

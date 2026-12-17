@@ -12,6 +12,7 @@ go_library(
         "person_orders.go",
         "queue_actions.go",
         "queue_entry_start.go",
+        "queue_settings.go",
         "run_causes.go",
         "staging.go",
         "staging_authority.go",
