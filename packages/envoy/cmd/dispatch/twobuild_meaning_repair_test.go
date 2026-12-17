@@ -4,24 +4,51 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
+
+// repairSettleDelay is the settle delay (DISPATCH_TEST_SETTLE_DELAY) of this tree's process in the
+// row below: long enough that the timer each window's edit arms fires once the window's write
+// holds the issue's owner, past the repair's begin, its three row locks, the write's send and its
+// hold, which the window logs the start of. A timer that fired first would settle the document
+// before the write took the owner, and the window would fail at its wait for this tree's
+// settlement to queue behind that owner.
+const repairSettleDelay = time.Second
 
 // The previous build's owner repair (meaning_vectors_repair_owner, migration 20261212052520)
 // holds its owner's source rows FOR SHARE for its whole transaction. With the previous build
 // serving and this tree's process booted beside it, the database migrated forward, a repair of the
 // previous build holds an issue's, a comment's and a message's rows. This tree's issue title PATCH,
 // comment delete and message delete each take those rows before their transaction begins and wait
-// for them outside it, so while the repair holds them 6 s no transaction but the repair's stays
-// open five seconds or more, and each write lands once the repair has ended.
+// for them outside it, holding the issue's owner meanwhile.
+//
+// Each write runs in a window of its own (repairWindow), the only write of this tree in it: an
+// edit this tree serves arms its settlement of the issue's spec, the repair takes the rows, the
+// write is sent, and the settlement waits outside its transaction for the owner the write holds.
+// The repair holds the rows for 6 s from the moment that settlement queued. Meanwhile no
+// transaction of this tree's process stays open five seconds or more, a settlement's or any other,
+// and the write lands once the repair has ended. The writes take the issue's owner one at a time,
+// so in a window shared by all three only the write that took the owner first would wait for the
+// repair's rows, and the others would reach theirs only once the repair had ended.
+//
+// A transaction is this tree's where its backend is one of this tree's process, every connection
+// of which reaches Postgres through a relay that reads its backend's process id (connectionRelay).
+// The previous build's transactions are left out. Its settlement takes the issue's owner lock inside
+// its transaction, so it waits there for as long as a write of this tree holds that lock while it
+// waits for the repair's rows: 5.6 to 5.9 s in the runs that found it, the repair holding the rows
+// 6 s. That wait is the previous build's own shipped code, and this tree does not lengthen it: the
+// previous build alone takes the owner lock inside its PATCH's transaction and waits there for the
+// same row, so its settlement waits as long behind its own PATCH.
 func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -34,7 +61,7 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 	previous := builds.startPrevious(t, nil)
 	project := uniqueProjectKey(t, "MVRF")
 	previous.createProject(t, project, "Meaning repair across the migration")
-	issue, _ := previous.createIssueIn(t, project, "Before the repair", "A spec.")
+	issue, spec := previous.createIssueIn(t, project, "Before the repair", "before")
 	comment := blockItemKinds[0].write(t, previous, issue, "A comment an earlier repair holds.")
 	message := blockItemKinds[1].write(t, previous, issue, "A message an earlier repair holds.")
 	ctx := testwait.Context(t)
@@ -46,11 +73,48 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 			t.Fatalf("seed a window of %s: %v", owner[1], err)
 		}
 	}
-	current := builds.startCurrent(t, nil)
+	relay := startConnectionRelay(t, builds.databaseURL(t))
+	options := builds.options(nil)
+	options.SettleDelay = repairSettleDelay
+	builds.b = builds.executable.start(t, relay.url, options)
+	waitTwoBuildHealthy(t, builds.b)
+	current := builds.b
 	var replaced bool
 	if err := database.Pool.QueryRow(ctx, `select prosrc like '%pg_try_advisory_xact_lock%' from pg_proc where proname = 'meaning_vectors_repair_owner'`).Scan(&replaced); err != nil || !replaced {
 		t.Fatalf("this tree's boot replaced the repair's body %t, %v; want 20261215120225's", replaced, err)
 	}
+	windows := []repairWindow{
+		{write: "the issue's title PATCH", method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"title":"After the repair"}`, from: "before", to: "first"},
+		{write: "the comment's delete", method: http.MethodDelete, path: "/api/v1/comments/" + comment, from: "first", to: "second"},
+		{write: "the message's delete", method: http.MethodDelete, path: "/api/v1/messages/" + message, from: "second", to: "third"},
+	}
+	for _, window := range windows {
+		t.Run(window.write, func(t *testing.T) {
+			window.run(t, database, current, relay, spec, issue, owners)
+		})
+	}
+}
+
+// repairWindow is one write of this tree beside the earlier repair, the only write of this tree in
+// its window: write names it, method, path and body are its call, and the edit of the issue's spec
+// that arms this tree's settlement in the window replaces from with to.
+type repairWindow struct {
+	write, method, path, body, from, to string
+}
+
+// run arms this tree's settlement of spec by an edit, takes owners' rows as the previous build's
+// repair takes them, sends the window's write, and holds the rows 6 s from the moment the
+// settlement queued behind the issue's owner, which the write holds while it waits for them. It
+// fails the test where a transaction of this tree, the settlement's or another, stayed open 5 s or
+// more meanwhile.
+func (w repairWindow) run(t *testing.T, database *store.Store, current *dispatchProcess, relay *connectionRelay, spec, issue string, owners [][2]string) {
+	ctx := testwait.Context(t)
+	current.call(t, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits",
+		`{"ops":[{"op":"replace","find":"`+w.from+`","with":"`+w.to+`"}]}`, http.StatusOK)
+	if !settlementOwed(t, database, spec) {
+		t.Fatalf("the edit left no pending-settlement row, so the settle timer would find nothing owed:\n%s", current.Output.String())
+	}
+	edited := time.Now()
 	// The boot replaced the previous build's repair body, so its lock of the owner's source rows
 	// is sent as that body sent it, from a transaction of the previous build's repair.
 	repair, err := database.Pool.Begin(ctx)
@@ -68,22 +132,74 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 	if _, err := database.Pool.Exec(ctx, `select 1 from embeddings where kind = 'issue' and id = $1 for update nowait`, issue); !store.IsLockNotAvailable(err) {
 		t.Fatalf("the previous build's repair holds the issue's row: a try of it answered %v, want 55P03", err)
 	}
-	repairPID := int32(repair.Conn().PgConn().PID())
-	done := make(chan struct{})
-	var mu sync.Mutex
-	var oldest time.Duration
-	var sampled sync.WaitGroup
-	sampled.Add(1)
+	sampled := sampleRelayedTransactions(t, database, relay)
+	answered := make(chan error, 1)
 	go func() {
-		defer sampled.Done()
+		_, err := current.tryCall(w.method, w.path, w.body, http.StatusOK)
+		answered <- err
+	}()
+	t.Logf("%s was sent %s after the edit", w.write, time.Since(edited))
+	settlement := testwait.Until(t, "this tree's settlement of the spec, armed by its edit, to queue behind the issue's owner, which the write holds while it waits for the repair's rows (the settlement backend's PID)", func() (uint32, bool) {
+		var pids []uint32
+		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity
+			where datname = current_database() and pid = any($1::int[]) and split_part(application_name, ':', 1) = $2
+			  and query = any($3::text[]) and `+lockwaittest.Waiting,
+			relay.backendPIDs(), docs.SettlementApplicationName, []string{store.OwnerHoldStatement, store.OwnerLockStatement})
+		if err == nil {
+			for rows.Next() {
+				var pid uint32
+				if rows.Scan(&pid) == nil {
+					pids = append(pids, pid)
+				}
+			}
+			rows.Close()
+		}
+		if len(pids) == 0 {
+			return 0, false
+		}
+		return pids[0], true
+	})
+	t.Logf("this tree's settlement (backend %d) queued behind the issue's owner %s after the edit", settlement, time.Since(edited))
+	time.Sleep(6 * time.Second)
+	if err := repair.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	written := testwait.Receive(t, "the write once the repair ended", answered)
+	settled, other := sampled()
+	if written != nil {
+		t.Fatalf("%s failed: %v", w.write, written)
+	}
+	if settled.age >= 5*time.Second {
+		t.Errorf("a settlement of this tree stayed open %s while the earlier repair held its rows, want under 5 s: %s", settled.age, settled.what)
+	}
+	if other.age >= 5*time.Second {
+		t.Errorf("a transaction of this tree other than a settlement stayed open %s while the earlier repair held its rows, want under 5 s: %s", other.age, other.what)
+	}
+	t.Logf("the oldest transactions of this tree beside the earlier repair: a settlement's %s (%s), another's %s (%s)", settled.age, settled.what, other.age, other.what)
+}
+
+// sampledTransaction is a transaction a sampler read: how long it had been open, and what
+// pg_stat_activity said of its backend then.
+type sampledTransaction struct {
+	age  time.Duration
+	what string
+}
+
+// sampleRelayedTransactions reads, every 50 ms until the returned stop is called, the transactions
+// open on the backends of relay's connections (connectionRelay.backendPIDs). stop answers the
+// oldest one a settlement held, by the writer its application_name names
+// (docs.SettlementApplicationName), and the oldest one any other held, and fails the test on a read
+// that failed. The test's cleanup stops the reads too, for a test that ends before it calls stop.
+func sampleRelayedTransactions(t *testing.T, database *store.Store, relay *connectionRelay) (stop func() (settlement, other sampledTransaction)) {
+	t.Helper()
+	done, finished := make(chan struct{}), make(chan struct{})
+	var settlement, other sampledTransaction
+	var failed error
+	go func() {
+		defer close(finished)
 		for {
-			var seconds float64
-			if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(extract(epoch from clock_timestamp() - xact_start)), 0)::float8
-				from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and pid <> $1
-				  and xact_start is not null and state <> 'idle'`, repairPID).Scan(&seconds); err == nil {
-				mu.Lock()
-				oldest = max(oldest, time.Duration(seconds*float64(time.Second)))
-				mu.Unlock()
+			if failed = readRelayedTransactions(database, relay, &settlement, &other); failed != nil {
+				return
 			}
 			select {
 			case <-done:
@@ -92,37 +208,50 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 			}
 		}
 	}()
-	writes := []struct{ method, path, body string }{
-		{http.MethodPatch, "/api/v1/issues/" + issue, `{"title":"After the repair"}`},
-		{http.MethodDelete, "/api/v1/comments/" + comment, ""},
-		{http.MethodDelete, "/api/v1/messages/" + message, ""},
+	halt := sync.OnceFunc(func() {
+		close(done)
+		<-finished
+	})
+	t.Cleanup(halt)
+	return func() (sampledTransaction, sampledTransaction) {
+		halt()
+		if failed != nil {
+			t.Fatalf("read the transactions of this tree's backends: %v", failed)
+		}
+		return settlement, other
 	}
-	answered := make(chan error, len(writes))
-	for _, write := range writes {
-		go func() {
-			_, err := current.tryCall(write.method, write.path, write.body, http.StatusOK)
-			answered <- err
-		}()
+}
+
+// readRelayedTransactions reads once the transactions open on relay's backends, and keeps in
+// settlement and other the oldest of each it has read.
+func readRelayedTransactions(database *store.Store, relay *connectionRelay, settlement, other *sampledTransaction) error {
+	rows, err := database.Pool.Query(context.Background(), `
+		select split_part(application_name, ':', 1) = $2, extract(epoch from clock_timestamp() - xact_start)::float8,
+			format('backend %s (%s, application %L, wait %s/%s) running %L', pid, state, application_name,
+				wait_event_type, wait_event, left(query, 160))
+		from pg_stat_activity
+		where datname = current_database() and pid = any($1::int[]) and xact_start is not null and state <> 'idle'`,
+		relay.backendPIDs(), docs.SettlementApplicationName)
+	if err != nil {
+		return err
 	}
-	time.Sleep(6 * time.Second)
-	if err := repair.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var failed []string
-	for range writes {
-		if err := testwait.Receive(t, "a write of this build once the repair ended", answered); err != nil {
-			failed = append(failed, err.Error())
+	defer rows.Close()
+	for rows.Next() {
+		var settles bool
+		var seconds float64
+		var what string
+		if err := rows.Scan(&settles, &seconds, &what); err != nil {
+			return fmt.Errorf("scan a transaction: %w", err)
+		}
+		read, oldest := sampledTransaction{age: time.Duration(seconds * float64(time.Second)), what: what}, other
+		if settles {
+			oldest = settlement
+		}
+		if read.age > oldest.age {
+			*oldest = read
 		}
 	}
-	close(done)
-	sampled.Wait()
-	if len(failed) > 0 {
-		t.Fatalf("writes of this build failed: %s", strings.Join(failed, "; "))
-	}
-	if oldest >= 5*time.Second {
-		t.Fatalf("a transaction other than the earlier repair's stayed open %s while it held its rows 6s, want under 5 s", oldest)
-	}
-	t.Logf("the oldest transaction beside the earlier repair was open %s", oldest)
+	return rows.Err()
 }
 
 // The migration 20261216010614 replaces the vector trigger's functions, so with the previous build
