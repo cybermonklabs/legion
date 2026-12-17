@@ -41,13 +41,16 @@ def stepsPassed (t : Task) : Bool :=
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
-/-- Go's `onMainByOwnPullRequest`: `t`'s work is already on main, read only from its own pull request having merged
-(`PullState`), whoever merged it. LEGION's decision of 2026-12-16 16:46Z, refined at 16:49Z: no other condition. -/
+/-- Go's `onMainByOwnPullRequest`: `t`'s work is already on main, read only from its own pull request having merged to
+main, whoever merged it: merged (`PullState`), and not into another issue's branch (`PullMergedIntoIssueBase`, which the
+engine decides when it records the merge), which is no merge of the task's work. LEGION's decision of 2026-12-16
+16:46Z, refined at 16:49Z, read only the merge; the spec at v105 (2026-12-17 04:15Z, R7 and R24) adds the base. -/
 def onMainByOwnPullRequest (t : Task) : Bool :=
-  t.pullState == PullRequestMerged
+  t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
 
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
-verifying or done) and its work is not on main by its own pull request. -/
+verifying or done) and its work is not on main by its own pull request (`onMainByOwnPullRequest`: a merge into another
+issue's branch leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
   stepsPassed t && !onMainByOwnPullRequest t
 
@@ -535,10 +538,11 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
                 why := inputHeadWords input st.s.issue verdict head source id } }).2
   return st
 
-/-- Go's `standsOnMain`: `t`'s steps passed and its own pull request merged (`onMainByOwnPullRequest`), whoever merged
-it. Its work is on main: no return can bring an input its head lacks (`revocable` is false), and it holds no task that
-needs it nor the merge's gate (`inputDone`), so the issue reaches verifying, whose checks raise a defect of main's. It
-is done only as any task is, through `finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
+/-- Go's `standsOnMain`: `t`'s steps passed and its own pull request merged to main (`onMainByOwnPullRequest`; a merge
+into another issue's branch is none, spec v105), whoever merged it. Its work is on main: no return can bring an input
+its head lacks (`revocable` is false), and it holds no task that needs it nor the merge's gate (`inputDone`), so the
+issue reaches verifying, whose checks raise a defect of main's. It is done only as any task is, through
+`finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
 def standsOnMain (t : Task) : Bool :=
   stepsPassed t && onMainByOwnPullRequest t
 
@@ -651,9 +655,21 @@ def readLacksInput (s : State) (t : Task) : Bool :=
   implements t && inputsDone s.tasks t && (joinInputs s.tasks t).2 && ownHeadCovered t &&
     (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
 
+/-- Go's `unreadable`: the read of `t`'s head is due but can never be asked: its needs are done, no read of its own
+current head stands (`ownHeadCovered`), and no run of `t` at its place stands (`latestRunAt`). `State.runs` holds the
+runs of the issue's current generation alone, so a task a re-admission carried into a new generation, its place and
+joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). The settle's
+last pass returns such a task that implements, passed or waiting for attestation at the merge's gate, to its last
+implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such
+a passed task that implements nothing (`rejoinAttester`, 08:05Z), unless it stands as on main (`returnLacking`,
+`Step.lean`). INFRA-3570. -/
+def unreadable (s : State) (t : Task) : Bool :=
+  inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
+
 /-- Go's `queueAttestationRead`: the ancestry read of `t`'s head, asked where its needs are done and no read of its own
 current head stands (`ownHeadCovered`), once in a step. A head is read once: a read that stands answers for it, whether
-it found every input or lacks one (`readLacksInput`). -/
+it found every input or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the
+current generation holds none, no read is asked (`unreadable`). -/
 def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
   if !inputsDone s.tasks t || ownHeadCovered t then st
   else
@@ -716,7 +732,10 @@ def doneState (s : State) (t : Task) : TaskState :=
 complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
 so the read is asked wherever the gate is read, also where another task is not done and keeps the gate shut. Model
 first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go` `mergeAttested`)
-follows this copy. -/
+follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own coverage, or
+where its own pull request merged to main (`onMainByOwnPullRequest`): such a task stands as merged at its gate, also
+where the read of its own head lacks an input or no read of it stands, so its merge, the merge already made, moves the
+issue to verifying (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
@@ -724,12 +743,17 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+  return ((onMainByOwnPullRequest t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
+/-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
+role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
+fresh entry (LEGION, 2026-12-16 17:05Z, on INFRA-6532's finding that an owed start outlived the occupant this
+forgets), then forgets the task's occupant. -/
 def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if t.wait != WaitAttestation then
+    let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
     let st := forgetRunningAgent st t.id
     { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st

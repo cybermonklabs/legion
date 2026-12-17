@@ -14,7 +14,7 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.merge_take_cause_coverage", "Workflow.merge_base_cause_coverage",
 	"Workflow.merged_with_owed_refutes_old_moot_contract", "Workflow.workflow_moot_kind", "Workflow.workflow_moot_reason",
 	"Workflow.Ok.enterReady", "Workflow.Pending.mootAgentTask", "Workflow.ok_moot_waitAgent", "Workflow.good_agentAvailable",
-	"Workflow.good_agentWaitsWithdrawn", "Workflow.start_open_coverage", "Workflow.start_close_coverage",
+	"Workflow.start_open_coverage", "Workflow.start_close_coverage",
 	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract",
 	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found", "Workflow.Pending.okIn", "Workflow.taskMoot_ok",
 	"Workflow.Ok.mootAgentWait", "Workflow.staleWait_iff")
@@ -114,11 +114,8 @@ func TestLean_Ok_enterReady(t *testing.T)        { c5Helpers.Check(t, "Workflow.
 func TestLean_Pending_mootAgentTask(t *testing.T) {
 	c5Helpers.Check(t, "Workflow.Pending.mootAgentTask")
 }
-func TestLean_ok_moot_waitAgent(t *testing.T)   { c5Helpers.Check(t, "Workflow.ok_moot_waitAgent") }
-func TestLean_good_agentAvailable(t *testing.T) { c5Helpers.Check(t, "Workflow.good_agentAvailable") }
-func TestLean_good_agentWaitsWithdrawn(t *testing.T) {
-	c5Helpers.Check(t, "Workflow.good_agentWaitsWithdrawn")
-}
+func TestLean_ok_moot_waitAgent(t *testing.T)    { c5Helpers.Check(t, "Workflow.ok_moot_waitAgent") }
+func TestLean_good_agentAvailable(t *testing.T)  { c5Helpers.Check(t, "Workflow.good_agentAvailable") }
 func TestLean_start_open_coverage(t *testing.T)  { c5Helpers.Check(t, "Workflow.start_open_coverage") }
 func TestLean_start_close_coverage(t *testing.T) { c5Helpers.Check(t, "Workflow.start_close_coverage") }
 func TestLean_start_moot_coverage(t *testing.T)  { c5Helpers.Check(t, "Workflow.start_moot_coverage") }

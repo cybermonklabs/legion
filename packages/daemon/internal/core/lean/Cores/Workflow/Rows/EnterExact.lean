@@ -430,7 +430,7 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
 theorem busy_iff (s : State) (t : Task) :
     Busy s t ↔ agentBusy s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true := by
   generalize hstep : (stepAt t t.«at»).1 = step
-  unfold Busy agentBusy
+  unfold Busy agentBusy agentBusyUnder
   rw [hstep]
   simp only [agentOn_eq]
   generalize step.claim = claim

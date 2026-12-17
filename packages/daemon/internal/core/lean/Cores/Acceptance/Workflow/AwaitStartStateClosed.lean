@@ -30,7 +30,7 @@ def reportA : Handoff := { (default : Handoff) with version := 1, role := Planne
 
 def startA : Owe := { C5Witness.implStart with report := reportA }
 
-def sA : State := C5Witness.at_ 2
+def sA : State := C5Witness.busyAt2
 
 def eA : Event := NewAwaitAgent 300 startA
 
@@ -60,7 +60,7 @@ def stepX (claim : String) : LineStep :=
 /-- Task `a` at its implementer step (place 2, agent `x`); task `b` runs under agent `x`; task `c` holds a start on
 agent `x` (episode 5, Since 200). The engine kept a wait of no episode for `a` at place 2 since 100. -/
 def sQ : State :=
-  { C5Witness.at_ 2 with
+  { C5Witness.busyAt2 with
     tasks := [{ (default : Task) with
                 id := "a", «at» := 2, state := TaskRunning,
                 line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" }, stepX "i"] },
@@ -109,7 +109,7 @@ theorem refutes_episode : ¬ AwaitAgentHoldsStart wrongEpisode := by
   obtain ⟨-, -, -, -, -, g, hg, f, -, w, hw, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hep, -⟩ :=
     h sA eA rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sA.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (wrongEpisode sA eA).1.agentWaiters, ∀ y ∈ (wrongEpisode sA eA).2,
       y.kind = EffectAwaitAgent → x.episode ≠ y.id := by decide +kernel
   exact hno w hw g hg hk hep
@@ -120,7 +120,7 @@ theorem refutes_report : ¬ AwaitAgentHoldsStart dropsReport := by
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hstart, -⟩ :=
     h sA eA rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sA.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (dropsReport sA eA).1.agentWaiters, x.start ≠ handedStart eA.agentStart := by decide +kernel
   exact hno w hw hstart
 
@@ -130,7 +130,7 @@ theorem refutes_since : ¬ AwaitAgentHoldsStart lateSince := by
   obtain ⟨-, -, -, -, -, g, hg, f, -, w, hw, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hsince, -⟩ :=
     h sQ eQ rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sQ.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sQ.agentWaiters, _; decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sQ.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (lateSince sQ eQ).1.agentWaiters, ∀ y ∈ (lateSince sQ eQ).2,
       y.kind = EffectAwaitAgent → x.since ≠ y.agentWait.since := by decide +kernel
   exact hno w hw g hg hk hsince
@@ -141,7 +141,7 @@ theorem refutes_forgets : ¬ AwaitAgentHoldsStart forgetsWait := by
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw, -⟩ :=
     h sA eA rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sA.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hnil : (forgetsWait sA eA).1.agentWaiters = [] := by
     simp only [forgetsWait, and_self, ↓reduceIte]
   rw [hnil] at hw

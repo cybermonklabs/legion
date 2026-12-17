@@ -48,9 +48,9 @@ theorem refutes :
     ¬ ∀ (s : State) (t : Core.Time) (starting : StartPlace),
       ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧ settleStart s t starting = (B.s, B.effects) := by
   intro h
-  obtain ⟨B, hB, hS⟩ := h startState 300 ⟨"a", 2⟩
-  have h1 : (settleStart startState 300 ⟨"a", 2⟩).2.length = 1 := by decide +kernel
-  have h2 : (runEnds startState [] (some ⟨"a", 2⟩)).1.length = 3 := by decide +kernel
+  obtain ⟨B, hB, hS⟩ := h startState 300 { task := "a", place := 2 }
+  have h1 : (settleStart startState 300 { task := "a", place := 2 }).2.length = 1 := by decide +kernel
+  have h2 : (runEnds startState [] (some { task := "a", place := 2 })).1.length = 3 := by decide +kernel
   rw [hS, hB] at h1
   simp only [List.nil_append] at h1
   omega

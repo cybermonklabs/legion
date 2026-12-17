@@ -277,6 +277,38 @@ theorem forgetRunningAgent_eq (q : Stepping) (task : String) :
     · exact ⟨_, rfl⟩
     · exact ⟨q.s.runningAgents, rfl⟩
 
+/-- The starts `waitAttestation` withdraws: those owed at the task's place and role. -/
+abbrev waitMatch (t : Task) : Owed → Bool :=
+  fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role
+
+/-- `waitAttestation` whole: where the task does not yet wait for its attestation, the starts owed at its place and
+role are withdrawn (their moots emitted, entry superseded), its occupant is forgotten and it waits; else nothing
+changes. -/
+theorem waitAttestation_spec (st : Stepping) (ti : Nat) :
+    ∃ ra, waitAttestation st ti =
+      if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
+        { s := { st.s with
+            owed := st.s.owed.filter (fun o => !waitMatch (st.s.tasks.getD ti default) o),
+            lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
+            runningAgents := ra,
+            tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitAttestation } },
+          effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect
+            (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
+          «at» := st.«at» }
+      else st := by
+  have hdef : waitAttestation st ti =
+      if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
+        { forgetRunningAgent (mootOwed st (waitMatch (st.s.tasks.getD ti default)) Core.EntrySuperseded)
+            (st.s.tasks.getD ti default).id with
+          s.tasks := putTask (forgetRunningAgent (mootOwed st (waitMatch (st.s.tasks.getD ti default))
+            Core.EntrySuperseded) (st.s.tasks.getD ti default).id).s.tasks ti
+            { st.s.tasks.getD ti default with wait := WaitAttestation } }
+      else st := rfl
+  obtain ⟨ra, hr⟩ := forgetRunningAgent_eq
+    (mootOwed st (waitMatch (st.s.tasks.getD ti default)) Core.EntrySuperseded) (st.s.tasks.getD ti default).id
+  refine ⟨ra, ?_⟩
+  rw [hdef, hr, mootOwed_eq]
+
 /-- `rememberRunningAgent` changes only the running agents. -/
 theorem rememberRunningAgent_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) :
     ∃ ra, rememberRunningAgent q t step claim = { q with s.runningAgents := ra } := by
