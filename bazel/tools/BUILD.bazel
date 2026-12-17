@@ -141,6 +141,36 @@ go_module_command(
     },
 )
 
+# The leak guard's push recorder: strace 6.8 with upstream's next_event correction, built by
+# .github/actions/install-strace/install.sh --archive from the archive its source.json pins
+# (@prepush_strace_source), which install.sh holds to that file's size and SHA-256 again, with the
+# host's C build tools (gcc, make, patch, tar, xz) and no network: the prepush_strace tool of
+# defs.bzl. A build action, so Bazel's caches serve the recorder and no leg builds it twice; its
+# build log is printed where the build fails, and nowhere else.
+genrule(
+    name = "prepush_strace",
+    srcs = [
+        "//.github/actions/install-strace:install.sh",
+        "//.github/actions/install-strace:recipe",
+        "@prepush_strace_source//:archive",
+    ],
+    outs = ["prepush-strace/bin/strace"],
+    cmd = """
+set -euo pipefail
+scratch=$$(mktemp -d "$${TMPDIR:-/tmp}/prepush-strace.XXXXXX")
+trap 'rm -rf -- "$$scratch"' EXIT
+if ! bash $(execpath //.github/actions/install-strace:install.sh) \\
+    --archive $(execpath @prepush_strace_source//:archive) "$$scratch/prepush-strace" \\
+    >"$$scratch/installed" 2>"$$scratch/build.log"; then
+  cat "$$scratch/build.log" >&2
+  exit 1
+fi
+cp "$$scratch/prepush-strace/bin/strace" $@
+""",
+    message = "Building the prepush strace recorder",
+    visibility = ["//visibility:public"],
+)
+
 # The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
 # platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
 linux_tool(
@@ -320,11 +350,13 @@ linux_tool(
 )
 
 # The files beside its rows that pin a release of a tool's program which no row holds: the go.mod
-# each program built from its module (bazel/go/module_command.bzl) is built from.
+# each program built from its module (bazel/go/module_command.bzl) is built from, and the
+# source.json the push recorder is built from (prepush_strace).
 _PINS = {
     "clustered_hub": ["nats-server-config-reloader/go.mod"],
     "go_licenses": ["go-licenses/go.mod"],
     "golangci_lint": ["golangci-lint/go.mod"],
+    "prepush_strace": ["//.github/actions/install-strace:source.json"],
 }
 
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
@@ -332,12 +364,13 @@ _PINS = {
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
 # each nats-server prints the release its variable names, each program built from its module prints
 # or carries the release its go.mod pins (_PINS: the clustered_hub reloader, go-licenses and
-# golangci-lint), and Quint simulates on its pinned evaluator (tools.test.sh). A test per tool, so
-# each runs again only when its own tool changes, each under block-network, so a tool that reads the
-# network fails here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
-# tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
-# (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Oh My Pi has an x86_64
-# build alone, so its one control, tool_omp_test, carries the tag.
+# golangci-lint), the push recorder prints the release its source.json pins and traces a run with
+# the push rig's own flags, and Quint simulates on its pinned evaluator (tools.test.sh). A test per
+# tool, so each runs again only when its own tool changes, each under block-network, so a tool that
+# reads the network fails here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64
+# class and tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
+# (.github/scripts/ci-targets), so each CPU's repository is fetched and run, or its program built.
+# Oh My Pi has an x86_64 build alone, so its one control, tool_omp_test, carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
@@ -376,6 +409,7 @@ _PINS = {
         ],
         "nats_servers": [],
         "omp": ["omp"],
+        "prepush_strace": [],
         "pulumi": ["pulumi"],
         "quint": [
             "quint",

@@ -32,7 +32,10 @@
 #   release of github.com/google/go-licenses/v2 its go.mod (the second argument) pins, since
 #   go-licenses prints no version;
 # - for golangci_lint: golangci-lint is the declared runfile, and `version --short` prints the
-#   release its go.mod (the second argument) pins.
+#   release its go.mod (the second argument) pins;
+# - for prepush_strace: LEGION_PREPUSH_STRACE is a runfile that prints the version its source.json
+#   (the second argument) pins, and that records the execve of a trivial run with the push rig's
+#   own flags (prepush_rig_test.go's prepushRecorderArgs).
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}
@@ -42,9 +45,10 @@ fail() {
   exit 1
 }
 
-# The row file a tool's control takes second; a tool built from its module takes its go.mod there.
+# The row file a tool's control takes second; a tool built from its module takes its go.mod there,
+# and the push recorder its source.json.
 version=
-if [ "$#" -ge 2 ] && [[ $2 != */go.mod ]]; then
+if [ "$#" -ge 2 ] && [[ $2 != */go.mod && $2 != */source.json ]]; then
   read -r _ version _ <"$runfiles/$2" || fail "cannot read the row file $2"
   [ -n "$version" ] || fail "the row file $2 names no version"
 fi
@@ -241,6 +245,22 @@ case $tool in
     pinned=$(sed -n 's|^[[:space:]]*github\.com/golangci/golangci-lint/v2 v\([^[:space:]]*\).*|\1|p' "$runfiles/$2")
     [ -n "$pinned" ] || fail "$2 pins no github.com/golangci/golangci-lint/v2"
     prints "$pinned" golangci-lint version --short
+    ;;
+  prepush_strace)
+    [ "$#" -ge 2 ] || fail "want the source.json the recorder is built from"
+    recorder=${LEGION_PREPUSH_STRACE:-}
+    case $recorder in "$runfiles"/*) ;; *) fail "LEGION_PREPUSH_STRACE is '$recorder', which is no runfile" ;; esac
+    pinned=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no version"
+    prints "$pinned" "$recorder" -V
+    # The rig's flags over sh running true: the trace holds the execve of /bin/true, which sh makes
+    # after the recorder starts it, so the recorder follows a child as a push's checks need.
+    trace=$TEST_TMPDIR/control.trace
+    out=$("$recorder" -f -qq -v -e trace=execve -e signal=none -s 65535 -o "$trace" /bin/sh -c '/bin/true; exit 0' 2>&1) ||
+      fail "the recorder could not trace /bin/sh -c '/bin/true; exit 0': $out"
+    grep -q '^[0-9]\+ \+execve("/bin/true", \["/bin/true"\]' "$trace" ||
+      fail "the trace holds no execve of /bin/true by sh's child: $(cat "$trace")"
+    echo "tools.test.sh $tool: the recorder traced sh's child: $(grep -c execve "$trace") execve lines"
     ;;
   *) fail "no control for this tool" ;;
 esac

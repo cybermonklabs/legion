@@ -405,6 +405,18 @@ npm_pinned_tarball(
     version = "{version}-linux-arm64",
 )
 
+# The source of the leak guard's push recorder: the strace archive
+# .github/actions/install-strace/source.json pins by URL and SHA-256, kept unextracted, which
+# //bazel/tools:prepush_strace builds with that directory's install.sh --archive. source.json is the
+# one pin: install.sh holds the archive to its size and SHA-256 again.
+source_manifest_archive = use_repo_rule("//bazel:ci_tools.bzl", "source_manifest_archive")
+
+source_manifest_archive(
+    name = "prepush_strace_source",
+    manifest = "//.github/actions/install-strace:source.json",
+    row = "prepush-strace",
+)
+
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")

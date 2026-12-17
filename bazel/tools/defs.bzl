@@ -11,7 +11,9 @@ the harness run there) under with-tools.sh, for a harness that runs tools.
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
-bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh does with it:
+bazel/tools/BUILD.bazel (linux_tool), or a program a build action of that file builds from such a
+pinned source (gofmt, the commands built from their modules, the push recorder prepush_strace). A
+tool's struct names what with-tools.sh does with it:
 - path: labels whose directory goes first on PATH, so the declared tool, and no host program of
   its name, answers its name;
 - files: variables set to the absolute path of a label's file (the variable a test reads its tool
@@ -113,6 +115,11 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    # The leak guard's push recorder in LEGION_PREPUSH_STRACE: strace 6.8 with upstream's
+    # next_event correction, which //bazel/tools:prepush_strace builds with
+    # .github/actions/install-strace/install.sh from the archive that directory's source.json pins.
+    # The push rig runs it by that variable and never by name, so it puts nothing on PATH.
+    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     # quint on PATH, and QUINT_HOME, where Quint and modelreplay find its pinned evaluator at
     # rust-evaluator-v<version>/quint_evaluator, so Quint downloads nothing.
