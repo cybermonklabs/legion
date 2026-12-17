@@ -1382,11 +1382,12 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 
 // captureSchemaRows is a row snapshot of every table of pool's schema public in two statements: the
 // catalog's list of the tables with their primary keys, and one statement that reads every row of
-// them, each artifact_versions row with its render stamp witness beside it, as captureEffectTables
-// reads it (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are its partitions',
-// each a table of its own. A third statement then reads the rows a document compaction writes
-// with their xmin (readIdentifierDocRows), by which a window names one (identifierCompactionLandings),
-// and a fourth each decision keep's document and block (identifierReadDecisionBlocks).
+// them with its xmin beside it (identifierSnapshotTable.XMin), each artifact_versions row also with
+// its render stamp witness, as captureEffectTables reads it (identifierEffectSnapshot.RenderStamps).
+// A partitioned table's rows are its partitions', each a table of its own. A third statement then
+// reads the rows a document compaction writes with their xmin (readIdentifierDocRows), by which a
+// window names one (identifierCompactionLandings), and a fourth each decision keep's document and
+// block (identifierReadDecisionBlocks).
 func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
 	snap := identifierEffectSnapshot{
 		Tables: map[string]string{},
@@ -1431,7 +1432,7 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 	}
 	var query strings.Builder
 	for i, tbl := range tables {
-		snap.Rows[tbl.name] = identifierSnapshotTable{PrimaryKey: tbl.pk, Rows: map[string]map[string]json.RawMessage{}}
+		snap.Rows[tbl.name] = identifierSnapshotTable{PrimaryKey: tbl.pk, Rows: map[string]map[string]json.RawMessage{}, XMin: map[string]string{}}
 		if i > 0 {
 			query.WriteString("\nUNION ALL ")
 		}
@@ -1439,7 +1440,7 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		if tbl.stamped {
 			stamp = `(SELECT u.xmin::text FROM public.doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)`
 		}
-		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text, %s FROM %s r`, i, stamp, pgx.Identifier{"public", tbl.name}.Sanitize())
+		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text, %s, r.xmin::text FROM %s r`, i, stamp, pgx.Identifier{"public", tbl.name}.Sanitize())
 	}
 	rows, err := pool.Query(ctx, query.String())
 	if err != nil {
@@ -1448,9 +1449,9 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 	defer rows.Close()
 	for rows.Next() {
 		var at int
-		var line string
+		var line, xmin string
 		var stamp *string
-		if err := rows.Scan(&at, &line, &stamp); err != nil {
+		if err := rows.Scan(&at, &line, &stamp, &xmin); err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("scan a row of schema public: %w", err)
 		}
 		tbl := tables[at]
@@ -1463,6 +1464,7 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			return identifierEffectSnapshot{}, fmt.Errorf("key a row of %s: %w", tbl.name, err)
 		}
 		snap.Rows[tbl.name].Rows[key] = cols
+		snap.Rows[tbl.name].XMin[key] = xmin
 		snap.Counts[tbl.name]++
 		if stamp != nil {
 			if snap.RenderStamps == nil {

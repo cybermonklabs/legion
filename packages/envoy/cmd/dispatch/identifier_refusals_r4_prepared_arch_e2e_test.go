@@ -1017,9 +1017,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	syncPath := "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/acme/arch-title/sync"
 	engine := r4PreparedArchTitleComponents()[0]
 
-	// run answers each write's own appended event ids beside the observation, which compatibility
-	// list v1's WB-1 holds B's write_recipients to, and component_facts as each sync found it
-	// (r4PreparedArchTitleWindowView).
+	// run answers each write's own appended event ids beside the observation, which the
+	// compatibility list's WB-1 holds B's write_recipients to (identifierWToBFixture), and
+	// component_facts as each sync found it (r4PreparedArchTitleWindowView).
 	run := func(role r4PreparedRole) (*r4Observation, string, map[string][]int64, map[string]r4PreparedSourceCatalog) {
 		obs := r4PreparedNewObservation(role.Name)
 		factsFound := map[string]r4PreparedSourceCatalog{}
@@ -1197,14 +1197,13 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	}
 	var wToB r4ComparisonConfig
 	if wObs != nil {
-		// The project event reaches no session: compatibility list v1's known-event, no-recipient
-		// pattern, each write naming the events W's comparison side appended for it.
-		wToB.AnswerConfigs = map[string]identifierComparisonConfig{}
+		// The project event reaches no session: the known-event, no-recipient pattern, each write
+		// naming the events W's comparison side appended for it.
+		recipients := map[string]expectedWriteRecipients{}
 		for answer, ids := range recipientEvents {
-			want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
-			wToB.AnswerConfigs[answer] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}
+			recipients[answer] = expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
 		}
-		r4WindowInterestReads(&wToB, *wObs)
+		wToB = r4WithWToB(wToB, func(c *identifierWToBObservationCase) { c.Fixture.AnswerRecipients = recipients })
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: r4PreparedArchTitleDigestPermissions(baseline, hObs)}
 	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {

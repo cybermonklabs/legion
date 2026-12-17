@@ -1469,7 +1469,7 @@ func r4NativeCaseOutputsNoRoute(t *testing.T, h *identifierRefusalsHarness) {
 			} else {
 				r4OutputsRequireRequestLog(t, "H no-route/"+form.name, hReqLogs["no_route"])
 				r4OutputsRequestLogConfig(&cfg, wLogs, hReqLogs, true)
-				r4NativeAssertCompareTriple(t, "r4/outputs/no-route/"+form.name, &wObs, nil, hObs, r4ComparisonConfig{}, cfg)
+				r4NativeAssertCompareTriple(t, "r4/outputs/no-route/"+form.name, &wObs, nil, hObs, r4WToBLoneCR(r4ComparisonConfig{}, req), cfg)
 				r4OutputsLogControls(t, "r4/outputs/no-route/"+form.name, wLogs, hReqLogs, cfg.IDBinder)
 			}
 			if form.hasLoneCR {
@@ -1507,17 +1507,21 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		malformedAsk = "not-an-ask"
 	)
 	type sent struct {
+		req identifierBuiltRequest
 		ans httpAnswer
 		obs r4Observation
 		log map[string]r4OutputsRequestLog
 	}
 	follow := func(t *testing.T, role string, s *identifierRoleStack, ask, sess, label string) (sent, []string) {
 		t.Helper()
-		ans, observed, lines, log := r4OutputsSendLogged(t, s, identifierBuiltRequest{
+		req := identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/asks/" + ask + "/followers/" + url.PathEscape(sess),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-" + label + "-" + strings.ToLower(s.Role)),
-		})
-		out := sent{ans: ans, obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"foll": observed}}, log: map[string]r4OutputsRequestLog{"foll": log}}
+		}
+		ans, observed, lines, log := r4OutputsSendLogged(t, s, req)
+		// The compatibility list chooses its entries by the route the follow was sent on.
+		observed.Sent = s.sentRequest(req, "/api/v1/asks/{id}/followers/{session_id}")
+		out := sent{req: req, ans: ans, obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"foll": observed}}, log: map[string]r4OutputsRequestLog{"foll": log}}
 		r4OutputsObserveRequestLogs(&out.obs, out.log)
 		return out, lines
 	}
@@ -1526,12 +1530,12 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 	}
 	// pair is the comparison of l's answer with r's, each to its own ask on its own stack; toHead is r
 	// being the head.
-	pair := func(t *testing.T, l, r sent, lStack, rStack *identifierRoleStack, lAsk, rAsk string, compat []identifierCompatibilityRule, perms []r4PermittedTransform, toHead bool) r4ComparisonConfig {
+	pair := func(t *testing.T, l, r sent, lStack, rStack *identifierRoleStack, lAsk, rAsk string, perms []r4PermittedTransform, toHead bool) r4ComparisonConfig {
 		t.Helper()
 		binder := newIdentifierIDBinder()
 		_ = binder.BindPair(lAsk, rAsk, "asks.id")
 		fieldRowBindAskScope(t, lStack, rStack, lAsk, rAsk, binder)
-		cfg := r4ComparisonConfig{IDBinder: binder, CompatRules: compat, Permitted: perms}
+		cfg := r4ComparisonConfig{IDBinder: binder, Permitted: perms}
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
 		return cfg
 	}
@@ -1604,18 +1608,18 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 					t.Errorf("%s %s Link=%q, want %q", side.role, form.name, got, filled(side.ask, form.sess))
 				}
 			}
-			compat := []identifierCompatibilityRule{wb2UnkeyedNoPreferVary()}
 			switch {
 			case base != nil && hasCR:
-				if res := compareR4WToB(wOut.obs, bOut.obs, pair(t, wOut, bOut, warn, base, wAsk, bAsk, compat, nil, false)); !res.Equal {
+				wb := r4WToBForCase(caseID, pair(t, wOut, bOut, warn, base, wAsk, bAsk, nil, false))
+				if res := compareR4WToB(wOut.obs, bOut.obs, wb); !res.Equal {
 					t.Errorf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(res.Differences, "; "))
 				}
 			case base != nil:
-				wb, bh := pair(t, wOut, bOut, warn, base, wAsk, bAsk, compat, nil, false), pair(t, bOut, hOut, base, head, bAsk, hAsk, nil, nil, true)
+				wb, bh := pair(t, wOut, bOut, warn, base, wAsk, bAsk, nil, false), pair(t, bOut, hOut, base, head, bAsk, hAsk, nil, true)
 				r4NativeAssertCompareTriple(t, caseID, &wOut.obs, &bOut.obs, hOut.obs, wb, bh)
 				r4OutputsLogControls(t, caseID, bOut.log, hOut.log, bh.IDBinder)
 			case !hasCR:
-				wh := pair(t, wOut, hOut, warn, head, wAsk, hAsk, compat, nil, true)
+				wh := pair(t, wOut, hOut, warn, head, wAsk, hAsk, nil, true)
 				r4NativeAssertCompareTriple(t, caseID, &wOut.obs, nil, hOut.obs, r4ComparisonConfig{}, wh)
 				r4OutputsLogControls(t, caseID, wOut.log, hOut.log, wh.IDBinder)
 			}
@@ -1638,8 +1642,8 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			}
 			if base == nil {
 				r4OutputsRequireRequestLog(t, "H "+caseID+"/ask-id-refusal", hRef.log["foll"])
-				wh := pair(t, wRef, hRef, warn, head, wAsk, hAsk, nil, unfilled, true)
-				r4NativeAssertCompareTriple(t, caseID+"/ask-id-refusal", &wRef.obs, nil, hRef.obs, r4ComparisonConfig{}, wh)
+				wh := pair(t, wRef, hRef, warn, head, wAsk, hAsk, unfilled, true)
+				r4NativeAssertCompareTriple(t, caseID+"/ask-id-refusal", &wRef.obs, nil, hRef.obs, r4WToBLoneCR(r4ComparisonConfig{}, hRef.req), wh)
 				r4OutputsLogControls(t, caseID+"/ask-id-refusal", wRef.log, hRef.log, wh.IDBinder)
 				return
 			}
@@ -1647,7 +1651,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			if got := bRef.ans.header.Get("Link"); got != filled(malformedAsk, form.sess) {
 				t.Errorf("B %s malformed-ask refusal Link=%q, want %q", form.name, got, filled(malformedAsk, form.sess))
 			}
-			wb, bh := pair(t, wRef, bRef, warn, base, wAsk, bAsk, nil, nil, false), pair(t, bRef, hRef, base, head, bAsk, hAsk, nil, unfilled, true)
+			wb, bh := pair(t, wRef, bRef, warn, base, wAsk, bAsk, nil, false), pair(t, bRef, hRef, base, head, bAsk, hAsk, unfilled, true)
 			r4NativeAssertCompareTriple(t, caseID+"/ask-id-refusal", &wRef.obs, &bRef.obs, hRef.obs, wb, bh)
 			r4OutputsLogControls(t, caseID+"/ask-id-refusal", bRef.log, hRef.log, bh.IDBinder)
 		})
@@ -1662,6 +1666,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				logs     []string
 				windows  map[string]identifierTimeWindow
 				expected map[string]map[string]string
+				reqs     []identifierBuiltRequest
 			}
 			probe := func(role string, input identifierRoleInput) accessObservation {
 				eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role + "-d13-" + form.name, Input: input, Rig: h.Rig})
@@ -1695,9 +1700,11 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				} {
 					ua := "r4-d13-" + route.label + "-" + form.name
 					window := beginR4Window(t, s.Pool, role+" access log read")
-					ans, win, logs := s.sendBuilt(t, identifierBuiltRequest{
+					req := identifierBuiltRequest{
 						Method: http.MethodGet, Path: route.path, Credential: credPersonalPerson, UserAgent: ua,
-					})
+					}
+					out.reqs = append(out.reqs, req)
+					ans, win, logs := s.sendBuilt(t, req)
 					r4ObserveWindow(&out.obs, route.label, window.end(t))
 					al := r4NativeFindAccessLine(t, logs, ua)
 					fields := parseSlogTextLine(al.Raw)
@@ -1806,7 +1813,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				bObs, left, wb = &bOut.obs, bOut, config(wOut, bOut, false)
 			}
 			hOut := probe("H", h.Inputs.Head)
-			r4NativeAssertCompareTriple(t, "r4/outputs/accesslog/"+form.name, &wOut.obs, bObs, hOut.obs, wb, config(left, hOut, form.hasLoneCR))
+			r4NativeAssertCompareTriple(t, "r4/outputs/accesslog/"+form.name, &wOut.obs, bObs, hOut.obs, r4WToBLoneCR(wb, hOut.reqs...), config(left, hOut, form.hasLoneCR))
 			if form.hasLoneCR {
 				r4NativeAssertNoLeakOnH(t, "r4/outputs/accesslog/"+form.name, nil, nil, hOut.logs,
 					r4NativeLoneCRTokens("path", form.value), nil)
@@ -1837,6 +1844,9 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		ask, issue   string
 		logs         map[string]r4OutputsRequestLog
 		obs          r4Observation
+		// reqs are the requests that sent the lone-CR session id and file name whose stored keys
+		// the compared answers name.
+		reqs []identifierBuiltRequest
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) kpObs {
@@ -1872,11 +1882,12 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		_ = json.Unmarshal(askAns.body, &askOut)
 		askID = askOut.ID
 
-		follAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+		follReq := identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/" + url.PathEscape(badSess),
 			Credential: credPersonCookie, IdempotencyKey: reusedK,
 			UserAgent: h.nextUserAgent("d11-foll-w-" + role),
-		})
+		}
+		follAns, _, _ := wEph.Stack.sendBuilt(t, follReq)
 		if follAns.status < 200 || follAns.status >= 300 {
 			t.Fatalf("W D11 seed keyed v2 follower status=%d", follAns.status)
 		}
@@ -1947,11 +1958,12 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			t.Fatalf("%s age committed request_key: %v", role, err)
 		}
 		commitBefore := r4NativeRequestKeyDigest(t, eph.Stack, commitK)
-		commAns, commObs, commLogs, commLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
+		commReq := identifierBuiltRequest{
 			Method: http.MethodPost, Path: editPath, Body: string(editBody),
 			Credential: credPersonalPerson, IdempotencyKey: commitK,
 			UserAgent: h.nextUserAgent("d11-commit2-" + role),
-		})
+		}
+		commAns, commObs, commLogs, commLog := r4OutputsSendLogged(t, eph.Stack, commReq)
 		if commitAfter := r4NativeRequestKeyDigest(t, eph.Stack, commitK); commitAfter != commitBefore {
 			t.Errorf("%s KEY_COMMITTED mutated stored request_keys row", role)
 		}
@@ -1966,6 +1978,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			ask:          askID,
 			issue:        issueKey,
 			logs:         map[string]r4OutputsRequestLog{"key_reused": reusedLog, "key_committed": commLog},
+			reqs:         []identifierBuiltRequest{follReq, commReq},
 			obs: r4Observation{
 				Role: role,
 				Answers: map[string]identifierObservedAnswer{
@@ -2013,7 +2026,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	if complete {
 		r4NativeAssertCompareTriple(t, "r4/outputs/key-paths", nil, &left.obs, hOut.obs, r4ComparisonConfig{}, bh)
 	} else {
-		r4NativeAssertCompareTriple(t, "r4/outputs/key-paths", &left.obs, nil, hOut.obs, r4ComparisonConfig{}, bh)
+		r4NativeAssertCompareTriple(t, "r4/outputs/key-paths", &left.obs, nil, hOut.obs, r4WToBLoneCR(r4ComparisonConfig{}, hOut.reqs...), bh)
 		for name, log := range hOut.logs {
 			r4OutputsRequireRequestLog(t, "H outputs/key-paths/"+name, log)
 		}
@@ -3390,6 +3403,12 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		issue   string
 		reqLogs map[string]r4OutputsRequestLog
 		obs     r4Observation
+		// replaySent is the replay as sent, statusEvents the events the first status change
+		// appended and subjects each one's dispatch subjects: the stored audience the replay
+		// answers from, which its window does not hold.
+		replaySent   *identifierSentRequest
+		statusEvents []int64
+		subjects     map[int64][]string
 	}
 	probe := func(role string, input identifierRoleInput) changedOut {
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role + "-d38-changed", Input: input, Rig: h.Rig})
@@ -3405,10 +3424,12 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/status-change", Body: `{"status":"in_progress"}`,
 			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
 		}
+		eventsBefore := r4NativeEventsHighWater(t, s)
 		if first, _, _ := s.sendBuilt(t, change); first.status != http.StatusOK {
 			code, _ := r4NativeJSONErrorField(t, first.body)
 			t.Fatalf("%s keyed status change status=%d code=%q", role, first.status, code)
 		}
+		eventsWritten := r4NativeEventsHighWater(t, s)
 		readAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issue, Credential: credPersonalPerson, UserAgent: "r4-d38-read-" + role,
 		})
@@ -3422,6 +3443,8 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		replayWindow := beginR4Window(t, s.Pool, role+" status change replay")
 		replay, replayWin, replayLogs := s.sendBuilt(t, change)
 		replayEffects := replayWindow.end(t)
+		replaySent := s.sentRequest(change, "/api/v1/issues/{key}/status-change")
+		statusEvents, subjects := r4NativeEventSubjects(t, s, eventsBefore, eventsWritten)
 		replayLog := r4OutputsRequestLogOf(t, role, change, replay, replayWin, replayLogs)
 		if _, err := s.Pool.Exec(context.Background(), `
 			UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now()
@@ -3433,11 +3456,14 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		inFlight, inFlightWin, inFlightLogs := s.sendBuilt(t, change)
 		inFlightEffects := inFlightWindow.end(t)
 		out := changedOut{
-			answers: map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
-			logs:    append(replayLogs, inFlightLogs...),
-			issue:   issue,
-			reqLogs: map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightWin, inFlightLogs)},
-			obs:     r4Observation{Role: role, Tables: map[string][]r4TableRow{}},
+			answers:      map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
+			logs:         append(replayLogs, inFlightLogs...),
+			issue:        issue,
+			reqLogs:      map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightWin, inFlightLogs)},
+			obs:          r4Observation{Role: role, Tables: map[string][]r4TableRow{}},
+			replaySent:   replaySent,
+			statusEvents: statusEvents,
+			subjects:     subjects,
 		}
 		r4ObserveWindow(&out.obs, "replay", replayEffects)
 		r4ObserveWindow(&out.obs, "in_flight", inFlightEffects)
@@ -3504,14 +3530,27 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			t.Errorf("H D38 status change %s changed[].issue.claim is not the caller's read of the stored claim", row.Key)
 		}
 	}
-	var wb r4ComparisonConfig
+	// The replay repeats the key the first status change wrote on its own build, which answers it
+	// from the change's recovery point beside its stored success; the list reads that state, the
+	// stored audience and its events' subjects from the right side's own run.
+	right := hOut
+	if bOut != nil {
+		right = *bOut
+	}
+	replay := identifierWToBRequestOf(right.replaySent)
+	replay.KeyOrigin, replay.Replay = wtobReplayBCreated, wtobReplayRecovered
+	wb := r4WithWToB(r4WToBRequest(r4ComparisonConfig{}, "window:replay", replay), func(c *identifierWToBObservationCase) {
+		c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{
+			"window:replay": {Known: true, Items: []expectedRecipientItem{}, EventIDs: right.statusEvents},
+		}
+		c.Fixture.EventSubjects = right.subjects
+	})
 	var bObs *r4Observation
 	if bOut != nil {
-		wb = r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+		wb.IDBinder = newIdentifierIDBinder()
 		_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 		r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bOut.reqLogs, false)
 		r4BindWindows(&wb, wOut.obs, bOut.obs)
-		r4WindowInterestReads(&wb, wOut.obs)
 		bObs = &bOut.obs
 	} else {
 		for name, log := range hOut.reqLogs {
@@ -3712,7 +3751,9 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		t.Fatalf("%s D38 no two of %d native comment IDs share 8 hex digits", ws.Role, created)
 	}
 	target, prefix := pair[0], pair[0][:8]
-	if ans, err := call(ws, http.MethodDelete, "/api/v1/comments/"+target, map[string]any{"actor": actor}); err != nil || ans.status != http.StatusOK {
+	deleteBody, _ := json.Marshal(map[string]any{"actor": actor})
+	deleteReq := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/comments/" + target, Body: string(deleteBody), Credential: credPersonalPerson}
+	if ans, err := call(ws, deleteReq.Method, deleteReq.Path, map[string]any{"actor": actor}); err != nil || ans.status != http.StatusOK {
 		t.Fatalf("%s D38 delete one comment of the colliding pair: status=%d err=%v", ws.Role, ans.status, err)
 	}
 	t.Logf("r4/d38-ambiguous prefix_sha=%s candidates_sha=%s deleted_sha=%s",
@@ -3796,7 +3837,8 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		r4OutputsRequireRequestLog(t, "H refusal/id-ambiguous-deleted-by", hOut.reqLogs["prefix"])
 	}
 	r4OutputsRequestLogConfig(&bh, left.reqLogs, hOut.reqLogs, true)
-	r4NativeAssertCompareTriple(t, "r4/refusal/id-ambiguous-deleted-by", &writerOut.obs, bObs, hOut.obs, wb, bh)
+	// The compared candidates name the writer by the lone-CR actor id its delete sent.
+	r4NativeAssertCompareTriple(t, "r4/refusal/id-ambiguous-deleted-by", &writerOut.obs, bObs, hOut.obs, r4WToBLoneCR(wb, deleteReq), bh)
 	r4OutputsLogControls(t, "r4/refusal/id-ambiguous-deleted-by", left.reqLogs, hOut.reqLogs, bh.IDBinder)
 	r4NativeAssertNoLeakOnH(t, "r4/refusal/id-ambiguous-deleted-by", hOut.ans.body, hOut.ans.header, hOut.logs,
 		[]identifierSideTokenPair{{FieldID: "deleted_by", Left: leftTok, Right: rightTok}},
