@@ -133,6 +133,14 @@ func (u *Upkeep) pass(ctx context.Context) error {
 	if err != nil || len(holders) > 0 || r.gaveWay {
 		return err
 	}
+	// The record read before the key check can name a start whose own process has since recorded its
+	// end and freed the key; decide from the record as it stands now.
+	if tables, err = u.readTables(ctx); err != nil {
+		return err
+	}
+	if indexes, err = u.readIndexes(ctx); err != nil {
+		return err
+	}
 	running, err := u.decideStarts(ctx, catalog, tables, indexes)
 	if err != nil || running {
 		return err
