@@ -119,7 +119,10 @@ func migrationsAtBase(t *testing.T) map[string]bool {
 // serves (Store.BuildClaimIndexes), not to a migration. The file is written again, with the
 // command above at a later commit, only by a change that means a migration of its own to build,
 // drop or rebuild an index of claims, or to rewrite the table, and says why claim writes can wait
-// for it.
+// for it, or by a merge of main that brings such a migration. The base is b6a63ec1 because main's
+// migration 20261211045931_issues_lingering_roots builds claims_issue_lifecycle and says why claim
+// writes can wait for it: they wait within the migration step's own bound, and an operator may
+// build the index beforehand with create index concurrently, which the migration then skips.
 func TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

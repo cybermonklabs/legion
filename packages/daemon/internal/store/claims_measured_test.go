@@ -399,9 +399,31 @@ func claimsPages(t *testing.T, st *Store) int64 {
 // LiveClaimsTx and RecordClaimsTx, which plan with storetext.LiveReadPageCost at the merge base too.
 var liveReads = []string{"internal/store Store.IdlePods 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
-// liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
-// project, alpha. LiveClaimsTx's statement is sent through LiveClaims, the read the minute sweeps
-// and the pod update request make, which runs LiveClaimsTx in a read-only transaction of its own.
+// recentClaimIssues is the inventory line of RecentClaimIssues, the one measured read that plans
+// with its caller's planner setting and reads claims through claims_issue_lifecycle.
+const recentClaimIssues = "internal/record Postgres.RecentClaimIssues 1"
+
+// shownReads are the reads of the shown claims, each by its inventory line, whose texts this
+// change leaves alone. ShownClaimsTx and recordedNames scope storetext.LiveReadPageCost to their
+// own statement, and RecentClaimIssues uses its caller's planner setting. On the first seed each
+// reads claims through its index and none scans claims sequentially (requireThroughClaimsLive),
+// and recordedNames and RecentClaimIssues read no more than their pins (shownReadPins).
+// RecentClaimIssues reads through its index on the second seed too.
+var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1", recentClaimIssues}
+
+// shownReadPins is the most shared blocks a call recordedNames and RecentClaimIssues may read in
+// each plan form on the first seed. The owner accepted them as the measured numbers: at main
+// c88a0f6d each read 44 blocks more than at main b1706c03 (19,295 and 20,136), while the
+// ten-times heap of claims held 20,143 pages, as it does at the merge base.
+var shownReadPins = map[string]int64{
+	"internal/store recordedNames 1": 19339,
+	recentClaimIssues:                20180,
+}
+
+// liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
+// the seeds' project, alpha. LiveClaimsTx's statement is sent through LiveClaims, the read the
+// minute sweeps and the pod update request make, which runs LiveClaimsTx in a read-only transaction
+// of its own, and ShownClaimsTx's through ShownClaims, which does the same.
 func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	tx := func(body func(ctx context.Context, tx pgx.Tx) error) func() error {
 		return func() error { return Transact(ctx, st.pool, body) }
@@ -413,19 +435,37 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
 			return err
 		}),
+		"internal/store Store.ShownClaimsTx 1": func() error {
+			_, err := st.ShownClaims(ctx, "alpha", "ALPHA", time.Now().UTC())
+			return err
+		},
+		"internal/store recordedNames 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, _, _, err := recordedNames(ctx, tx, "alpha", "ALPHA", time.Now().UTC())
+			return err
+		}),
+		recentClaimIssues: tx(func(ctx context.Context, tx pgx.Tx) error {
+			now := time.Now().UTC()
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now.Add(-time.Hour), now)
+			return err
+		}),
 	}
 }
 
-// requireThroughClaimsLive fails t unless each plan form of statement, the live read key sent on
-// the first seed, reads claims through claims_live (an index scan of claims using it) and scans
-// no claim sequentially, naming the read and the form.
-func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statement) {
+// requireThroughClaimsLive fails t unless each plan form of statement, the read key sent on seed,
+// reads claims through its index (an index scan of claims using it) and scans no claim
+// sequentially, naming the read and the form. The index is claims_live, and for RecentClaimIssues,
+// which reads live and retired claims by issue, claims_issue_lifecycle.
+func requireThroughClaimsLive(t *testing.T, key, seed string, statement *pgplan.Statement) {
 	t.Helper()
+	index := "claims_live"
+	if key == recentClaimIssues {
+		index = "claims_issue_lifecycle"
+	}
 	for _, measured := range statement.Measured {
-		throughLive := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == "claims_live" })
-		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !throughLive || len(sequential) > 0 {
-			t.Errorf("%s, %s plan on the first seed: reads claims through claims_live %t and scans claims sequentially %d times, want claims_live and no sequential scan:\n%s",
-				key, measured.Form, throughLive, len(sequential), pgplan.Outline(t, measured.Plan))
+		through := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == index })
+		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !through || len(sequential) > 0 {
+			t.Errorf("%s, %s plan on %s: reads claims through %s %t and scans claims sequentially %d times, want %s and no sequential scan:\n%s",
+				key, measured.Form, seed, index, through, len(sequential), index, pgplan.Outline(t, measured.Plan))
 		}
 	}
 }
@@ -931,6 +971,15 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 		}
 		statements[key] = sent[0]
 	}
+	meter.Reset()
+	if err := calls[recentClaimIssues](); err != nil {
+		t.Fatal(err)
+	}
+	recent := meter.Statements()
+	if len(recent) != 1 || len(recent[0].Measured) != 2 {
+		t.Fatalf("%s on the second seed sent %d statements reading claims, want one measured in both forms", recentClaimIssues, len(recent))
+	}
+	requireThroughClaimsLive(t, recentClaimIssues, "the second seed", recent[0])
 	st.Close()
 	counter := newMeasuredRelationMeter(t, config)
 	for _, key := range liveReads {
@@ -1018,9 +1067,11 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 //
 // The base has every migration except claims_without_deduplication. The head applies that
 // migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
-// Each of liveReads uses claims_live on the first seed. The second seed, whose every occupied heap
-// page holds a live claim, counts one execution per side and plan form, checks its four
-// per-relation bounds and rejects the token-ordered control's extra heap work.
+// Each of liveReads uses claims_live on the first seed, and each of shownReads its index, which
+// RecentClaimIssues also uses on the second seed; recordedNames and RecentClaimIssues read no more
+// than their pins (shownReadPins). The second seed, whose every occupied heap page holds a live
+// claim, counts one execution per side and plan form, checks its four per-relation bounds and
+// rejects the token-ordered control's extra heap work.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
@@ -1196,21 +1247,41 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			}
 		}
 	}
+	// firstSeed is the statement key sent on the first seed: its pair's, else that of a call of it
+	// alone.
+	firstSeed := func(key string) *pgplan.Statement {
+		if statement := measuredNow[key]; statement != nil {
+			return statement
+		}
+		nowMeter.Reset()
+		if err := calls[key](); err != nil {
+			t.Fatalf("%s on the first seed: %v", key, err)
+		}
+		sent := nowMeter.Statements()
+		if len(sent) != 1 || len(sent[0].Measured) != 2 {
+			t.Fatalf("%s on the first seed was not measured in both forms", key)
+		}
+		return sent[0]
+	}
 	// The first bound: on the first seed each live read reads claims through claims_live.
 	for _, key := range liveReads {
-		statement := measuredNow[key]
-		if statement == nil {
-			nowMeter.Reset()
-			if err := calls[key](); err != nil {
-				t.Fatalf("%s on the first seed: %v", key, err)
+		requireThroughClaimsLive(t, key, "the first seed", firstSeed(key))
+	}
+	type shownRow struct {
+		key      string
+		measured pgplan.Measurement
+	}
+	var shown []shownRow
+	for _, key := range shownReads {
+		statement := firstSeed(key)
+		requireThroughClaimsLive(t, key, "the first seed", statement)
+		for _, measured := range statement.Measured {
+			shown = append(shown, shownRow{key: key, measured: measured})
+			blocks := pgplan.SharedBlocks(t, measured.Plan)
+			if pin, pinned := shownReadPins[key]; pinned && blocks.Hit+blocks.Read > pin {
+				t.Errorf("%s, %s plan on the first seed: %d shared blocks a call, above its pin of %d", key, measured.Form, blocks.Hit+blocks.Read, pin)
 			}
-			sent := nowMeter.Statements()
-			if len(sent) != 1 || len(sent[0].Measured) != 2 {
-				t.Fatalf("%s on the first seed was not measured in both forms", key)
-			}
-			statement = sent[0]
 		}
-		requireThroughClaimsLive(t, key, statement)
 	}
 	nowStore.Close()
 	mainStore.Close()
@@ -1259,6 +1330,19 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
+	}
+	table.WriteString("\nThe reads of the shown claims on the first seed, each held to its index and, where it has one, its pin:\n\n")
+	table.WriteString("| Read | Plan | Hits | Reads | Hits + reads | Pin | Rows read | Heap rows | Workers | ms |\n")
+	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	for _, row := range shown {
+		blocks := pgplan.SharedBlocks(t, row.measured.Plan)
+		pin := "none"
+		if bound, pinned := shownReadPins[row.key]; pinned {
+			pin = strconv.FormatInt(bound, 10)
+		}
+		fmt.Fprintf(&table, "| %s | %s | %d | %d | %d | %s | %d | %d | %d | %.3f |\n",
+			strings.TrimPrefix(row.key, "internal/"), row.measured.Form, blocks.Hit, blocks.Read, blocks.Hit+blocks.Read, pin,
+			row.measured.RowsRead, row.measured.HeapRowsFetched, row.measured.Workers, row.measured.ExecutionTime)
 	}
 	// The table is written however the second seed's run ends, a seed or a migration that fails it
 	// included, so the first seed's measurement is never lost to it.
