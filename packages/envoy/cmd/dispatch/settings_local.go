@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -122,6 +123,18 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Absolute transaction-ID age above which a test process freezes an HNSW heap. A positive int64, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_HNSW_FREEZE_INTERVAL", Default: "`1h`", Required: "no",
 			Description: "Fixed cadence of a test process's HNSW freeze pass, with its first tick at startup. A positive Go duration at most `1h`, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_DATABASE_GAUGE_FILE", Default: "no fixed gauge", Required: "no",
+			Description: "A JSON file a test process's index upkeep reads its gauge from at each pass, in place of Cloud SQL's (`dbgauge.Fixed`): `{\"quota_bytes\":N,\"settings_bytes\":N,\"used_bytes\":N,\"growable_bytes\":N,\"current_cores\":N,\"samples\":[{\"age\":\"1m\",\"utilization\":0.4,\"reserved_cores\":32}],\"error\":\"\"}`, each sample's age measured back from the read and a non-empty `error` answered as the gauge's error, so a test moves the reading by writing the file again. Refused beside `DISPATCH_DATABASE_GAUGE`. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_INDEX_UPKEEP_INTERVAL", Default: "`" + indexupkeep.Interval.String() + "`", Required: "no",
+			Description: "Fixed cadence of a test process's index upkeep pass, with its first tick at startup. A positive Go duration of at most `1m`, so a test shortens it and never lengthens it. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT", Default: "`" + indexupkeep.RebuildWait.String() + "`", Required: "no",
+			Description: "The `lock_timeout` of a test process's rebuilds, in place of a deployment's hour. A Go duration of at least `1ms`, since it reaches PostgreSQL in whole milliseconds and PostgreSQL reads `0ms` as no timeout, and at most `1h`. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT", Default: "the server's `autovacuum_freeze_max_age` minus 25000000", Required: "no",
+			Description: "Absolute transaction-ID age of the oldest relation the freeze may vacuum at which a test process's index upkeep cancels a running rebuild, whose snapshot holds that freeze back. A positive int64, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT", Default: "`" + indexupkeep.OptionWait.String() + "`", Required: "no",
+			Description: "How long a test process's change of a named table's `vacuum_index_cleanup` waits for the table's lock before it is tried again at the next pass, in place of a deployment's 30 seconds. A Go duration of at least `1ms` and at most `30s`. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_INDEX_UPKEEP_RETIRED", Default: "none", Required: "no",
+			Description: "Comma-separated `<schema>.<index>` names a test process's index upkeep treats as retired beside the server's own list, so it rebuilds none of them and no cycle waits for them. Only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 			Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", Required: "no",

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,9 @@ type Options struct {
 	GaugeConfig string        // "cloudsql:<name>", "fixed:<path>" or ""
 	Config      Config
 	Logger      *slog.Logger // nil: slog.Default()
+	// Now is the clock a rebuild's load guard judges its reading's newest sample against; nil is
+	// time.Now. A test that replays a captured reading sets it to the capture's own time.
+	Now func() time.Time
 }
 
 // Upkeep holds the process's one maintenance connection slot and its dial; only New builds one.
@@ -40,6 +44,7 @@ type Upkeep struct {
 	gaugeConfig string
 	config      Config
 	logger      *slog.Logger
+	now         func() time.Time
 	// base is the shared pool's connection configuration, of which each dial takes a copy, so a
 	// maintenance connection signs in as the pool does.
 	base *pgx.ConnConfig
@@ -50,6 +55,11 @@ type Upkeep struct {
 	// retired is whether an index's schema-qualified name is retired, so no rebuild or cycle
 	// counts it.
 	retired func(qualifiedName string) bool
+	// progressEvery is how often a cycle cleanup's goroutine samples pg_stat_progress_vacuum:
+	// progressInterval, which a test shortens.
+	progressEvery time.Duration
+	// noGaugeLogged is whether this process logged that it has no gauge, which it logs once.
+	noGaugeLogged atomic.Bool
 }
 
 // ErrNotBuilt is what every method of an Upkeep that New did not build answers.
@@ -109,17 +119,23 @@ func New(o Options) (*Upkeep, error) {
 		config.DiskFactor = DefaultDiskFactor
 	}
 	extra := slices.Clone(config.ExtraRetired)
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Upkeep{
 		store:       o.Store,
 		gauge:       o.Gauge,
 		gaugeConfig: o.GaugeConfig,
 		config:      config,
 		logger:      o.Logger,
+		now:         now,
 		base:        o.Store.Pool.Config().ConnConfig,
 		slot:        make(chan struct{}, 1),
 		retired: func(name string) bool {
 			return store.IndexRetired(name) || slices.Contains(extra, name)
 		},
+		progressEvery: progressInterval,
 	}, nil
 }
 

@@ -3,7 +3,44 @@ package indexupkeep
 import (
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestTheDefaultsAreTheSpecsMeasuredValues: the defaults the server's settings print and New
+// fills are spec v14's: R8's bar 0.6, the build of 44 GiB with 4 workers ("The build setting is
+// 44 GiB with 4 workers"), a disk need of 2.0 times the index, the 3 h restart window ("The restart
+// window is 3 h"), the 20 h cycle deadline (R4) and the 1 h telemetry age (R11).
+func TestTheDefaultsAreTheSpecsMeasuredValues(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		got, want any
+	}{
+		{"DefaultCPUBar", DefaultCPUBar, 0.6},
+		{"DefaultBuildWorkers", DefaultBuildWorkers, 4},
+		{"DefaultBuildMemory", DefaultBuildMemory, "44GB"},
+		{"DefaultDiskFactor", DefaultDiskFactor, 2.0},
+		{"DefaultRestartWindow", DefaultRestartWindow, 3 * time.Hour},
+		{"DefaultCycleDeadline", DefaultCycleDeadline, 20 * time.Hour},
+		{"DefaultFailingAge", DefaultFailingAge, time.Hour},
+	} {
+		if row.got != row.want {
+			t.Errorf("%s = %v, want spec v14's %v", row.name, row.got, row.want)
+		}
+	}
+	if err := ValidateBuildMemory(mustParseMemory(t, DefaultBuildMemory), DefaultBuildWorkers); err != nil {
+		t.Errorf("the default build memory at the default workers is refused: %v", err)
+	}
+}
+
+func mustParseMemory(t *testing.T, raw string) int64 {
+	t.Helper()
+	bytes, err := ParseMemory(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes
+}
 
 // TestParseMemoryReadsPostgresUnits: a build memory is written as PostgreSQL writes
 // maintenance_work_mem, a whole number and one of kB, MB, GB and TB, each 1024 of the one below;

@@ -109,13 +109,20 @@ func holdUpAsMaintenance(t *testing.T, ctx context.Context, s *Store, lock strin
 		}
 	}
 	sleeping, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
 	ended := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		_, err := tx.Exec(sleeping, `select pg_sleep(60)`)
 		_ = tx.Rollback(context.Background())
 		ended <- err
 	}()
+	// A pgx.Conn serves one goroutine at a time, so the sleep's goroutine is done with conn before
+	// conn's Close, the cleanup registered above, which runs after this one.
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the maintenance holder's sleep to end, before its connection closes", done)
+	})
 	h.ended = ended
 	testwait.Until(t, "the maintenance holder's sleep to run", func() (bool, bool) {
 		running := holderSleeps(t, ctx, s, h.pid)

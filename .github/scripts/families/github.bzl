@@ -27,7 +27,6 @@ def github_targets():
         ],
         tags = [
             "exclusive",
-            "no-sandbox",
         ],
     )
 

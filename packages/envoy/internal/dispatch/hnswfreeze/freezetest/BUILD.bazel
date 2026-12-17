@@ -24,6 +24,7 @@ go_library(
 go_test(
     name = "freezetest_test",
     srcs = [
+        "horizon_test.go",
         "inventory_test.go",
         "main_test.go",
         "seed_meaning_test.go",
@@ -35,5 +36,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

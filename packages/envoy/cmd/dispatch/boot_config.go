@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -177,6 +179,20 @@ type bootConfig struct {
 	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.
 	HNSWFreezeThreshold int64
 	HNSWFreezeInterval  time.Duration
+	// IndexUpkeep is the index upkeep's configuration (indexupkeep.Config): the
+	// DISPATCH_INDEX_UPKEEP_* settings and DISPATCH_DATABASE_GAUGE_FAILING_AGE, the freeze's threshold
+	// override, which its freezing guard reads too, and the DISPATCH_TEST_INDEX_UPKEEP_* test hooks.
+	IndexUpkeep indexupkeep.Config
+	// DatabaseGauge is the gauge the index upkeep's rebuild guards read: the Cloud SQL gauge
+	// DISPATCH_DATABASE_GAUGE names, the fixed gauge DISPATCH_TEST_DATABASE_GAUGE_FILE names under
+	// the test hooks, or nil for none, with which the server starts no rebuild and says so once.
+	// DatabaseGaugeConfig names it as the upkeep's record keeps it: "cloudsql:<connection name>",
+	// "fixed:<path>" or "".
+	DatabaseGauge       dbgauge.Gauge
+	DatabaseGaugeConfig string
+	// DatabaseGaugeFile is DISPATCH_TEST_DATABASE_GAUGE_FILE as the test hooks read it, which
+	// resolveBootFeatures makes DatabaseGauge.
+	DatabaseGaugeFile string
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
@@ -301,6 +317,10 @@ type bootConfig struct {
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
 	OIDCAudience string
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
+	// subjects: the verified service-account tokens that read a project's repositories
+	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected

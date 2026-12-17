@@ -587,6 +587,7 @@ filegroup(
         "//bazel/go:all_files",
         "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/images:all_files",
         "//bazel/nats:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
@@ -657,6 +658,7 @@ filegroup(
         "//packages/daemon/internal/pause:all_files",
         "//packages/daemon/internal/phase:all_files",
         "//packages/daemon/internal/plan:all_files",
+        "//packages/daemon/internal/platform/pg:all_files",
         "//packages/daemon/internal/pods:all_files",
         "//packages/daemon/internal/podsafety:all_files",
         "//packages/daemon/internal/procgroup:all_files",
@@ -709,6 +711,7 @@ filegroup(
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
         "//packages/daemon/internal/testpg/claimseed:all_files",
+        "//packages/daemon/internal/testpg/commitfixture:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
@@ -757,6 +760,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/dispatch-upkeep-test:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
@@ -953,6 +957,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/identity:all_files",
         "//packages/envoy/internal/dispatch/indexupkeep:all_files",
         "//packages/envoy/internal/dispatch/indexupkeep/namedtables:all_files",
+        "//packages/envoy/internal/dispatch/indexupkeep/upkeeptest:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/dispatch/legion/legionbench:all_files",
@@ -1029,6 +1034,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/vacuumreport:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dockercanary:all_files",
         "//packages/envoy/internal/dpopproof:all_files",
         "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
         "//packages/envoy/internal/envconf:all_files",
@@ -1132,6 +1138,7 @@ filegroup(
         "//packages/envoy/natsversion/cmd/natsfloor:all_files",
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
+        "//packages/envoy/poolguard:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
@@ -1229,7 +1236,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads for textcheck_go_list_test and the worker
+# The workspace files go list reads, for the tests that run it (textcheck_go_list_test and
+# pg_source_walk_test), and the worker
 # image's build, which copies them.
 # keep
 exports_files(
@@ -1239,6 +1247,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
