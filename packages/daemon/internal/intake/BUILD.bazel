@@ -48,6 +48,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/envoy/cicase",
+        "//packages/envoy/commitid",
         "//packages/envoy/natsversion",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
