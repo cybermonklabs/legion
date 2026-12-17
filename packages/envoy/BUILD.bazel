@@ -1617,6 +1617,7 @@ go_srcs(
         "//packages/envoy/ciphertest",
         "//packages/envoy/clitest",
         "//packages/envoy/cmd/alert-runner",
+        "//packages/envoy/cmd/alert-runner:alert-runner_control",
         "//packages/envoy/cmd/architecture-check",
         "//packages/envoy/cmd/ci-report",
         "//packages/envoy/cmd/cipher",
