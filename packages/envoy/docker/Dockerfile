@@ -134,10 +134,10 @@ RUN mkdir -p /out \
 # that connects to NATS names after its connection's name (internal/buildversion's commit;
 # legacy-subjects-gate.sh reads it from the hub's census of connections). The release workflow
 # passes its own github.sha, for the image it publishes and for the smoke image it tests first.
-# Left empty — a local compose or hand build, and the pull-request lane's smoke image, which
-# publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`, and no
-# connection names a build; anything else must be a full commit sha, so no placeholder is ever
-# reported as a commit.
+# Left empty — a local compose or hand build, and CI's smoke image (//packages/envoy:smoke_image),
+# which publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`,
+# and no connection names a build; anything else must be a full commit sha, so no placeholder is
+# ever reported as a commit.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
