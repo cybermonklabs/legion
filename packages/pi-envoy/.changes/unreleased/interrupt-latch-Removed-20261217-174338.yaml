@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  An interrupt no longer holds Envoy messages back. A message Oh My Pi folds into the context with
+  no turn after a person interrupts the session (Esc, RPC `abort`, an interrupted automatic
+  compaction, a retry cancelled in its backoff) now wakes the session at once, as any other folded
+  message does; a person who wants the session to stay stopped interrupts it again. A startup
+  message owed to a start turn that an interrupt stopped wakes the session after it too. A folded
+  message whose check finds the host busy with no run (a prompt's setup, or the settle after a run)
+  is checked again a second later, and wakes the session once the host is idle with no run since.
+time: 2026-12-17T17:43:38Z
+custom:
+  Issue: interrupt-latch

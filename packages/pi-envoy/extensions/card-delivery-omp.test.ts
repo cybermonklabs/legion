@@ -936,10 +936,10 @@ type Hold = "model request" | "tool call";
 
 /**
  * Interrupts a run with `abort` (the RPC `abort` a Legion daemon sends, or `abort_and_restore_queue`,
- * the TUI's Esc) while `hold` holds it and three cards are queued: the cards are folded into the
- * context with no turn, and the next prompt's request carries them.
+ * the TUI's Esc) while `hold` holds it and three cards are queued: the cards start one turn of their
+ * own at once, with no prompt after the interrupt, and that turn reads all three.
  */
-async function interruptKeepsCards(
+async function interruptedCardsStartATurn(
   abort: "abort" | "abort_and_restore_queue",
   hold: Hold
 ): Promise<void> {
@@ -961,26 +961,26 @@ async function interruptKeepsCards(
       (await Bun.file(started).exists()) ? true : undefined
     );
   }
-  const requestsBefore = session.turns.length;
 
   const cards = [await session.card("b1"), await session.card("b2"), await session.card("b3")];
   await session.command({ type: abort });
 
-  // No turn after the interrupt: the cards are folded, and no wake follows them.
-  const request = await probe(session, requestsBefore);
+  const woken = await session.nextTurn("the turn the queued cards start after the interrupt");
+  for (const card of cards) expect(conversation(woken.request)).toContain(card);
+  woken.reply([text("Read the three cards.")]);
+  await session.settled();
+  expect(session.turns.length).toBe(woken.index + 1);
   const entries = await session.cardEntries();
   for (const card of cards) {
     expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
-    expect(conversation(request)).toContain(card);
   }
-  expect(conversation(request)).not.toMatch(WAKE_TEXT);
 }
 
 for (const abort of ["abort", "abort_and_restore_queue"] as const) {
   for (const hold of ["model request", "tool call"] as const) {
     test.skipIf(skip)(
-      `an RPC ${abort} during a held ${hold} keeps the three queued cards, folded with no turn`,
-      () => interruptKeepsCards(abort, hold)
+      `an RPC ${abort} during a held ${hold} leaves the three queued cards a turn of their own at once`,
+      () => interruptedCardsStartATurn(abort, hold)
     );
   }
 }
