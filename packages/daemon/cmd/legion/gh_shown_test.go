@@ -122,6 +122,10 @@ var ghFormattedValues = map[string]string{
 	"ghUnknownDispatch: fmt.Sprintf format ghUnknownDispatchText":   "GitHub's own message in its 422 to the dispatch, which gh is handed in GitHub's place as any answer of GitHub's is, and the relay's own words for what became of its send again; the workflow is named by its place, <w>",
 	"ghUnfoundDispatch: fmt.Sprintf format ghUnfoundDispatchText":   "the attempt's id, 16 random hex digits the relay made, which the run's title would hold; the workflow is named by its place, <w>",
 	"ghKeyedWrite.staleKey: %v err (2 places)":                      "an error of the session's write journal, errGhKeyedRead, or the HTTP status GitHub answered the read of a workflow's file with, which name no path, ref or input",
+	"newGhAirlockKeepCommand: %s dir.name":                          "the name of an environment variable, from the command's own table",
+	"newGhAirlockKeepCommand: %w err":                               "os.Executable's error of resolving this binary's own path",
+	"runAgentSecrets: %s redact.URLCredentials(last)":               "the last line agent-secrets wrote to stderr, its refusal with its code or the capture's own error, after the URL rule",
+	"runAgentSecrets: %w err (2 places)":                            "exec's error of running the agent-secrets binary the shim names, or the cause of a stop",
 }
 
 // No refusal of legion gh formats a person's value itself: every place in this package's gh*.go

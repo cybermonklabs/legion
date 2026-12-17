@@ -23,6 +23,9 @@ legion config reference	--json bool
 legion controller
 legion controller start	--config string	--daemon-url string
 legion gh	hidden	words unread
+legion gh-airlock	hidden
+legion gh-airlock capture	hidden	--out string	--profile string
+legion gh-airlock keep	hidden	--agent-secrets-bin string	--once bool	--renew-before duration	--ttl duration
 legion git	hidden	words unread
 legion git-credential	hidden	words unread
 legion intake
