@@ -6,8 +6,12 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
-# `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
+# `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair`,
+# `linked-pair`, `npm-publish`, `version-tag` and `legion-assets` the jobs'
+# that hold the credentials; `tag`, `tagged` and `handed` serve both;
+# `released` is the release readers' (legion_tag and worker_image_named,
+# which hold no credential); `notes-rendered` is release-section's reading,
+# printed for its tests;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
 # version:   the one version step every build job calls: print the release
@@ -103,17 +107,20 @@
 #            earlier attempt.
 # pair-version: print the version npm carries for a package in this run:
 #            <released version> when the caller gives one, else the version of
-#            the newest <tag-prefix> tag when that tag's name is
-#            <tag-prefix>X.Y.Z, else nothing. The newest is the highest by
-#            version order of the name (`--sort=-v:refname`), picked first and
-#            checked after: a newest tag no release made prints nothing
-#            instead of reaching past it to an older one. release.yaml's
-#            legion_build (release-plugin-versions.sh) and `plugin-pair`,
-#            which its publish job runs, each decide for themselves which
-#            build result, skip output and step outcome mean "this run
-#            released it" and hand the version over; a package that released
-#            nothing in the run carries the version of its newest tag, since a
-#            release commits nothing and the tags alone say what was published.
+#            the newest <tag-prefix> tag that HEAD, the run's commit, reaches
+#            when that tag's name is <tag-prefix>X.Y.Z, else nothing. A tag on
+#            a later commit is no answer: that release came after this commit,
+#            and a re-run of this commit pairs with what its first attempt
+#            paired with. The newest is the highest by version order of the
+#            name (`--sort=-v:refname`), picked first and checked after: a
+#            newest tag no release made prints nothing instead of reaching
+#            past it to an older one. release.yaml's legion_build
+#            (release-plugin-versions.sh) and `plugin-pair`, which its publish
+#            job runs, each decide for themselves which build result, skip
+#            output and step outcome mean "this run released it" and hand the
+#            version over; a package that released nothing in the run carries
+#            the version of that newest tag, since a release commits nothing
+#            and the tags alone say what was published.
 #            A <released version> that is given and is not X.Y.Z is an
 #            ::error:: and exit 1, never the newest tag: the caller means a
 #            release it just made, and falling through would link the previous
@@ -139,6 +146,49 @@
 #            on exit 0, and nothing otherwise: a released version that is not
 #            X.Y.Z is `pair-version`'s ::error:: and exit 1.
 # why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
+# released:  print whether GitHub holds a published legion release of
+#            $GITHUB_SHA, read from GitHub and from the repository's tags, not
+#            from any job's output. It takes no argument. It lists all the
+#            remote's tags once, peeled, filters the `legion-v*` ones here,
+#            and takes the one whose object is $GITHUB_SHA; two of them is an
+#            ::error:: and exit 1, since which release names the commit is
+#            then unknown, and so is a list with tags and no `legion-v` tag
+#            among them. With none of this commit it prints `published=false`,
+#            as it does for a repository that holds no tag. With one it reads GitHub's release of
+#            that tag, a route that answers a published release alone: a 200
+#            prints `published=true`, `tag=` and `version=`, a 404
+#            `published=false`, and any other answer, read from the status
+#            line rather than gh's words, is an ::error:: and exit 1. The
+#            caller appends the lines to $GITHUB_OUTPUT.
+# why: .github/ci-notes/release.md#what-legion_tag-reads-and-why-it-is-a-job-of-its-own
+# notes-rendered: read the HTML GitHub renders from a release body on stdin
+#            (`body_html`) and print what it shows under <heading>
+#            (notes_rendered): `sections=<count>` at the top level, then the
+#            blocks, code and text of the first such section.
+#            release-section decides by it whether GitHub shows the section
+#            it writes; release-push.test.sh reads it through this command.
+# linked-pair: fail unless legion_build linked the plugin versions npm
+#            carries for this run. It takes no argument and reads
+#            LINKED_PI_ENVOY and LINKED_PI_LEGION, the versions legion_build
+#            linked into legion, and PI_ENVOY_VERSION and PI_LEGION_VERSION,
+#            `plugin-pair`'s answers: a pair that differs is an ::error:: and
+#            exit 1, so legion is not released; otherwise one line says both
+#            match.
+# why: .github/ci-notes/release.md#why-legion-is-released-only-once-both-plugins-are-on-npm
+# npm-publish: publish <tarball> as <name>'s <version> on npm, with
+#            provenance. A <name> npm has no package of yet is a ::warning::
+#            and exit 0, publishing nothing, since trusted publishing cannot
+#            create a package; a <version> npm already has is a line saying
+#            so, publishing nothing; any other failed read of <name> is an
+#            ::error:: and exit 1.
+# version-tag: point $IMAGE:$VERSION and $IMAGE:sha-<the first 12 of
+#            GITHUB_SHA> at $IMAGE@$DIGEST, each a carbon copy of that
+#            manifest, then read the version tag back: one that names
+#            another digest is an ::error:: and exit 1. It takes no argument
+#            and reads back the version tag alone, which only it writes,
+#            while a dispatch of worker-image.yaml at the same commit may
+#            move the commit's tag.
+# why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -174,19 +224,28 @@
 #            standard input. Every other line of the body gh prints is kept in
 #            its order, and a section the body already holds under that heading
 #            - that line, trailing blanks and a CR apart, and everything down to
-#            the next heading of level one or two - is dropped before the new
-#            one is appended. The write is a replace and not an append because
-#            every caller is a step a re-run runs again: it renders the same
-#            entries, or names the digest the version tag points at now, and an
-#            append would leave the body holding that section twice. A body
-#            already holding exactly what would be written, trailing newlines
-#            apart, is left alone and nothing is edited; which of the two it did
-#            is said on stdout. The heading must be a level-two heading line
-#            ('## ' and a title), the one shape a later run finds again, and the
-#            content must be a file that is not empty, or the heading would
-#            stand over nothing: either is an ::error:: naming it, with nothing
-#            written. It runs gh, awk, the shell and the leak guard below
-#            alone, as every caller is a job holding a credential.
+#            the next heading of level one or two, ATX or setext - is dropped
+#            before the new one is appended. The write is a replace and not an
+#            append because every caller is a step a re-run runs again: it
+#            renders the same entries, or names the digest the version tag
+#            points at now, and an append would leave the body holding that
+#            section twice. A body already holding exactly what would be
+#            written, trailing newlines apart, is left alone and nothing is
+#            edited, once GitHub's render of it shows that section; which of
+#            the two it did is said on stdout. Before it edits,
+#            it has GitHub's Markdown API render the body as it would save it,
+#            the body as it is, and the new body with a probe heading after it:
+#            the section must show once at the top level, every top-level block
+#            outside it must show before and after alike, every footnote the
+#            notes outside it refer to must still show, and the probe must
+#            show, or an ::error:: names what hides or removes it and the
+#            repair, with nothing written. The heading must be a
+#            level-two heading line ('## ' and a title), the one shape a later
+#            run finds again, and the content must be a file that is not empty,
+#            or the heading would stand over nothing: either is an ::error::
+#            naming it, with nothing written. It runs gh, awk, python3, the
+#            shell and the leak guard below alone, as every caller is a job
+#            holding a credential.
 # Every GitHub call of `restart`, `release`, `add-asset` and
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
@@ -429,7 +488,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh released | release-push.sh notes-rendered <heading> | release-push.sh linked-pair | release-push.sh npm-publish <name> <version> <tarball> | release-push.sh version-tag | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -461,6 +520,249 @@ exit_removes=()
 on_exit_remove() {
   exit_removes+=("$1")
   trap 'rm -rf "${exit_removes[@]}"' EXIT
+}
+
+# notes_sections rest <heading> [content-file]: read a release body's Markdown on stdin and print
+# every line outside its <heading> sections, the raw reading release-section replaces a section by.
+# What GitHub shows is notes_rendered's to read, below; this reading only finds the section to
+# replace, and GitHub's render of the body before and after, which release-section compares before
+# it edits, decides the rest, refusing the edit where anything outside the section would change. A
+# section starts at a level-two ATX heading line, flush left as the writer writes it (an indented
+# one can sit inside a list item), whose title, as GitHub reads it (closing `#`s, inner runs of
+# blanks and a CR dropped), is <heading>'s, outside a fenced block (such as a changelog example),
+# and runs to the next flush-left heading of level 1 or 2 outside one: an ATX heading (`#` or `##`)
+# or a setext one (a line of `=` or `-` alone under flush-left lines of plain text, not a list
+# item or a quote), whose text lines are kept with it. A footnote definition (`[^n]:`, with its
+# lines) and a link reference definition (`[label]:`, its label on one line or several, with its
+# destination and title lines) inside the section are kept too: neither renders where it stands,
+# and both are the body's, used elsewhere in it, unless <content-file>, the content written in the
+# section's place, holds the same lines. A fenced block opens on a line indented at most 3 spaces
+# with 3 or more backticks (no backtick after them) or tildes, and closes only on a line of that
+# character alone, at least as long, indented at most 3.
+notes_sections() {
+  section_heading=$2 section_content=${3:-} awk '
+    # atx2 <line>: the title of a flush-left level-two ATX heading line as GitHub reads it, or
+    # "\001" for a line that is no such heading.
+    function atx2(s,   t) {
+      if (s !~ /^##([ \t]|$)/) return "\001"
+      t = s
+      sub(/^##[ \t]*/, "", t)
+      if (t ~ /^#+$/) t = ""
+      sub(/[ \t]+#+$/, "", t)
+      sub(/[ \t]+$/, "", t)
+      gsub(/[ \t]+/, " ", t)
+      return t
+    }
+    BEGIN {
+      title = ENVIRON["section_heading"]
+      sub(/^## /, "", title)
+      # The lines of the content written in its place, where the caller names it: a definition the
+      # content writes again belongs to that content, and is not kept twice.
+      if (ENVIRON["section_content"] != "")
+        while ((getline own < ENVIRON["section_content"]) > 0) {
+          sub(/[ \t\r]+$/, "", own)
+          written[own] = 1
+        }
+    }
+    {
+      line = $0
+      sub(/[ \t\r]+$/, "", line)
+    }
+    fence != "" {
+      run = line
+      sub(/^ ? ? ?/, "", run)
+      if (substr(run, 1, 1) == substr(fence, 1, 1) && length(run) >= length(fence) && run !~ /[^`~]/) fence = ""
+      if (!in_section) print
+      next
+    }
+    match(line, /^ ? ? ?(```+|~~~+)/) {
+      run = substr(line, RSTART, RLENGTH)
+      sub(/^ */, "", run)
+      if (substr(run, 1, 1) == "~" || index(substr(line, RSTART + RLENGTH), "`") == 0) {
+        fence = run
+        texts = 0
+        if (!in_section) print
+        next
+      }
+    }
+    atx2(line) == title { in_section = 1; texts = 0; footnote = 0; container = 0; labels = 0; tail = 0; next }
+    in_section && line ~ /^##?([ \t]|$)/ { in_section = 0 }
+    in_section && footnote {
+      # A footnote definition runs on through its lines, a blank line, and lines indented 4 or
+      # more after one; it ends at the first other line, which is read as any line is below.
+      if (line == "") { blank_in_footnote = 1; if (keep_footnote) print; next }
+      if (!blank_in_footnote || $0 ~ /^(    |\t)/) { if (keep_footnote) print; next }
+      footnote = 0
+    }
+    in_section && tail {
+      # The lines of a link definition after its label: its destination where the label line had
+      # none, and a title in quotes or parentheses.
+      if (line != "" && (!destination || line ~ /^[ \t]*["\047(]/)) { destination = 1; if (keep_definition) print; next }
+      tail = 0
+    }
+    in_section && labels {
+      # A label that spans lines: a definition once a line closes it with `]:`, else no definition.
+      label[++labels] = $0
+      if (line ~ /\]:/) {
+        keep_definition = 0
+        for (i = 1; i <= labels; i++) if (!(label[i] in written)) keep_definition = 1
+        for (i = 1; i <= labels; i++) if (keep_definition) print label[i]
+        destination = line !~ /\]:[ \t]*$/
+        labels = 0
+        tail = 1
+        next
+      }
+      if (line == "" || line ~ /\]/) labels = 0
+      next
+    }
+    in_section && line ~ /^ ? ? ?\[\^[^]]+\]:/ { footnote = 1; blank_in_footnote = 0; texts = 0; keep_footnote = !(line in written); if (keep_footnote) print; next }
+    in_section && line ~ /^ ? ? ?\[[^]^][^]]*\]:/ {
+      texts = 0
+      keep_definition = !(line in written)
+      if (keep_definition) print
+      destination = line !~ /\]:[ \t]*$/
+      tail = 1
+      next
+    }
+    in_section && line ~ /^ ? ? ?\[[^]^][^]]*$/ { texts = 0; labels = 1; label[1] = $0; next }
+    in_section && texts > 0 && line ~ /^ ? ? ?(=+|-+)$/ {
+      # A setext heading: the text lines above the underline are its title, kept with it.
+      for (i = 1; i <= texts; i++) print text[i]
+      print
+      in_section = 0
+      texts = 0
+      next
+    }
+    in_section {
+      # Only plain flush-left text lines can be a setext title, as the writer reads one: a list
+      # item or a quote, and lines after it up to a blank line, and indented lines, cannot.
+      if (line == "") { texts = 0; container = 0 }
+      else if (line ~ /^ ? ? ?([-+*]|[0-9]+[.)])([ \t]|$)/ || line ~ /^ ? ? ?>/) { texts = 0; container = 1 }
+      else if ($0 ~ /^[ \t]/) texts = 0
+      else if (!container) text[++texts] = $0
+      next
+    }
+    { print }
+  '
+}
+
+# notes_rendered <heading>: read the HTML GitHub renders from a release body on stdin (the
+# release's `body_html`, or the Markdown API's answer) and print what it shows under <heading>, a
+# level-two heading such as `## Worker image`: `sections=<count>`, the number of such headings at
+# the top level of the document, where nothing hides or folds them (inside a `details`, a list item
+# or a quote they are not at the top level); then, for the first such section, one line for each
+# top-level block up to the next heading of level 1 or 2: `block<TAB><tag>`, and for a paragraph,
+# `code<TAB><text>` for each code element in it, `text<TAB><text>` for the text beside them and
+# `other<TAB><tag>` for any other element in it (an image, a link); then
+# `outside<TAB><tag><TAB><inner tags><TAB><text>` for every top-level block outside every
+# <heading> section, in order, each inner link or image with where it points, and
+# `footnote<TAB><label><TAB><text><TAB><outside|inside>` for every footnote GitHub shows, with
+# whether a block outside the section refers to it, which release-section compares before and
+# after its edit. The footnotes GitHub generates from a
+# body's `[^n]` notes, a `section` marked `data-footnotes` that it puts at the end of the document,
+# are no part of any section and no block: they are GitHub's, not the body's. GitHub's own renderer
+# decides what is shown, so no Markdown is read here at all.
+notes_rendered() {
+  python3 -c '
+import html.parser, sys
+
+heading = sys.argv[1].removeprefix("## ").strip()
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+class Reader(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.depth, self.blocks, self.current, self.code = 0, [], None, None
+        self.in_footnotes, self.footnotes = False, []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if self.depth == 0:
+            self.in_footnotes = tag == "section" and "data-footnotes" in attrs
+            self.current = None if self.in_footnotes else {"tag": tag, "text": "", "codes": [], "loose": "", "others": [], "inner": [], "refs": []}
+            if self.current is not None:
+                self.blocks.append(self.current)
+        elif self.in_footnotes and self.depth == 2 and tag == "li":
+            self.footnotes.append([label(attrs.get("id") or "", "user-content-fn-"), ""])
+        elif self.current is not None:
+            # A link or an image is compared by where it points too: a link whose definition the
+            # edit took away still shows its text, pointing elsewhere or nowhere.
+            target = attrs.get("href") or attrs.get("src")
+            self.current["inner"].append(tag + ("[" + footnote_free(target) + "]" if target is not None else ""))
+            if tag == "a" and "data-footnote-ref" in attrs:
+                self.current["refs"].append(label(attrs.get("href") or "", "#user-content-fn-"))
+            if self.depth == 1 and tag == "code" and self.current["tag"] == "p":
+                self.current["codes"].append("")
+                self.code = self.depth + 1
+            elif self.current["tag"] == "p" and self.code is None:
+                self.current["others"].append(tag)
+        if tag in VOID:
+            if self.depth == 0:
+                self.current = None
+            return
+        self.depth += 1
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in VOID or self.depth == 0:
+            return
+        if self.code == self.depth:
+            self.code = None
+        self.depth -= 1
+        if self.depth == 0:
+            self.current = None
+            self.in_footnotes = False
+
+    def handle_data(self, data):
+        if self.in_footnotes and self.depth >= 3 and self.footnotes:
+            self.footnotes[-1][1] += data
+        if self.current is None:
+            return
+        self.current["text"] += data
+        if self.code is not None:
+            self.current["codes"][-1] += data
+        elif self.current["tag"] == "p":
+            self.current["loose"] += data
+
+# GitHub names each footnote and each reference to it `<prefix><label>-<hash>`, the hash new on
+# every render: label() takes the label, and footnote_free() drops the hash from a link target.
+def label(value, prefix):
+    return value[len(prefix):].rsplit("-", 1)[0] if value.startswith(prefix) else ""
+def footnote_free(target):
+    return target.rsplit("-", 1)[0] if target.startswith("#user-content-fn") else target
+
+reader = Reader()
+reader.feed(sys.stdin.read())
+reader.close()
+text = lambda block: " ".join(block["text"].split())
+own = lambda block: block["tag"] == "h2" and text(block) == heading
+starts = [i for i, b in enumerate(reader.blocks) if own(b)]
+print(f"sections={len(starts)}")
+if starts:
+    for block in reader.blocks[starts[0] + 1:]:
+        if block["tag"] in ("h1", "h2"):
+            break
+        print("block\t" + block["tag"])
+        for code in block["codes"]:
+            print("code\t" + " ".join(code.split()))
+        if block["loose"].strip():
+            print("text\t" + " ".join(block["loose"].split()))
+        for other in block["others"]:
+            print("other\t" + other)
+inside, referenced = False, set()
+for block in reader.blocks:
+    if block["tag"] in ("h1", "h2"):
+        inside = own(block)
+    if not inside:
+        print("outside\t" + block["tag"] + "\t" + ",".join(block["inner"]) + "\t" + text(block))
+        referenced.update(block["refs"])
+for name, note in reader.footnotes:
+    print("footnote\t" + name + "\t" + " ".join(note.split()) + "\t" + ("outside" if name in referenced else "inside"))
+' "$1"
 }
 
 # The leak guard's engine: gitleaks, the version packages/daemon/go.mod holds
@@ -649,8 +951,8 @@ version_gt() {
 
 # newest_tag <tag-prefix>: print the newest <tag-prefix> tag, the highest by
 # version order of its whole name, or nothing when there is none. The name is
-# whatever its pusher chose: `pair-version` prints the version of this tag
-# when it is <tag-prefix>X.Y.Z, and `version` bumps from it.
+# whatever its pusher chose: `version` bumps from it. `pair-version` reads only
+# the tags HEAD reaches instead (pair_version below).
 newest_tag() {
   git for-each-ref --count=1 --sort=-v:refname --format='%(refname:strip=2)' "refs/tags/$1*"
 }
@@ -669,10 +971,14 @@ pair_version() {
     printf '%s\n' "$released"
   else
     # A package that released nothing in the run hands over nothing, and
-    # carries the version of its newest tag, which npm has. The newest tag
-    # decides, and is checked after: a name no release made prints nothing
-    # rather than reaching past it to an older tag.
-    tag=$(newest_tag "$prefix")
+    # carries the version of the newest tag the checkout's commit reaches,
+    # which npm has. A tag on a later commit was released after this one, so
+    # a re-run of this commit pairs with what its first attempt paired with.
+    # The newest such tag decides, and is checked after: a name no release
+    # made prints nothing rather than reaching past it to an older tag.
+    tag=$(git for-each-ref --count=1 --sort=-v:refname --merged=HEAD \
+      --format='%(refname:strip=2)' "refs/tags/$prefix*") ||
+      fail_error "git cannot list the $prefix tags HEAD reaches (its words are above)"
     version=${tag#"$prefix"}
     if is_plain_version "$version"; then
       printf '%s\n' "$version"
@@ -1599,29 +1905,91 @@ case "$command" in
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
     gh_wait_reset gh release view "$tag" --repo "$repo" --json body -q .body > "$body"
-    # Every other line of the body is kept in its order; the section runs to the
-    # next heading of level 1 or 2. The heading goes to awk through the
-    # environment, which passes it as it is, where -v would read a backslash in
-    # it as an escape and so match no line of the body.
-    rest=$(section_heading=$heading awk '
-      { line = $0; sub(/[ \t\r]+$/, "", line) }
-      line == ENVIRON["section_heading"] { skip = 1; next }
-      skip && /^##? / { skip = 0 }
-      !skip
-    ' "$body")
+    # Every other line of the body is kept in its order (notes_sections above). The heading goes to
+    # awk through the environment, which passes it as it is, where -v would read a backslash in it
+    # as an escape and so match no line of the body.
+    rest=$(notes_sections rest "$heading" "$content" < "$body")
     if [ -n "$rest" ]; then
       printf '%s\n\n' "$rest" > "$new"
     else
       : > "$new"
     fi
     { printf '%s\n\n' "$heading"; cat "$content"; } >> "$new"
-    # $(<…) drops trailing newlines, so a body differing only in those is unchanged.
+    # The bytes of $new are the release's public body after this edit.
+    leak_guard 'the release-section body write' -- "$(<"$new")"
+    # What GitHub shows, rendered by GitHub itself, decides, not a reading of the Markdown here:
+    # render <markdown file> <html file> has GitHub's Markdown API render one file; shown_count
+    # <heading> <html file> prints how many times GitHub shows that heading at the top level;
+    # outside <html file> prints every top-level block GitHub shows outside the section, `<tag>
+    # <inner tags> <text>`, in order; and footnotes <html file> [outside] prints the footnotes it
+    # shows, `<label> <text>`, or only those a block outside the section refers to.
+    render() {
+      gh_wait_reset gh api markdown -f mode=gfm -f context="$repo" -F text=@"$1" > "$2"
+    }
+    shown_count() {
+      notes_rendered "$1" < "$2" | awk 'NR == 1 { sub(/^sections=/, ""); print }'
+    }
+    outside() {
+      notes_rendered "$heading" < "$1" | awk -F '\t' '$1 == "outside" { sub(/^outside\t/, ""); print }'
+    }
+    footnotes() {
+      notes_rendered "$heading" < "$1" | awk -F '\t' -v only="${2:-}" '$1 == "footnote" && (only == "" || $4 == only) { print $2 "\t" $3 }'
+    }
+    # The body as it will be saved: the section must show once, at the top level; everything GitHub
+    # showed outside the section before the edit must show after it, the same and in the same order;
+    # and every footnote a block outside the section refers to must still show (new content may add
+    # its own, and drops those only its old content referred to). So the edit neither hides the
+    # section nor takes anything else away with it.
+    render "$new" "$section_dir/new.html"
+    rendered=$(shown_count "$heading" "$section_dir/new.html") ||
+      fail_error "reading GitHub's render of the body of release $tag failed"
+    if [ "$rendered" != 1 ]; then
+      if [ "$rendered" = 0 ]; then
+        fail_error "GitHub would not show the $heading section of release $tag at the top level: something earlier in its notes, such as an HTML comment or a fenced block left open, hides it; edit the release's notes on GitHub to close it, then re-run this run's failed jobs (gh run rerun ${GITHUB_RUN_ID:-<run id>} --failed --repo $repo)"
+      fi
+      fail_error "GitHub would show the $heading section of release $tag ${rendered:-an unknown number of} times at the top level, not once: its notes hold a heading GitHub shows the same, written in a way this edit does not replace (such as one indented, a setext heading underlined with -, or a raw <h2>); edit the release's notes on GitHub to write it as '$heading' or remove it, then re-run all of this run's jobs (gh run rerun ${GITHUB_RUN_ID:-<run id>} --repo $repo)"
+    fi
+    # A body already holding exactly this section, trailing newlines apart ($(<…) drops them), is
+    # left alone, once GitHub is seen to show the section: notes that hide it get the error above,
+    # not a success a re-run of the failed jobs would then never repeat.
     if [ "$(<"$body")" = "$(<"$new")" ]; then
       echo "Release $tag already holds this $heading section"
       exit 0
     fi
-    # The bytes of $new are the release's public body after this edit.
-    leak_guard 'the release-section body write' -- "$(<"$new")"
+    before='' before_notes=''
+    if [ -s "$body" ]; then
+      render "$body" "$section_dir/old.html"
+      before=$(outside "$section_dir/old.html") ||
+        fail_error "reading GitHub's render of the body of release $tag failed"
+      before_notes=$(footnotes "$section_dir/old.html" outside) ||
+        fail_error "reading GitHub's render of the body of release $tag failed"
+    fi
+    after=$(outside "$section_dir/new.html") ||
+      fail_error "reading GitHub's render of the body of release $tag failed"
+    after_notes=$(footnotes "$section_dir/new.html") ||
+      fail_error "reading GitHub's render of the body of release $tag failed"
+    if [ "$before" != "$after" ]; then
+      changed=$(awk -F '\t' -v q="'" 'FILENAME == ARGV[1] { old[FNR] = $0; n = FNR; next } { new[FNR] = $0; m = FNR }
+        END { for (i = 1; i <= (n > m ? n : m); i++) { a = i <= n ? q old[i] q : "none"; b = i <= m ? q new[i] q : "none"; if (a != b) { gsub(/\t/, " ", a); gsub(/\t/, " ", b); printf "block %d, %s before and %s after", i, a, b; exit } } }' \
+        <(printf '%s\n' "$before") <(printf '%s\n' "$after")) || changed='an unreadable difference'
+      fail_error "replacing the $heading section of release $tag would change what GitHub shows outside it, at $changed: the edit cannot tell something there from its own section, such as a heading inside a list item or one written as raw HTML; edit the release's notes on GitHub so a level-two '## ' heading, flush left, ends the $heading section, then re-run this run's failed jobs (gh run rerun ${GITHUB_RUN_ID:-<run id>} --failed --repo $repo)"
+    fi
+    lost=$(awk -F '\t' 'FILENAME == ARGV[1] { shown[$0] = 1; next } NF && !($0 in shown) { print $2; exit }' \
+      <(printf '%s\n' "$after_notes") <(printf '%s\n' "$before_notes")) ||
+      fail_error "reading GitHub's render of the body of release $tag failed"
+    if [ -n "$lost" ]; then
+      fail_error "replacing the $heading section of release $tag would take away a footnote GitHub shows and the notes outside the section refer to, '$lost': the edit cannot tell its definition from its own section; edit the release's notes on GitHub to move that definition before the $heading section, then re-run this run's failed jobs (gh run rerun ${GITHUB_RUN_ID:-<run id>} --failed --repo $repo)"
+    fi
+    # The same body with a probe heading after it: the probe must show too, or the content itself
+    # leaves a block open that would hide every section a later write appends.
+    probe='## release-section probe'
+    printf '%s\n\n%s\n' "$(<"$new")" "$probe" > "$section_dir/probe.md"
+    render "$section_dir/probe.md" "$section_dir/probe.html"
+    probed=$(shown_count "$probe" "$section_dir/probe.html") ||
+      fail_error "reading GitHub's render of the body of release $tag failed"
+    if [ "$probed" != 1 ]; then
+      fail_error "the content for the $heading section of release $tag ($shown) leaves a block open that would hide every section written after it, so nothing was written and a re-run of this commit refuses it again; add the $heading section to the release's notes on GitHub by hand with that block closed, and fix where the content comes from (for a changelog, its fragment) for the next release"
+    fi
     gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new"
     echo "Wrote the $heading section into the body of release $tag"
     ;;
@@ -1812,6 +2180,168 @@ case "$command" in
       echo "::error::release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }" >&2
     fi
     [ ${#unconfigured[@]} -eq 0 ] && [ ${#refused[@]} -eq 0 ] || exit 1
+    ;;
+  released)
+    [ $# -eq 1 ] ||
+      fail_error "takes no argument, reading GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_SHA and GH_TOKEN from the environment; usage: release-push.sh released"
+    [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_SHA:-}" ] ||
+      fail_error "GITHUB_REPOSITORY and GITHUB_SHA must each be set; usage: release-push.sh released"
+    remote="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY"
+    # One complete list of the repository's tags, filtered here rather than by the remote: a list
+    # that holds this commit's tag answers that it has one, and no second list can disagree with it.
+    refs=$(git ls-remote --tags "$remote") ||
+      fail_error "git cannot list $remote's tags (its words are above), so this run cannot tell which release names $GITHUB_SHA"
+    # This repository releases legion under legion-v tags, so a list that holds none, empty or not,
+    # has enumerated nothing this reader can use.
+    [ -n "$refs" ] ||
+      fail_error "git listed no tag of $remote, so that list answered nothing about $GITHUB_SHA"
+    # One line a tag, `<object> refs/tags/<name>`, and for an annotated tag a second, `<ref>^{}`,
+    # whose object is the commit: the commit's own lines are the ones to read, peeled or not. A
+    # line of another shape is no tag list this reader understands, and reading it as "this commit
+    # has none" would call a release absent that the list may well name. One parse sorts every
+    # line, and its own failure fails the read: no answer is taken for "none".
+    parsed=$(awk -F '\t' -v sha="$GITHUB_SHA" '
+      NF != 2 || length($1) != 40 || $1 !~ /^[0-9a-f]+$/ || $2 !~ /^refs\/tags\/[^ \t]+$/ {
+        print "malformed\t" $0; next
+      }
+      $2 !~ /^refs\/tags\/legion-v/ { next }
+      { legion++ }
+      $1 == sha { ref = $2; sub(/^refs\/tags\//, "", ref); sub(/\^\{\}$/, "", ref); print "tag\t" ref }
+      END { print "legion\t" legion + 0 }
+    ' <<<"$refs" | sort -u) ||
+      fail_error "reading $remote's tags for $GITHUB_SHA failed, so which release names it is unknown"
+    malformed=$(awk -F '\t' '$1 == "malformed" { sub(/^malformed\t/, ""); print }' <<<"$parsed") ||
+      fail_error "reading $remote's tags for $GITHUB_SHA failed, so which release names it is unknown"
+    [ -z "$malformed" ] ||
+      fail_error "git answered $remote's tags with $(grep -c '' <<<"$malformed") line(s) that are no '<object> refs/tags/<name>' ($(head -n 1 <<<"$malformed")), so which release names $GITHUB_SHA is unknown"
+    # A repository that holds tags and no legion-v tag among them has answered nothing: this one
+    # releases legion, so the list is not the repository's.
+    legion_count=$(awk -F '\t' '$1 == "legion" { print $2 }' <<<"$parsed") ||
+      fail_error "reading $remote's tags for $GITHUB_SHA failed, so which release names it is unknown"
+    [ "${legion_count:-0}" -gt 0 ] ||
+      fail_error "git listed $(grep -c '' <<<"$refs") tag refs of $remote and no legion-v tag among them, so that list answered nothing about $GITHUB_SHA"
+    commit_lines=$(awk -F '\t' '$1 == "tag" { print $2 }' <<<"$parsed") ||
+      fail_error "reading $remote's tags for $GITHUB_SHA failed, so which release names it is unknown"
+    commit_tags=()
+    [ -z "$commit_lines" ] || mapfile -t commit_tags <<<"$commit_lines"
+    if [ "${#commit_tags[@]}" -gt 1 ]; then
+      fail_error "$remote holds ${#commit_tags[@]} legion tags of $GITHUB_SHA (${commit_tags[*]}), so which release names it is unknown"
+    fi
+    if [ "${#commit_tags[@]}" -eq 0 ]; then
+      echo "published=false"
+      exit 0
+    fi
+    tag=${commit_tags[0]}
+    [[ $tag =~ ^legion-v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+      fail_error "$remote's legion tag of $GITHUB_SHA, $tag, is no legion-v<X.Y.Z> tag, so which version it releases is unknown"
+    # The tag, before the read that can stall: a caller that bounds this command can still name it.
+    echo "release-push.sh released: $GITHUB_SHA has the tag $tag; reading GitHub's release of it" >&2
+    # The status field, not gh's words: GitHub answers this route for a published release alone, so
+    # its 404 is "a draft or none", and any other answer, or none, says nothing about the release.
+    # gh-read.sh's wait is for a call whose failure is a spent budget to retry; this one reads the
+    # status of every answer, a 404 among them, which that wrapper would take for a failed read.
+    read_error=$(mktemp)
+    on_exit_remove "$read_error"
+    if answer=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2> "$read_error"); then
+      read_status=0
+    else
+      read_status=$?
+    fi
+    status=$(awk 'NR == 1 && $1 ~ /^HTTP\// { print $2; exit }' <<<"$answer") ||
+      fail_error "reading the status of GitHub's answer about $GITHUB_REPOSITORY's release $tag failed, so whether it is published is unknown"
+    case "$read_status|$status" in
+      0\|200)
+        # The answered release itself, not the status alone: the route answers a published release
+        # of this tag, and a body that says otherwise is no answer about it.
+        # `draft` must be there and be false: a body that leaves it out says nothing about it.
+        named=$(sed -n '/^\r\{0,1\}$/,$p' <<<"$answer" |
+          jq -er '[(.tag_name // ""), "draft=" + (if (.draft | type) == "boolean" then (.draft | tostring) else "missing" end)] | join(" ")' 2> "$read_error") ||
+          { cat "$read_error" >&2; fail_error "GitHub answered the read of $GITHUB_REPOSITORY's release $tag with no release object (jq's words are above), so whether it is published is unknown"; }
+        [ "$named" = "$tag draft=false" ] ||
+          fail_error "GitHub answered the read of $GITHUB_REPOSITORY's release $tag with the release '$named', not '$tag draft=false', so whether $tag is published is unknown"
+        printf 'published=true\ntag=%s\nversion=%s\n' "$tag" "${tag#legion-v}"
+        ;;
+      *\|404)
+        echo "published=false"
+        ;;
+      *)
+        cat "$read_error" >&2
+        fail_error "GitHub answered the read of $GITHUB_REPOSITORY's release $tag with status '${status:-none}' (gh's words are above), so whether it is published is unknown"
+        ;;
+    esac
+    ;;
+  notes-rendered)
+    [ $# -eq 2 ] ||
+      fail_error "takes one heading and reads a release body's rendered HTML on stdin; usage: release-push.sh notes-rendered <heading>"
+    notes_rendered "$2"
+    ;;
+  linked-pair)
+    [ $# -eq 1 ] ||
+      fail_error "takes no argument, reading LINKED_PI_ENVOY, LINKED_PI_LEGION, PI_ENVOY_VERSION and PI_LEGION_VERSION from the environment; usage: release-push.sh linked-pair"
+    if [ "${LINKED_PI_ENVOY:-}" != "${PI_ENVOY_VERSION:-}" ] || [ "${LINKED_PI_LEGION:-}" != "${PI_LEGION_VERSION:-}" ]; then
+      echo "::error::legion_build linked @sjawhar/pi-envoy ${LINKED_PI_ENVOY:-} and @sjawhar/pi-legion ${LINKED_PI_LEGION:-}, but npm carries @sjawhar/pi-envoy ${PI_ENVOY_VERSION:-} and @sjawhar/pi-legion ${PI_LEGION_VERSION:-} for this run; not releasing legion"
+      exit 1
+    fi
+    echo "legion links @sjawhar/pi-envoy $PI_ENVOY_VERSION and @sjawhar/pi-legion $PI_LEGION_VERSION, both on npm"
+    ;;
+  npm-publish)
+    [ $# -eq 4 ] || fail_error "usage: release-push.sh npm-publish <name> <version> <tarball>"
+    name=$2 version=$3 tarball=$4
+    if ! read_name=$(npm view "$name" name 2>&1); then
+      if grep -q E404 <<<"$read_name"; then
+        echo "::warning::npm has no package $name yet, and trusted publishing cannot create one: an owner of its scope publishes it once by hand and names this workflow its trusted publisher. Not publishing $version."
+        exit 0
+      fi
+      echo "::error::reading $name from npm failed: $read_name"
+      exit 1
+    fi
+    if npm view "$name@$version" version > /dev/null 2>&1; then
+      echo "npm already has $name $version; skipping publish"
+    else
+      npm publish "$tarball" --access public --provenance
+    fi
+    ;;
+  version-tag)
+    [ $# -eq 1 ] ||
+      fail_error "takes no argument, reading IMAGE, DIGEST, VERSION and GITHUB_SHA from the environment; usage: release-push.sh version-tag"
+    [ -n "${IMAGE:-}" ] && [ -n "${DIGEST:-}" ] && [ -n "${VERSION:-}" ] && [ -n "${GITHUB_SHA:-}" ] ||
+      fail_error "IMAGE, DIGEST, VERSION and GITHUB_SHA must each be set; usage: release-push.sh version-tag"
+    # The image's own version label against the release's version: whatever job output chose this
+    # digest, an image built for another version, or by a dispatch that linked the checkout's own
+    # plugin manifests, carries another label, and a label this run cannot read is no answer.
+    label_error=$(mktemp)
+    on_exit_remove "$label_error"
+    labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.Labels}}' "$IMAGE@$DIGEST" 2> "$label_error") || {
+      cat "$label_error" >&2
+      fail_error "buildx cannot read the labels of $IMAGE@$DIGEST (its words are above), so whether it is the image of legion $VERSION is unknown; it tags nothing"
+    }
+    # Each label compared as the JSON string it is, inside jq: a shell substitution would drop a
+    # trailing newline of a label and call a label equal that is not. The revision label too, which
+    # worker_image_named checks: an image of this version built from another commit is not this
+    # release's.
+    for label in "version|$VERSION|the version" "revision|$GITHUB_SHA|the commit"; do
+      IFS='|' read -r key want what <<<"$label"
+      matched=$(jq -er --arg key "org.opencontainers.image.$key" --arg want "$want" \
+        'if type != "object" then error("no JSON object") else .[$key] == $want end' <<<"$labels" 2> "$label_error") ||
+        [ "$matched" = false ] || {
+        cat "$label_error" >&2
+        fail_error "buildx answered the labels of $IMAGE@$DIGEST with no JSON object, so whether it is the image of legion $VERSION is unknown; it tags nothing"
+      }
+      if [ "$matched" != true ]; then
+        shown=$(jq -c --arg key "org.opencontainers.image.$key" '.[$key]' <<<"$labels" 2>/dev/null) || shown=unreadable
+        fail_error "$IMAGE@$DIGEST carries the $key label $shown, not \"$want\", $what of the release it would be named on; it tags nothing"
+      fi
+    done
+    docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" --tag "$IMAGE:sha-${GITHUB_SHA::12}" "$IMAGE@$DIGEST"
+    tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION" 2> "$label_error") || {
+      cat "$label_error" >&2
+      fail_error "buildx cannot read $IMAGE:$VERSION back (its words are above), so whether it names $DIGEST is unknown"
+    }
+    if [ "$tagged" != "$DIGEST" ]; then
+      echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
+      exit 1
+    fi
+    echo "$IMAGE:$VERSION names $DIGEST"
     ;;
   no-credential)
     status=0
