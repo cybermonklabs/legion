@@ -438,3 +438,68 @@ func TestACannotTellReplyReplacesNoOtherSessionsMovedReply(t *testing.T) {
 		})
 	}
 }
+
+// After a transcript_unread reply, the v2 state write of the attempt's acceptance, PUT
+// .../deliveries/{attempt}/state, answers the coded attempt answered, as the v1 accept and the
+// recovery do, so a plugin that writes its acceptance again hands nothing over again
+// (Coded-accept). Before the coded reply the same write answers the attempt unanswered.
+func TestTheStateWriteAnswersACodedAttemptAnswered(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	reportAttemptHeld(t, world, 1, "undecided_input")
+	state := func() acceptedDelivery {
+		t.Helper()
+		response := bearerRequest(t, world.handler, http.MethodPut, fmt.Sprintf("/api/v2/messages/%s/deliveries/1/state", world.message.ID),
+			map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": world.message.Deliveries[0].SessionID}})
+		if response.Code != http.StatusOK {
+			t.Fatalf("the state write: %d %s", response.Code, response.Body.String())
+		}
+		return decodeBody[acceptedDelivery](t, response)
+	}
+	if before := state(); before.Answered {
+		t.Fatalf("the state write before any reply answered %+v, want it unanswered", before)
+	}
+	if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
+		t.Fatalf("transcript_unread reply: %d %+v", code, answer)
+	}
+	if accepted := world.accept(t, "required"); !accepted.Answered {
+		t.Fatalf("the v1 accept after the coded reply answered %+v, want answered", accepted)
+	}
+	if after := state(); !after.Answered || deref(after.ReplyReason) != "transcript_unread" {
+		t.Fatalf("the state write after the coded reply answered %+v, want answered with reply_reason transcript_unread", after)
+	}
+}
+
+// A body reply after a transcript_unread reply moves the attempt: the reply route's settled test
+// reads the coded attempt unsettled, so the body is stored as the attempt's reply, which settles
+// it, clears its hold and drops the reason (Coded-reply's route part), as a reply does after no
+// coded reply. A reply route that read the coded attempt settled would answer it as it stands and
+// store nothing.
+func TestABodyReplyAfterACodedReplyMovesTheAttempt(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			world := newWriteReceiptWorld(t)
+			world.accept(t, "required")
+			reportAttemptHeld(t, world, 1, "undecided_input")
+			if code, answer := postAttemptReply(t, world, version, map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
+				t.Fatalf("transcript_unread reply: %d %+v", code, answer)
+			}
+			const body = "The session's answer after all."
+			if code, answer := postAttemptReply(t, world, version, map[string]any{"body": body}); code != http.StatusCreated || answer["duplicate"] == true {
+				t.Fatalf("the body reply answered %d %+v, want 201 a new reply", code, answer)
+			}
+			got := world.read(t)
+			if got.ReplyID == nil || got.State != model.DeliveryStateSent || got.HeldReason != nil || got.HeldAt != nil ||
+				got.ReplyReason != nil || !messageDeliverySettled(got) {
+				t.Fatalf("stored attempt = %+v, want it answered by the reply, sent, with no hold and no reason", got)
+			}
+			var stored string
+			if err := world.database.Pool.QueryRow(t.Context(), `select body from messages where id = $1`, *got.ReplyID).Scan(&stored); err != nil || stored != body {
+				t.Fatalf("the attempt's reply %s holds %q (%v), want the body reply", *got.ReplyID, stored, err)
+			}
+		})
+	}
+}

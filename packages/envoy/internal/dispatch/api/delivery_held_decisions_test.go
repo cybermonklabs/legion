@@ -160,55 +160,114 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 				}
 			}
 			var baseline []byte
-			type heldTrial struct {
-				reason  string
-				attempt int
-			}
-			trials := []heldTrial{{"absent", 1}, {"record_unsaved", 1}, {"behind_undecided", 1}, {"cleared", 1}, {"output_unsaved", 1}, {"output cleared", 1}, {"foreign output", 1}}
-			if decision == "follow_up chooses retry" || decision == "Stop names attempt" {
-				trials = append(trials, heldTrial{"record_unsaved", 2}, heldTrial{"behind_undecided", 2}, heldTrial{"cleared", 2}, heldTrial{"output_unsaved", 2}, heldTrial{"output cleared", 2})
-			}
-			for trial, variant := range trials {
-				reason := variant.reason
-				name := reason
-				if variant.attempt != 1 {
-					name = fmt.Sprintf("attempt_%d/%s", variant.attempt, reason)
+			hold := func(t *testing.T, attempt int, reasons ...string) {
+				t.Helper()
+				for _, reason := range reasons {
+					reportAttemptHeld(t, world, attempt, reason)
 				}
-				t.Run(name, func(t *testing.T) {
+			}
+			count := func(t *testing.T, count int, reason string) {
+				t.Helper()
+				body := map[string]any{"actor": actor, "count": count}
+				if reason != "" {
+					body["reason"] = reason
+				}
+				if response := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", body); response.Code != http.StatusOK {
+					t.Fatalf("unproven session count %d %q: %d %s", count, reason, response.Code, response.Body.String())
+				}
+			}
+			heldAt := func(t *testing.T, attempt int, at string) {
+				t.Helper()
+				seedExec(t, world.database, "the attempt's held_at "+at, `update message_deliveries set held_at = `+at+` where message_id = $1 and attempt = $2`, world.message.ID, attempt)
+			}
+			type heldTrial struct {
+				name   string
+				report func(t *testing.T, attempt int)
+			}
+			trials := []heldTrial{
+				{"record_unsaved", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); count(t, 9, "record_unsaved") }},
+				{"behind_undecided", func(t *testing.T, a int) { hold(t, a, "behind_undecided"); count(t, 9, "behind_undecided") }},
+				{"undecided_input", func(t *testing.T, a int) { hold(t, a, "undecided_input"); count(t, 1, "undecided_input") }},
+				{"awaiting_take", func(t *testing.T, a int) { hold(t, a, "awaiting_take"); count(t, 0, "") }},
+				{"cleared", func(t *testing.T, a int) {
+					hold(t, a, "record_unsaved")
+					count(t, 9, "record_unsaved")
+					hold(t, a, "")
+					count(t, 0, "")
+				}},
+				{"output_unsaved", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); count(t, 9, "output_unsaved") }},
+				{"output_and_messages", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); count(t, 2, "output_and_messages") }},
+				{"output cleared", func(t *testing.T, a int) {
+					hold(t, a, "record_unsaved")
+					count(t, 9, "output_unsaved")
+					count(t, 0, "")
+				}},
+				{"held_at absent", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); heldAt(t, a, "null") }},
+				{"held_at past", func(t *testing.T, a int) {
+					hold(t, a, "record_unsaved")
+					count(t, 1, "record_unsaved")
+					heldAt(t, a, "now() - interval '2 days'")
+				}},
+				{"held_at future", func(t *testing.T, a int) {
+					hold(t, a, "record_unsaved")
+					count(t, 1, "record_unsaved")
+					heldAt(t, a, "now() + interval '2 days'")
+				}},
+				{"count 0 beside a hold", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); count(t, 0, "") }},
+				{"count 1", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); count(t, 1, "record_unsaved") }},
+				{"count large", func(t *testing.T, a int) { hold(t, a, "record_unsaved"); count(t, 2147483647, "record_unsaved") }},
+				{"count with no attempt held", func(t *testing.T, _ int) { count(t, 5, "behind_undecided") }},
+				{"reasons reordered", func(t *testing.T, a int) {
+					hold(t, a, "undecided_input", "behind_undecided", "record_unsaved")
+					count(t, 3, "record_unsaved")
+					count(t, 3, "undecided_input")
+				}},
+				{"reasons repeated", func(t *testing.T, a int) {
+					hold(t, a, "record_unsaved", "record_unsaved", "record_unsaved")
+					count(t, 1, "record_unsaved")
+					count(t, 1, "record_unsaved")
+				}},
+				{"missing clear", func(t *testing.T, a int) {
+					hold(t, a, "behind_undecided")
+					count(t, 2, "behind_undecided")
+					count(t, 0, "")
+				}},
+				{"foreign output", func(t *testing.T, a int) {
+					hold(t, a, "record_unsaved")
+					response := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports",
+						map[string]any{"actor": map[string]any{"kind": "session", "id": "another-session"}, "count": 9, "reason": "output_unsaved"})
+					if response.Code != http.StatusForbidden || decodeBody[map[string]any](t, response)["code"] != "HELD_FORBIDDEN" {
+						t.Fatalf("foreign output report: %d %s", response.Code, response.Body.String())
+					}
+				}},
+			}
+			type heldRun struct {
+				name    string
+				attempt int
+				report  func(t *testing.T, attempt int)
+			}
+			runs := []heldRun{{name: "absent", attempt: 1}}
+			numbers := []int{1}
+			if decision == "follow_up chooses retry" || decision == "Stop names attempt" {
+				numbers = append(numbers, 2)
+			}
+			for _, attempt := range numbers {
+				for _, trial := range trials {
+					name := trial.name
+					if attempt != 1 {
+						name = fmt.Sprintf("attempt_%d/%s", attempt, trial.name)
+					}
+					runs = append(runs, heldRun{name, attempt, trial.report})
+				}
+			}
+			for index, variant := range runs {
+				t.Run(variant.name, func(t *testing.T) {
 					seedExec(t, world.database, "restore exactly the same attempt state", `delete from message_deliveries where message_id = $1`, world.message.ID)
 					seedExec(t, world.database, "remove only this trial's generated reply", `delete from messages where id = '00000000-0000-4000-8000-000000000047'`)
 					seedExec(t, world.database, "restore the attempt snapshot", `insert into message_deliveries select * from jsonb_populate_recordset(null::message_deliveries, $1::jsonb)`, attempts)
 					seedExec(t, world.database, "reset the bridge's count", `delete from session_holds where session_id = $1`, session)
-					if reason != "absent" {
-						heldReason := reason
-						if reason == "cleared" || reason == "output_unsaved" || reason == "output cleared" || reason == "foreign output" {
-							heldReason = "record_unsaved"
-						}
-						reportAttemptHeld(t, world, variant.attempt, heldReason)
-						reportActor := actor
-						if reason == "output_unsaved" || reason == "output cleared" || reason == "foreign output" {
-							heldReason = "output_unsaved"
-						}
-						if reason == "foreign output" {
-							reportActor = map[string]any{"kind": "session", "id": "another-session"}
-						}
-						count := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": reportActor, "count": 9, "reason": heldReason})
-						if reason == "foreign output" {
-							if count.Code != http.StatusForbidden || decodeBody[map[string]any](t, count)["code"] != "HELD_FORBIDDEN" {
-								t.Fatalf("foreign output report: %d %s", count.Code, count.Body.String())
-							}
-						} else if count.Code != http.StatusOK {
-							t.Fatalf("unproven session count: %d %s", count.Code, count.Body.String())
-						}
-						if reason == "cleared" || reason == "output cleared" {
-							if reason == "cleared" {
-								reportAttemptHeld(t, world, variant.attempt, "")
-							}
-							clear := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/agents/"+session+"/held-reports", map[string]any{"actor": actor, "count": 0})
-							if clear.Code != http.StatusOK {
-								t.Fatalf("clear session count: %d %s", clear.Code, clear.Body.String())
-							}
-						}
+					if variant.report != nil {
+						variant.report(t, variant.attempt)
 					}
 					response := run()
 					wantStatus := http.StatusOK
@@ -229,10 +288,10 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 						t.Fatal(err)
 					}
 					got = append(append(got, '\n'), stored...)
-					if trial == 0 {
+					if index == 0 {
 						baseline = got
 					} else if !bytes.Equal(baseline, got) {
-						t.Errorf("unproven %s changed %s beyond held presentation:\nwithout: %s\nwith:    %s", reason, decision, baseline, got)
+						t.Errorf("unproven %s changed %s beyond held presentation:\nwithout: %s\nwith:    %s", variant.name, decision, baseline, got)
 					}
 				})
 			}

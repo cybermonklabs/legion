@@ -76,3 +76,55 @@ func TestASessionHeldReportAppendsAnEventOnlyWhereItChangesTheHold(t *testing.T)
 		t.Fatalf("a session_held.updated notifies (quiet=%v, %v), want none to", quiet, err)
 	}
 }
+
+// A session-count write whose transaction rolls back at its commit appends no
+// session_held.updated and leaves the session's hold and its reads as they were, for a new count,
+// a new reason and a clear alike: the event commits with the count or not at all. A constraint
+// trigger on session_holds refuses each write at the commit, after the route has appended its
+// event in the same transaction. Once the trigger is dropped, the same report appends its one
+// event, so the refusal is what kept the event out.
+func TestARolledBackSessionCountAppendsNoEvent(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	report := func(count int, reason string) int {
+		t.Helper()
+		input := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}, "count": count}
+		if reason != "" {
+			input["reason"] = reason
+		}
+		return bearerRequest(t, world.handler, http.MethodPost, "/api/v2/agents/s1/held-reports", input).Code
+	}
+	if status := report(2, "undecided_input"); status != http.StatusOK {
+		t.Fatalf("the first count: %d", status)
+	}
+	shown := heldAgentRead(t, world)
+	committed := sessionHeldEvents(t, world)
+	seedExec(t, world.database, "refuse every session count at its commit", `
+		create function refuse_session_hold() returns trigger language plpgsql as $$
+		begin raise exception 'the session count cannot be committed'; end $$;
+		create constraint trigger refuse_session_hold after insert or update or delete on session_holds
+			deferrable initially deferred for each row execute function refuse_session_hold();`)
+	for _, step := range []struct {
+		count  int
+		reason string
+	}{{3, "undecided_input"}, {2, "behind_undecided"}, {0, ""}} {
+		if status := report(step.count, step.reason); status != http.StatusInternalServerError {
+			t.Fatalf("count %d %q under a refused commit: %d, want 500", step.count, step.reason, status)
+		}
+		if got := sessionHeldEvents(t, world); !reflect.DeepEqual(got, committed) {
+			t.Errorf("a rolled-back count %d %q left session_held.updated %+v, want only %+v", step.count, step.reason, got, committed)
+		}
+		if got := heldAgentRead(t, world); !reflect.DeepEqual(got, shown) {
+			t.Errorf("a rolled-back count %d %q changed the session's reads: %+v, want %+v", step.count, step.reason, got, shown)
+		}
+	}
+	seedExec(t, world.database, "commit counts again", `drop trigger refuse_session_hold on session_holds`)
+	if status := report(3, "undecided_input"); status != http.StatusOK {
+		t.Fatalf("the count once committed: %d", status)
+	}
+	reason := "undecided_input"
+	want := append(committed, model.SessionHeldEventPayload{SessionID: "s1", HeldCount: 3, HeldReason: &reason})
+	if got := sessionHeldEvents(t, world); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session_held.updated payloads = %+v, want %+v", got, want)
+	}
+}
