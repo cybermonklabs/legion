@@ -2,7 +2,7 @@
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
 // the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
 // the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and legiontasks
+// kind hold the same lists, built from the names internal/bus, internal/contracts and topology
 // export.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -60,7 +59,7 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 
 // listenerGrant is the grant every user that runs envoy-listener holds as machine machineID, built
 // from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
-// the task bucket's reads to it, ListenerHost those and the subscribe to every notification topic,
+// the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
 // Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
 //   - every notification topic (bus.NotificationTopicPrefix) but the two lanes the deny below
 //     names: the stream's subjects, the role lanes, every exception lane, the session relay
@@ -68,10 +67,17 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     NATS, a role lane's forward among them (/v1/messages/publish refuses by name a
 //     notifications. topic no stream subject captures);
 //   - the stream's info, create and update, its stored-message get, its durable's
-//     (bus.ListenerDurable) info and create, the durable's acknowledgements, and JetStream's
-//     account info. The stored-message get reads one stored message at a time and can create,
-//     change or delete nothing; SessionPattern does not hold it, so no session reads the stream's
-//     stored messages itself and each takes its own from the consumer its listener relays;
+//     (bus.ListenerDurable) info and create, the durable's acknowledgements, JetStream's account
+//     info, and JetStream's stream names ($JS.API.STREAM.NAMES). The stored-message get reads one
+//     stored message at a time and can create, change or delete nothing; SessionPattern does not
+//     hold it, so no session reads the stream's stored messages itself and each takes its own from
+//     the consumer its listener relays. $JS.API.STREAM.NAMES is answered by the meta leader alone
+//     from its applied assignments: a bucket write (bus.KeyValue, writtenOn and writtenWithin) and
+//     a stored publish (bus.Client.sendStored) read it after a stream-not-found answer to
+//     STREAM.INFO so a lagging assigned member is distinguished from a deleted stream. Every set
+//     built on listenerGrant holds it — Listener, ListenerHost, WebhookListener,
+//     WebhookListenerHost, Edge, Dispatch, and Host (the host user its listener shares with
+//     sessions) — and no session-only or daemon set does;
 //   - for each bucket of bus.ListenerBuckets in turn (the buckets the listener's keeper raises),
 //     the calls nats.go's KV makes and the raise a start sends (KVWrite): the bucket's stream
 //     info, create and update, direct and stream message gets, writes to its keys, its watchers'
@@ -118,6 +124,7 @@ func listenerGrant(machineID string) Permissions {
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
 		jsAck + bus.Stream + "." + durable + ".>",
 		jsAPI + "INFO",
+		jsAPI + "STREAM.NAMES",
 	}
 	// Each bucket named here is granted to every user built on this grant: the listener's own,
 	// the host user a host's sessions share (Host) and Dispatch's. What that lets a session on a
@@ -169,39 +176,28 @@ func sessionConsumerCalls() []string {
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
-// (listenerGrant), then the session consumers' calls (sessionConsumerCalls) and the reads of the
-// Legion daemons' task bucket (KVRead of legiontasks.Bucket), which only this set and the sets
-// built on it hold: ListenerHost, WebhookListener and WebhookListenerHost hold both, and Edge the
-// calls alone. Last come the session consumers' selection bucket's leader read and key writes
-// (KVRecordStore of consumernames.SessionBucket), which the fresh consumer naming mode keeps and
-// the operator alone creates. A hub that renders this set for its own listener gives that listener
-// consumer delivery; a listener connecting as a host or Dispatch user has none, and has no session
-// of its own registered at all: every registration it cannot give a consumer is refused by name
-// and writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane: the
-// listener that receives GitHub's webhook takes WebhookListener instead.
+// (listenerGrant), then the session consumers' calls (sessionConsumerCalls). Last come the session
+// consumers' selection bucket's leader read and key writes (KVRecordStore of
+// consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
+// creates. ListenerHost, WebhookListener and WebhookListenerHost hold these calls too.
+// A hub that renders this set for its own listener gives that listener consumer delivery.
+// A listener connecting as a host or Dispatch user has none, and has no session of its own registered
+// at all: every registration it cannot give a consumer is refused by name and writes nothing.
+// It keeps the listener grant's deny of Dispatch's lane and GitHub's lane.
+// The listener that receives GitHub's webhook takes WebhookListener instead.
 //
-// No listener of this build reads the task bucket. The reads stay for a listener of an earlier
-// build, whose task relay opened and watched the bucket: the broker's NATS auth service answers
-// every listener it admits with this set as the broker's own build spells it
-// (internal/cipher/natscallout), whatever build the listener runs, so a set without the reads
-// would take them from such a listener before it is replaced. They are the bucket's stream info,
-// its direct and stored-message gets, which read one key's value and allow nothing else, its
-// watch's consumer create and delete, and their flow-control replies. They add no create or update
-// of the bucket's stream and no publish to its keys. The bucket is not one of bus.ListenerBuckets,
-// so listenerGrant, and Host, Dispatch and the session's sets with it, hold none of the reads, and
-// Edge, which is built on this set, takes them out. Daemon holds no subject of the bucket either.
+// No listener reads the Legion task bucket, and this grant holds no subject of it.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
-	grant.Publish = append(grant.Publish, KVRead(legiontasks.Bucket)...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	return grant
 }
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
-// machineID: the listener's set (Listener), the session consumers' calls and the task bucket's
-// reads included, then a subscribe to every notification topic (bus.NotificationTopicPrefix) that
-// nothing now uses. It existed for the opt-in that had a listener hold a core subscription on
+// machineID. It takes Listener's set, which already includes the session consumers' calls, then
+// adds a subscribe to every notification topic (bus.NotificationTopicPrefix) that nothing now uses.
+// It existed for the opt-in that had a listener hold a core subscription on
 // notifications.> for the sessions it served, and that opt-in went with the listener's push to a
 // session's serving port, so this set grants the listener's set and the one subscribe nothing
 // reads. It keeps the subscribe rather than dropping it, and so stays a set of its own rather than
@@ -324,22 +320,19 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
 // the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
 // under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
-// the stream's info and stored-message get, its durable's calls, JetStream's account info, the KV
-// calls of every bucket of bus.ListenerBuckets but its stream's create, its update and its direct
-// get, the purges of the interest bucket and of the known-session bucket (the edge's known-session
-// store runs the chunk-marker pass too), the session consumers' calls, and the session consumers'
-// selection bucket's leader read (KVRecordStore of consumernames.SessionBucket), which the fixed
-// naming mode's read of the cutover marker and the fresh mode's selection records take, and which
-// holds no direct get. Its writes to that bucket are narrowed (edgeSelectionWrites): a session's
-// record, under a key of one token, and its own durable's record alone, so it writes neither the
-// sentinel (consumernames.SentinelKey) nor another listener's durable record. A shared listener's
-// sweep ends the bucket's replay mode, which rewrites the sentinel; an edge listener's sweep does
-// not (cmd/listener's sessionConsumerSweep).
+// the stream's info and stored-message get, its durable's calls, JetStream's account info and
+// stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
+// stream's create, its update and its direct get, the purges of the interest bucket and of the
+// known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
+// consumers' calls, and the session consumers' selection bucket's leader read (KVRecordStore of
+// consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
+// fresh mode's selection records take, and which holds no direct get. Its writes to that bucket are
+// narrowed (edgeSelectionWrites): a session's record, under a key of one token, and its own
+// durable's record alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another
+// listener's durable record. A shared listener's sweep ends the bucket's replay mode, which
+// rewrites the sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
 //
-// It holds none of the reads of the Legion daemons' task bucket (KVRead of legiontasks.Bucket) that
-// Listener adds after the session consumers' calls. One bucket holds every project's claims, under
-// keys no subject can hold to the edge's projects, so a watch of it reads every project's claim
-// tokens; and the reads carry the bucket's direct get, which the edge holds of no bucket.
+// It holds no subject of the Legion task bucket, as Listener holds none.
 //
 // Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
 // An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
@@ -435,7 +428,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
-	removed = append(removed, KVRead(legiontasks.Bucket)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -536,14 +528,14 @@ func KVRecordStore(bucket string) []string {
 //     takes again, and its js.StreamInfo), the copy and leader waits (internal/bus/start_wait.go,
 //     awaitStream, from ensureKeyValue's awaitReplicasCurrent and awaitStreamLeader), the handle's
 //     open (internal/bus/kv.go, wrapKeyValue), the read of an age raise, an update's read-back
-//     (internal/bus/stream.go, updateStream) and the keeper's raise (kv_ensure.go, raiseReplicas,
-//     from internal/bus/keeper.go, bus.Client.keepPass): nats.go's (*js).StreamInfo in jsm.go and
-//     jetstream's (*jetStream).Stream in jetstream/jetstream.go.
+//     (internal/bus/stream.go, updateStream) and the keeper's read of the bucket it raises
+//     (kv_ensure.go, readBucketStream, from internal/bus/keeper.go, bus.Client.keepPass): nats.go's
+//     (*js).StreamInfo in jsm.go and jetstream's (*jetStream).Stream in jetstream/jetstream.go.
 //   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
 //     kv_create.go, createBucketStream, from ensureKeyValue's createBucket): nats.go's AddStream in
 //     jsm.go, from (*js).CreateKeyValue in nats.go's kv.go.
 //   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
-//     updateStream), the age raise, the keeper's raise (raiseReplicas to raiseStream) and nats.go's
+//     updateStream), the age raise, the keeper's raise (keepPass to raiseStream) and nats.go's
 //     update of a bucket another pod created first (nats.go's CreateKeyValue): UpdateStream in
 //     nats.go's jsm.go.
 //   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
@@ -649,23 +641,6 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// KVRead are the calls a reader of one bucket makes and nothing that writes it: the bucket's
-// stream info, direct and stream message gets, its watchers' consumer create and delete, and their
-// flow-control replies. It holds no write to a key ($KV.<bucket>.>) and no create or update of
-// the bucket's stream, so a holder can neither change an entry nor make the bucket. Listener lists
-// them for the task bucket (legiontasks.Bucket).
-func KVRead(bucket string) []string {
-	stream := kvStream + bucket
-	return []string{
-		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "DIRECT.GET." + stream + ".>",
-		jsAPI + "STREAM.MSG.GET." + stream,
-		jsAPI + "CONSUMER.CREATE." + stream + ".>",
-		jsAPI + "CONSUMER.DELETE." + stream + ".>",
-		jsFlow + stream + ".>",
-	}
-}
-
 // DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
 // bind, beside the listener durable of its machine id: the two delivery intakes' and the Legion
 // state intake's. Two users holding Dispatch would bind the same ones.
@@ -696,13 +671,15 @@ func DispatchDurables() []string {
 // (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and the wake topic (bus.LegionWakeTopic), since this
-// user publishes them. The outbox keeps a role route's copy on the kept lane
+// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
 // also runs the passes of the takeover records, and a pass writes its record again on the takeover
-// lane (cmd/listener/role_takeover.go). It also reports role and agent wakes and its
-// listener_ready on the wake topic (cmd/listener/wake.go). It keeps every session's agent subject
+// lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
+// the shared wake subject (bus.LegionWakeTopic) and on each known project's
+// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //
@@ -835,7 +812,7 @@ func ServiceMachineID(id string) bool {
 // receives every reply any client on the server gets, key-value reads and watch updates included,
 // such as the listener's envoy_roles and envoy_sessions watchers.
 //
-// It holds no subject of the task bucket (legiontasks.Bucket).
+// It holds no subject of the Legion task bucket.
 func Daemon() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -976,6 +953,33 @@ func JSRead() Permissions {
 		},
 		Subscribe: []string{JSReadInbox + ".>"},
 	}
+}
+
+// ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
+const ProofFrontierInbox = "_INBOX_proof_frontier"
+
+// ProofFrontier grants consumer info, pull, and acknowledgement on ENVOY_NOTIFICATIONS
+// for proof-frontier-dispatch-<PROJECT> only. Projects must be nonempty, sorted, unique
+// uppercase keys. The grant subscribes only under ProofFrontierInbox. Use it only on
+// the patched NATS hub.
+func ProofFrontier(projects []string) (Permissions, error) {
+	if len(projects) == 0 {
+		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
+	}
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
+	}
+
+	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
+	publish := make([]string, 0, 3*len(projects))
+	for _, project := range projects {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
+			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
+			jsAck+durablePrefix+project+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
 }
 
 // StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one

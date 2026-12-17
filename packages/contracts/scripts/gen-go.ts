@@ -11,6 +11,9 @@ import {
 } from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
+  CHECK_STATES_UNSETTLED,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -41,6 +44,8 @@ import {
   DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
   DOCUMENT_CLIENT_ID_PARAMETER,
   DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_DELETED_CLOSE_REASON,
   DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
@@ -50,6 +55,8 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+  GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   HISTORICAL_TREE_BOUNDARIES,
@@ -98,12 +105,15 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -126,6 +136,7 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  MINUTES_ATTRIBUTE_MAX,
 } from "../src/dispatch-api-limits";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -141,8 +152,11 @@ import {
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
   SEARCH_KIND_DEPTH,
+  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
+  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
+  SEARCH_TOTAL_CAP,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
   STEP_ANSWERS_MAX,
@@ -363,6 +377,17 @@ const legionStateSubjectText = goConcat(
   ["token"]
 );
 
+// job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
+// is the one ended case Go takes from the list: Go reads the ended conclusions from cievidence's
+// table (Conclusion.Ended), the one list of GitHub's conclusions in the Envoy module. A list that
+// loses it stops the generator here rather than generating Go whose ended cases miss it.
+const checkCICaseJobRecorded = CHECK_CI_CASES_ENDED.find((ciCase) => ciCase === "job_recorded");
+if (checkCICaseJobRecorded === undefined) {
+  throw new Error(
+    "CHECK_CI_CASES_ENDED holds no job_recorded: the generator writes it into Go as CheckCICaseJobRecorded"
+  );
+}
+
 const keep = `func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -518,6 +543,11 @@ const HandoffBodiesMaxIDs = ${HANDOFF_BODIES_MAX_IDS}
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = ${HANDOFF_BODIES_MAX_BYTES}
 
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
+const MinutesAttributeMax = ${MINUTES_ATTRIBUTE_MAX}
+
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the \`dispatch search\`
 // command's cannot drift apart.
@@ -543,14 +573,47 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // \`dispatch search\` command's account of it cannot drift apart.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
+// SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
+// the items that match the query under every narrowing of the search and the reader's visibility,
+// those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
+// no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
+// total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
+// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// and the \`dispatch search\` command's account of it cannot drift apart.
+const SearchTotalCap = ${SEARCH_TOTAL_CAP}
+
+// SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
+// present: the most document vectors one search reads to rank its keyword-matched documents with
+// the meaning of their own windows. To decide which documents fit, the search counts at most one
+// window more than this of the windows the reader may see; a window the reader may not see is
+// inspected and not counted. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
+// packages/contracts so the server's budget and the tools' account of it cannot drift apart.
+const SearchOwnWindowDocumentWindows = ${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS}
+
+// SearchOwnWindowCommentWindows is the comment window budget of a meaning search of the present,
+// apart from the document one. Generated from SEARCH_OWN_WINDOW_COMMENT_WINDOWS in
+// packages/contracts.
+const SearchOwnWindowCommentWindows = ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS}
+
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
-// meaning search could not run for this request and search fell back to keyword-only ranking.
+// the meaning half did not run for this request, because no query embedding came back or because
+// every meaning-search slot stayed held through the search's short wait for one, and search fell
+// back to keyword-only ranking. A busy search shares it because every released client reads it as
+// keyword-only (packages/envoy-client's search-answer.test.ts holds that); its search record tells
+// the two apart by its shape (the api package's searchShapeKeywordDegraded and
+// searchShapeKeywordBusy).
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE)}
 
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
+
+// SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
+// search index it reads was missing or still being built: it answered from the indexes that were
+// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
+// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
@@ -750,6 +813,21 @@ var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
+
+var CheckCICasesNotEnded = []string{
+${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
 // order a page lists them. Generated from DISPATCH_SIGN_IN_SCOPES in packages/contracts, so the
 // broker that takes a sign-in's scopes, the verifier that reads its tokens and the clients and
@@ -789,6 +867,12 @@ const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and \`dispatch artifact\`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = ${JSON.stringify(GITHUB_SNIPPET_REPOSITORY_ID_HEADER)}
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = ${JSON.stringify(GITHUB_SNIPPET_VALIDITY_MS_HEADER)}
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
@@ -885,6 +969,18 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 // close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
+const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASON)}
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
@@ -1019,6 +1115,23 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 const IdempotencyKeyInvalid = ${JSON.stringify(IDEMPOTENCY_KEY_INVALID)}
 const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
 
+// NoRouteRetryDelaysMS are the waits, in milliseconds, before each new attempt of a request a
+// Dispatch process answered with no route, and NoRouteRollingReleaseMessage what a client says
+// once every attempt met such an answer. Generated from NO_ROUTE_RETRY_DELAYS_MS and
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE in packages/contracts so the GitHub link's relay page retries
+// as the page and the dispatch command do.
+var NoRouteRetryDelaysMS = []int{${NO_ROUTE_RETRY_DELAYS_MS.join(", ")}}
+
+const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_MESSAGE)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
+// handoff waits for its issue's check states, when the check states its issue's results changed
+// are not all published within its wait: nothing is recorded. The keyed layer stores it under the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
+// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
+// server's code and the clients' reading of it cannot drift apart.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and
@@ -1117,10 +1230,11 @@ const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
 const SessionClaimStale = ${SESSION_CLAIM_STALE_MS} * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
-// ListenerCallRetryDelay the pause before the next attempt, and ListenerCallAttempts how many
-// attempts one call makes. Together they are a whole call's budget, which the heartbeat interval
+// ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
+// uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call
+// makes. Together they give the most a whole call takes, its budget, which the heartbeat interval
 // is set to leave room for. Generated from LISTENER_CALL_TIMEOUT_MS, LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's cost and every check of that
+// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's timing and every check of that
 // budget are computed from one set of numbers.
 const ListenerCallTimeout = ${LISTENER_CALL_TIMEOUT_MS} * time.Millisecond
 const ListenerCallRetryDelay = ${LISTENER_CALL_RETRY_DELAY_MS} * time.Millisecond
@@ -1573,6 +1687,13 @@ const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
 const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a Dispatch release whose
+// test handoff waits for its issue's check states, when the check states its issue's results
+// changed are not all published within its wait: nothing is recorded. The keyed layer stores it
+// under the request's key, so it is Dispatch's verdict on the request and no answer to retry
+// under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 `;
 }
 
@@ -1916,7 +2037,7 @@ const outputs = [
     language: "go",
   },
   ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts", name),
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
   })),
@@ -1964,7 +2085,7 @@ const outputs = [
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.
-const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/contracts");
+const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 // The web image starts without Go output directories.
 // Check mode must remain read-only.
 if (!process.argv.includes("--check")) {
@@ -1974,7 +2095,7 @@ const expectedTools = new Set(
   Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
 );
 const toolRoot = process.env.GEN_GO_CHECK_ROOT
-  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/contracts")
+  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/dispatch/toolspec")
   : toolDirectory;
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot)) {
   if (expectedTools.has(resolve(toolDirectory, name))) continue;

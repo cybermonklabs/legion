@@ -4,6 +4,7 @@ import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
+import { captured } from "../../test/approval-readers";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
@@ -2363,7 +2364,7 @@ describe("renderInbound dispatch events", () => {
   });
 
   // The one thing `envoy_subscribe notifications.dispatch.issue.<KEY>.>` is for
-  // (skills/dispatch/SKILL.md): a session following an issue hears what the agents on it do.
+  // (skills/using-dispatch/SKILL.md): a session following an issue hears what the agents on it do.
   // Every such event carries notify false, because notify asks whether to wake the issue's route
   // and claimant, so a reader that skipped on notify saw none of them.
   test("shows an agent's comment on the issue topic it subscribed to", () => {
@@ -2442,6 +2443,117 @@ describe("renderInbound dispatch events", () => {
         reader
       )
     ).toMatchObject({ skip: true, content: "" });
+  });
+});
+
+// A session told every frame (a Legion controller) renders with `skipNothing`: each frame the
+// rows above skip is a card laid out as any other Dispatch event, and a frame that is no envelope
+// shows its text. The rows above are the control: without the option each of these skips.
+describe("renderInbound with skipNothing", () => {
+  const issueTopic = legacyDispatchIssueSubject("DSP-1", "comment.created");
+  const told = (raw: string, subject?: string) =>
+    renderInbound(raw, reader, subject, undefined, { skipNothing: true });
+  const human = { kind: "user", id: "alice" };
+
+  test("renders a frame published before `quiet` with notify false, and a quiet event", () => {
+    for (const [raw, type] of [
+      [
+        dispatchEvent("comment.created", { id: "comment-9", body: "Older frame" }, actor, {
+          notify: false,
+        }),
+        "comment.created",
+      ],
+      [
+        dispatchEvent("comment.delivery", { id: "comment-9", state: "delivered" }, actor, {
+          notify: false,
+          quiet: true,
+        }),
+        "comment.delivery",
+      ],
+    ] as const) {
+      expect(renderInbound(raw, reader, issueTopic).skip).toBe(true);
+      const rendered = told(raw, issueTopic);
+      expect(rendered.skip).toBe(false);
+      expect(decode(rendered.content)).toMatchObject({ envoy: { dispatch: { type } } });
+    }
+  });
+
+  test("renders the session's own event", () => {
+    const raw = dispatchEvent(
+      "message.created",
+      { body: "Own update" },
+      { kind: "session", id: reader }
+    );
+    const rendered = told(raw);
+    expect(rendered.skip).toBe(false);
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: { dispatch: { type: "message.created", payload: { body: "Own update" } } },
+    });
+  });
+
+  test("renders a follower change and a subscription removal that name another session as events", () => {
+    const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
+    for (const [type, payload] of [
+      ["thread.follower_added", { comment_id: thread, session_id: "ses_someone_else", by: human }],
+      ["ask.follower_removed", { ask_id: "ask-1", session_id: "ses_someone_else", by: human }],
+      ["subscription.removed", { session_id: "ses_someone_else", by: human, topics: [] }],
+    ] as const) {
+      const rendered = told(dispatchEvent(type, payload, human));
+      expect(rendered.skip).toBe(false);
+      expect(decode(rendered.content)).toMatchObject({
+        envoy: { dispatch: { owner: "DSP-1", type } },
+      });
+    }
+    // The session the change names is still told it in its own words.
+    expect(
+      told(dispatchEvent("subscription.removed", { session_id: reader, by: human, topics: [] }))
+        .content
+    ).toBe("Unsubscribed from DSP-1 by alice");
+  });
+
+  test("shows the text and the topic of a frame that is no envelope", () => {
+    const notJSON = told("UNREADABLE frame", issueTopic);
+    expect(notJSON.skip).toBe(false);
+    expect(decode(notJSON.content)).toEqual({
+      envoy: { topic: issueTopic, unrecognised: "payload was not JSON", text: "UNREADABLE frame" },
+    });
+    const notEnvelope = told("[1,2]", issueTopic);
+    expect(notEnvelope.skip).toBe(false);
+    expect(decode(notEnvelope.content)).toMatchObject({
+      envoy: { topic: issueTopic, text: "[1,2]" },
+    });
+    // Without the option the card names only what was unrecognised.
+    expect(decode(renderInbound("UNREADABLE frame", reader, issueTopic).content)).toEqual({
+      envoy: { topic: issueTopic, unrecognised: "payload was not JSON" },
+    });
+  });
+
+  test("shows the topic, the summary and the payload text of a Dispatch frame whose event cannot be read", () => {
+    const raw = JSON.stringify(
+      envelope({
+        event_id: "dispatch-malformed",
+        source: "dispatch",
+        topic: issueTopic,
+        payload_summary: "MALFORMED delivery",
+        payload: JSON.stringify({
+          event: "MALFORMED-EVENT",
+          delivery: { attempt: 1, mode: "aside" },
+        }),
+      })
+    );
+    const rendered = told(raw, issueTopic);
+    expect(rendered).toMatchObject({ skip: false, malformedDelivery: true });
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        id: "dispatch-malformed",
+        topic: issueTopic,
+        summary: "MALFORMED delivery",
+        text: JSON.stringify({ event: "MALFORMED-EVENT", delivery: { attempt: 1, mode: "aside" } }),
+        unrecognised: "payload",
+      },
+    });
+    // Without the option the card shows no payload.
+    expect(renderInbound(raw, reader, issueTopic).content).not.toContain("MALFORMED-EVENT");
   });
 });
 
@@ -3562,5 +3674,79 @@ describe("a body an event carried only in part", () => {
       payloadShownAsText: undefined,
     });
     expect(Buffer.byteLength(rendered.content)).toBeGreaterThan(6 * (1_048_300 - end.length));
+  });
+});
+
+// The shared renderer reads a Dispatch frame through readDispatchPayload (T8 of the approval
+// reader inventory, `packages/contracts/src/approval-readers.test.ts`), whose event payload takes
+// every member. Three review events Dispatch's own event log answered
+// (`packages/contracts/fixtures/approval-readers/events.json`), `own_approved`, `carried_approved`
+// and `changes_requested`, each carried here in an envelope, render as a card on their issue, and
+// so does each with carried_from_version on its payload: a null one states nothing and leaves the
+// card as it was, and the carried approval's source version shows beside the reason that tells it
+// from the person's own approval.
+describe("the review events Dispatch's event log answered", () => {
+  const events = captured("events.json") as Record<string, Record<string, unknown>>;
+  const carriedReason =
+    "Carried forward from the approval of version 1: this version's text is that version's, unchanged.";
+
+  /** `event` as an Envoy envelope on its issue's subject carries it. */
+  function frame(event: Record<string, unknown>): string {
+    return JSON.stringify(
+      envelope({
+        event_id: `dispatch-${String(event.id)}`,
+        source: "dispatch",
+        source_event_id: String(event.id),
+        topic: legacyDispatchIssueSubject("READER-1", String(event.type)),
+        payload_summary: "Dispatch update",
+        payload: JSON.stringify(event),
+      })
+    );
+  }
+
+  /** Whether the renderer skips `raw`, and the Dispatch part of its card. */
+  function card(raw: string) {
+    const rendered = renderInbound(raw, reader);
+    const decoded = decode(rendered.content) as {
+      envoy: { dispatch: Record<string, unknown> & { payload: Record<string, unknown> } };
+    };
+    return { skip: rendered.skip, dispatch: decoded.envoy.dispatch };
+  }
+
+  test("baseline own and carried review frames stay readable", () => {
+    for (const [scenario, provenance] of [
+      ["own_approved", null],
+      ["carried_approved", 1],
+      ["changes_requested", null],
+    ] as const) {
+      const event = events[scenario];
+      if (event === undefined) throw new Error(`no ${scenario} event was captured`);
+      const payload = event.payload as Record<string, unknown>;
+      const baseline = card(frame(event));
+      expect(baseline.skip, scenario).toBe(false);
+      expect(baseline.dispatch, scenario).toMatchObject({
+        owner: "READER-1",
+        type: event.type,
+        payload: { name: payload.name, version: payload.version },
+      });
+      if (scenario === "carried_approved") {
+        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+      }
+
+      const withProvenance = {
+        ...event,
+        payload: { ...payload, carried_from_version: provenance },
+      };
+      const carried = card(frame(withProvenance));
+      expect(carried.skip, scenario).toBe(false);
+      expect(carried.dispatch, scenario).toEqual(
+        provenance === null
+          ? baseline.dispatch
+          : {
+              ...baseline.dispatch,
+              payload: { ...baseline.dispatch.payload, carried_from_version: provenance },
+            }
+      );
+    }
   });
 });

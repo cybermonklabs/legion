@@ -204,7 +204,7 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	st := idleReleaseStore(t)
 	var readOnly, isolation string
 	first := true
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, _ pods.StepStanding, _ []pods.IdleClaim) error {
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, _ uint64, _ pods.StepStanding, _ []pods.IdleClaim) error {
 		if !first {
 			return nil
 		}

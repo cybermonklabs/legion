@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -33,6 +34,7 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // roleHolder is the session heldRoles names as every role's holder.
@@ -95,24 +97,17 @@ func newRoleRig(t *testing.T) *roleRig {
 	return newRoleRigWithAckClock(t, nil)
 }
 
-// keeperHeld is the keeper's period (bus.WithKeepInterval) of an outbox client on a stream a row
-// narrows by hand (roleRig.narrowAgentCapture, sessionOrderRig.refuse and
-// holdsBackASessionRouteTheStreamRefuses): an hour, longer than any row runs. The client owns the
-// stream, and each pass of its keeper adds back every subject of this binary's that the stream
-// lacks and that overlaps none the stream carries (bus.ConnectOwningStream), so a pass inside the
-// row lets the stream capture again what the row took off it, and a send the row needs
-// unacknowledged or refused is stored.
-const keeperHeld = time.Hour
-
-// newRoleRigWithAckClock lets a row drive the client's acknowledgement clock instead of the wall clock.
+// newRoleRigWithAckClock provisions the stream before connecting the outbox's non-owning client,
+// so stream changes a row makes stay in place. A row can drive the acknowledgement clock.
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	clientOptions := []bus.ConnectOption{bus.WithKeepInterval(keeperHeld)}
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	var clientOptions []bus.ConnectOption
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, clientOptions...)
+	client, err := bus.Connect([]string{url}, clientOptions...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -142,19 +137,13 @@ func crossDeadline(fake *clocktest.Fake, deadline time.Time, before func()) {
 func roleRigNow() time.Time { return fixtureTime }
 
 // newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
-// the test's own connection, which the registries write through.
+// the test's own connection, which the registries write through. conn is marked as a fixture's
+// (bustest.Fixture), so the registries create their buckets.
 func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
-	registry, err := envoystore.Open(t.Context(), conn)
-	if err != nil {
-		t.Fatalf("open the role registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionClock(roleRigNow))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(sessions.StopWatch)
+	bustest.Fixture(conn)
+	registry := listenertest.OpenRoleRegistry(t, conn)
+	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))
 	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,
 		database: storetest.Open(t), broker: events.NewBroker()}
 }
@@ -412,9 +401,7 @@ func (m *markers) await(t *testing.T, client *bus.Client, subject string) {
 // ends. A forward to any other holder is then stored nowhere, so nothing acknowledges it and
 // nothing else answers one: that is the shape a role forward goes unanswered in, and the batch
 // that sent it waits roleForwardAckTimeout. The holder's own subscription is handed the forward
-// all the same, over core NATS. The narrowed list stands because the rig's client holds its keeper
-// off (keeperHeld): with no holder named, nothing left on the stream overlaps the agent subjects,
-// and the keeper would add them back.
+// all the same, over core NATS. No client of the rig changes the narrowed list back.
 func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
@@ -425,20 +412,14 @@ func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
-	capturing, narrowed := info.Config, info.Config
-	narrowed.Subjects = slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
+	narrowed := slices.DeleteFunc(slices.Clone(info.Config.Subjects), func(subject string) bool {
 		return subject == contracts.AgentTopicPrefix+">"
 	})
 	for _, holder := range holders {
-		narrowed.Subjects = append(narrowed.Subjects, contracts.LegacyAgentSubject(holder))
+		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
-	update := func(config *natsgo.StreamConfig, what string) {
-		if _, err := js.UpdateStream(config); err != nil {
-			t.Fatalf("%s the stream's agent subjects: %v", what, err)
-		}
-	}
-	update(&narrowed, "narrow")
-	restore := sync.OnceFunc(func() { update(&capturing, "restore") })
+	capturing := bustest.SetStreamSubjects(t, js, narrowed)
+	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, capturing.Subjects) })
 	t.Cleanup(restore)
 	return restore
 }
@@ -630,7 +611,7 @@ func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T)
 	}
 }
 
-// The event's first batch, with no role reader, reaches the issue's topic and leaves the role
+// The event's first batch, with no role reader, reaches both issue subjects and leaves the role
 // route pending; once the event is due again, the role, which nobody claims, is its only
 // unreached destination, and the batch that publishes it keeps the copy for the role's next
 // holder, the one send it makes. A role route reached with nothing to send at all is no send of
@@ -649,9 +630,13 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	if err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); first.sent != 1 || publishedAt(t, rig.database, event.ID) != nil ||
-		len(destinations) == 0 || strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
-		t.Fatalf("the first batch %+v recorded %v, want its topic reached and the role route pending", first, destinations)
+	want := []string{
+		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
+	}
+	if _, _, destinations := eventState(t, rig.database, event.ID); first.sent != 1 ||
+		publishedAt(t, rig.database, event.ID) != nil || !slices.Equal(destinations, want) {
+		t.Fatalf("the first batch %+v recorded %v, want one event sent to %v and the role route pending", first, destinations, want)
 	}
 	dueNow(t, rig.database, event.ID)
 
@@ -890,7 +875,10 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [\">\"], deny: [%q] } } } ]\n}\n",
 		public, contracts.LegacyAgentSubject(holderOf(denied)))
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	urls := []string{url}
+	environment := testnats.SeedOnly(seed)
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
+	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -900,6 +888,9 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
+	// The test's own server: seedRoleHolders' registries create the role and session buckets they
+	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
+	bustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
 	seedIssue(t, rig.database, "T-1", new("role:lane-00"))
@@ -921,7 +912,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"},
 		}
 	}
-	seedRoleHolders(t, conn, holders)
+	seedRoleHolders(t, client, holders)
 	seeded := appendEvents(t, rig.database, rig.broker, written...)
 
 	counter := &sendCounter{}
@@ -1004,7 +995,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	rig.narrowAgentCapture(t)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
-	topicAck := make(chan error, 1)
+	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
 
 	// Drive the deadline while the scan is waiting for the stream's answer.
@@ -1013,7 +1004,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	outbox := holding(t, deps)
 	done := make(chan struct{})
 	go func() { defer close(done); outbox.scan(ctx, unfenced{}) }()
-	awaitTopicAck(t, topicAck)
+	awaitTopicAck(t, topicAck, contracts.DispatchIssueSubject("TT", "T-1", event.Type))
 	expireForwardAck(t, ack)
 	testwait.Receive(t, "the scan after its forward acknowledgement deadline", done)
 
@@ -1029,11 +1020,23 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	}
 }
 
-// reportTopicAck observes the issue topic's ordinary send before the test expires a role
-// forward. The same clock drives both waits, but only the forward should time out.
+// reportTopicAck observes the project-keyed issue subject's ordinary send before the test expires
+// a role forward. Both issue subjects share the owner's chain: the legacy copy is acknowledged
+// before this last copy is sent, so its answer means neither ordinary send still waits. The same
+// clock drives both topic acknowledgements and the forward, but only the forward should time out.
+// Expired with the forward, the project copy fails as not acknowledged ("timeout waiting for
+// ack"), and its event keeps the owner's topic family unreached while it backs off, which holds
+// every later event of that owner behind it (planChains). IssueEventKey tells the legacy copy:
+// it reads the rig's keys (T-1) in the old form, which CanonicalTopic does not, since T is no
+// project key.
 type reportTopicAck struct {
 	Publisher
-	result chan<- error
+	result chan<- topicAnswer
+}
+
+type topicAnswer struct {
+	topic string
+	err   error
 }
 
 func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -1042,27 +1045,35 @@ func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
 
 type reportedTopicWindow struct {
 	bus.Sender
-	result chan<- error
+	result chan<- topicAnswer
 }
 
 func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
+	if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
+		return answer
+	}
 	relayed := make(chan error, 1)
 	go func() {
 		err := <-answer
 		relayed <- err
 		select {
-		case w.result <- err:
+		case w.result <- topicAnswer{topic: item.Topic, err: err}:
 		default:
 		}
 	}()
 	return relayed
 }
 
-func awaitTopicAck(t *testing.T, result <-chan error) {
+// Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
+func awaitTopicAck(t *testing.T, result <-chan topicAnswer, projectTopic string) {
 	t.Helper()
-	if err := testwait.Receive(t, "the stream acknowledging the issue topic before the forward's deadline", result); err != nil {
-		t.Fatalf("publish to the issue topic: %v", err)
+	answer := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result)
+	if answer.topic != projectTopic {
+		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to %s, the issue subject sent last", answer.topic, projectTopic)
+	}
+	if answer.err != nil {
+		t.Fatalf("publish to the issue subjects: %v", answer.err)
 	}
 }
 
@@ -1076,7 +1087,8 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(limit))
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1125,6 +1137,73 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	if copies := storedCopies(t, client, contracts.LegacyAgentSubject(holder)); copies != 1 {
 		t.Errorf("the stream holds %d copies on %s, want the one copy the holder's consumer delivers",
 			copies, contracts.LegacyAgentSubject(holder))
+	}
+}
+
+// The outbox owes a role forward to the notification stream, not to any stream that captures
+// the holder's subject. The expected-stream header must prevent the wrong stream from storing
+// the request, not just keep its acknowledgement from settling the event.
+func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
+	const role, holder = "reviewer", "ses_wrong_stream"
+	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	const topic = "notifications.dispatch.issue.T-1.message.created"
+	if _, err := rig.database.Pool.Exec(ctx,
+		`update events set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
+	); err != nil {
+		t.Fatalf("record the event's topic reached: %v", err)
+	}
+
+	js := rig.client.JS()
+	subject := contracts.LegacyAgentSubject(holder)
+	bustest.RemoveStream(t, js)
+	const other = "OTHER_ROLE_FORWARDS"
+	bustest.TakeSubjectsInto(t, rig.client.Connection(), other, []string{subject})
+
+	deps := rig.deps()
+	instance := holding(t, deps).instance
+	scan := func() batchResult {
+		t.Helper()
+		result, err := scanBatch(ctx, deps, unfenced{}, instance)
+		if err != nil {
+			t.Fatalf("scan the outbox: %v", err)
+		}
+		return result
+	}
+	first := scan()
+	attempts, failure, destinations := eventState(t, rig.database, event.ID)
+	if first.sent != 1 || publishedAt(t, rig.database, event.ID) != nil || attempts != 1 ||
+		!strings.Contains(publishFailure(failure), fmt.Sprintf("expected stream %q", bus.Stream)) ||
+		!slices.Equal(destinations, []string{topic}) {
+		t.Fatalf("after the wrong-stream forward: batch %+v, attempt_count %d, publish_error %q, published_destinations %v; want one attempted forward pending with the expected-stream refusal",
+			first, attempts, publishFailure(failure), destinations)
+	}
+	info, err := js.StreamInfo(other)
+	if err != nil {
+		t.Fatalf("read %s after the refused forward: %v", other, err)
+	}
+	if info.State.Msgs != 0 {
+		t.Fatalf("%s stored %d messages after the refused forward, want none", other, info.State.Msgs)
+	}
+
+	bustest.RemoveStreamNamed(t, js, other)
+	bustest.ProvisionStream(t, []string{rig.url}, testnatsstream.Settings{})
+	dueNow(t, rig.database, event.ID)
+	if retry := scan(); retry.sent != 1 || publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("after restoring %s: batch %+v; want one forward and the event published", bus.Stream, retry)
+	}
+	if count := storedCopies(t, rig.client, subject); count != 1 {
+		t.Fatalf("%s stores %d forwards on %s, want one", bus.Stream, count, subject)
+	}
+	message, err := js.GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		t.Fatalf("read the stored forward on %s: %v", subject, err)
+	}
+	if got := envelopeEventID(t, message.Data); got != event.ID {
+		t.Fatalf("stored forward carries event %d, want %d", got, event.ID)
 	}
 }
 

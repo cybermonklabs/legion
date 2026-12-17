@@ -119,8 +119,10 @@ type dispatchDatabase struct {
 	listenerSeedAccessor *secretmanager.SecretIamMember
 	// azureKeyAccessor is set only with azureEmbedKeySecret, and chatTokenAccessor only with
 	// chatTokenSecret: each is the per-secret grant that one feature's mounted secret needs.
-	azureKeyAccessor  *secretmanager.SecretIamMember
-	chatTokenAccessor *secretmanager.SecretIamMember
+	// legionStateTokenAccessors are the grants of legionStateTokens' secrets, one each, in its order.
+	azureKeyAccessor          *secretmanager.SecretIamMember
+	chatTokenAccessor         *secretmanager.SecretIamMember
+	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
 func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption) (pulumi.ProviderResource, error) {
@@ -522,11 +524,21 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
+	// Each Legion state reader token is read by the app at each whole read through the CSI driver,
+	// so the pods' principal needs a per-secret accessor grant on each, named by its project key.
+	var legionStateTokenAccessors []*secretmanager.SecretIamMember
+	for i, key := range s.legionStateTokens {
+		accessor, err := secretmanager.NewSecretIamMember(ctx, s.hostname+"-legion-state-token-"+strings.ToLower(key)+"-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.LegionStateTokens[i].Secret, dispatch, "legionStateTokens"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+		if err != nil {
+			return nil, err
+		}
+		legionStateTokenAccessors = append(legionStateTokenAccessors, accessor)
+	}
 	return &dispatchDatabase{
 		connectionName: connectionName, waitFor: waitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor,
+		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 
@@ -602,6 +614,19 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// google-beta/services/sql/resource_sql_database_instance.go:449-462), so switching between
 	// ZONAL and REGIONAL updates the instance in place: Cloud SQL restarts it once, and the change
 	// cannot be stopped once started.
+	//
+	// DatabaseFlags sets cloudsql.enable_pg_textsearch to on, which makes Cloud SQL load
+	// pg_textsearch in shared_preload_libraries. Dispatch's migrations create that extension
+	// (20261208053027_pg_textsearch.up.sql), and a server that does not preload it refuses the
+	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
+	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
+	// --database-version=POSTGRES_N` lists no such flag for POSTGRES_15 or POSTGRES_16), so the
+	// apply that sets it restarts an instance where it was off, once. The provider
+	// declares settings.database_flags as an optional set that is not computed
+	// (resource_sql_database_instance.go:558-563 at the commit above), and its settings update
+	// sends the whole set (:3067-3069 and :3149), so the component declares the instance's whole
+	// list of flags: a flag set on the instance outside this program is removed by the next apply
+	// that updates the instance, unless the program declares it.
 	instance, err := sql.NewDatabaseInstance(ctx, s.hostname, &sql.DatabaseInstanceArgs{
 		DatabaseVersion: pulumi.String(s.databaseVersion), Region: pulumi.String(s.region), DeletionProtection: pulumi.Bool(s.deletionProtection),
 		Settings: &sql.DatabaseInstanceSettingsArgs{
@@ -609,6 +634,7 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 			Tier:                      pulumi.String(s.databaseTier), Edition: pulumi.String("ENTERPRISE"), AvailabilityType: pulumi.String(s.databaseAvailabilityType), DiskType: pulumi.String("PD_SSD"), DiskSize: pulumi.Int(10), DiskAutoresize: pulumi.Bool(true),
 			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network.ID(), SslMode: pulumi.String("ENCRYPTED_ONLY")},
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), StartTime: pulumi.String("08:00"), TransactionLogRetentionDays: pulumi.Int(7), BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{RetainedBackups: pulumi.Int(14)}},
+			DatabaseFlags:       sql.DatabaseInstanceSettingsDatabaseFlagArray{sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")}},
 		},
 	}, instanceOpts...)
 	if err != nil {

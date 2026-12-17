@@ -2,10 +2,9 @@
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change,
-// skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
-// worker image's /usr/local/bin and not its /usr/bin, carries none either. So
-// provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
+// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
+// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
+// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
 // starts each worker as a child process group of the test process instead of as a pane on the
 // daemon's private tmux server, wherever it runs.
 //
@@ -69,12 +68,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -162,7 +163,8 @@ type localRuntime struct {
 	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
 	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
 	// each claim (rigRoleStateHome).
-	stateHome func(stateDir string, token claim.Token) string
+	stateHome    func(stateDir string, token claim.Token) string
+	workspaceDir func(issue string) string
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -208,7 +210,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 // what else its daemon needs to the overrides this answers.
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 			r.conns, r.stream = listener, address
 			return rt, nil
@@ -430,14 +432,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		others = r.secretFiles(r.stateDir, spec)
 	}
 	files := append([]runtime.SecretFile{boot}, others...)
-	if err := runtime.WriteSecretFiles(r.stateDir, files); err != nil {
+	if err := runtime.WriteSecretFiles(r.stateDir, files, paneuser.Modes{}); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -588,7 +590,29 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 // workDir is the working directory of every pane of issue, which launch makes: the roles of one
 // issue share it, as they share the issue's jj workspace in a pod.
 func (r *localRuntime) workDir(issue string) string {
+	if r.workspaceDir != nil && issue != "" {
+		return r.workspaceDir(issue)
+	}
 	return filepath.Join(r.stateDir, "workspaces", issue)
+}
+
+// canonicalWorkspaces makes each issue's working directory the one Provision makes for it in
+// repository (workspace.Location). The legion tool takes no other LEGION_WORKSPACE as the issue's
+// working copy (taskDir in packages/pi-shared/src/handoff-record.ts), so a proof whose panes
+// complete their steps through it needs this.
+func (r *localRuntime) canonicalWorkspaces(repository string) {
+	r.t.Helper()
+	repo, err := ghrepo.Parse("the proof's repository", repository)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.workspaceDir = func(issue string) string {
+		located, err := workspace.Location(r.stateDir, repo, issue)
+		if err != nil {
+			panic(err)
+		}
+		return located.Dir
+	}
 }
 
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
@@ -750,7 +774,11 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 }
 
 // Observe is the periodic sweep: every tracked process reported every interval, plus the Gone each
-// Wait goroutine reports the moment its child ends.
+// Wait goroutine reports the moment its child ends. The channel it returns closes when ctx ends,
+// as runtime.Runtime's Observe says: the daemon's stop waits for the goroutine that reads it
+// (supervision.stop), and a channel that never closed would run every stop out to its whole budget
+// (stopBudget). Reports go to the runtime's own buffer (obs), which outlives each call, so a daemon
+// the rig restarts reads what the stopped one left unread.
 func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	go func() {
 		ticker := time.NewTicker(localObserveInterval)
@@ -772,7 +800,23 @@ func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation,
 			}
 		}
 	}()
-	return r.obs, nil
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-r.obs:
+				select {
+				case out <- o:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
 }
 
 // report puts one observation on the channel, dropping it when nothing is reading: an observation

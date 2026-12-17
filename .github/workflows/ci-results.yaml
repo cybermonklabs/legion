@@ -30,7 +30,6 @@ name: CI results
 # caller to that and to the rest, letter by letter: their triggers, the call, the order and the
 # `if:` of each reporting step, the artifact's name, path and retention, the runner of each job, the
 # one cache save, and the lines that run the checks.
-# why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
 on:
   workflow_call:
     inputs:
@@ -48,8 +47,8 @@ jobs:
   # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
   # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
   # run, and Dispatch reads that name as the job of each result it writes, from the report of
-  # artifact spec-report--go-checks--${{ github.run_attempt }}. It holds the Postgres of envoy-go's
-  # legs, which the envoy module's database tests read.
+  # artifact spec-report--go-checks--${{ github.run_attempt }}. It holds a Postgres service, which
+  # the envoy module's database tests read.
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
     runs-on: ubuntu-24.04
@@ -59,12 +58,13 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -90,7 +90,7 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -161,8 +161,10 @@ jobs:
   # `ci-results / formal-models` on a push run and `formal-models` on a scheduled run, and Dispatch
   # reads that name as the job of each result it writes, from the report of artifact
   # spec-report--formal-models--${{ github.run_attempt }}. It runs on ubuntu-24.04-arm: the runner
-  # ci-caches.yaml fills the elan home for, and the runner ci.yaml's formal-models job
-  # (ci-job-formal-models.yaml) runs the same checks on, where each model's limit was measured.
+  # ci-caches.yaml fills the elan home for, and the runner of ci.yaml's test-arm64 legs, which run
+  # the same models as Bazel targets, where each model's limit was measured
+  # (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock and
+  # //packages/envoy/modelreplay/fixturelock:formal_model_fixture).
   formal-models:
     runs-on: ubuntu-24.04-arm
     # Twice the time the job took, rounded up to the next 10 minutes (at most 360, GitHub's cap):
@@ -195,7 +197,7 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -239,12 +241,12 @@ jobs:
             exit 1
           fi
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: elan-cache
         if: steps.select.outputs.lean == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-job-formal-models.yaml's elan-cache step and in ci-caches.yaml's
+        # add its key here, in the elan restore of ci.yaml's test-arm64 legs and in ci-caches.yaml's
         # elan job.
         with:
           path: ${{ runner.temp }}/elan
@@ -260,7 +262,7 @@ jobs:
       # depths, for a run one of whose models fuzzes. The key holds the run and its attempt, which
       # no entry holds yet, so the restore reads the newest entry of the prefix, and its log names
       # that entry's key and size.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: fuzz-restore
         if: steps.select.outputs.fuzz == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

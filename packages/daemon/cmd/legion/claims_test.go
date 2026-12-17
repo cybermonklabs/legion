@@ -189,6 +189,11 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
+	held := s.rows[c.Token].PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
 	return nil
@@ -203,6 +208,31 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c, found := s.rows[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.rows[token] = c
+	return true, nil
+}
+
+func (s *memoryClaims) ReleasePodReplacement(_ context.Context, token legionclaim.Token, hold supervise.PodReplacementHold) error {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c := s.rows[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+		s.rows[token] = c
+	}
+	return nil
+}
 
 func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise.Delivery) error {
 	return nil
@@ -1053,7 +1083,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`,
 		},
 		{
 			name: "a bearer the daemon does not hold",

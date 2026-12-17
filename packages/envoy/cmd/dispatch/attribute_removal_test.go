@@ -301,8 +301,8 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	stopProcess(t, previous)
 
-	// This head writes a third document holding a reading inside an answered ask: at block schema
-	// version 15 it creates reading blocks.
+	// This head writes a third document holding a reading inside an answered ask: it creates
+	// reading blocks, which block schema version 15 first creates.
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)
 	readingAsk := ":::ask{#read-it urgency=\"med\" multiple=\"false\"}\nRead it?\n\n- Yes: Now.\n- No: Later.\n:::\n"

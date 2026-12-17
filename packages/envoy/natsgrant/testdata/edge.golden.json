@@ -15,6 +15,7 @@
     "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-m",
     "$JS.ACK.ENVOY_NOTIFICATIONS.listener-m.>",
     "$JS.API.INFO",
+    "$JS.API.STREAM.NAMES",
     "$JS.API.STREAM.INFO.KV_envoy_interests",
     "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
     "$KV.envoy_interests.>",

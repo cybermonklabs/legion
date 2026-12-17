@@ -47,6 +47,7 @@ func (fixedSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec
 // agent's (claim.SameAgentRefusal), which would leave the claim's own agent unable to say it is
 // ready from the first restart on.
 func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	st := testpg.CloneStore(t, "legion_supervise_test")

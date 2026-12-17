@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -47,11 +45,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	t.Cleanup(st.Close)
 	records := record.NewStore()
 	const issue = "LEGION-209"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Testing))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Testing))
 	life, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -134,11 +128,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	t.Cleanup(st.Close)
 	records := record.NewStore()
 	const issue = "LEGION-209"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Testing))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Testing))
 	life, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -378,7 +368,7 @@ func TestRetiredTurnOutcomeMatchesBeforeAndAfterEviction(t *testing.T) {
 		generation uint64
 		message    string
 	}{
-		{"current generation", 1, "turn outcome refused: the claim is retired (the claim is retired)"},
+		{"current generation", 1, "the claim is retired; the report was not recorded"},
 		{"stale generation", 2, claim.StaleGeneration.Message},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

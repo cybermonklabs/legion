@@ -1,11 +1,12 @@
 import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
@@ -33,6 +34,7 @@ import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import codexPkg from "../codex/package.json" with { type: "json" }
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
+import type { ChannelTopicSubscription } from "../src/channel-topics"
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
@@ -55,6 +57,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
+import { recordTakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -72,6 +75,7 @@ import {
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { recordedTakes } from "./recorded-takes"
 import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -302,11 +306,12 @@ function listenerSend(
     readonly recipient: string
     readonly mode?: "steer" | "aside" | "btw"
     readonly body?: string
+    readonly issueKey?: string
   },
 ): string {
   const recipient = direct?.recipient ?? "ses_claude"
   const messageId = direct?.messageId ?? "33333333-3333-4333-8333-333333333333"
-  const issueKey = direct === undefined ? "CORE-1" : null
+  const issueKey = direct?.issueKey ?? (direct === undefined ? "CORE-1" : null)
   const mode = direct === undefined ? "aside" : (direct.mode ?? "steer")
   return JSON.stringify({
     event_id: `evt-${send}`,
@@ -347,11 +352,12 @@ async function paneSendHarness(
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
+    readonly nats?: FakeNats
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
-  const nats = new FakeNats()
+  const nats = options.nats ?? new FakeNats()
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
@@ -439,10 +445,11 @@ async function paneSendHarness(
         handoffPid,
         notifier,
         ...(options.host === "Codex" ? { userAgent: CODEX_ENVOY_USER_AGENT } : {}),
-        router: (state, reply) => {
+        router: (state, reply, taken) => {
           const shared = {
             dispatch: (ms: number) => userTurnDispatchClient(identity, configFile, ms),
             reply,
+            taken,
             sessionId: () => identity.id,
             state,
             warn: () => undefined,
@@ -460,7 +467,6 @@ async function paneSendHarness(
                   ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
                 })
               },
-              expect: () => undefined,
             })
           }
           return createUserTurnRouter({
@@ -585,6 +591,79 @@ for (const first of ["Send", "card"] as const) {
         firstEvent,
         "evt-second",
       ])
+    } finally {
+      await stop()
+    }
+  })
+}
+
+/** A connection on which `raw` is relayed to `recipient` the moment its relay subject is
+ *  subscribed: a relay sends a frame that found no subscriber again until one takes the subject,
+ *  so the first copy that lands can reach a session that is still starting. */
+class RelayedOnSubscribe extends FakeNats {
+  private sent = false
+
+  constructor(
+    private readonly recipient: string,
+    private readonly raw: string,
+  ) {
+    super()
+  }
+
+  override subscribe(subject: string): ChannelTopicSubscription {
+    const subscription = super.subscribe(subject)
+    if (!this.sent && subject === deliverSubject(this.recipient)) {
+      this.sent = true
+      relayed(this, 1, this.raw, this.recipient)
+    }
+    return subscription
+  }
+}
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  // The record of the attempts the session handled is a named pipe here, which its start reads
+  // only once the row writes it: the start waits there for as long as the row lets it. A frame
+  // that reached the session before its record was read would find no router and keep its card.
+  test(`a ${host} Send relayed the moment the starting session takes its relay subject is the person's own turn`, async () => {
+    const recipient = "ses_claude"
+    const stateDirectory = scratchState()
+    const record = userTurnStateFile(stateDirectory, recipient)
+    await mkdir(dirname(record), { recursive: true })
+    expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+    const nats = new RelayedOnSubscribe(
+      recipient,
+      listenerSend("start", { messageId: FIRST_SEND, recipient }),
+    )
+    const starting = paneSendHarness({ host, nats, stateDirectory })
+    // A write end opens without blocking only once the start has the pipe open to read.
+    let relayTakenFirst: boolean | undefined
+    await waitFor(async () => {
+      let pipe: number
+      try {
+        pipe = openSync(record, constants.O_WRONLY | constants.O_NONBLOCK)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
+        throw error
+      }
+      relayTakenFirst = nats.subscriptions.has(deliverSubject(recipient))
+      try {
+        writeSync(pipe, JSON.stringify({ handled: [], commands: [], rows: [] }))
+      } finally {
+        closeSync(pipe)
+      }
+      return true
+    }, "the start to read its record of handled attempts")
+    const { accepts, firstWrite, stop, writes } = await starting
+    try {
+      firstWrite.resolve()
+      expect(await nats.settled("_INBOX.1")).toBe("done")
+      expect(accepts.map(({ messageId, handled }) => ({ messageId, handled }))).toEqual([
+        { messageId: FIRST_SEND, handled: [handledAttemptKey(FIRST_SEND, 1)] },
+      ])
+      expect(writes.map(({ content, eventId }) => ({ content, eventId }))).toEqual([
+        { content: `stored ${FIRST_SEND}`, eventId: FIRST_SEND },
+      ])
+      expect(relayTakenFirst, "the relay subject was taken before the record was read").toBe(false)
     } finally {
       await stop()
     }
@@ -2609,3 +2688,62 @@ test("a Legion pane takes Aside and Send from the start and gains BTW when its m
   expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
   expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])
 })
+
+for (const outcome of ["taken", "stored", "failed"] as const) {
+  test(`a targeted issue-message card records a take only at its notifier's actual take (${outcome})`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = "card-recipient"
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const writes: Promise<void>[] = []
+    const reach = async (): Promise<void> => {
+      reached.resolve()
+      await release.promise
+      if (outcome === "failed") throw new Error("host never took the card")
+    }
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification:
+          outcome === "taken"
+            ? async () => {
+                await reach()
+                return "taken" as const
+              }
+            : reach,
+      },
+      taken: (take) => {
+        writes.push(recordTakenMessage(stateDirectory, take))
+      },
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const written = delivery.enqueue(
+      {
+        subject: legacyAgentSubject(recipient),
+        // An issue message is a card, not an accepted person turn.
+        raw: listenerSend(`card-${outcome}`, {
+          recipient,
+          messageId: FIRST_SEND,
+          issueKey: "CORE-1",
+        }),
+      },
+      openDelivery,
+    )
+    const settled = written.catch(() => undefined)
+    try {
+      await reached.promise
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set())
+      release.resolve()
+      if (outcome === "failed") await expect(written).rejects.toThrow("host never took the card")
+      else await written
+      await Promise.all(writes)
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(
+        new Set(outcome === "taken" ? [FIRST_SEND] : []),
+      )
+    } finally {
+      release.resolve()
+      await settled
+    }
+  })
+}

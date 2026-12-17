@@ -67,7 +67,8 @@ beforeAll(async () => {
   if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
 })
 
-/** Parses the subcommand names listed by `dispatch --help` (`Usage: dispatch <command> [flags]`). */
+/** Parses the subcommand names listed by `dispatch --help` (`Usage: dispatch <command> [flags]`),
+ *  a name of more than one word whole: its words are one space apart, and two spaces end it. */
 function parseHelpSubcommands(help: string): string[] {
   const lines = help.split("\n")
   const headerIndex = lines.findIndex((line) => line.startsWith("Usage: dispatch "))
@@ -75,7 +76,7 @@ function parseHelpSubcommands(help: string): string[] {
   const names: string[] = []
   for (const line of lines.slice(headerIndex + 1)) {
     if (line.trim() === "") break
-    const match = /^ {2}([a-z][a-z0-9-]*)\s{2,}/.exec(line)
+    const match = /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)\s{2,}/.exec(line)
     if (match?.[1] === undefined) throw new Error(`unexpected dispatch --help line: ${line}`)
     names.push(match[1])
   }
@@ -261,7 +262,8 @@ describe("Codex dispatch tool subcommand classification", () => {
     // whose three rules are all null. Each refused option is a flag its command really takes,
     // refused in both spellings.
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
-      expect(dispatchToolRefusal([name]) === undefined).toBe(dispatchCommandAllowed(entry))
+      const argv = name.split(" ")
+      expect(dispatchToolRefusal(argv) === undefined).toBe(dispatchCommandAllowed(entry))
       if (entry.refusedOptions === undefined) continue
       const tool = toolForCommand(name)
       expect(tool).toBeDefined()
@@ -269,8 +271,8 @@ describe("Codex dispatch tool subcommand classification", () => {
       const flags = new Set(commandFlags(tool))
       for (const flag of Object.keys(entry.refusedOptions)) {
         expect(flags.has(flag)).toBe(true)
-        expect(dispatchToolRefusal([name, flag, "x"])).toContain(flag)
-        expect(dispatchToolRefusal([name, `${flag}=x`])).toContain(flag)
+        expect(dispatchToolRefusal([...argv, flag, "x"])).toContain(flag)
+        expect(dispatchToolRefusal([...argv, `${flag}=x`])).toContain(flag)
       }
     }
   })
@@ -405,6 +407,17 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal(["whoami"])).toBeUndefined()
     expect(dispatchToolRefusal(["api", "--path", "/api/v1/whoami"])).toBeUndefined()
     expect(dispatchToolRefusal(["result", "--issue", "DSP-1", "--check", "k1"])).toBeUndefined()
+    // A name of more than one word runs as its own command; `issue` with any other words is the
+    // create, and words of such a name short of its last one name no command.
+    expect(
+      dispatchToolRefusal(["issue", "blocker", "add", "--issue", "DSP-1", "--blocked-by", "DSP-2"]),
+    ).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "blocker", "remove", "--issue", "DSP-1"])).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "--project", "DSP", "--title", "Blocker"])).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "blocker", "move", "--issue", "DSP-1"])).toContain(
+      '"issue blocker move"',
+    )
+    expect(dispatchToolRefusal(["issue", "blocker"])).toContain('"issue blocker"')
 
     expect(dispatchToolRefusal(["proxy", "--socket", "/tmp/x.sock", "--", "true"])).toContain(
       '"proxy"',

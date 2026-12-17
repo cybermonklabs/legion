@@ -135,7 +135,12 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
-import { claudeProjectDirectory, claudeSessionId, configuredValue } from "./claude-session"
+import {
+  claudeProjectDirectory,
+  claudeSessionId,
+  configuredValue,
+  pluginDataDirectory,
+} from "./claude-session"
 import {
   bridgeSupportsStop,
   type ClaudeStop,
@@ -202,8 +207,12 @@ import {
   touchStateFile,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
+import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  COMMAND_WAITING_MS,
+  COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
   type PreparedUserTurn,
   replyWarning,
@@ -219,7 +228,7 @@ import {
 } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `dispatch` skill teaches them). Dispatch asks stay on Dispatch."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `using-dispatch` skill teaches them). Dispatch asks stay on Dispatch."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
@@ -288,6 +297,8 @@ export interface ChannelNotification {
   readonly eventId?: string
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
+  /** Attribution for a message card, not a person's own turn (`messageId`). */
+  readonly take?: TakenMessage
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
@@ -371,6 +382,7 @@ interface ChannelDeliveryFrame {
   readonly raw: string
   readonly late?: boolean
   readonly frame?: ConsumerFrame
+  readonly deliveryKey?: string | undefined
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
@@ -493,7 +505,13 @@ export interface ChannelSessionOptions {
    * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
    * Omitted, every frame arrives as the card it renders as.
    */
-  readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
+  readonly router?: (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ) => UserTurnRouter
+  /** Reports a relayed card before its write can start a turn. Local notices are not news. */
+  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -747,6 +765,8 @@ export function createChannelDelivery(input: {
   readonly reply: ChannelReply
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly routing?: () => UserTurnRouting | undefined
+  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly taken?: (take: TakenMessage) => void
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
   /** The unread person's rows owned by the mod, including those written by a prior server. */
@@ -837,6 +857,9 @@ export function createChannelDelivery(input: {
   const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
     content,
     ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+    ...(rendered.delivery?.resource === "message"
+      ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
+      : {}),
   })
 
   // A late BTW is never answered: the question was asked while this session was not taking
@@ -989,7 +1012,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame }, lifetime) {
+    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -1170,6 +1193,7 @@ export function createChannelDelivery(input: {
           write === undefined
             ? await guardWrite(async () => {
                 startHandoff()
+                input.deliveryWritten?.(deliveryKey)
                 return input.notifier.notification(notification(rendered, rendered.content))
               })
             : await write.handoff()
@@ -1184,6 +1208,13 @@ export function createChannelDelivery(input: {
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
+        if (
+          write === undefined &&
+          outcome === "taken" &&
+          rendered.delivery?.resource === "message"
+        ) {
+          input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+        }
         list(rendered)
         return true
       })
@@ -1425,9 +1456,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  const taken = (take: TakenMessage): void => {
+    void recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
+      sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
+    })
+  }
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
+    taken,
     reply: (target, result, recipient) =>
       postDispatchReply(
         { id: recipient, directory: identity.directory },
@@ -1438,6 +1475,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         recipient,
       ),
     routing: () => routing,
+    deliveryWritten: options.deliveryWritten,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
@@ -1605,7 +1643,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (closing !== undefined) {
       // A fast return can reopen this id before its original accept or refusal finishes.
       // Share its record until then, rather than restoring an older snapshot of the file.
-      routing = { router: options.router(closing, reply), state: closing }
+      routing = { router: options.router(closing, reply, taken), state: closing }
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1616,8 +1654,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     })
     if (restored === undefined) return
+    // Preserve positive legacy row evidence before the bounded JSON rows list can evict it.
+    // Hooks keep reading that list too, including before this server has restored it.
+    for (const row of restored.rows) {
+      taken({ sessionId: identity.id, messageId: row.message_id })
+    }
     const state = userTurnState(file, restored)
-    routing = { router: options.router(state, reply), state }
+    routing = { router: options.router(state, reply, taken), state }
   }
 
   interface RelayHandoff {
@@ -1714,7 +1757,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late, frame },
+        {
+          subject: frame.subject,
+          raw: frame.data,
+          late: frame.late,
+          frame,
+          deliveryKey: identityOf?.dedupe_key,
+        },
         {
           isOpen: () => relayOpen(owner),
           started: () => {
@@ -2715,16 +2764,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     else void heartbeat()
   }
 
-  // The session's delivery record comes first, so a redelivery of a frame it was shown before is
+  // What this session has already done with the messages Dispatch sent it, before any frame can
+  // arrive: an attempt a process before this one spent must not be spent again. So it comes before
+  // the relay below is subscribed: a frame that arrived while this record loaded would find no
+  // router and keep its card, never becoming the person's own turn.
+  await restoreTurns()
+  // The session's delivery record comes next, so a redelivery of a frame it was shown before is
   // dropped against it. The topics it followed come back with it: a session the listener reaped
   // (ten minutes after it stopped) still follows them, and its consumer still holds them. Its
   // relay comes with it too, restored and subscribed before the first registration asks for it;
   // on a connection already closed for good it is subscribed on the one that replaces it
   // (`subscribeRelay`), as the flush below finds.
   const remembered = await restoreDelivery()
-  // What this session has already done with the messages Dispatch sent it, before any frame can
-  // arrive: an attempt a process before this one spent must not be spent again.
-  await restoreTurns()
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
   followedTopics.follow(directSubject)
@@ -3290,7 +3341,7 @@ function refuseClaimWhileStopping(session: ChannelSession, role: string): void {
 }
 
 function pluginStateDirectory(): string {
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   if (pluginData === undefined) {
     throw new Error(
       "CLAUDE_PLUGIN_DATA is required to preserve an Envoy role across channel server restarts",
@@ -3343,7 +3394,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // `CLAUDE_PLUGIN_DATA` is read here, rather than through `pluginStateDirectory` below, because
   // that throws when it is unset and runs only after the Envoy-off return: a session with Envoy
   // off and no plugin data must still serve.
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   const title = await sessionTitle(
     {
       ENVOY_SESSION_TITLE: process.env["ENVOY_SESSION_TITLE"],
@@ -3477,6 +3528,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
@@ -3503,6 +3555,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claim: () => claim?.capability(),
         // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
         // names, which the pane's `dispatch handoff-write` wrote the record to.
+        env: process.env,
         handoffReport: paneHandoffReport(
           configFile,
           process.env,
@@ -3510,7 +3563,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity.id,
           CLAUDE_ENVOY_USER_AGENT,
         ),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
       // for a restarting daemon.
@@ -3523,6 +3576,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         request.params.arguments ?? {},
         {
           updateAnswered: () => phaseHook?.updateAnswered(),
+          waitDeclared: (id) => phaseHook?.waitDeclared(id),
           sessionStateDirectory,
           warn: logLegionLine,
         },
@@ -3586,6 +3640,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
         ...(eventId === undefined ? {} : { eventId }),
       })
+      return "taken"
     },
   }
   const capabilities = (): readonly DeliveryCapability[] =>
@@ -3647,14 +3702,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
   )
 
+  // Read once, so a refused value is warned about once, however many routers the session builds.
+  const commandWaitingMs = shorterInterval(
+    process.env,
+    COMMAND_WAITING_VARIABLE,
+    COMMAND_WAITING_MS,
+    (text) => serverStderr(`envoy-channel: ${text}\n`),
+  )
+
   /**
    * The router of a person's messages, built again for each session id the session binds
    * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
    * Claude Code session, Dispatch, where a pane's message goes - is this process's; the answer
    * it posts to a delivery is the session's (`reply`), under the session's User-Agent.
    */
-  const router = (state: UserTurnState, reply: UserTurnRouterOptions["reply"]): UserTurnRouter => {
+  const router = (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ): UserTurnRouter => {
     const options: UserTurnRouterOptions = {
+      commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
       refreshSettings: () => agentStream?.refresh(),
@@ -3662,9 +3730,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       state,
+      taken,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inbox === undefined ? {} : { inbox: inbox.notification }),
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: (input) => {
+              void phaseHook?.news()
+              return inbox.notification(input)
+            },
+          }),
     }
     return createUserTurnRouter(options)
   }
@@ -3761,6 +3837,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
+        ...(phaseHook === undefined
+          ? {}
+          : {
+              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+            }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,

@@ -381,10 +381,10 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     );
     // The held Inbox response must not land until the browser has handled the hidden ask's
     // event. A fixed delay is a race under load, and the hidden ask shows nothing to wait on.
-    // Nor can an Inbox card or the sidebar's rows, which wait for the held first load: it is
-    // never cancelled. alice's own pin, written after the reply, makes the page read the pinned
-    // list again, which the sidebar reads beside the held Inbox. Event ids are delivered in
-    // order, so that read proves the frame before it was processed.
+    // Nor can an Inbox card, which waits for the held first load: it is never cancelled. alice's
+    // own pin, written after the reply, makes the page read the pinned list again, which the
+    // sidebar reads while the Inbox read is held. Event ids are delivered in order, so that read
+    // proves the frame before it was processed.
     const pinnedReadAgain = page.waitForRequest(pinnedRead);
     await putIssueState(visibleIssue.key, { pinned: true });
     await pinnedReadAgain;
@@ -681,13 +681,14 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
       session
     );
     // No reload: the new ask reaches the open list on the event feed, and the card below is
-    // what waits for it.
+    // what waits for it. The ask offers options and none is picked, so the split button's action
+    // is Ask back, and one press of it sends the question.
     const questionCard = await askCard(page, questionShaped.id);
-    await questionCard.getByLabel("Your answer").fill("How does this fit our release plan?");
-    await questionCard.getByRole("button", { exact: true, name: "Answer" }).click();
-    const clarification = questionCard.getByRole("button", { name: "Ask back instead" });
-    await expect(clarification).toBeFocused();
-    await clarification.press("Enter");
+    await questionCard
+      .getByLabel("Ask a question back")
+      .fill("How does this fit our release plan?");
+    await expect(questionCard.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
+    await questionCard.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect(questionCard.getByTestId(`thread-${questionShaped.id}`)).toContainText(
       "How does this fit our release plan?"
     );

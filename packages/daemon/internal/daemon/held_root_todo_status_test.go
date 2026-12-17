@@ -73,10 +73,16 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					{Issue: rootKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 					{Issue: rootKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 				}
+				seed := func(issue record.Issue) error {
+					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+					return err
+				}
+				// The root's own plan is written first, so the seed places its task in it, held at
+				// the retro for the issue beneath it.
 				for _, put := range []error{
-					records.PutIssue(ctx, tx, root),
-					records.PutIssue(ctx, tx, child),
 					records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+					seed(root),
+					seed(child),
 				} {
 					if put != nil {
 						return put
@@ -95,6 +101,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {
 					t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
 				}
+				settleOwedPasses(t, pool, engine, admission)
 			}
 			// writeRootStatuses runs each status row of the root the outbox holds, oldest first, under
 			// a lease, and finishes it, as the outbox's status lane does.

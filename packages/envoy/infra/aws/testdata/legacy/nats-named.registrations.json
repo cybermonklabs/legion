@@ -1,0 +1,661 @@
+{
+  "example-nats-auth-error-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "AuthErrors",
+        "namespace": "Envoy/example-nats",
+        "value": "1"
+      },
+      "pattern": "?\"authentication error\" ?\"Subscription Violation\" ?\"Publish Violation\""
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-cloudmap": {
+    "type": "aws:servicediscovery/service:Service",
+    "inputs": {
+      "dnsConfig": {
+        "dnsRecords": [
+          {
+            "ttl": 10,
+            "type": "A"
+          }
+        ],
+        "namespaceId": "example-nats-namespace-id",
+        "routingPolicy": "MULTIVALUE"
+      },
+      "healthCheckCustomConfig": {
+        "failureThreshold": 1
+      },
+      "name": "example-nats",
+      "namespaceId": "example-nats-namespace-id",
+      "tags": {
+        "service": "example-nats"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-efs": {
+    "type": "aws:efs/fileSystem:FileSystem",
+    "inputs": {
+      "encrypted": true,
+      "performanceMode": "generalPurpose",
+      "tags": {
+        "service": "example-nats"
+      },
+      "throughputMode": "elastic"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-efs-ap": {
+    "type": "aws:efs/accessPoint:AccessPoint",
+    "inputs": {
+      "fileSystemId": "example-nats-efs-id",
+      "posixUser": {
+        "gid": 1000,
+        "uid": 1000
+      },
+      "rootDirectory": {
+        "creationInfo": {
+          "ownerGid": 1000,
+          "ownerUid": 1000,
+          "permissions": "755"
+        },
+        "path": "/nats-data"
+      },
+      "tags": {
+        "service": "example-nats"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-efs-ingress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-efs-sg-id",
+      "sourceSecurityGroupId": "example-nats-sg-id",
+      "toPort": 2049,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-efs-mt-0": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "example-nats-efs-id",
+      "securityGroups": [
+        "example-nats-efs-sg-id"
+      ],
+      "subnetId": "subnet-a"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-efs-mt-1": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "example-nats-efs-id",
+      "securityGroups": [
+        "example-nats-efs-sg-id"
+      ],
+      "subnetId": "subnet-b"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-efs-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "EFS mount targets for NATS JetStream storage",
+      "tags": {
+        "service": "example-nats-efs"
+      },
+      "vpcId": "vpc-example"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "path": "/",
+      "tags": {
+        "service": "example-nats"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-execution-role-policy-0": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "example-nats-execution-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-execution-tailnet-oauth-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"}]}",
+      "role": "example-nats-execution-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-jetstream-error-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "JetStreamErrors",
+        "namespace": "Envoy/example-nats",
+        "value": "1"
+      },
+      "pattern": "?\"JetStream out of\" ?\"JetStream failed to store\" ?\"JetStream being DISABLED\" ?\"NO quorum, stalled\""
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/example-nats",
+      "retentionInDays": 30,
+      "tags": {
+        "service": "example-nats"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-namespace": {
+    "type": "aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace",
+    "inputs": {
+      "name": "example-nats.internal",
+      "tags": {
+        "service": "example-nats"
+      },
+      "vpc": "vpc-example"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-nfs-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-sg-id",
+      "sourceSecurityGroupId": "example-nats-efs-sg-id",
+      "toPort": 2049,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-route-disconnect-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "RouteDisconnections",
+        "namespace": "Envoy/example-nats",
+        "value": "1"
+      },
+      "pattern": "\"Router connection closed\""
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-service": {
+    "type": "aws:ecs/service:Service",
+    "inputs": {
+      "availabilityZoneRebalancing": "DISABLED",
+      "cluster": "cluster-example",
+      "deploymentMaximumPercent": 100,
+      "deploymentMinimumHealthyPercent": 0,
+      "desiredCount": 1,
+      "enableExecuteCommand": true,
+      "launchType": "FARGATE",
+      "networkConfiguration": {
+        "assignPublicIp": false,
+        "securityGroups": [
+          "example-nats-sg-id"
+        ],
+        "subnets": [
+          "subnet-a",
+          "subnet-b"
+        ]
+      },
+      "platformVersion": "LATEST",
+      "serviceRegistries": {
+        "registryArn": "arn:example:example-nats-cloudmap"
+      },
+      "tags": {
+        "service": "example-nats"
+      },
+      "taskDefinition": "arn:example:example-nats-task"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "example-nats-efs-ingress",
+      "example-nats-efs-mt-0",
+      "example-nats-efs-mt-1",
+      "example-nats-nfs-egress",
+      "example-nats-sg-egress",
+      "example-nats-sg-ingress-4222",
+      "example-nats-tsnet-efs-ingress",
+      "example-nats-tsnet-efs-mt-0",
+      "example-nats-tsnet-efs-mt-1",
+      "example-nats-tsnet-nfs-egress"
+    ]
+  },
+  "example-nats-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "The NATS task of example-nats",
+      "tags": {
+        "service": "example-nats"
+      },
+      "vpcId": "vpc-example"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-sg-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "cidrBlocks": [
+        "0.0.0.0/0"
+      ],
+      "fromPort": 0,
+      "protocol": "-1",
+      "securityGroupId": "example-nats-sg-id",
+      "toPort": 0,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-sg-ingress-4222": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "cidrBlocks": [
+        "10.9.0.0/16"
+      ],
+      "fromPort": 4222,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-sg-id",
+      "toPort": 4222,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-slow-consumer-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "SlowConsumers",
+        "namespace": "Envoy/example-nats",
+        "value": "1"
+      },
+      "pattern": "\"Slow Consumer Detected\""
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"nats\", \"image\": \"example.registry/nats:placeholder\", \"essential\": true, \"command\": [\"nats-server\", \"--jetstream\", \"--store_dir\", \"/data\", \"--port\", \"4222\", \"--http_port\", \"8222\"], \"portMappings\": [{\"containerPort\": 4222, \"protocol\": \"tcp\"}, {\"containerPort\": 6222, \"protocol\": \"tcp\"}, {\"containerPort\": 8222, \"protocol\": \"tcp\"}], \"mountPoints\": [{\"sourceVolume\": \"nats-data\", \"containerPath\": \"/data\", \"readOnly\": false}], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"wget -qO- http://localhost:8222/healthz || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 3, \"startPeriod\": 30}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-nats\", \"awslogs-region\": \"example-region-9\", \"awslogs-stream-prefix\": \"nats\"}}}, {\"name\": \"tailscale-sidecar\", \"image\": \"example.registry/tailscale@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-c\"], \"command\": [\"set -eu; mkdir -p /tmp/ts; echo '{\\\"TCP\\\":{\\\"4222\\\":{\\\"TCPForward\\\":\\\"127.0.0.1:4222\\\"}}}' \u003e /tmp/ts/serve.json; export TS_AUTHKEY=\\\"${TS_OAUTH_SECRET}?ephemeral=false\u0026preauthorized=true\\\"; unset TS_OAUTH_SECRET; exec /usr/local/bin/containerboot\"], \"environment\": [{\"name\": \"TS_HOSTNAME\", \"value\": \"envoy-nats\"}, {\"name\": \"TS_USERSPACE\", \"value\": \"true\"}, {\"name\": \"TS_STATE_DIR\", \"value\": \"/var/lib/tailscale\"}, {\"name\": \"TS_SERVE_CONFIG\", \"value\": \"/tmp/ts/serve.json\"}, {\"name\": \"TS_EXTRA_ARGS\", \"value\": \"--advertise-tags=tag:example-a,tag:example-b\"}, {\"name\": \"TS_AUTH_ONCE\", \"value\": \"true\"}, {\"name\": \"TS_ENABLE_HEALTH_CHECK\", \"value\": \"true\"}, {\"name\": \"TS_LOCAL_ADDR_PORT\", \"value\": \"127.0.0.1:41234\"}], \"secrets\": [{\"name\": \"TS_OAUTH_SECRET\", \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"}], \"mountPoints\": [{\"sourceVolume\": \"tsnet-state\", \"containerPath\": \"/var/lib/tailscale\", \"readOnly\": false}], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"wget -qO- http://127.0.0.1:41234/healthz || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 3, \"startPeriod\": 60}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-nats\", \"awslogs-region\": \"example-region-9\", \"awslogs-stream-prefix\": \"tailscale-sidecar\"}}}]",
+      "cpu": "512",
+      "executionRoleArn": "arn:example:role/example-nats-execution-role",
+      "family": "example-nats",
+      "memory": "1024",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "example-nats"
+      },
+      "taskRoleArn": "arn:example:role/example-nats-task-role",
+      "volumes": [
+        {
+          "efsVolumeConfiguration": {
+            "authorizationConfig": {
+              "accessPointId": "example-nats-efs-ap-id",
+              "iam": "DISABLED"
+            },
+            "fileSystemId": "example-nats-efs-id",
+            "transitEncryption": "ENABLED"
+          },
+          "name": "nats-data"
+        },
+        {
+          "efsVolumeConfiguration": {
+            "authorizationConfig": {
+              "accessPointId": "example-nats-tsnet-efs-ap-id",
+              "iam": "DISABLED"
+            },
+            "fileSystemId": "example-nats-tsnet-efs-id",
+            "transitEncryption": "ENABLED"
+          },
+          "name": "tsnet-state"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "example-nats-execution-role-policy-0",
+      "example-nats-execution-tailnet-oauth-read",
+      "example-nats-task-ecs-exec",
+      "example-nats-task-efs-write"
+    ]
+  },
+  "example-nats-task-ecs-exec": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ssmmessages:CreateControlChannel\", \"ssmmessages:CreateDataChannel\", \"ssmmessages:OpenControlChannel\", \"ssmmessages:OpenDataChannel\"], \"Resource\": \"*\"}]}",
+      "role": "example-nats-task-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-task-efs-write": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"elasticfilesystem:ClientMount\", \"elasticfilesystem:ClientWrite\", \"elasticfilesystem:ClientRootAccess\"], \"Resource\": [\"arn:example:example-nats-efs\", \"arn:example:example-nats-tsnet-efs\"]}]}",
+      "role": "example-nats-task-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "path": "/",
+      "tags": {
+        "service": "example-nats"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-efs": {
+    "type": "aws:efs/fileSystem:FileSystem",
+    "inputs": {
+      "encrypted": true,
+      "performanceMode": "generalPurpose",
+      "tags": {
+        "service": "example-nats-tsnet"
+      },
+      "throughputMode": "elastic"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-efs-ap": {
+    "type": "aws:efs/accessPoint:AccessPoint",
+    "inputs": {
+      "fileSystemId": "example-nats-tsnet-efs-id",
+      "posixUser": {
+        "gid": 0,
+        "uid": 0
+      },
+      "rootDirectory": {
+        "creationInfo": {
+          "ownerGid": 0,
+          "ownerUid": 0,
+          "permissions": "700"
+        },
+        "path": "/tsnet-state"
+      },
+      "tags": {
+        "service": "example-nats-tsnet-ap"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-efs-ingress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-tsnet-efs-sg-id",
+      "sourceSecurityGroupId": "example-nats-sg-id",
+      "toPort": 2049,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-efs-mt-0": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "example-nats-tsnet-efs-id",
+      "securityGroups": [
+        "example-nats-tsnet-efs-sg-id"
+      ],
+      "subnetId": "subnet-a"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-efs-mt-1": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "example-nats-tsnet-efs-id",
+      "securityGroups": [
+        "example-nats-tsnet-efs-sg-id"
+      ],
+      "subnetId": "subnet-b"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-efs-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "EFS mount targets for example-nats tsnet state",
+      "tags": {
+        "service": "example-nats-tsnet-efs"
+      },
+      "vpcId": "vpc-example"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-nats-tsnet-nfs-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-sg-id",
+      "sourceSecurityGroupId": "example-nats-tsnet-efs-sg-id",
+      "toPort": 2049,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  }
+}

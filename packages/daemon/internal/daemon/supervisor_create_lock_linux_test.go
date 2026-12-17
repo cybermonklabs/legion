@@ -78,7 +78,7 @@ func requireUnrelatedCreateAndTurn(t *testing.T, r *issueRig, existing claim.Tok
 			done <- errors.New("unrelated claim was not created")
 			return
 		}
-		r.sup.claimInTurn("LEGION-209", "")
+		r.sup.claimInTurn(supervise.AdoptionCopy{Issue: "LEGION-209"})
 		r.sup.wakeIssue(existing)
 		done <- nil
 	}()

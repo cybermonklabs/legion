@@ -58,7 +58,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		if err := h.m.Handle(h.ctx, RequestStop{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrEvicted) {
 			t.Fatalf("an event on the evicted pointer returned %v, want ErrEvicted", err)
 		}
-		if err := h.m.EntryGiven(h.ctx, 1); !errors.Is(err, ErrEvicted) {
+		if err := h.m.EntryGiven(h.ctx, "", 1); !errors.Is(err, ErrEvicted) {
 			t.Errorf("EntryGiven returned %v, want ErrEvicted", err)
 		}
 		if _, err := h.m.RetireLookTask(h.ctx, CheckLook{}, true); !errors.Is(err, ErrEvicted) {

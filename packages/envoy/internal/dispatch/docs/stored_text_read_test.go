@@ -214,37 +214,55 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	}
 }
 
-// The read cannot serve markdown or a token from a stored version written by another renderer.
-// It returns the room's markdown and token without rendering because the room already has a
-// whole rendering of the current version.
+// A version another renderer version stored holds that renderer's spelling of the document, which
+// need not be this build's: here the loose list with its first two items standing together
+// (respelledLooseList), where this build renders the room's tree with every item apart
+// (looseList). Stamped with this build's renderer version, that version is served as it is stored,
+// since the document still stands where it was written. Stamped with an older renderer version, as
+// every version stored before this renderer shipped is, or with a newer one, as a version can be
+// while a release rolls or after a rollback, its markdown and token are not served (storedText):
+// the read returns this build's rendering of the room and the room's token without rendering,
+// because the room already has a whole rendering of the current version.
 func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testing.T) {
 	// Not parallel: it records every document render the process makes in the package variable
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	const written = "The quick brown fox.\n"
-	seedSettledDocument(t, service, artifactID, written)
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		update artifact_versions set renderer_version = $2 where artifact_id = $1
-	`, artifactID, pmdoc.RendererVersion+1); err != nil {
-		t.Fatalf("stamp the version with another renderer version: %v", err)
-	}
+	// the tests beside it. Its subtests run one after the other, each with a service of its own and
+	// a recorder that its cleanup takes away when the subtest ends.
+	for _, version := range []struct {
+		name     string
+		renderer int
+	}{
+		{"an older renderer version stored the version", pmdoc.RendererVersion - 1},
+		{"a newer renderer version stored the version", pmdoc.RendererVersion + 1},
+	} {
+		t.Run(version.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedSettledDocument(t, service, artifactID, looseList)
+			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
+			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
+				t.Fatalf("with this build's renderer version the read answered %q (%v), want the stored %q",
+					markdown, err, respelledLooseList)
+			}
+			respellLatestVersion(t, service.store, artifactID, respelledLooseList, version.renderer)
 
-	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
-	counted := len(renders())
-	if err != nil {
-		t.Fatalf("read the document's text: %v", err)
-	}
-	if markdown != written {
-		t.Fatalf("the read answered %q, want %q", markdown, written)
-	}
-	if token == "" {
-		t.Fatal("the read answered no document token")
-	}
-	if counted != storedTextReadRendersUnserved {
-		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+			renders := countRenders(t)
+			markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+			counted := len(renders())
+			if err != nil {
+				t.Fatalf("read the document's text: %v", err)
+			}
+			if markdown != looseList {
+				t.Fatalf("the read answered %q, want this build's rendering %q rather than the stored %q",
+					markdown, looseList, respelledLooseList)
+			}
+			if token == "" {
+				t.Fatal("the read answered no document token")
+			}
+			if counted != storedTextReadRendersUnserved {
+				t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+			}
+		})
 	}
 }
 

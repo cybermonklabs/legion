@@ -276,7 +276,7 @@ func (r *repositories) servesLocked(repo ghrepo.Repository) bool {
 // under the name resolved carries and then the other name of the configured pair that names it
 // (ghrepo.Under), so an issue resolved to the repository as it was is recorded on the one GitHub
 // holds now, under one name: Resolution.Repo and Resolution.GitHubRepo agree, as a record demands
-// (record.Store.PutIssue). A name no preparation has recorded a read for answers false: the
+// (record.Store.PutStanding). A name no preparation has recorded a read for answers false: the
 // preparation of an issue admission would record on it reads GitHub (prepareRead), or, in the
 // boot's listing, leaves it for the recovery to read (leaveForRecovery), and the issue is
 // recorded or refused on what GitHub says then.
@@ -525,32 +525,35 @@ func cacheView(cache sandbox.CacheStatus) api.CacheView {
 
 // checkWebhookApp is why Dispatch's GitHub App, the one GitHub sends repo's webhook events through
 // to Envoy, is not known to be installed on repo, "" when Dispatch answers that it is: not
-// installed, the check failed, or a Dispatch older than the check answers its route 404.
-func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) string {
+// installed, the check failed, or a Dispatch older than the check answers its route 404. Only a
+// failed lookup returns an error: a confirmed missing App and an older route are refusals.
+func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) (string, error) {
 	installed, err := client.WebhookAppInstalled(ctx, repo.String())
 	switch {
 	case dispatch.Missing(err):
-		return "this Dispatch does not answer the webhook App check"
+		return "this Dispatch does not answer the webhook App check", nil
 	case err != nil:
 		// legion state serves the gap's reason, so Dispatch's error is kept as any far side's
 		// error text is.
-		return "the webhook App check failed: " + storetext.FarSideError(err.Error())
+		return "the webhook App check failed: " + storetext.FarSideError(err.Error()), err
 	case !installed:
-		return fmt.Sprintf("Dispatch's GitHub App is not installed on %s: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", repo)
+		return fmt.Sprintf("Dispatch's GitHub App is not installed on %s: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", repo), nil
 	}
-	return ""
+	return "", nil
 }
 
 // checkWebhookAppOn asks Dispatch whether its webhook App is installed on repo (checkWebhookApp),
-// bounded by reads().attempt, and keeps the answer for repo (repositories.keepWebhookAnswer). A
-// check ctx's end cut short answered for the stop, not for Dispatch, so it keeps nothing.
-func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Repository) {
+// bounded by reads().attempt, and keeps its diagnostic for repo (repositories.keepWebhookAnswer).
+// It returns that same lookup's diagnostic and error. A check ctx's end cut short answered for the
+// stop, not for Dispatch, so it keeps nothing.
+func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Repository) (string, error) {
 	check, cancel := context.WithTimeout(ctx, w.reads().attempt)
-	gap := checkWebhookApp(check, w.dispatch, repo)
+	gap, err := checkWebhookApp(check, w.dispatch, repo)
 	cancel()
 	if ctx.Err() == nil {
 		w.repositories.keepWebhookAnswer(repo, gap)
 	}
+	return gap, err
 }
 
 // repositoryReadBounds are the bounds of the runtime's reads of GitHub and Dispatch for a
@@ -611,7 +614,9 @@ const repositoryReads = 8
 // per repository, since an owner's installation may cover only some of its repositories), one after
 // the other, each bounded by reads().attempt, and reads on past a read that fails: apps holds
 // each read that answered, and unread is why the reads did not answer for name, naming the first
-// role App whose read failed, "" when every one answered.
+// role App whose read failed, "" when every one answered. Under github_apps.one_app_for_both_roles
+// (oneApp) both roles are one App, whose one installation covers name or not for both, so it reads
+// the implement App's alone (distinctApps) and answers the review role with that read.
 //
 // A name a configured pair holds is read under that name alone, following no redirect
 // (InstalledUnder): GitHub redirects the name a transfer moved a repository away from to where the
@@ -625,7 +630,7 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 	if _, paired := w.repositories.renames.Partner(name.String()); paired {
 		installed = w.installs.InstalledUnder
 	}
-	for _, role := range appauth.Roles {
+	for _, role := range distinctApps(w.oneApp) {
 		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
 		answered, err := installed(read, role, name)
 		cancel()
@@ -639,6 +644,9 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 			unread = fmt.Sprintf("the %s App's installation on %s could not be read: %s", role, name, storetext.FarSideError(err.Error()))
 		}
 	}
+	if w.oneApp {
+		apps.review = apps.implement
+	}
 	return apps, unread
 }
 
@@ -647,15 +655,19 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 // installation reads answered; read, GitHub's name and default branch of the repository read, where
 // that read answered or a record's branch was served in its place; limited, the read GitHub's rate
 // limit refused with no branch served in its place, nil for any other answer; and readError, why
-// the reads did not answer for the name, "" where every read made answered. changed is whether the
-// name's entry changed (keepRead), so a bad answer is logged once and not at every read again.
+// GitHub reads did not answer for the name, "" where every read made answered. changed is whether
+// the name's entry changed (keepRead), so a bad answer is logged once and not at every read again.
+// webhookApp and webhookError are the diagnostic and error from this preparation's own webhook
+// lookup, separate from readError because the webhook check never refuses repository admission.
 type nameAnswer struct {
-	under     ghrepo.Repository
-	missing   []appauth.AppRole
-	read      ghbranch.Repository
-	limited   *limitedRead
-	readError string
-	changed   bool
+	under        ghrepo.Repository
+	missing      []appauth.AppRole
+	read         ghbranch.Repository
+	limited      *limitedRead
+	readError    string
+	changed      bool
+	webhookApp   string
+	webhookError error
 }
 
 // refusal is why the name cannot be worked now, "" where it can: each role App GitHub answered is
@@ -718,7 +730,7 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 				if strings.EqualFold(read.Name.String(), under.String()) {
 					checked = read.Name
 				}
-				w.checkWebhookAppOn(ctx, checked)
+				answer.webhookApp, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
 			}
 		}
 	}
@@ -911,7 +923,7 @@ func (w *workflowRuntime) rereadBadAnswers(ctx context.Context) {
 	reread, recheck, _ := w.repositories.badLive()
 	branches := w.onceRecordedBranches(ctx)
 	eachRepository(reread, func(repo ghrepo.Repository) { _, _ = w.prepareLive(ctx, repo, branches) })
-	eachRepository(recheck, func(served ghrepo.Repository) { w.checkWebhookAppOn(ctx, served) })
+	eachRepository(recheck, func(served ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, served) })
 	if w.backfillPending.Load() {
 		w.backfillLater(ctx)
 	}
@@ -1223,7 +1235,7 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 		}
 		return err
 	}
-	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { w.checkWebhookAppOn(ctx, repo) })
+	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, repo) })
 	return nil
 }
 
@@ -2660,11 +2672,14 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // An unrecorded root in triage that carries the label also has its Dispatch event log read, from
 // its start, for who set the label (labelSetter, intake.DispatchIssue.LabelSetter): a person's
 // label queues the root through the outbox, a session's wakes the controller as today, and the
-// event that reaches the daemon says the label is there, not who put it there. It is one paged
-// read per such event, outside the fact lock as the rest of the preparation reads. A failed read
-// fails the preparation, so the event is delivered again; a log that does not decode fails it at
-// every delivery, so the intake gives the event up at its bound. A recorded root a person moved
-// back to triage is never queued again, so its log is not read.
+// event that reaches the daemon says the label is there, not who put it there. So does an
+// admission event whose current view shows such a root: the view stands for the event of the move
+// back to triage, which then arrives outdated and changes nothing
+// (intake.DispatchIssue.OutdatedBy). It is one paged read per such event, outside the fact lock as
+// the rest of the preparation reads. A failed read fails the preparation, so the event is
+// delivered again; a log that does not decode fails it at every delivery, so the intake gives the
+// event up at its bound. A recorded root a person moved back to triage is never queued again, so
+// its log is not read.
 func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, true)
 }
@@ -2678,12 +2693,39 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 // prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
 // reading other roots' chains again, only when observe is set: release_children's child is that
-// view already.
+// view already. It first applies, in order, the Dispatch events of an earlier status write a
+// caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
+// them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
-	recorded, err := w.recordOf(ctx, issue.Key)
-	if err != nil {
-		return issue, err
+	var recorded *record.Issue
+	var pending *intake.OwnWritePending
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		return err
+	}); err != nil {
+		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
 	}
+	if pending != nil {
+		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
+			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		}); err != nil {
+			return issue, err
+		}
+		var err error
+		if recorded, err = w.recordOf(ctx, issue.Key); err != nil {
+			return issue, err
+		}
+	}
+	return w.prepareIssueOn(ctx, issue, recorded, observe)
+}
+
+// prepareIssueOn is prepareIssue's preparation of issue once recorded is its record as it stands.
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
+	var err error
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
@@ -2712,6 +2754,16 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		event := issue
 		issue = intake.ObservedIssue(now)
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
+		// The view may show the root back in triage with the label, a person's move after the
+		// event: it is then the labelled triage root an event of that move would be, so it carries
+		// who set the label as such an event does, and a person's label queues the handover from the
+		// view. The move's own event comes at the view's sequence or below it, and intake marks it
+		// outdated (intake.DispatchIssue.OutdatedBy), so it queues nothing.
+		if issue.LabelledTriageRoot() {
+			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
+				return issue, err
+			}
+		}
 	}
 	prepared, err := w.prepareUnrecorded(ctx, issue, false)
 	if err != nil {

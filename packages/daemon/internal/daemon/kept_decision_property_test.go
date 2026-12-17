@@ -236,11 +236,11 @@ type keptPublisher struct {
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(topic, message, payload, key, false)
+	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
 func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, payload, key, true)
+	return false, p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -1193,8 +1193,9 @@ func (r *keptRun) restart() {
 		RefreshGate:    supervise.NewRefreshGate(0),
 		// The supervisor runs on the run's own mark (r.ctx), and each goroutine a machine starts —
 		// a timer's firing, a prompt's send, whose outcome is a delivery write — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). Without it every such goroutine
-		// would share the run's mark (Machine.worker) and collide with the run's own reads.
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). Without it every
+		// such goroutine would share the run's mark (Machine.worker) and collide with the run's own
+		// reads.
 		Worker: store.ForConcurrentWorker,
 	}
 	r.t.Cleanup(sup.stop)
@@ -1210,9 +1211,9 @@ func (r *keptRun) restart() {
 		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
 		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
 		project: "legion", stateDir: r.stateDir, now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
-		},
+		}},
 	}
 	if len(unfinished) > 0 {
 		boot := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
@@ -1803,13 +1804,14 @@ func (r *keptRun) handsOverEveryMember() bool {
 	return r.root.issue.Lingers() && r.root.issue.Status == "done"
 }
 
-// pullRequestOpen is whether the record holds an open pull request for key, which is the one fact
-// the narrow rule reads that record.Issue does not carry (record.Store.PullRequest).
+// pullRequestOpen is whether the record holds an open pull request for key's merge, the pull request
+// of the task that merges (record.Store.MergePullRequest), which is the one fact the narrow rule
+// reads that record.Issue does not carry.
 func (r *keptRun) pullRequestOpen(key string) bool {
 	var pr *record.PullRequest
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequest(r.ctx, tx, key)
+		pr, err = r.records.PullRequestOnBranch(r.ctx, tx, key, claim.IssueBranch(key))
 		return err
 	}); err != nil {
 		r.fatalf("read the pull request of %s: %v", key, err)
@@ -3526,8 +3528,11 @@ func (r *keptRun) unblockAndPromote() {
 	r.tracef("quiesce: %s is finished and the line promoted; last-row=%d", keptBlocker, r.lastRow())
 }
 
-// readRank answers admission's committed request without running an extra modeled step.
+// readRank settles the owed pass and its rank asks without running an extra modeled step.
 func (r *keptRun) readRank() error {
+	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
+		return err
+	}
 	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
 }
 
@@ -4085,9 +4090,12 @@ func (r *keptRun) putIssue(issue record.Issue) {
 	}
 }
 
+// putIssueErr seeds issue standing at its phase (seedIssueAt), which moves its task and its runs
+// where an earlier seed of it stood elsewhere.
 func (r *keptRun) putIssueErr(issue record.Issue) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(r.ctx, tx, issue)
+		_, err := seedIssueAt(r.ctx, tx, r.records, issue, issue.Phase)
+		return err
 	})
 }
 

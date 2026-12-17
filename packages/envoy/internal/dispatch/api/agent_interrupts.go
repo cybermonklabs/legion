@@ -114,6 +114,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}
+	warnOfALoneCR(r, "turn_id", input.TurnID)
 	if s.deps.AgentStream == nil {
 		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
@@ -153,6 +154,10 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
+	// The stop reaches the session through the agent stream, a frame with no event, and a write's
+	// recipients are read from its events alone (recordWithdrawals appends one only for a message
+	// the session withdrew), so the answer cannot name who the write reaches.
+	partialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
@@ -300,7 +305,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	if recordError {
 		attrs = append(attrs, slog.Bool("record_error", true))
 	}
-	slog.LogAttrs(ctx, slog.LevelInfo, message, attrs...)
+	s.log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks

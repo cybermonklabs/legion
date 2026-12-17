@@ -589,9 +589,9 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 // sharedRepository), and so can every line jj prints of the role's files. So the daemon quotes it
 // as data wherever it keeps it (the Legion reviewer's point 14 on R6's review fixes): in the
 // workspace-kept notice to the issue's architect, which the controller is told to publish where it
-// gets the notice in the architect's place (skills/legion-controller's wakes reference), in the
-// hold record's detail, and in the round's notices. Here the error holds a line a role wrote after
-// a newline, which no notice or hold may hold as a line of its own: each holds the error quoted
+// gets the notice in the architect's place, in the hold record's detail, and in the round's
+// notices. Here the error holds a line a role wrote after a newline, which no notice or hold may
+// hold as a line of its own: each holds the error quoted
 // (strconv.Quote), and no newline.
 //
 // the_kept_notice_and_the_hold: the launcher of a pod no role runs in refuses the read.

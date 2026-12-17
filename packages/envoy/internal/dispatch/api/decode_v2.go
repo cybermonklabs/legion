@@ -86,6 +86,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -172,8 +173,6 @@ type v2Request struct {
 	// values are the query's values by key, as the decoder accepted them, a comma list split into
 	// its members: what an authority rule on a query value reads (gateV2Authorities).
 	values map[string][]string
-	// session is the query's `session`, trimmed, and "" where it names none.
-	session string
 	// body is the decoded body: a value of the row's Body.Type, or of the arm a union's
 	// discriminating member picked. Nil until the body has been read, and for a row with none.
 	body any
@@ -268,12 +267,23 @@ func v2Upload(r *http.Request) *uploadFile {
 // requestSession is the session r names in its `session` query parameter, trimmed, "" where it
 // names none: on a route the decoder reads, the one it decoded (R4); on every other - a route of
 // the v1 table, a test hook, a row of the INFRA-979 tree - the raw query's, as it always was
-// (actingPerson, resolveIDPrefixes).
+// (resolveIDPrefixes, v2_threads.go).
 func requestSession(r *http.Request) string {
+	return strings.TrimSpace(requestSessionSent(r))
+}
+
+// requestSessionSent is r's `session` query parameter as the caller sent it, before the trim
+// requestSession makes: the first value the decoder read on a route it reads, else the raw
+// query's. A write that stores the session warns of a lone carriage return in this raw value,
+// before a trim could remove it (actingPerson).
+func requestSessionSent(r *http.Request) string {
 	if request, decoded := decodedV2(r); decoded {
-		return request.session
+		if values := request.values["session"]; len(values) > 0 {
+			return values[0]
+		}
+		return ""
 	}
-	return strings.TrimSpace(r.URL.Query().Get("session"))
+	return r.URL.Query().Get("session")
 }
 
 // v2Bound reports whether the rules of /api/v2 bind route: a routeRow's mount at /api/v2, but a
@@ -499,14 +509,36 @@ var (
 // compileV2Query reads a row's Query into the schema the decoder reads requests by, and refuses a
 // declaration it cannot read: among them a `renders` tag on two fields, or on a query that takes
 // no limit (compileQueryField refuses one on a field that is no list, or naming a member its enum
-// does not hold).
+// does not hold). Its answer for a type is read once (compiledQueries) and shared by every caller,
+// so no caller writes to the schema it answers.
 func compileV2Query(query any) (v2QuerySchema, error) {
 	if query == nil {
 		return v2QuerySchema{}, nil
 	}
 	typ := reflect.TypeOf(query)
+	if read, ok := compiledQueries.Load(typ); ok {
+		return read.(compiledQuery).schema, read.(compiledQuery).err
+	}
+	schema, err := compileV2QueryType(typ)
+	read, _ := compiledQueries.LoadOrStore(typ, compiledQuery{schema: schema, err: err})
+	return read.(compiledQuery).schema, read.(compiledQuery).err
+}
+
+// compiledQueries holds compileV2Query's answer for each query type it has read. Every server
+// builds a decoder for each row it mounts, and reads each row's query again for its route index
+// and for undecodableRoutes, so one process would read each type many times over.
+var compiledQueries sync.Map
+
+// compiledQuery is one query type's schema, or the refusal of its declaration.
+type compiledQuery struct {
+	schema v2QuerySchema
+	err    error
+}
+
+// compileV2QueryType is compileV2Query for the type of a query that is not nil.
+func compileV2QueryType(typ reflect.Type) (v2QuerySchema, error) {
 	if typ.Kind() != reflect.Struct {
-		return v2QuerySchema{}, fmt.Errorf("%T is no struct: a query is a zero value of a struct whose fields carry query tags", query)
+		return v2QuerySchema{}, fmt.Errorf("%s is no struct: a query is a zero value of a struct whose fields carry query tags", typ)
 	}
 	schema := v2QuerySchema{typ: typ}
 	if err := schema.collect(typ, nil); err != nil {
@@ -723,7 +755,6 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		if len(sessions) > 1 {
 			return r, errorf(apicode.InvalidQuery, "session is given %d times; it names one session", len(sessions))
 		}
-		decoded.session = strings.TrimSpace(sessions[0])
 		decoded.values["session"] = sessions
 	}
 	if d.query.typ != nil {

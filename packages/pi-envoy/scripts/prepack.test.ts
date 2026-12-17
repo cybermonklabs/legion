@@ -4,8 +4,10 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync 
 import { chmod, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
-import { outsideModuleDirectory, shellQuote } from "@legion/pi-shared/test/test-paths";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
@@ -53,16 +55,15 @@ describe("omp.skills / prepack manifest contract", () => {
     test("are exactly this plugin's partition: the Dispatch and Envoy skills every session uses", () => {
       expect(readdirSync(staged).sort()).toEqual([
         "agent-secrets",
-        "approval-review",
         "asd-ste100",
-        "dispatch",
+        "asking-well",
         "dispatch-first",
         "dispatch-writing-specs",
         "envoy",
-        "outside-message",
         "plain-words",
         "thermonuclear-code-quality",
         "thermonuclear-deep-review",
+        "using-dispatch",
       ]);
     });
   });
@@ -107,10 +108,12 @@ describe("the dispatch CLI the package ships", () => {
   describe("the packed tarball", () => {
     // Packed the way the release packs (scripts/e2e/lib/pack-plugin.sh), so this is the tarball an
     // installed plugin unpacks.
-    // The unpacked bin/dispatch runs its bundle with bun, so the directory's path holds no '?'; and
+    // The unpacked bin/dispatch runs its bundle with bun, so its path holds no '?' or '\'; and
     // it sits outside the repository, so the bundle resolves no package from the repository's
-    // node_modules and the row reads only what the tarball carries (test-paths.ts).
-    const work = outsideModuleDirectory("pi-envoy-pack-");
+    // node_modules and the row reads only what the tarball carries (`bunModuleRoot`).
+    const work = temporaryDirectory("pi-envoy-pack", {
+      root: bunModuleRoot({ outsideRepository: true }),
+    });
     let tarball = "";
     let unpacked = "";
     // The PATH bin/dispatch runs under: its `bun` is this Bun with auto-install off
@@ -240,28 +243,6 @@ describe("the dispatch CLI the package ships", () => {
         stderr: help.stderr.toString(),
         usage: help.stdout.toString().startsWith("Usage: dispatch "),
       }).toEqual({ exitCode: 0, stderr: "", usage: true });
-    });
-
-    test("carries AskGate's prompt files inlined, so no session reads them from disk", async () => {
-      // The prompts are imported `with { type: "text" }` and inlined by `bun build`; `files` ships
-      // only dist and bin, so a prompt that failed to inline would leave the gate with no text at all.
-      const bundle = await readFile(path.join(unpacked, "dist/envoy.js"), "utf8");
-      const askgate = path.join(PACKAGE_ROOT, "extensions/askgate");
-      for (const prompt of [
-        "askgate-system.md",
-        "askgate-request.md",
-        "askgate-upload.md",
-        "rules.md",
-        "rule-check-system.md",
-        "rule-check.md",
-        "rule-check-request.md",
-      ]) {
-        // The bundle holds each prompt as a JavaScript string, so one long line of it is the probe.
-        const [line] = readFileSync(path.join(askgate, prompt), "utf8")
-          .split("\n")
-          .filter((text) => text.trim().length > 40);
-        expect({ prompt, inlined: bundle.includes(line) }).toEqual({ prompt, inlined: true });
-      }
     });
   });
 });

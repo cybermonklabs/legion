@@ -704,9 +704,10 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	}
 }
 
-// Every role of the daemon is inside the rule, read from claim.Roles so that a role added to the
-// daemon fails this test until somebody decides where it stands. Five of them are reached as the
-// role of the phase their issue stands in (workflow.RoleFor, record.AtWork); the architect is
+// Every role of Legion's is inside the rule. It is read from claim.Roles, so a role added to Legion
+// fails this test until somebody decides where it stands. Deployment roles are covered by
+// step_role_test.go through their stored runs. Five of Legion's are reached as the role of the
+// default line's phase (recordtest.LineRole, record.AtWork); the architect is
 // reached by a reading of its own, which is wider at admitted and narrower everywhere else
 // (workflow.ArchitectAtWork):
 //
@@ -718,8 +719,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 //   - the one claim that reach leaves out is a child's own sub-architect, whose start carries no
 //     task and raises no entry and which workflow.ArchitectHears answers false for.
 //
-// Each role is seeded behind the entry its phases row names and read for the one start the rule
-// writes it, so "inside the rule" is what the pass does rather than a list.
+// A worker's entry is its run's; an architect's is its own phases row's.
 func TestTheArchitectSweepRoleTotalityCoversEveryRoleOfClaimRoles(t *testing.T) {
 	t.Parallel()
 	// reached is where each role is put at work: the phase its issue stands in, and the keys of
