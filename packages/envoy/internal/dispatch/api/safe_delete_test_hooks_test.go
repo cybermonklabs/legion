@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -207,20 +208,28 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true})
 	const path = "/api/v1/artifacts/_test/safe-delete"
 	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
-	set := map[string]any{"store_delay_ms": 5, "hold_off_artifact": document, "fail_next_append": document, "settlement_commit_pause": document}
-	switches := deps.SafeDeleteHooks
-	// paused is whether the switches hold a settlement of the document: one that waits a moment
-	// ends with its context still waiting.
-	paused := func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		defer cancel()
-		switches.AwaitSettlementCommit(ctx, document)
-		return ctx.Err() != nil
+	set := map[string]any{
+		"store_delay_ms": 5, "hold_off_artifact": document, "fail_next_append": document,
+		"settlement_commit_pause": document, "parked_append_pause": document,
 	}
+	switches := deps.SafeDeleteHooks
+	// pausedAt is whether the switches hold the document at await, one of their pauses: one that
+	// waits a moment ends with its context still waiting.
+	pausedAt := func(await func(*safedeletehooks.Switches, context.Context, string)) func() bool {
+		return func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			await(switches, ctx, document)
+			return ctx.Err() != nil
+		}
+	}
+	paused := pausedAt((*safedeletehooks.Switches).AwaitSettlementCommit)
+	appendPaused := pausedAt((*safedeletehooks.Switches).AwaitParkedAppend)
 	for member, took := range map[string]func() bool{
 		"hold_off_artifact":       func() bool { return !switches.HoldOn(document) },
 		"fail_next_append":        func() bool { return switches.FailNextAppend(document) },
 		"settlement_commit_pause": paused,
+		"parked_append_pause":     appendPaused,
 	} {
 		t.Run(member, func(t *testing.T) {
 			for _, value := range []string{"notes.md", document[:35]} {
@@ -234,9 +243,9 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 				if code, text := refusalOf(t, refused); code != "INVALID_BODY" || !strings.Contains(text, member) {
 					t.Errorf("PUT of %s %q was refused %s %q, want INVALID_BODY naming %s", member, value, code, text, member)
 				}
-				if switches.StoreDelay() != 5*time.Millisecond || switches.HoldOn(document) || !paused() || !switches.FailNextAppend(document) {
-					t.Errorf("after the refused PUT of %s %q the switches read store delay %v, hold on %t, settlement paused %t; want the PUT before it kept: 5ms, false, true, the next append failing",
-						member, value, switches.StoreDelay(), switches.HoldOn(document), paused())
+				if switches.StoreDelay() != 5*time.Millisecond || switches.HoldOn(document) || !paused() || !appendPaused() || !switches.FailNextAppend(document) {
+					t.Errorf("after the refused PUT of %s %q the switches read store delay %v, hold on %t, settlement paused %t, parked append paused %t; want the PUT before it kept: 5ms, false, true, true, the next append failing",
+						member, value, switches.StoreDelay(), switches.HoldOn(document), paused(), appendPaused())
 				}
 			}
 			upper := strings.ToUpper(document)
