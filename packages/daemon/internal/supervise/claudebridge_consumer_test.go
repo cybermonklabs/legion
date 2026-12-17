@@ -590,7 +590,7 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 			case tc.stop:
 				stopAnswer := readInboxAnswer(t, stopReader)
 				if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
-					t.Fatalf("stop answer: %+v, withdrawing %s, want stopped withdrawing [dispatch-next]", stopAnswer, withdrawnOf(stopAnswer))
+					t.Fatalf("stop answer: %+v, withdrawing %s, want stopped withdrawing [dispatch-next]; the bridge logged:\n%s", stopAnswer, withdrawnOf(stopAnswer), r.h.logs.String())
 				}
 				if personAnswer := readInboxAnswer(t, personReader); personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
 					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
