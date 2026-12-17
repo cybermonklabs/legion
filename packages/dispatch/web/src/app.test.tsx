@@ -13,7 +13,9 @@ import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import * as liveSocket from "./api/live-socket";
 import { liveSocketFor } from "./api/live-socket";
+import { myRepliesCountQuery } from "./api/queries";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
@@ -42,6 +44,69 @@ import * as rum from "./lib/rum";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+// The shell draws the page inside it, so an answer that draws the shell again draws the whole page
+// again - the Inbox's long thread with it, for most of a second. The Inbox number's reads answer
+// on every event that moves a count: the number they make is drawn again, and the shell is not.
+test("an answer of the Inbox number's reads draws the number again and not the shell around the page", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  // The desktop shell, whose sidebar draws the Inbox number.
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const sockets = installFakeLiveSockets();
+  const shellDraws = spyOn(liveSocket, "useLiveSocketPill");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(myRepliesCountQuery().queryKey)).toBeDefined()
+    );
+    expect(shellDraws).toHaveBeenCalled();
+    const drawn = shellDraws.mock.calls.length;
+    const unread = queryClient.getQueryData<number>(myRepliesCountQuery().queryKey) ?? 0;
+    act(() => {
+      queryClient.setQueryData(myRepliesCountQuery().queryKey, unread + 7);
+    });
+    expect(shellDraws).toHaveBeenCalledTimes(drawn);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    shellDraws.mockRestore();
+    whoAmI.mockRestore();
+    window.matchMedia = originalMatchMedia;
+    listIssues.mockRestore();
+    listProjects.mockRestore();
+    getMyState.mockRestore();
+    getInbox.mockRestore();
+    queryClient.clear();
+  }
 });
 
 test("signing out shows the sign-in page without a reload and ends the event feed's socket", async () => {

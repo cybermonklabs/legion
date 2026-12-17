@@ -148,12 +148,24 @@ export function threadKind(thread: MyReplyRow): InboxThreadKind {
   return thread.kind === "agent" ? "agent" : "reply";
 }
 
+/** The owner `threadOwner` answered for each issue and document a row names. A read that answers
+ *  again keeps each unchanged issue and document as it was, so the rows of every read name one
+ *  owner, and a reply drawn again only when its props change (`AskThread`'s `AskReply`) is not
+ *  drawn again whenever the row of its thread is. */
+const owners = new WeakMap<object, OpenAskOwner>();
+
 /** The issue or project document a thread belongs to, or null for an Agent row, which belongs
  *  to neither: its thread is a message the reader sent a session. */
 export function threadOwner(thread: MyReplyRow): OpenAskOwner | null {
   if (thread.kind === "agent") return null;
-  if (thread.issue !== undefined) return { issue: thread.issue };
-  return thread.document === undefined ? null : { document: thread.document };
+  const { document, issue } = thread;
+  if (issue !== undefined) return keptOwner(issue, owners.get(issue) ?? { issue });
+  return document === undefined ? null : keptOwner(document, owners.get(document) ?? { document });
+}
+
+function keptOwner(named: object, owner: OpenAskOwner): OpenAskOwner {
+  owners.set(named, owner);
+  return owner;
 }
 
 /**
