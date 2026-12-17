@@ -2788,7 +2788,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "sixth"
     | "seventh"
     | "eighth"
-    | "twelfth",
+    | "twelfth"
+    | "deleted run",
     number
   >;
   const results: {
@@ -3277,6 +3278,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         seventh: 0,
         eighth: 0,
         twelfth: 0,
+        "deleted run": 0,
       };
       const tally = (entries: Iterable<string>) => {
         const counts = new Map<string, number>();
@@ -3396,6 +3398,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         readonly named?: keyof Cases;
         /** The eighth case's pair this token is in, of which exactly one stands. */
         readonly pair?: { readonly index: number; readonly first: boolean };
+        /** The deleted run this token is in, which stands whole or not at all. */
+        readonly group?: { readonly index: number; readonly first: boolean };
       };
       const eighths = new Set<number>();
       const pairOf = new Map<number, Slot["pair"]>();
@@ -3420,6 +3424,44 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         pairOf.set(Math.min(index, other), { first: true, index: pair });
         pairOf.set(Math.max(index, other), { first: false, index: pair });
       }
+      // v34's family of a deleted run, for Bob and Alice alone: a run of letters Bob deleted next
+      // to one another in the text he edited may come back whole, as at main, where a letter he
+      // kept stands right beside the run there and equals a letter of the run in look. A letter
+      // of the run that another case names keeps that case instead.
+      const groupOf = new Map<number, NonNullable<Slot["group"]>>();
+      if (carolSees === undefined && !edits.some(({ kind }) => kind === "undo")) {
+        const takenAt = (k: number) => letters.has(seedView[k] ?? "") && bobGone.has(seedView[k]);
+        let groups = 0;
+        for (let at = 0; at < seedView.length; at++) {
+          if (!takenAt(at)) continue;
+          let end = at;
+          while (takenAt(end + 1)) end++;
+          const run = seedView.slice(at, end + 1);
+          const runLooks = new Set(run.map((each) => looks.get(each)));
+          const keptBeside = (k: number) =>
+            keptByBob.has(seedView[k] ?? "") &&
+            letters.has(seedView[k]) &&
+            runLooks.has(looks.get(seedView[k]));
+          if (keptBeside(at - 1) || keptBeside(end + 1)) {
+            const members = run
+              .map((source) => aliceModel.indexOf(source))
+              .filter(
+                (index) =>
+                  index >= 0 &&
+                  !pairOf.has(index) &&
+                  !bothStand.has(aliceModel[index]) &&
+                  caseOf(aliceModel[index], index) === undefined
+              )
+              .sort((a, b) => a - b);
+            for (const [k, index] of members.entries()) {
+              groupOf.set(index, { first: k === 0, index: groups });
+            }
+            if (members.length > 0) groups++;
+            if (groups > 15) throw new Error("more deleted runs than the fit's state can hold");
+          }
+          at = end;
+        }
+      }
       const slots = aliceView.map(({ letter, look }, index): Slot | undefined => {
         const source = aliceModel[index];
         const pair = pairOf.get(index);
@@ -3429,6 +3471,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         }
         if (pair !== undefined) return { look, needed: false, pair };
         if (bothStand.has(source)) return { look, named: "eighth", needed: false };
+        const group = groupOf.get(index);
+        if (group !== undefined) return { group, look, named: "deleted run", needed: false };
         const named = caseOf(source, index);
         return named === undefined ? undefined : { look, named, needed: false };
       });
@@ -3589,11 +3633,29 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           const bit = slot?.pair === undefined ? 0 : 1 << slot.pair.index;
           const second = slot?.pair?.first === false;
           const firstStood = (paired & bit) !== 0;
-          if (j < slots.length && slot?.needed !== true && !(second && !firstStood)) {
+          // A deleted run's first letter decides for the rest: they stand with it or not at all.
+          const runBit = slot?.group === undefined ? 0 : 1 << (16 + slot.group.index);
+          const later = slot?.group?.first === false;
+          const runStood = (paired & runBit) !== 0;
+          if (
+            j < slots.length &&
+            slot?.needed !== true &&
+            !(second && !firstStood) &&
+            !(later && runStood)
+          ) {
             next.push([[i, j + 1, used, paired], false]);
           }
-          if (slot !== undefined && slot.look === read[i]?.look && !(second && firstStood)) {
-            next.push([[i + 1, j + 1, used, slot.pair?.first ? paired | bit : paired], true]);
+          if (
+            slot !== undefined &&
+            slot.look === read[i]?.look &&
+            !(second && firstStood) &&
+            !(later && !runStood)
+          ) {
+            const withPair = slot.pair?.first ? paired | bit : paired;
+            next.push([
+              [i + 1, j + 1, used, slot.group?.first ? withPair | runBit : withPair],
+              true,
+            ]);
           }
           for (const [k, each] of floating.entries()) {
             if ((used & (1 << k)) !== 0 || j < each.lo || j > each.hi) continue;
