@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,8 @@ var pausedAt = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 // seedPauseClaims is project legion as a pause finds it: an idle implementer of LEGION-208 and a
 // working tester of LEGION-209, which the pause stops; the architect of LEGION-208, whose session
 // an earlier end left queued, a failed reviewer and a retired merger, which run nothing to stop; the project's
-// controller, which the pause never stops; and an idle implementer of another project on the same
-// database, which is no claim of this one.
+// idle controller, which an operator's pause stops and the controller's own pause does not; and an
+// idle implementer of another project on the same database, which is no claim of this one.
 func seedPauseClaims(t *testing.T, st *Store) {
 	t.Helper()
 	for _, c := range []supervise.Claim{
@@ -122,11 +123,12 @@ func openPauseStops(t *testing.T, st *Store, pause int64) []PauseStop {
 }
 
 // The pause's transaction writes one stop row and one pause_stop outbox row for each live claim
-// of the project, and for none of the rest: not a claim already released, failed or retired, not
-// the controller's, and not another project's on the same database. The operator's pause queues
-// the controller's notice under the project's key. A second pause is refused with the pause that
-// stands and writes nothing.
-func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T) {
+// of the project, and for none of the rest: not a claim already released, failed or retired, and
+// not another project's on the same database. An operator's pause stops the controller as well
+// (design row 32: a person stops the controller by pausing its project). The operator's pause
+// queues the controller's notice under the project's key. A second pause is refused with the
+// pause that stands and writes nothing.
+func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -136,7 +138,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	if pause.ID == 0 || pause.Project != "LEGION" || !pause.Since.Equal(pausedAt) || pause.By.Kind != PauseByOperator || pause.Ended() {
 		t.Fatalf("pause = %+v, want an open pause of LEGION by the operator at %s", pause, pausedAt)
 	}
-	want := []claim.Token{"legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}
+	want := []claim.Token{claim.ControllerToken("legion"), "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}
+	slices.Sort(want)
 	if len(stops) != len(want) {
 		t.Fatalf("the pause asked to stop %+v, want %v", stops, want)
 	}
@@ -146,8 +149,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 		}
 	}
 	open := openPauseStops(t, st, pause.ID)
-	if len(open) != 2 || open[0].Claim != want[0] || open[1].Claim != want[1] || !open[0].AskedAt.Equal(pausedAt) {
-		t.Fatalf("open stops = %+v, want the two live claims asked at %s", open, pausedAt)
+	if len(open) != len(want) || open[0].Claim != want[0] || open[1].Claim != want[1] || open[2].Claim != want[2] || !open[0].AskedAt.Equal(pausedAt) {
+		t.Fatalf("open stops = %+v, want the three live claims asked at %s", open, pausedAt)
 	}
 
 	rows, err := st.Pool().Query(ctx, `select issue, payload from outbox where kind = 'supervise' order by id`)
@@ -164,7 +167,7 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 		stopRows = append(stopRows, row)
 	}
 	rows.Close()
-	if len(stopRows) != 2 {
+	if len(stopRows) != len(want) {
 		t.Fatalf("supervise rows = %d, want one pause_stop row per live claim", len(stopRows))
 	}
 	for i, row := range stopRows {
@@ -173,8 +176,14 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 			t.Fatalf("decode the stop row of %s: %v", row.Issue, err)
 		}
 		request := payload.(record.SuperviseRequest)
-		if request.Op != "pause_stop" || request.Pause != pause.ID || row.Issue != stops[i].Issue || request.Role != stops[i].Role {
-			t.Fatalf("stop row %d = %s %+v, want the pause_stop of %s's %s for pause %d", i, row.Issue, request, stops[i].Issue, stops[i].Role, pause.ID)
+		// A claim of no issue of this project, the controller's, is keyed by the project
+		// (pauseStopRow, as the daemon's pause.StopKey keys it).
+		key := stops[i].Issue
+		if project, _, _ := strings.Cut(key, "-"); project != "LEGION" {
+			key = "LEGION"
+		}
+		if request.Op != "pause_stop" || request.Pause != pause.ID || row.Issue != key || request.Role != stops[i].Role {
+			t.Fatalf("stop row %d = %s %+v, want the pause_stop of %s's %s for pause %d", i, row.Issue, request, key, stops[i].Role, pause.ID)
 		}
 	}
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice' and issue = 'LEGION'
@@ -195,8 +204,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	if got := pauseCount(t, st, `select count(*) from project_pauses`); got != 1 {
 		t.Fatalf("pauses = %d after the refusal, want the one that stands", got)
 	}
-	if got := pauseCount(t, st, `select count(*) from project_pause_stops`); got != 2 {
-		t.Fatalf("stops = %d after the refusal, want the first pause's two", got)
+	if got := pauseCount(t, st, `select count(*) from project_pause_stops`); got != 3 {
+		t.Fatalf("stops = %d after the refusal, want the first pause's three, the controller's among them", got)
 	}
 
 	read, found, err := st.OpenPause(ctx, "LEGION")
@@ -208,6 +217,45 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	}
 	if _, found, err := st.OpenPause(ctx, "INFRA"); err != nil || found {
 		t.Fatalf("OpenPause of another project = %t, %v; want none", found, err)
+	}
+}
+
+// Who made the pause decides whether it stops the controller (design row 32): an operator's pause
+// is a person stopping the project, the controller with it, so its transaction asks the
+// controller's live claim to stop as it asks every other; the controller's own pause leaves the
+// controller running, so that it can resume the project, and asks every other live claim alone.
+func TestAnOperatorsPauseStopsTheControllerAndTheControllersOwnPauseDoesNot(t *testing.T) {
+	t.Parallel()
+	controller := claim.ControllerToken("legion")
+	for _, tc := range []struct {
+		name      string
+		by        PauseActor
+		stopsCtrl bool
+	}{
+		{name: "an operator's pause", by: PauseActor{Kind: PauseByOperator}, stopsCtrl: true},
+		{name: "the controller's own pause", by: PauseActor{Kind: PauseByController, Session: "session-1"}, stopsCtrl: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			seedPauseClaims(t, st)
+			pause, stops, err := st.Pause(context.Background(), PauseRequest{Project: "LEGION", By: tc.by,
+				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow})
+			if err != nil {
+				t.Fatalf("pause LEGION as %s: %v", tc.by.Kind, err)
+			}
+			if got := pause.HoldsController(); got != tc.stopsCtrl {
+				t.Fatalf("the pause by %s holds the controller = %t, want %t", tc.by.Kind, got, tc.stopsCtrl)
+			}
+			asked := slices.ContainsFunc(stops, func(stop PauseStopClaim) bool { return stop.Claim == controller })
+			open := slices.ContainsFunc(openPauseStops(t, st, pause.ID), func(stop PauseStop) bool { return stop.Claim == controller })
+			if asked != tc.stopsCtrl || open != tc.stopsCtrl {
+				t.Fatalf("the pause by %s asked the controller to stop = %t with an open stop = %t, want %t", tc.by.Kind, asked, open, tc.stopsCtrl)
+			}
+			if len(stops) != 2+map[bool]int{true: 1}[tc.stopsCtrl] {
+				t.Fatalf("the pause by %s asked %d claims to stop (%+v), want the implementer and the tester, and the controller only for an operator", tc.by.Kind, len(stops), stops)
+			}
+		})
 	}
 }
 
@@ -269,8 +317,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if resumed.Pause.ID != pause.ID || !resumed.Pause.EndedAt.Equal(resumedAt) || resumed.Pause.EndedBy != operator {
 		t.Fatalf("resumed pause = %+v, want pause %d ended at %s by the operator", resumed.Pause, pause.ID, resumedAt)
 	}
-	if resumed.DeletedStopRows != 1 {
-		t.Fatalf("deleted stop rows = %d, want the implementer's, which had not run", resumed.DeletedStopRows)
+	if resumed.DeletedStopRows != 2 {
+		t.Fatalf("deleted stop rows = %d, want the implementer's and the controller's, which had not run", resumed.DeletedStopRows)
 	}
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'pause_stop' and issue = $1`, tester.Issue); got != 1 {
 		t.Fatalf("the tester's running stop row: %d left, want it kept to run to its end", got)
@@ -278,8 +326,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and issue = $1`, implementer.Issue); got != 0 {
 		t.Fatalf("the implementer's unrun stop row: %d left, want it deleted", got)
 	}
-	if len(resumed.Cancelled) != 2 || resumed.Cancelled[0].End != PauseStopCancelled || !resumed.Cancelled[0].EndedAt.Equal(resumedAt) {
-		t.Fatalf("cancelled stops = %+v, want both open stops cancelled at %s", resumed.Cancelled, resumedAt)
+	if len(resumed.Cancelled) != 3 || resumed.Cancelled[0].End != PauseStopCancelled || !resumed.Cancelled[0].EndedAt.Equal(resumedAt) {
+		t.Fatalf("cancelled stops = %+v, want the three open stops cancelled at %s, the controller's among them", resumed.Cancelled, resumedAt)
 	}
 	if open := openPauseStops(t, st, pause.ID); len(open) != 0 {
 		t.Fatalf("open stops after the resume = %+v; want none", open)

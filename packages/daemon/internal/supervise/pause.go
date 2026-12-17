@@ -25,19 +25,25 @@ import (
 )
 
 // pauseHolds is the open pause that holds this claim's launches and tasks, and whether one does:
-// the daemon's project is paused (Deps.Paused) and the claim is not the controller's
-// (claim.IsController), which is the one role a pause never holds. A claim of another project's
-// issue, which the operator's spawn makes under the daemon's own project token, is a session this
-// daemon runs, so the pause holds it as it holds every other claim.
+// the daemon's project is paused (Deps.Paused), or, for the controller's claim
+// (claim.IsController), paused by a pause that holds the controller too (Deps.PausedController:
+// an operator's), since the controller's own pause leaves it running to resume the project. A
+// claim of another project's issue, which the operator's spawn makes under the daemon's own
+// project token, is a session this daemon runs, so the pause holds it as it holds every other.
 func (m *Machine) pauseHolds() (int64, bool) {
-	return pauseHolding(m.deps.Paused, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
+	return pauseHolding(&m.deps, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
 }
 
 // pauseHolding is pauseHolds' rule, for a claim that is the project controller's or not: the open
-// pause paused (Deps.Paused) names, and whether one is open. It is apart from the machine so the
-// rule that says whether the gate paces a launch reads it too (PacedLaunch).
-func pauseHolding(paused func() (int64, bool), controller bool) (int64, bool) {
-	if paused == nil || controller {
+// pause the flag the claim reads names (Deps.Paused, or Deps.PausedController for the
+// controller's), and whether one is open. It is apart from the machine so the rule that says
+// whether the gate paces a launch reads it too (PacedLaunch).
+func pauseHolding(deps *Deps, controller bool) (int64, bool) {
+	paused := deps.Paused
+	if controller {
+		paused = deps.PausedController
+	}
+	if paused == nil {
 		return 0, false
 	}
 	pause, open := paused()

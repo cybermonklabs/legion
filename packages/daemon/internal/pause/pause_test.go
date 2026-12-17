@@ -485,8 +485,8 @@ func TestASecondPauseIsRefusedWithThePauseThatStands(t *testing.T) {
 	if got := count(t, r.st, `select count(*) from project_pauses`); got != 1 {
 		t.Fatalf("pauses = %d after the refusal, want the one that stands", got)
 	}
-	if got := count(t, r.st, `select count(*) from project_pause_stops`); got != 2 {
-		t.Fatalf("stops = %d after the refusal, want the first pause's two", got)
+	if got := count(t, r.st, `select count(*) from project_pause_stops`); got != 3 {
+		t.Fatalf("stops = %d after the refusal, want the first pause's three, the controller's among them", got)
 	}
 	if calls := r.effects.pausedCalls(); len(calls) != 1 {
 		t.Fatalf("Effects.Paused ran %d times, want once, for the first pause", len(calls))
@@ -519,7 +519,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 		t.Fatalf("pause with a live claim of another project's issue: %v", err)
 	}
 	calls := r.effects.pausedCalls()
-	if want := []claim.Token{foreign, implementer, tester}; len(calls) != 1 || !slices.Equal(tokens(calls[0].asked), want) {
+	if want := []claim.Token{claim.ControllerToken("legion"), foreign, implementer, tester}; len(calls) != 1 || !slices.Equal(tokens(calls[0].asked), want) {
 		t.Fatalf("Effects.Paused calls = %+v, want one asking %v", calls, want)
 	}
 	var project string
@@ -530,7 +530,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	if got := count(t, r.st, `select count(*) from outbox where issue = 'INFRA-5'`); got != 0 {
 		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: the outbox runs only LEGION's keys", got)
 	}
-	if request := superviseRow(t, r.st, "issue = 'LEGION'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
+	if request := superviseRow(t, r.st, "issue = 'LEGION' and payload->>'issue' = 'INFRA-5'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
 		request.Role != claim.RoleImplementer || request.Pause != pause.ID {
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
@@ -839,9 +839,9 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	line := paused[0]
 	claims, _ := line["claims"].([]any)
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "operator" || line["by_session"] != "" ||
-		line["reason"] != reason || line["stops"] != float64(2) ||
-		!slices.Equal(claims, []any{string(implementer), string(tester)}) || line["told_controller"] != true {
-		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking %s and %s to stop, with the controller told",
+		line["reason"] != reason || line["stops"] != float64(3) ||
+		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) || line["told_controller"] != true {
+		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop, with the controller told",
 			line, pause.ID, reason, implementer, tester)
 	}
 

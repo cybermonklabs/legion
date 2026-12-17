@@ -19,13 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// pauseFlag is the daemon's pause flag as a test drives it (Deps.Paused): the open pause's id, 0
-// while the project runs. clearAfterNextRead has it read the pause once more and none after, as a
-// resume that clears the flag between two reads of one decision leaves it.
+// pauseFlag is the daemon's pause flag as a test drives it (Deps.Paused, Deps.PausedController):
+// the open pause's id, 0 while the project runs, and whether an operator made it, which is the
+// pause that holds the controller too. clearAfterNextRead has it read the pause once more and none
+// after, as a resume that clears the flag between two reads of one decision leaves it.
 type pauseFlag struct {
-	mu    sync.Mutex
-	id    int64
-	clear bool
+	mu       sync.Mutex
+	id       int64
+	operator bool
+	clear    bool
 }
 
 func (f *pauseFlag) Paused() (int64, bool) {
@@ -38,10 +40,27 @@ func (f *pauseFlag) Paused() (int64, bool) {
 	return id, id != 0
 }
 
+// ControllerPaused is the open pause while an operator made it (Deps.PausedController).
+func (f *pauseFlag) ControllerPaused() (int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.operator {
+		return 0, false
+	}
+	return f.id, f.id != 0
+}
+
 func (f *pauseFlag) set(id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.id = id
+	f.id, f.operator = id, false
+}
+
+// setByOperator opens pause id as an operator's, which holds the controller too.
+func (f *pauseFlag) setByOperator(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.id, f.operator = id, true
 }
 
 func (f *pauseFlag) clearAfterNextRead() {
@@ -57,7 +76,7 @@ func pauseHarness(t *testing.T, c Claim, tune ...func(*Deps)) (*harness, *pauseF
 	h := newBareHarness(t)
 	h.token = c.Token
 	flag := &pauseFlag{}
-	h.deps.Paused = flag.Paused
+	h.deps.Paused, h.deps.PausedController = flag.Paused, flag.ControllerPaused
 	for _, set := range tune {
 		set(&h.deps)
 	}
@@ -438,20 +457,31 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 	})
 }
 
-// The controller is the one role the pause never holds: its launch runs while the project is
-// paused, and the gate posts no stop of it.
-func TestTheControllersLaunchRunsWhileTheProjectIsPaused(t *testing.T) {
+// The controller's own pause never holds the controller: its launch runs while the project is
+// paused, and the gate posts no stop of it, so the controller can resume the project. An
+// operator's pause holds it as it holds every other role (design row 32: a person stops the
+// controller by pausing its project): the gate holds its launch, runs nothing, and posts its stop.
+func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testing.T) {
 	controller := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
-	h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
-	flag.set(7)
-
-	h.must(RequestSpawn{Claim: h.token})
-
-	h.wantState(StateLaunching)
-	h.wantStarts(h.token, 1)
-	if h.armed(TimerPause) {
-		t.Fatal("the controller's launch posted a stop for the pause")
-	}
+	t.Run("the controller's own pause", func(t *testing.T) {
+		h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
+		flag.set(7)
+		h.must(RequestSpawn{Claim: h.token})
+		h.wantState(StateLaunching)
+		h.wantStarts(h.token, 1)
+		if h.armed(TimerPause) {
+			t.Fatal("the controller's launch under its own pause posted a stop for the pause")
+		}
+	})
+	t.Run("an operator's pause", func(t *testing.T) {
+		h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
+		flag.setByOperator(7)
+		h.must(RequestSpawn{Claim: h.token})
+		h.wantStarts(h.token, 0)
+		if !h.armed(TimerPause) {
+			t.Fatal("the controller's launch under an operator's pause posted no stop for the pause")
+		}
+	})
 }
 
 // No task leaves for a role but the controller while the project is paused (decision 8): the

@@ -620,7 +620,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		},
 		"internal/store Store.TreeLiveClaims 1": func() error { _, err := nowStore.TreeLiveClaims(ctx, "alpha", "ALPHA-1"); return err },
 		"internal/store liveClaimsOf 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := liveClaimsOf(ctx, tx, "alpha")
+			_, err := liveClaimsOf(ctx, tx, "alpha", true)
 			return err
 		}),
 		"internal/store pendingTreeClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {

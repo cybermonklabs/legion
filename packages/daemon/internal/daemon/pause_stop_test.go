@@ -96,12 +96,13 @@ func (r *pauseRig) pauseLegion() store.Pause {
 }
 
 // supervisor is an outbox's supervisor whose machines read the rig's pause flag
-// (supervise.Deps.Paused), as the daemon's own read the pause service's: a `pause_stop` row's stop
-// is decided against the pause that stands when the machine decides it.
+// (supervise.Deps.Paused, supervise.Deps.PausedController), as the daemon's own read the pause
+// service's: a `pause_stop` row's stop is decided against the pause that stands when the machine
+// decides it.
 func (r *pauseRig) supervisor() (*supervisor, *fake.Runtime) {
 	r.t.Helper()
 	sup, rt := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
-	sup.deps.Paused = r.pauses.service.Paused
+	sup.deps.Paused, sup.deps.PausedController = r.pauses.service.Paused, r.pauses.service.ControllerPaused
 	return sup, rt
 }
 
@@ -270,7 +271,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	if err := r.st.PutClaim(r.ctx, live); err != nil {
 		t.Fatalf("store the live claim of %s: %v", other, err)
 	}
-	if !pausable(live) {
+	if !pausable(live, held) {
 		t.Fatalf("the catch-up would ask no stop of %s, a live claim the daemon runs", foreign)
 	}
 
@@ -309,6 +310,80 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 		held.ID, string(foreign)).Scan(&project, &end); err != nil || project != "LEGION" || end != string(store.PauseStopStopped) {
 		t.Fatalf("the stop of %s = project %q ended %q, %v; want LEGION's stop ended stopped", foreign, project, end, err)
 	}
+}
+
+// A person stops the controller by pausing its project (design row 32): an operator's pause asks
+// the controller's live claim to stop as it asks every other role's, keyed by the project, and a
+// pause cuts no running turn, so the controller's stop row, run while the controller is in a turn,
+// waits for that turn; once the turn has ended the row ends its session, kept, and the claim
+// stands queued, the gate holding its start until the resume. The controller's own pause asks no
+// stop of the controller, which runs on to resume the project.
+func TestAnOperatorsPauseEndsTheControllersSessionAtItsTurnsEnd(t *testing.T) {
+	t.Parallel()
+	controller := claim.ControllerToken("legion")
+	stopRow := func(r *pauseRig) (record.OutboxRow, bool) {
+		row := record.OutboxRow{Kind: record.OutboxKindSupervise}
+		err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise' and issue = 'LEGION'
+			and payload->>'op' = 'pause_stop' and payload->>'role' = 'controller'`).Scan(&row.ID, &row.Issue, &row.Payload)
+		return row, err == nil
+	}
+	launched := func(t *testing.T, r *pauseRig) (*supervisor, *fake.Runtime, *supervise.Machine) {
+		sup, rt := r.supervisor()
+		r.pauses.supervisor = sup
+		machine := launchedClaimAs(t, sup, "", "", claim.RoleController, "ses-controller", controller)
+		if err := r.st.PutClaim(r.ctx, machine.Claim()); err != nil {
+			t.Fatalf("store the controller's claim: %v", err)
+		}
+		return sup, rt, machine
+	}
+
+	t.Run("the operator's pause", func(t *testing.T) {
+		t.Parallel()
+		r := newPauseRig(t)
+		sup, rt, machine := launched(t, r)
+		if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: controller}); err != nil {
+			t.Fatalf("the controller's turn starts: %v", err)
+		}
+		held := r.pauseLegion()
+		row, found := stopRow(r)
+		if !found {
+			t.Fatal("the operator's pause queued no stop row of the controller")
+		}
+		runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+			dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		if err := runner.execute(r.ctx, row); err == nil || !strings.Contains(err.Error(), "waits for the claim's turn to end") {
+			t.Fatalf("the controller's stop row in its turn = %v, want it to wait for the turn", err)
+		}
+		if c := machine.Claim(); c.State != supervise.StateWorking || len(rt.CallsOf("Suspend")) != 0 {
+			t.Fatalf("during its turn the controller is %s after %d stops, want working with none: a pause cuts no turn", c.State, len(rt.CallsOf("Suspend")))
+		}
+		if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: controller}); err != nil {
+			t.Fatalf("the controller's turn ends: %v", err)
+		}
+		if err := runner.execute(r.ctx, row); err != nil {
+			t.Fatalf("the controller's stop row after its turn: %v", err)
+		}
+		if c := machine.Claim(); c.State != supervise.StateQueued || c.Session != "ses-controller" || len(rt.CallsOf("Suspend")) != 1 {
+			t.Fatalf("after its turn the controller is %s on %q after %d stops, want queued, its session kept, stopped once", c.State, c.Session, len(rt.CallsOf("Suspend")))
+		}
+		var end string
+		if err := r.pool.QueryRow(r.ctx, `select coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
+			held.ID, string(controller)).Scan(&end); err != nil || end != string(store.PauseStopStopped) {
+			t.Fatalf("the pause's stop of the controller ended %q (%v), want stopped", end, err)
+		}
+	})
+	t.Run("the controller's own pause", func(t *testing.T) {
+		t.Parallel()
+		r := newPauseRig(t)
+		launched(t, r)
+		if _, _, err := r.st.Pause(r.ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByController, Session: "ses-controller"},
+			Reason: "the model provider is down", At: time.Now(), StopRow: pause.StopRow}); err != nil {
+			t.Fatalf("the controller pauses LEGION: %v", err)
+		}
+		if _, found := stopRow(r); found {
+			t.Fatal("the controller's own pause queued a stop row of the controller")
+		}
+	})
 }
 
 // waitingOnARowLock is whether a backend of this database waits for a lock another transaction

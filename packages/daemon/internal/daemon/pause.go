@@ -96,7 +96,8 @@ func newProjectPause(cfg config.Config, st *store.Store, w *workflowRuntime, clo
 }
 
 // Paused is the catch-up once a pause has committed and the flag is set (pause.Effects): every
-// live role of the project's machines but the controller's that the pause's
+// live role of the project's machines that held stops (pausable, the controller's only under an
+// operator's pause) and that the pause's
 // transaction did not name — a launch that passed the gate before the flag was set, a claim the
 // store held queued while its machine was already bringing it back — is asked to stop through
 // the store, a stop row and a `pause_stop` row each (store.Store.AskPauseStops), so a restart
@@ -122,7 +123,7 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 	var missed []store.PauseStopClaim
 	for _, m := range p.supervisor.supervised() {
 		c := m.Published()
-		if named[c.Token] || !pausable(c) {
+		if named[c.Token] || !pausable(c, held) {
 			continue
 		}
 		missed = append(missed, pauseStopClaimOf(c))
@@ -181,11 +182,11 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, e
 }
 
 // askBootStops is the boot's pass while the project is paused: once every
-// claim is restored, each live claim of the project but the controller's that the open pause has
-// asked no stop of — a role an earlier daemon launched before the pause reached it, or whose stop
+// claim is restored, each live claim of the project that the open pause stops (the controller's
+// under an operator's pause alone) and has asked no stop of — a role an earlier daemon launched before the pause reached it, or whose stop
 // it never queued — is asked to stop (store.Store.AskLivePauseStops). Its rows run once the
 // outbox's boot sweep starts the lanes, and the relaunches and the stale-plugin pass of this boot
-// meet the gate meanwhile, so the boot launches nothing but the controller.
+// meet the gate meanwhile, so the boot launches nothing the pause holds.
 //
 // The stops the pause still waits on are asked again at once as well (store.Store.ExpeditePauseStops):
 // a stop its claim answered in a turn waits on its row's bounded retry, up to pauseStopWait out,
@@ -219,11 +220,11 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error
 	})
 }
 
-// pausable is whether a pause stops c: a claim that is not gone (supervise.Claim.Gone) and is not
-// the controller's, which the pause never stops (store's
-// liveClaimsOf reads the same rule).
-func pausable(c supervise.Claim) bool {
-	return !c.Gone() && !claim.IsController(c.Role, c.Issue, c.Tree)
+// pausable is whether held stops c: a claim that is not gone (supervise.Claim.Gone) and is not
+// the controller's, unless held holds the controller too (store.Pause.HoldsController: an
+// operator's pause). The store's liveClaimsOf reads the same rule.
+func pausable(c supervise.Claim, held store.Pause) bool {
+	return !c.Gone() && (held.HoldsController() || !claim.IsController(c.Role, c.Issue, c.Tree))
 }
 
 // stopTokens is the claims of stops, for a log line.
@@ -273,9 +274,13 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
 	}
-	token, err := payload.ClaimOf(r.project, issue)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	// The controller's claim, which an operator's pause stops, has no issue and so no slot; its
+	// token is the project's controller token.
+	token := claim.ControllerToken(r.project)
+	if payload.Role != claim.RoleController {
+		if token, err = payload.ClaimOf(r.project, issue); err != nil {
+			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+		}
 	}
 	machine, found := r.supervisor.Machine(token)
 	if !found {

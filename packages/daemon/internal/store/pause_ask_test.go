@@ -95,7 +95,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	if err != nil {
 		t.Fatalf("pause with a live claim of another project's issue: %v", err)
 	}
-	if want := []claim.Token{foreign.Token, "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}; !slices.Equal(stopsAsked(asked), want) {
+	if want := []claim.Token{claim.ControllerToken("legion"), foreign.Token, "legion-legion-legion-208-implementer", "legion-legion-legion-209-tester"}; !slices.Equal(stopsAsked(asked), want) {
 		t.Fatalf("the pause asked %v, want %v: the claim of INFRA-5 is the daemon's to stop", stopsAsked(asked), want)
 	}
 	var project string
@@ -107,7 +107,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: no daemon's outbox runs them", got)
 	}
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-	if err := st.Pool().QueryRow(ctx, `select id, issue, payload from outbox where `+pauseStopRows+` and issue = 'LEGION'`).
+	if err := st.Pool().QueryRow(ctx, `select id, issue, payload from outbox where `+pauseStopRows+` and issue = 'LEGION' and payload->>'role' <> 'controller'`).
 		Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
 		t.Fatalf("read the pause_stop row keyed by LEGION: %v", err)
 	}
@@ -126,8 +126,8 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.DeletedStopRows != 3 || pauseCount(t, st, `select count(*) from outbox where `+pauseStopRows) != 0 {
-		t.Fatalf("the resume deleted %d stop rows, want the three that had not run, the one keyed by LEGION among them", resumed.DeletedStopRows)
+	if resumed.DeletedStopRows != 4 || pauseCount(t, st, `select count(*) from outbox where `+pauseStopRows) != 0 {
+		t.Fatalf("the resume deleted %d stop rows, want the four that had not run, two keyed by LEGION (INFRA-5's and the controller's) among them", resumed.DeletedStopRows)
 	}
 
 	astray := func(p Pause, stop PauseStopClaim) (PauseRow, error) {

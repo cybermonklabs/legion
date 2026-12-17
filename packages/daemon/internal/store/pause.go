@@ -68,6 +68,12 @@ type Pause struct {
 // Ended is whether a resume has ended the pause.
 func (p Pause) Ended() bool { return !p.EndedAt.IsZero() }
 
+// HoldsController is whether the pause stops the project's controller as it stops every other
+// role: an operator's pause does, since a person stops the controller by pausing its project
+// (design row 32 of dispatch://INFRA-3570); the controller's own pause does not, so the controller
+// runs on to resume it.
+func (p Pause) HoldsController() bool { return p.By.Kind == PauseByOperator }
+
 // AlreadyPausedError is a pause refused because the project's pause stands: the project has at
 // most one open pause (project_pauses_one_open). Standing is that pause, which the refusal names.
 type AlreadyPausedError struct {
@@ -133,7 +139,7 @@ type PauseRequest struct {
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
 // claims — every claim of the project that is not failed or retired (goneStates), the controller's
-// claim excepted (claim.IsController) — and writes for each one stop row and one `pause_stop`
+// claim only under a pause that holds it (Pause.HoldsController) — and writes for each one stop row and one `pause_stop`
 // outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
 // answers the pause and the claims it asked to stop, in token order.
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
@@ -169,7 +175,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
-		live, err := liveClaimsOf(ctx, tx, token)
+		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
 		if err != nil {
 			return err
 		}
@@ -237,7 +243,7 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 
 // AskLivePauseStops is AskPauseStops over every live claim of the pause's project as the claims
 // table holds it in the same transaction (liveClaimsOf: not failed or retired, the
-// controller's excepted): the boot's pass while the project is paused (decision 18 and R5 of
+// controller's only under a pause that holds it): the boot's pass while the project is paused (decision 18 and R5 of
 // dispatch://INFRA-3759), run once the supervisor has restored every claim, so a role a restart
 // finds live is stopped for the pause whatever the daemon that stopped knew of it.
 func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
@@ -252,7 +258,7 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 		if err != nil {
 			return err
 		}
-		live, err := liveClaimsOf(ctx, tx, token)
+		live, err := liveClaimsOf(ctx, tx, token, held.HoldsController())
 		if err != nil {
 			return err
 		}
@@ -565,11 +571,11 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 
 // liveClaimsOf is every live claim of the project whose token is project, in token order: one
 // that may hold a process — not queued, failed or retired with no locator (runsNothingStates), a
-// queued claim having no launch under way, which the pause's gate holds once a start asks one —
-// and is not the controller's (claim.IsController),
-// which the pause never stops (spec Design item 8). A claim of another project's issue, which the
-// operator's spawn makes under this project's token, is one of them: the daemon runs it.
-func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
+// queued claim having no launch under way, which the pause's gate holds once a start asks one.
+// The controller's claim (claim.IsController) is one of them only where controller is true, for
+// a pause that holds the controller (Pause.HoldsController). A claim of another project's issue,
+// which the operator's spawn makes under this project's token, is one of them: the daemon runs it.
+func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string, controller bool) ([]PauseStopClaim, error) {
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
 		where project = $1 and not retired and not (state = any($2) and locator is null) order by token`, project, runsNothingStates())
 	if err != nil {
@@ -585,7 +591,7 @@ func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopCl
 			return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
 		}
 		c.Claim, c.Role, c.Generation = claim.Token(token), claim.Role(role), uint64(generation)
-		if claim.IsController(c.Role, c.Issue, c.Tree) {
+		if !controller && claim.IsController(c.Role, c.Issue, c.Tree) {
 			continue
 		}
 		live = append(live, c)

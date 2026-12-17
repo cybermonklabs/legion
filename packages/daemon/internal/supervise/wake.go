@@ -513,7 +513,7 @@ func gatePaces(deps *Deps, controller bool) bool {
 // taken one for.
 func PacedLaunch(deps *Deps, c *Claim) bool {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
-	if _, held := pauseHolding(deps.Paused, controller); held {
+	if _, held := pauseHolding(deps, controller); held {
 		return false
 	}
 	return gatePaces(deps, controller)

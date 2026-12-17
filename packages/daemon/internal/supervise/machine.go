@@ -1646,9 +1646,15 @@ type Deps struct {
 	// once and never waits on anything. Every machine of the project reads it for two things:
 	// the gate that holds every launch of a claim that is not the controller's while the project
 	// is paused (reserveWake, wakeNow, pauseGate), and the send that hands such a claim no task
-	// then (sendPending). The controller's claim (claim.IsController) is never held by it. nil
-	// is a project never paused: nothing is gated.
+	// then (sendPending). nil is a project never paused: nothing is gated.
 	Paused func() (int64, bool)
+	// PausedController is the open pause and true while one stands that holds the controller too
+	// — an operator's (store.Pause.HoldsController: a person stops the controller by pausing its
+	// project) — and 0 and false otherwise, the controller's own pause among them, which leaves the
+	// controller running to resume it. The daemon hands the pause service's method value; the
+	// controller's claim (claim.IsController) reads it in place of Paused, for the same gate and
+	// send. nil holds the controller never.
+	PausedController func() (int64, bool)
 	// Worker is the context a goroutine the machine starts applies its decision on: a timer that
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim

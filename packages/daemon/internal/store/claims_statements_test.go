@@ -539,7 +539,7 @@ func fixtureRows(t *testing.T) []planRow {
 			}),
 		},
 		one("internal/store liveClaimsOf 1", liveOf(planLive), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := liveClaimsOf(ctx, tx, "legion")
+			_, err := liveClaimsOf(ctx, tx, "legion", true)
 			return err
 		})),
 		{

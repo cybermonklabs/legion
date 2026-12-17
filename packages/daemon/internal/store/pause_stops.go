@@ -85,10 +85,13 @@ func OpenPauseStopTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopC
 	return true, nil
 }
 
-// validPauseStopClaim refuses a stop that does not name its claim, a claim's issue and a role. It
-// is the store's own refusal of a pause stop's records (supervise.RulePauseStop).
+// validPauseStopClaim refuses a stop that does not name its claim, a claim's issue and a role: an
+// issue key, or no issue for the controller's claim, which an operator's pause stops and which
+// names none (Pause.HoldsController). It is the store's own refusal of a pause stop's records
+// (supervise.RulePauseStop).
 func validPauseStopClaim(stop PauseStopClaim) error {
-	if stop.Claim == "" || !claim.IsIssueKey(stop.Issue) || !claim.IsRole(stop.Role) {
+	controller := stop.Issue == "" && stop.Role == claim.RoleController
+	if stop.Claim == "" || !(controller || (claim.IsIssueKey(stop.Issue) && claim.IsRole(stop.Role))) {
 		return refusedRow(supervise.RulePauseStop, "a pause's stop names a claim, its issue and its role; it names %q, %q and %q",
 			stop.Claim, stop.Issue, stop.Role)
 	}
