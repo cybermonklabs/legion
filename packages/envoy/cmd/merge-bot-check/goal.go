@@ -441,15 +441,29 @@ func goalJobMinutes(weeks []goalJobWeek, from time.Time) string {
 	return fmt.Sprintf("%.0f over %d runs", total.Minutes(), len(week.Runs))
 }
 
+// goalCheckRepeats makes a number a merged search lists more than once UNKNOWN, naming it: the live
+// searches refuse a repeat, and a repeat in a recorded file would count one merge twice.
+func goalCheckRepeats(numbers []int, search string, out *result) {
+	seen := make(map[int]bool, len(numbers))
+	for _, number := range numbers {
+		if seen[number] {
+			out.unread("#%d is listed more than once in GitHub's merged search of %s", number, search)
+		}
+		seen[number] = true
+	}
+}
+
 // goalCheckMerged holds GitHub's merged search of the window to the pull requests' own facts:
 // each pull request the search lists has a merged_at inside the window, and each whose merged_at
 // is inside it is in the search. Anything else is UNKNOWN naming the pull request, never a merge
-// dropped from merges a day or a merged pull request read as still waiting.
+// dropped from merges a day or a merged pull request read as still waiting; so is a number the
+// search lists more than once.
 func goalCheckMerged(r *goalRecord, out *result) {
 	if r.Merged == nil {
 		out.unread("the window's merged pull requests were not read")
 		return
 	}
+	goalCheckRepeats(r.Merged, "the window", out)
 	from, end := r.From, r.end()
 	facts := make(map[int]pullRequest, len(r.PullRequests))
 	for _, pr := range r.PullRequests {
@@ -505,6 +519,7 @@ func checkGoal(r *goalRecord, _ options) result {
 	if r.MergedBefore == nil {
 		out.unread("the week before's merged pull requests were not read")
 	}
+	goalCheckRepeats(r.MergedBefore, "the week before", &out)
 	goalCheckMerged(r, &out)
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
 	population, borrowed, ready := goalPopulation(r, readiness, &out)

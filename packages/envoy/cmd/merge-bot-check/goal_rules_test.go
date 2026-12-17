@@ -22,7 +22,7 @@ import (
 //     merges it is 0, the smaller of the two, and cannot fail;
 //   - the week before's merges not read, a ready pull request with no ready record from its
 //     creation or with no GitHub facts, a staging with members and no start, no group at or before
-//     the start and no group runs are each UNKNOWN.
+//     the start, no group runs and a number a merged search lists twice are each UNKNOWN.
 func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	t.Parallel()
 	const h, m = time.Hour, time.Minute
@@ -187,6 +187,18 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			r.Merged = append(r.Merged, 9)
 			return r
 		}, []string{"UNKNOWN: #9 is in GitHub's merged search of the window and has no GitHub facts"}, nil},
+		// A recorded file can list a number twice; the live searches refuse a repeat. Counted twice,
+		// it would add a merge to merges a day, or to the week before's and so to the floor.
+		{"a number GitHub's merged search of the window lists twice", func() *goalRecord {
+			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
+			r.Merged = append(r.Merged, 1)
+			return r
+		}, []string{"UNKNOWN: #1 is listed more than once in GitHub's merged search of the window"}, []string{"merges a day: 0.29"}},
+		{"a number GitHub's merged search of the week before lists twice", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1))
+			b.r.MergedBefore = []int{90, 90}
+			return b.record()
+		}, []string{"UNKNOWN: #90 is listed more than once in GitHub's merged search of the week before"}, []string{"the week before's: 0.29"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

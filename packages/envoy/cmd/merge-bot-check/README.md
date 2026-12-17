@@ -86,7 +86,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   than a partial verdict; the job-minutes' listing of every run reads such a day again in halves.
   Each pull request the window's merged search lists must have a
   `merged_at` inside the window in its own facts, and each whose `merged_at` is inside it must be in
-  the search; any other gives UNKNOWN naming it.
+  the search; any other gives UNKNOWN naming it. So does a number that the merged search of the
+  window or of the week before lists more than once, which a recorded file can hold.
   Failed targets must occur at the same input key in the complete main record selected at the
   landed commit's merge time. Evidence comes from the exact tree's bound staging run or its own CI
   run, never a later descendant.
