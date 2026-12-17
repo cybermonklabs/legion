@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // openLabelTestStore is a migrated database of its own holding one project, with its meaning vector
@@ -35,12 +37,25 @@ func openLabelTestStore(t *testing.T) *Store {
 }
 
 // attachMeaningVectorPartitions attaches the meaning vector partition of each project of database
-// that has none, as the index pass does within a minute of a project's creation.
+// that has none, as the index pass does within a minute of a project's creation. An attach that
+// passes one of its bounds rolls back and leaves its project for the next pass, which
+// EnsureMeaningVectorPartitions logs and does not answer, so the passes run until every project
+// has its partition: a vector written for a project with none is queued for an owner repair
+// rather than copied into the partition.
 func attachMeaningVectorPartitions(t *testing.T, database *Store) {
 	t.Helper()
-	if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
-		t.Fatalf("attach the meaning vector partitions: %v", err)
-	}
+	ctx := context.Background()
+	testwait.Eventually(t, "every project's meaning vector partition to attach", func() bool {
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("attach the meaning vector partitions: %v", err)
+		}
+		var missing bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from projects p
+			where not meaning_vectors_partition_attached(p.key))`).Scan(&missing); err != nil {
+			t.Fatalf("read the projects with no meaning vector partition: %v", err)
+		}
+		return !missing
+	})
 }
 
 // projectKeyOf is the project a row carries, and whether it carries one at all.
