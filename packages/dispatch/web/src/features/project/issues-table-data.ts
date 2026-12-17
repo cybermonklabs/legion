@@ -122,7 +122,7 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   // A first page that holds every row is the whole listing, in the same order: what waits for
   // the whole read (`AllInContext`'s rule, a page's links out of the scope) draws with it, so
   // nothing the whole read would add moves the rows it drew.
-  const complete = page !== undefined && page.issues.length >= page.total;
+  const complete = page !== undefined && (page.issues ?? []).length >= page.total;
   const rows = whole.data ?? page?.issues ?? undefined;
   return {
     data: rows,
