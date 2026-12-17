@@ -97,7 +97,7 @@ func TestARequestOfAnotherBuildIsServedUntilItsBuildRetires(t *testing.T) {
 			oneSettledBuild(t, database)
 			registerProcess(t, database, "build-old", 0)
 		}},
-		{"the earlier build's last process gone a minute ago", func(t *testing.T, database *store.Store) {
+		{"the earlier build's last process gone half the bound ago", func(t *testing.T, database *store.Store) {
 			oneSettledBuild(t, database)
 			served(t, database, "build-old", 3*buildRetiredAfter, buildRetiredAfter/2)
 		}},

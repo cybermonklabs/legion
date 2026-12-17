@@ -21,8 +21,8 @@
 #   DISPATCH_E2E_BROKER_BIN_DIR   the broker's commands and natsd (e2e/run-broker.sh, e2e/harness-bus.ts)
 #   DISPATCH_E2E_PG_CONNECTIONS   what the binaries' `connections` prints (e2e/harness-postgres.ts)
 #   DISPATCH_E2E_LEGACY_WEB_DIST  the historical web dist, with --legacy-web-build (e2e/legacy-web-dist.ts)
-#   DISPATCH_E2E_SECOND_WEB_DIST  the second build of this tree's web dist, with --second-web-dist
-#                                 (e2e/tab-updates.multiprocess.e2e.ts's target hands it to Dispatch B)
+#   DISPATCH_E2E_WEB_DIST_B       the second build of this tree's web dist, which Dispatch B serves,
+#                                 with --second-web-dist (e2e/harness-processes.ts)
 #   DISPATCH_E2E_LISTENER_BIN     the webhook listener, with --verified-github-binaries (e2e/run-github-listener.sh)
 #   DISPATCH_E2E_IAP_SERVER_BIN   the signed-IAP server, with --verified-github-binaries (e2e/iap-pair.ts)
 # Because the target declares each of them, its action key holds their bytes, and no job builds,
@@ -68,7 +68,7 @@ export DISPATCH_E2E_ISSUER_BIN=$binaries/dev-oidc-issuer
 export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 [ -z "$legacy" ] || export DISPATCH_E2E_LEGACY_WEB_DIST=$legacy/web
-[ -z "$second" ] || export DISPATCH_E2E_SECOND_WEB_DIST=$second
+[ -z "$second" ] || export DISPATCH_E2E_WEB_DIST_B=$second
 if [ -n "$verified" ]; then
   export DISPATCH_E2E_LISTENER_BIN=$verified/listener
   export DISPATCH_E2E_IAP_SERVER_BIN=$verified/dispatch-iap-e2e

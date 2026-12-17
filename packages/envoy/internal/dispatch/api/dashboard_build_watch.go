@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // dashboardBuildWatchRetry is how long the build watch waits before it reads the live builds again
@@ -13,52 +13,39 @@ import (
 const dashboardBuildWatchRetry = time.Second
 
 // runDashboardBuildWatch tells this process's open pages of another build which one build the
-// fleet serves, and closes their sockets once that build retires, until ctx ends. It passes over
-// the fleet (tellPagesOfTheLiveBuild) as it starts, on each signal of wake, and when the one live
-// build retires. In a process, wake is the shared listener's wake on DashboardBuildsChannel
-// (pglisten.Hub.Wake): the registry notifies it when a process of a dashboard build joins or
-// leaves, which is what makes the fleet serve one build, and the hub signals it after each LISTEN
-// that succeeds too, so a change announced while the listener had no connection is caught up
-// after the reconnect.
-// The retirement is a moment no notification marks, so the watch arms a timer on the server's
-// clock for it whenever the fleet serves one build not yet retired, whether or not a page of
-// another build is open here: a tab whose socket a stopping process closed reconnects to this one
-// after the watch's pass, and is told as its socket opens, and the timer closes it at the
-// retirement all the same. That costs each process one more pass for each deploy. A process gone
-// without deregistering leaves the registry only at its prune (processes.PruneAge), so its leaving
-// is told then.
+// fleet serves, and closes their sockets once that build retires, until ctx ends: a woken loop
+// (duty.RunWoken) whose pass is tellPagesOfTheLiveBuild, run as it starts, on each signal of wake,
+// and when the one live build retires. In a process, wake is the shared listener's wake on
+// DashboardBuildsChannel (pglisten.Hub.Wake): the registry notifies it when a process of a
+// dashboard build joins or leaves, which is what makes the fleet serve one build, and the hub
+// signals it after each LISTEN that succeeds too, so a change announced while the listener had no
+// connection is caught up after the reconnect.
+// The retirement is a moment no notification marks, so each pass that finds one build not yet
+// retired asks for a pass at that moment on the server's clock, whether or not a page of another
+// build is open here: a tab whose socket a stopping process closed reconnects to this one after
+// the watch's pass, and is told as its socket opens, and that pass closes it at the retirement
+// all the same. That costs each process one more pass for each deploy. A process gone without
+// deregistering leaves the registry only at its prune (processes.PruneAge), so its leaving is told
+// then.
 func (s *server) runDashboardBuildWatch(ctx context.Context, wake <-chan struct{}) {
-	var due clock.Timer
-	defer func() {
-		if due != nil {
-			due.Stop()
-		}
-	}()
-	for {
-		wait, err := s.tellPagesOfTheLiveBuild(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
+	duty.RunWoken(ctx, duty.WokenLoop{
+		Wake:  wake,
+		Clock: s.clock(),
+		Pass: func(ctx context.Context) time.Time {
+			wait, err := s.tellPagesOfTheLiveBuild(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return time.Time{}
+				}
+				s.log().Warn("dispatch: build watch: could not read the live dashboard builds", "error", err)
+				wait = dashboardBuildWatchRetry
 			}
-			s.log().Warn("dispatch: build watch: could not read the live dashboard builds", "error", err)
-			wait = dashboardBuildWatchRetry
-		}
-		if due != nil {
-			due.Stop()
-			due = nil
-		}
-		var fire <-chan time.Time
-		if wait > 0 {
-			due = s.clock().NewTimer(wait)
-			fire = due.C()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
-		case <-fire:
-		}
-	}
+			if wait <= 0 {
+				return time.Time{}
+			}
+			return s.clock().Now().Add(wait)
+		},
+	})
 }
 
 // tellPagesOfTheLiveBuild is one pass of the build watch over this process's open live sockets.
