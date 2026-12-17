@@ -29,10 +29,10 @@ type safeDeleteSwitchesInput safedeletehooks.Settings
 
 // setSafeDeleteSwitches answers PUT /api/v1/artifacts/_test/safe-delete: it sets every switch of
 // this process (Deps.SafeDeleteHooks, which the document service holds too) to the body's, so a
-// switch the body leaves out turns its check back on, and answers 204. A negative store_delay_ms,
-// observer_delay_ms or retirement_after_s, and a hold_off_artifact or fail_next_append that is
-// neither empty nor a document's id, is 400 INVALID_BODY and sets no switch; a server built with
-// no switches is 404 TEST_HOOKS_OFF.
+// switch the body leaves out turns its check back on, and answers 204. A negative store_delay_ms
+// or observer_delay_ms, and a hold_off_artifact or fail_next_append that is neither empty nor a
+// document's id, is 400 INVALID_BODY and sets no switch; a server built with no switches is 404
+// TEST_HOOKS_OFF.
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -52,7 +52,6 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 	}{
 		{"store_delay_ms", input.StoreDelayMS},
 		{"observer_delay_ms", input.ObserverDelayMS},
-		{"retirement_after_s", input.RetirementAfterS},
 	} {
 		if span.value < 0 {
 			writeError(w, r, apicode.InvalidBody, span.member+" must be 0 or more")
