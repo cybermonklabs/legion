@@ -361,8 +361,7 @@ func readOwnedLog(t *testing.T, server leftServer, mark string) []byte {
 }
 
 func TestTheOpeningRunsTheTimerStopFirst(t *testing.T) {
-	docker := dockerFor(t, noDockerForLeftSettings)
-	server := startLeftServers(t, docker, postgres18)
+	server := startLeftServers(t, postgres18)
 	holdOpeningOrder(t, server, server.client, OpenRead17, OpenWrite17)
 }
 
