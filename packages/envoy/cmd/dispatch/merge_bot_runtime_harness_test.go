@@ -73,10 +73,23 @@ type runtimePull struct {
 	Head, BaseRef string
 	Files         []string
 }
+
+// runtimeQueueEntry is an entry of the stand-in merge queue. ID and EnqueuedAt are GitHub's identity
+// of the entry (newRuntimeQueueEntry), and ByApp is that the bot's App entered it.
 type runtimeQueueEntry struct {
 	Number      int
 	Head, Group string
+	ID          string
+	EnqueuedAt  time.Time
+	ByApp       bool
 }
+
+// newRuntimeQueueEntry is a new entry of number at head, entered now, by the App or not.
+func newRuntimeQueueEntry(number int, head string, byApp bool) runtimeQueueEntry {
+	now := time.Now().UTC()
+	return runtimeQueueEntry{Number: number, Head: head, ID: fmt.Sprintf("MQE_%d_%d", number, now.UnixNano()), EnqueuedAt: now.Truncate(time.Second), ByApp: byApp}
+}
+
 type runtimeRun struct {
 	ID                                            int64
 	SHA, Branch, Event, Title, Status, Conclusion string

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -491,7 +492,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	dispatchSecretName := s.hostname + "-dispatch"
-	databaseURL := pulumi.Sprintf("postgres://dispatch:%s@127.0.0.1:5432/dispatch?sslmode=disable", database.password.Result)
+	// DATABASE_URL names the login databaseUser and the database databaseName, each dispatch when
+	// its input is unset, through the proxy on loopback. The password is databasePassword, which
+	// only beside existingDatabaseInstance is taken, or else the generated one. url.UserPassword
+	// escapes what a URL's userinfo reserves and leaves a letter or a digit as it is, so the
+	// generated password, all letters and digits, renders as it always did, and a deployment that
+	// sets none of the three keeps the exact Secret data it has. The names are Postgres identifiers
+	// (dispatchDatabaseIdentifier), which need no escaping.
+	password := database.password.Result
+	if args.DatabasePassword != nil {
+		password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
+	}
+	databaseURL := password.ApplyT(func(password string) string {
+		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
+	}).(pulumi.StringOutput)
 	// DISPATCH_SIGNING_KEY is the key set auth.ParseSigningKeys reads: the generations' results
 	// in the list's order, one space between them. One generation joins to that result alone,
 	// unchanged, so a deployment already running one key keeps the exact Secret data it has and

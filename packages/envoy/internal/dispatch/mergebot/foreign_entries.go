@@ -65,24 +65,30 @@ func (b *Bot) sweepQueue(ctx context.Context, repo string) {
 	b.tellForeignDequeues(ctx, store, repo)
 }
 
-// removeForeignEntries removes from queue, repo's queue as just read, each entry the journal did
-// not write (R7: the bot is the queue's one writer, and with one App per deployment GitHub's
+// removeForeignEntries removes from queue, repo's queue as just read, each entry no enqueue of the
+// journal holds (R7: the bot is the queue's one writer, and with one App per deployment GitHub's
 // timeline cannot show who entered an entry), and answers the queue as read again after the
-// removals. It journals each removal before it sends it, settles an intent whose entry is already
-// gone, and leaves a removal GitHub refused journalled and logged. A queue that still holds such an
-// entry after foreignRounds reads is errForeignEntriesRemain.
+// removals. An entry is the journal's only by the identity its enqueue's answer named (claimed), so
+// a re-entry of a member's pull request, at the same head or not, is removed. It journals each
+// removal before it sends it, settles an intent whose entry is already gone, and leaves a removal
+// GitHub refused journalled and logged. A queue that still holds such an entry after foreignRounds
+// reads is errForeignEntriesRemain.
 func (b *Bot) removeForeignEntries(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, repo string, queue []QueueEntry) ([]QueueEntry, error) {
 	for range foreignRounds {
 		if err := settleForeignDequeues(ctx, store, repo, queue); err != nil {
 			return nil, err
 		}
-		journalled, err := store.JournalledQueueEntries(ctx, repo, queue)
+		numbers := make([]int, len(queue))
+		for i, entry := range queue {
+			numbers[i] = entry.Number
+		}
+		claims, err := store.JournalledQueueEntries(ctx, repo, numbers)
 		if err != nil {
 			return nil, err
 		}
 		removed, foreign := false, false
 		for _, entry := range queue {
-			if head, ours := journalled[entry.Number]; ours && head == entry.Head {
+			if claimed(claims, entry) {
 				continue
 			}
 			foreign = true
@@ -103,6 +109,17 @@ func (b *Bot) removeForeignEntries(ctx context.Context, store QueueStore, reads 
 		}
 	}
 	return nil, errForeignEntriesRemain
+}
+
+// claimed is whether an enqueue of the journal holds entry: by the entry its answer named, or, for
+// an enqueue still unanswered, by its pull request and head.
+func claimed(claims []QueueClaim, entry QueueEntry) bool {
+	return slices.ContainsFunc(claims, func(c QueueClaim) bool {
+		if c.Entry != "" {
+			return c.Entry == entry.ID && c.EnqueuedAt.Equal(entry.EnqueuedAt)
+		}
+		return c.Number == entry.Number && c.Head == entry.Head
+	})
 }
 
 // settleForeignDequeues confirms each unsettled removal whose entry queue no longer holds at its
@@ -137,7 +154,7 @@ func (b *Bot) dequeueForeign(ctx context.Context, store QueueStore, reads QueueR
 		// GitHub takes such an entry out itself; the intent settles once a read shows it gone.
 		return false, nil
 	}
-	position, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), repo, node, entry.Head, "foreign-"+strconv.FormatInt(id, 10))
+	removedEntry, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), repo, node, entry.Head, "foreign-"+strconv.FormatInt(id, 10))
 	if err != nil {
 		var refusal *QueueRefusal
 		if !errors.As(err, &refusal) {
@@ -147,7 +164,7 @@ func (b *Bot) dequeueForeign(ctx context.Context, store QueueStore, reads QueueR
 			"repo", repo, "number", entry.Number, "head", entry.Head, "reason", refusal.Error())
 		return false, store.RefuseForeignDequeue(ctx, id, refusal.Error())
 	}
-	if err := store.ConfirmForeignDequeue(ctx, id, queueReceipt(position)); err != nil {
+	if err := store.ConfirmForeignDequeue(ctx, id, queueReceipt(removedEntry)); err != nil {
 		return false, err
 	}
 	b.log().Warn("dispatch: merge bot: removed a queue entry its journal did not write",

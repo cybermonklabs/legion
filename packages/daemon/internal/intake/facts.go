@@ -73,8 +73,10 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote a delivered event.
-	// A listing recovers no ActorSession.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
+	// listing, the session that made the status change the listing's preparation read from the
+	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
+	// the change's own event.
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
@@ -3183,6 +3185,8 @@ type ListenerWake struct {
 	Session string
 	Topic   string
 	At      time.Time
+	// Kept says the listener stored the role message before it reported this wake.
+	Kept bool
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
 	Report string

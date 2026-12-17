@@ -9,42 +9,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// JournalledQueueEntries is the head of each of entries' pull requests the journal wrote, by
-// number: an enqueue intent at that head GitHub did not refuse, of a staging still in flight, with
-// no confirmed dequeue or observed removal of it after, in the same staging. A staging ends only
-// once none of its entries is queued (FinishLanding after every member merged, DiscardStaging after
-// its rollback or drain found nothing of it queued), so an entry at the same head after that is
-// someone else's, even where the bot could not read who took its own entry out. discarded_at does
-// not end that: FailLanding sets it before the rollback removes the landing's entries.
-func (s *Store) JournalledQueueEntries(ctx context.Context, repo string, entries []mergebot.QueueEntry) (map[int]string, error) {
-	journalled := map[int]string{}
-	if len(entries) == 0 {
-		return journalled, nil
+// JournalledQueueEntries is each entry of numbers' pull requests that an enqueue of a staging still
+// in flight holds, which GitHub did not refuse: the entry its answer named, or, while the enqueue
+// is unanswered, any entry of the pull request at its head. A staging ends only once none of its
+// entries is queued, so its claims end with it. discarded_at does not end them: FailLanding sets it
+// before the rollback removes the landing's entries.
+func (s *Store) JournalledQueueEntries(ctx context.Context, repo string, numbers []int) ([]mergebot.QueueClaim, error) {
+	if len(numbers) == 0 {
+		return nil, nil
 	}
-	numbers, heads := make([]int32, len(entries)), make([]string, len(entries))
-	for i, e := range entries {
-		numbers[i], heads[i] = int32(e.Number), e.Head
+	wanted := make([]int32, len(numbers))
+	for i, n := range numbers {
+		wanted[i] = int32(n)
 	}
-	rows, err := s.pool.Query(ctx, `select distinct e.number, e.head from merge_bot_queue_actions e
-		join unnest($2::int[], $3::text[]) q(number, head) on q.number=e.number and q.head=e.head
+	rows, err := s.pool.Query(ctx, `select e.number, e.head, coalesce(e.response->>'entry',''), (e.response->>'enqueued_at')::timestamptz
+		from merge_bot_queue_actions e
 		join merge_bot_stagings s on s.repo=e.repo and s.id=e.staging and s.ended_at is null
-		where e.repo=$1 and e.action='enqueue' and e.failure=''
-		and not exists (select 1 from merge_bot_queue_actions d where d.repo=e.repo and d.staging=e.staging
-			and d.number=e.number and d.head=e.head and d.action in ('dequeue','removed') and d.confirmed_at is not null)`,
-		repo, numbers, heads)
+		where e.repo=$1 and e.action='enqueue' and e.failure='' and e.number=any($2::int[])
+		order by e.id`, repo, wanted)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var number int
-		var head string
-		if err := rows.Scan(&number, &head); err != nil {
-			return nil, err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.QueueClaim, error) {
+		var claim mergebot.QueueClaim
+		var enqueued *time.Time
+		err := row.Scan(&claim.Number, &claim.Head, &claim.Entry, &enqueued)
+		if enqueued != nil {
+			claim.EnqueuedAt = enqueued.UTC()
 		}
-		journalled[number] = head
-	}
-	return journalled, rows.Err()
+		return claim, err
+	})
 }
 
 func (s *Store) IntendForeignDequeue(ctx context.Context, repo string, number int, head, issue string) (int64, error) {

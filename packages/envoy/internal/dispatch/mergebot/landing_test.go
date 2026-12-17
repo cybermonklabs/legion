@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,36 +17,100 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// landingGitHub stands in for GitHub's merge queue as the landing reads it: each add makes a new
+// entry, with its own id and enqueuedAt, and records an event on the pull request's timeline at
+// GitHub's whole-second resolution; a removal takes out whatever entry the pull request has.
 type landingGitHub struct {
 	*stagingReads
-	pool           *store.Pool
-	queue          []mergebot.QueueEntry
-	timeline       map[int][]mergebot.QueueEvent
-	unreadable     map[int]bool
-	removals       map[int]mergebot.RemovalEvent
-	since          []time.Time
+	pool       *store.Pool
+	queue      []mergebot.QueueEntry
+	timeline   map[int][]mergebot.QueueEvent
+	unreadable map[int]bool
+	// lagging is a pull request whose timeline read shows nothing after an entry's own add yet.
+	lagging map[int]bool
+	// mergeOnRemoval is a pull request that reads as merged once a timeline read names its removal.
 	mergeOnRemoval map[int]bool
+	entries        int
+	// spacing is how far GitHub's clock moves on after each recorded event; 0 records the next
+	// event in the same second. offset is how far it has moved past the database clock.
+	spacing, offset time.Duration
 }
 
+// rigApp is the login of the App that writes the bot's queue entries.
+const rigApp = "merge-bot-app"
+
 // record appends event to a pull request's timeline at GitHub's whole-second resolution. The
-// time comes from the database clock that stamps the journal's intents, so a reader's since
-// window compares the two as it would compare GitHub's clock with Dispatch's.
+// time comes from the database clock that stamps the journal's intents, moved on by spacing after
+// each event, so the adoption window compares the two as it would compare GitHub's clock with
+// Dispatch's.
 func (g *landingGitHub) record(ctx context.Context, number int, event mergebot.QueueEvent) (time.Time, error) {
 	if err := g.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&event.At); err != nil {
 		return time.Time{}, err
 	}
-	event.At = event.At.UTC().Truncate(time.Second)
+	event.At = event.At.UTC().Add(g.offset).Truncate(time.Second)
+	g.offset += g.spacing
 	g.timeline[number] = append(g.timeline[number], event)
 	return event.At, nil
 }
 
-func recordEvent(t *testing.T, g *landingGitHub, number int, event mergebot.QueueEvent) time.Time {
+// enter adds a new entry of number at head to the tail of the queue, entered by the App or by
+// actor, and records its add.
+func (g *landingGitHub) enter(ctx context.Context, number int, head string, byApp bool, actor string) (mergebot.QueueEntry, error) {
+	at, err := g.record(ctx, number, mergebot.QueueEvent{Added: true, ByApp: byApp, Actor: actor})
+	if err != nil {
+		return mergebot.QueueEntry{}, err
+	}
+	g.entries++
+	entry := mergebot.QueueEntry{Number: number, Head: head, Position: len(g.queue) + 1, ID: fmt.Sprintf("MQE_%d", g.entries), EnqueuedAt: at, ByApp: byApp}
+	g.queue = append(g.queue, entry)
+	return entry, nil
+}
+
+// take removes the entry of number, whichever it is, and records its removal as event; keepListed
+// leaves it in the queue's reads, a removal GitHub applied that its reads do not show yet.
+func (g *landingGitHub) take(ctx context.Context, number int, event mergebot.QueueEvent, keepListed bool) (mergebot.QueueEntry, bool, error) {
+	i := slices.IndexFunc(g.queue, func(e mergebot.QueueEntry) bool { return e.Number == number })
+	if i < 0 {
+		return mergebot.QueueEntry{}, false, nil
+	}
+	entry := g.queue[i]
+	if _, err := g.record(ctx, number, event); err != nil {
+		return mergebot.QueueEntry{}, false, err
+	}
+	if !keepListed {
+		g.queue = slices.Delete(g.queue, i, i+1)
+		for j := range g.queue {
+			g.queue[j].Position = j + 1
+		}
+	}
+	return entry, true, nil
+}
+
+// handEnter enters number at head again as a person would: a new entry at the tail.
+func handEnter(t *testing.T, g *landingGitHub, number int, head string) mergebot.QueueEntry {
 	t.Helper()
-	at, err := g.record(t.Context(), number, event)
+	entry, err := g.enter(t.Context(), number, head, false, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return at
+	return entry
+}
+
+// handRemove takes number's entry out of the queue as actor would, with GitHub's reason.
+func handRemove(t *testing.T, g *landingGitHub, number int, actor, reason string) {
+	t.Helper()
+	if _, found, err := g.take(t.Context(), number, mergebot.QueueEvent{Actor: actor, Reason: reason}, false); err != nil || !found {
+		t.Fatalf("remove #%d by hand: found=%t %v", number, found, err)
+	}
+}
+
+// vanish takes number's entry out of the queue's reads with no event on its timeline: a removal
+// GitHub's timeline does not show yet.
+func vanish(g *landingGitHub, number int) {
+	g.queue = slices.DeleteFunc(g.queue, func(e mergebot.QueueEntry) bool { return e.Number == number })
+	for i := range g.queue {
+		g.queue[i].Position = i + 1
+	}
 }
 
 func (g *landingGitHub) QueueSnapshot(context.Context, string) ([]mergebot.QueueEntry, error) {
@@ -55,29 +120,21 @@ func (g *landingGitHub) QueuePull(_ context.Context, _ string, number int) (stri
 	p := g.pull[number]
 	return fmt.Sprintf("PR_%d", number), p.Head, "main", p.Closed, p.Merged, nil
 }
-func (g *landingGitHub) QueueHistory(_ context.Context, _ string, number int, since time.Time) (string, time.Time, error) {
-	g.since = append(g.since, since)
+func (g *landingGitHub) EntryRemoval(_ context.Context, _ string, number int, enqueuedAt time.Time) (mergebot.EntryRemoval, error) {
 	if g.unreadable[number] {
-		return "", time.Time{}, errors.New("incomplete timeline")
+		return mergebot.EntryRemoval{}, errors.New("incomplete timeline")
 	}
-	state, at := mergebot.QueueTimelineState(g.timeline[number], since, false)
-	if g.mergeOnRemoval[number] && state == "removed" {
+	events := g.timeline[number]
+	if g.lagging[number] {
+		events = slices.DeleteFunc(slices.Clone(events), func(e mergebot.QueueEvent) bool { return e.At.After(enqueuedAt.Add(2 * time.Second)) })
+	}
+	removal := mergebot.EntryRemovalOf(events, enqueuedAt)
+	if g.mergeOnRemoval[number] && removal.State == "removed" {
 		p := g.pull[number]
 		p.Merged, p.Closed = true, true
 		g.pull[number] = p
 	}
-	return state, at, nil
-}
-func (g *landingGitHub) QueueRemovalHistory(_ context.Context, _ string, number int, since time.Time) (string, time.Time, error) {
-	if g.unreadable[number] {
-		return "", time.Time{}, errors.New("incomplete timeline")
-	}
-	state, at := mergebot.QueueTimelineState(g.timeline[number], since, true)
-	return state, at, nil
-}
-func (g *landingGitHub) QueueRemovalObservation(_ context.Context, _ string, number int, _ time.Time) (mergebot.RemovalEvent, bool, error) {
-	event, found := g.removals[number]
-	return event, found, nil
+	return removal, nil
 }
 
 type landingWrites struct {
@@ -87,90 +144,109 @@ type landingWrites struct {
 	refuse, loseAnswer, wrongPosition, refuseDequeue, loseDequeue, dropDequeue int
 	// lagDequeue is a pull request whose removal GitHub applies and records while its queue reads
 	// keep listing the entry, until the test drops it from the queue.
-	lagDequeue      int
-	sends, dequeues map[int]int
+	lagDequeue int
+	// reenterAfterDequeue is a pull request a person enters again at its head just after GitHub
+	// applies a removal of it.
+	reenterAfterDequeue int
+	// reenterBeforeDequeue is a pull request a person removes and enters again at its head just
+	// before GitHub applies the bot's removal, so the removal takes out and answers the new entry;
+	// with reenterReusesID the new entry has the old one's id at a new enqueuedAt.
+	reenterBeforeDequeue int
+	reenterReusesID      bool
+	sends, dequeues      map[int]int
 }
 
-func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string, _ bool) (int, error) {
+func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string, _ bool) (mergebot.QueueEntry, error) {
 	id, err := strconv.ParseInt(intent, 10, 64)
 	if err != nil {
-		return 0, err
+		return mergebot.QueueEntry{}, err
 	}
 	var persisted bool
 	if err := w.pool.QueryRow(ctx, `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='enqueue'`, id, repo, head).Scan(&persisted); err != nil || !persisted {
-		return 0, fmt.Errorf("enqueue had no preceding durable intent: %v", err)
+		return mergebot.QueueEntry{}, fmt.Errorf("enqueue had no preceding durable intent: %v", err)
 	}
 	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
 	if err != nil {
-		return 0, err
+		return mergebot.QueueEntry{}, err
 	}
 	w.sends[number]++
 	if w.refuse == number {
-		return 0, &mergebot.QueueRefusal{Reason: "GitHub refused entry"}
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "GitHub refused entry"}
 	}
-	if _, err := w.github.record(ctx, number, mergebot.QueueEvent{Added: true, ByApp: true}); err != nil {
-		return 0, err
+	entry, err := w.github.enter(ctx, number, head, true, rigApp)
+	if err != nil {
+		return mergebot.QueueEntry{}, err
 	}
-	position := len(w.github.queue) + 1
-	w.github.queue = append(w.github.queue, mergebot.QueueEntry{Number: number, Head: head, Position: position})
 	if w.loseAnswer == number {
 		w.loseAnswer = 0
-		return 0, errors.New("lost answer")
+		return mergebot.QueueEntry{}, errors.New("lost answer")
 	}
 	if w.wrongPosition == number {
-		return position + 1, nil
+		entry.Position++
 	}
-	return position, nil
+	return entry, nil
 }
 
 // Dequeue requires the durable intent the bot journals before it: a rollback's dequeue in
 // merge_bot_queue_actions, or a removal of an entry its journal did not write ("foreign-<id>") in
-// merge_bot_foreign_dequeues.
-func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
+// merge_bot_foreign_dequeues. As GitHub's mutation does, it removes whatever entry the pull request
+// has and answers that entry.
+func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (mergebot.QueueEntry, error) {
 	query := `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='dequeue'`
 	if foreign, ok := strings.CutPrefix(intent, "foreign-"); ok {
 		intent, query = foreign, `select confirmed_at is null and failure='' from merge_bot_foreign_dequeues where id=$1 and repo=$2 and head=$3`
 	}
 	id, err := strconv.ParseInt(intent, 10, 64)
 	if err != nil {
-		return 0, err
+		return mergebot.QueueEntry{}, err
 	}
 	var persisted bool
 	if err := w.pool.QueryRow(ctx, query, id, repo, head).Scan(&persisted); err != nil || !persisted {
-		return 0, fmt.Errorf("dequeue had no preceding durable intent: %v", err)
+		return mergebot.QueueEntry{}, fmt.Errorf("dequeue had no preceding durable intent: %v", err)
 	}
 	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
 	if err != nil {
-		return 0, err
+		return mergebot.QueueEntry{}, err
 	}
 	w.dequeues[number]++
 	if w.refuseDequeue == number {
-		return 0, &mergebot.QueueRefusal{Reason: "GitHub refused removal"}
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "GitHub refused removal"}
 	}
 	if w.dropDequeue == number {
 		w.dropDequeue = 0
-		return 0, errors.New("dequeue never reached GitHub")
+		return mergebot.QueueEntry{}, errors.New("dequeue never reached GitHub")
 	}
-	for i, entry := range w.github.queue {
-		if entry.Number == number && entry.Head == head {
-			if _, err := w.github.record(ctx, number, mergebot.QueueEvent{ByApp: true}); err != nil {
-				return 0, err
-			}
-			if w.lagDequeue == number {
-				return entry.Position, nil
-			}
-			w.github.queue = append(w.github.queue[:i], w.github.queue[i+1:]...)
-			for j := range w.github.queue {
-				w.github.queue[j].Position = j + 1
-			}
-			if w.loseDequeue == number {
-				w.loseDequeue = 0
-				return 0, errors.New("lost dequeue answer")
-			}
-			return entry.Position, nil
+	if w.reenterBeforeDequeue == number {
+		w.reenterBeforeDequeue = 0
+		old, found, err := w.github.take(ctx, number, mergebot.QueueEvent{Actor: "alice", Reason: "MANUAL"}, false)
+		if err != nil || !found {
+			return mergebot.QueueEntry{}, fmt.Errorf("re-entry setup: found=%t %v", found, err)
+		}
+		if _, err := w.github.enter(ctx, number, head, false, "alice"); err != nil {
+			return mergebot.QueueEntry{}, err
+		}
+		if w.reenterReusesID {
+			w.github.queue[len(w.github.queue)-1].ID = old.ID
 		}
 	}
-	return 0, fmt.Errorf("entry not in queue")
+	entry, found, err := w.github.take(ctx, number, mergebot.QueueEvent{ByApp: true, Actor: rigApp, Reason: "MANUAL"}, w.lagDequeue == number)
+	if err != nil {
+		return mergebot.QueueEntry{}, err
+	}
+	if !found {
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "entry not in queue"}
+	}
+	if w.reenterAfterDequeue == number {
+		w.reenterAfterDequeue = 0
+		if _, err := w.github.enter(ctx, number, head, false, "alice"); err != nil {
+			return mergebot.QueueEntry{}, err
+		}
+	}
+	if w.loseDequeue == number {
+		w.loseDequeue = 0
+		return mergebot.QueueEntry{}, errors.New("lost dequeue answer")
+	}
+	return entry, nil
 }
 
 func newLandingRig(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
@@ -194,7 +270,7 @@ func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGi
 }
 
 func wireLandingRig(r *stagingRig) (*landingGitHub, *landingWrites) {
-	read := &landingGitHub{stagingReads: r.g, pool: r.p, timeline: map[int][]mergebot.QueueEvent{}, unreadable: map[int]bool{}, removals: map[int]mergebot.RemovalEvent{}, mergeOnRemoval: map[int]bool{}}
+	read := &landingGitHub{stagingReads: r.g, pool: r.p, timeline: map[int][]mergebot.QueueEvent{}, unreadable: map[int]bool{}, lagging: map[int]bool{}, mergeOnRemoval: map[int]bool{}, spacing: 3 * time.Second}
 	gh := &treeGitHub{checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}}
 	for _, member := range r.group.Members {
 		r.g.pull[member.Number] = mergebot.PullRequestState{Head: member.Head}
@@ -334,38 +410,44 @@ func TestMergeBotLandingRecoversAcceptedEnqueueWithoutRepeatingIt(t *testing.T) 
 	}
 }
 
-func TestMergeBotLandingResendsOnlyWhenACompleteTimelineHasNoEntry(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	staging := r.first(t)
-	if _, err := r.s.IntendQueueAction(t.Context(), stagingRepo, staging.ID, 1, "head-1", "enqueue"); err != nil {
-		t.Fatal(err)
-	}
-	r.step(t)
-	if len(read.queue) != len(r.group.Members) || writes.sends[1] != 1 {
-		t.Fatalf("missing request was not sent exactly once: queue=%+v sends=%v", read.queue, writes.sends)
-	}
-}
-
-func TestMergeBotLandingStopsOnRemovedOrAmbiguousTimeline(t *testing.T) {
-	for _, state := range []string{"removed", "ambiguous", "unreadable"} {
+// An enqueue whose answer the bot never read, and whose entry no queue read shows as the App's
+// since its intent, fails the landing and is never sent again: the bot cannot tell whether GitHub
+// applied it, and a second send could enter the pull request twice. Each row leaves no adoptable
+// entry: the App's entry was removed before the read, another account entered the pull request,
+// the App's entry is older than the intent less a minute, or there is no entry at all.
+func TestMergeBotLandingStopsOnAnUnansweredEnqueueItCannotAdopt(t *testing.T) {
+	for _, state := range []string{"removed", "another account's entry", "older than the intent", "no entry"} {
 		t.Run(state, func(t *testing.T) {
 			r, read, writes := newLandingRig(t)
 			staging := r.first(t)
-			if _, err := r.s.IntendQueueAction(t.Context(), stagingRepo, staging.ID, 1, "head-1", "enqueue"); err != nil {
+			id, err := r.s.IntendQueueAction(t.Context(), stagingRepo, staging.ID, 1, "head-1", "enqueue")
+			if err != nil {
 				t.Fatal(err)
 			}
+			queued := 0
 			switch state {
 			case "removed":
-				recordEvent(t, read, 1, mergebot.QueueEvent{Added: true, ByApp: true})
-				read.removals[1] = mergebot.RemovalEvent{Reason: "FAILED_CHECKS", At: recordEvent(t, read, 1, mergebot.QueueEvent{})}
-			case "ambiguous":
-				recordEvent(t, read, 1, mergebot.QueueEvent{Added: true})
-			case "unreadable":
-				read.unreadable[1] = true
+				if _, err := read.enter(t.Context(), 1, "head-1", true, rigApp); err != nil {
+					t.Fatal(err)
+				}
+				handRemove(t, read, 1, "github-merge-queue", "FAILED_CHECKS")
+			case "another account's entry":
+				handEnter(t, read, 1, "head-1")
+				queued = 1
+			case "older than the intent":
+				var intended time.Time
+				if err := r.p.QueryRow(t.Context(), `select intended_at from merge_bot_queue_actions where id=$1`, id).Scan(&intended); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := read.enter(t.Context(), 1, "head-1", true, rigApp); err != nil {
+					t.Fatal(err)
+				}
+				read.queue[0].EnqueuedAt = intended.Add(-time.Minute - time.Second).UTC().Truncate(time.Second)
+				queued = 1
 			}
 			r.step(t)
-			if len(read.queue) != 0 || len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingNotReady {
-				t.Fatalf("unsafe timeline continued landing: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
+			if len(read.queue) != queued || len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingNotReady {
+				t.Fatalf("an unanswered enqueue the bot could not adopt continued the landing: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
 			}
 			var reason string
 			if err := r.p.QueryRow(t.Context(), `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, staging.ID).Scan(&reason); err != nil || reason == "" {
@@ -431,7 +513,46 @@ func TestLandingModeSwitchRollsBackOnlyInStage(t *testing.T) {
 	}
 }
 
-func TestMergeBotJournalsAnObservedNonManualRemoval(t *testing.T) {
+// GitHub merges every entry of a landing: each pull request's timeline has a removal with reason
+// MERGED after the entry's own add, and the pull request reads merged. The writer check matches
+// each such removal only to a journal row of action removed with the same reason, so the landing
+// journals one MERGED removal per member, in land and in drain. The control row merges nothing in
+// drain, where the bot removes its own entries and journals no removal.
+func TestMergeBotJournalsEachMergedRemovalOfALanding(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		merged bool
+	}{{mergebot.ModeLand, true}, {mergebot.ModeDrain, true}, {mergebot.ModeDrain, false}} {
+		t.Run(fmt.Sprintf("%s/merged=%t", tc.mode, tc.merged), func(t *testing.T) {
+			r, read, _ := queueWholeGroup(t)
+			r.b.Modes[stagingRepo] = tc.mode
+			members := r.group.Members
+			if tc.merged {
+				for _, m := range members {
+					handRemove(t, read, m.Number, "github-merge-queue", "MERGED")
+					p := read.pull[m.Number]
+					p.Merged, p.Closed = true, true
+					read.pull[m.Number] = p
+				}
+			}
+			for range len(members) + 2 {
+				r.step(t)
+			}
+			var rows int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and action='removed' and reason='MERGED'`, stagingRepo).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || rows != map[bool]int{false: 0, true: len(members)}[tc.merged] {
+				t.Fatalf("%s merged=%t: landing ended %t, MERGED removal rows %d of %d members; logs: %s", tc.mode, tc.merged, !s.EndedAt.IsZero(), rows, len(members), r.logs.String())
+			}
+		})
+	}
+}
+
+// The outcome watcher reads a merge group's removal for its departure evidence and journals no
+// removal: who removed one of the bot's entries is the landing's to name, by the first removal
+// after that entry's own add, never by the bot's enqueue nearest the event's time.
+func TestMergeBotOutcomeWatcherJournalsNoQueueRemoval(t *testing.T) {
 	r, read, _ := newLandingRig(t)
 	r.step(t)
 	if len(read.queue) != len(r.group.Members) {
@@ -458,8 +579,8 @@ func TestMergeBotJournalsAnObservedNonManualRemoval(t *testing.T) {
 	r.b.Step(t.Context())
 	var count int
 	var reason string
-	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(min(reason),'') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed'`, stagingRepo).Scan(&count, &reason); err != nil || count != 1 || reason != "failed_checks" {
-		t.Fatalf("automatic removal was not journalled: count=%d reason=%q err=%v reads=%v logs=%s", count, reason, err, gh.reads(), r.logs.String())
+	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(min(reason),'') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed'`, stagingRepo).Scan(&count, &reason); err != nil || count != 0 || !slices.Contains(gh.reads(), "removal 1 group-sha") {
+		t.Fatalf("the outcome watcher journalled a removal or read none: count=%d reason=%q err=%v reads=%v logs=%s", count, reason, err, gh.reads(), r.logs.String())
 	}
 }
 
@@ -492,22 +613,24 @@ func TestMergeBotKeepsOneStagingUntilTheWholeGroupLands(t *testing.T) {
 	}
 }
 
-func TestMergeBotJournalsAnAcceptedThenRemovedEntryAfterCrash(t *testing.T) {
+// An enqueue whose answer was lost and whose entry left the queue before the next read has no entry
+// the bot can adopt: the landing fails, the enqueue is not sent again, and the journal confirms
+// nothing it did not see.
+func TestMergeBotFailsALandingWhoseUnansweredEntryLeftBeforeItsRead(t *testing.T) {
 	r, read, writes := newLandingRig(t)
 	writes.loseAnswer = 1
 	r.step(t)
 	if len(read.queue) != 1 {
 		t.Fatalf("lost-answer control did not enter: %+v", read.queue)
 	}
-	read.queue = nil
-	read.removals[1] = mergebot.RemovalEvent{Reason: "FAILED_CHECKS", At: recordEvent(t, read, 1, mergebot.QueueEvent{})}
+	handRemove(t, read, 1, "github-merge-queue", "FAILED_CHECKS")
 	r.step(t)
 	var confirmed, removed int
-	if err := r.p.QueryRow(t.Context(), `select count(*) filter (where action='enqueue' and confirmed_at is not null),count(*) filter (where action='removed' and confirmed_at is not null) from merge_bot_queue_actions where repo=$1 and number=1`, stagingRepo).Scan(&confirmed, &removed); err != nil {
+	if err := r.p.QueryRow(t.Context(), `select count(*) filter (where action='enqueue' and confirmed_at is not null),count(*) filter (where action='removed') from merge_bot_queue_actions where repo=$1 and number=1`, stagingRepo).Scan(&confirmed, &removed); err != nil {
 		t.Fatal(err)
 	}
-	if confirmed != 1 || removed != 1 || writes.sends[1] != 1 || r.first(t).Verdict != mergebot.StagingNotReady {
-		t.Fatalf("lost accepted entry was not recorded and stopped: confirmed=%d removed=%d sends=%v staging=%+v", confirmed, removed, writes.sends, r.first(t))
+	if confirmed != 0 || removed != 0 || writes.sends[1] != 1 || r.first(t).Verdict != mergebot.StagingNotReady {
+		t.Fatalf("an unanswered entry that left before its read: confirmed=%d removed=%d sends=%v staging=%+v", confirmed, removed, writes.sends, r.first(t))
 	}
 }
 
@@ -533,16 +656,16 @@ func TestMergeBotLandingDoesNotRetryARefusedDequeue(t *testing.T) {
 	}
 }
 
+// A rollback's dequeue whose answer was lost is confirmed from the App's removal on the entry's
+// timeline; one that never reached GitHub leaves the entry queued, and the next pass sends it again.
 func TestMergeBotLandingSettlesAPendingDequeueFromItsTimeline(t *testing.T) {
 	for _, tc := range []struct {
-		name                      string
-		applied, readdedByAnother bool
-		queued, dequeues          int
-		inFlight                  bool
+		name     string
+		applied  bool
+		dequeues int
 	}{
 		{name: "accepted answer lost", applied: true, dequeues: 1},
 		{name: "never reached GitHub", dequeues: 2},
-		{name: "re-added by another actor", applied: true, readdedByAnother: true, queued: 1, dequeues: 1, inFlight: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, read, writes := newLandingRig(t)
@@ -557,39 +680,36 @@ func TestMergeBotLandingSettlesAPendingDequeueFromItsTimeline(t *testing.T) {
 			if len(read.queue) != left || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingPassed {
 				t.Fatalf("lost dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
 			}
-			if tc.readdedByAnother {
-				read.queue = []mergebot.QueueEntry{{Number: 1, Head: "head-1", Position: 1}}
-				recordEvent(t, read, 1, mergebot.QueueEvent{Added: true})
-			}
 			r.step(t)
 			got := r.first(t)
-			ended := got.Verdict == mergebot.StagingNotReady && !got.EndedAt.IsZero()
-			inFlight := got.Verdict == mergebot.StagingPassed && got.EndedAt.IsZero()
-			if len(read.queue) != tc.queued || writes.dequeues[1] != tc.dequeues || (tc.inFlight && !inFlight) || (!tc.inFlight && !ended) {
-				t.Fatalf("pending dequeue settled wrongly: queue=%+v dequeues=%v verdict=%s ended=%v logs=%s", read.queue, writes.dequeues, got.Verdict, got.EndedAt, r.logs.String())
+			var confirmed int
+			if err := r.p.QueryRow(t.Context(), `select count(confirmed_at) from merge_bot_queue_actions where repo=$1 and number=1 and action='dequeue'`, stagingRepo).Scan(&confirmed); err != nil {
+				t.Fatal(err)
+			}
+			if len(read.queue) != 0 || writes.dequeues[1] != tc.dequeues || got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || confirmed != 1 {
+				t.Fatalf("pending dequeue settled wrongly: queue=%+v dequeues=%v verdict=%s ended=%v confirmed=%d logs=%s", read.queue, writes.dequeues, got.Verdict, got.EndedAt, confirmed, r.logs.String())
 			}
 		})
 	}
 }
 
-// A pending dequeue whose entry GitHub then merged, or anyone removed, is settled from GitHub's
-// state, so the failed landing ends instead of holding every later landing of the repository: the
-// rollback wants the entry out of the queue, whoever took it out. A removal the bot did not make
-// is journalled with the actor GitHub's timeline names, or unknown, and a manual one leaves the
-// bot's dequeue unconfirmed, so the writer check still sees a removal the bot did not make. Only
-// a timeline that shows no removal at all keeps the landing in flight.
+// A pending dequeue whose entry GitHub merged, or anyone removed, is settled from the entry's own
+// timeline, so the failed landing ends instead of holding every later landing of the repository.
+// Only the App's own removal confirms the bot's dequeue, and a merge confirms it as merged; any
+// other removal is journalled with the actor GitHub's timeline names, or unknown, and leaves the
+// dequeue unconfirmed, so the writer check still sees a removal the bot did not make. A timeline
+// that names no removal is journalled as unattributed, which confirms nothing, and the rollback
+// still ends.
 func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, actor, receipt, journalled string
-		refused, merged, unrecorded              bool
-		ended                                    bool
+		refused, unrecorded                      bool
 	}{
-		{name: "merged after an unconfirmed dequeue", merged: true, receipt: `{"observed": "merged"}`, ended: true},
-		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", actor: "github-merge-queue", journalled: "github-merge-queue",
-			receipt: `{"reason": "FAILED_CHECKS", "observed": "removed"}`, ended: true},
-		{name: "removed by a person after a refused dequeue", refused: true, reason: "MANUAL", actor: "alice", journalled: "alice", ended: true},
-		{name: "removed by an actor the timeline cannot name after a lost dequeue", reason: "MANUAL", journalled: "unknown", ended: true},
-		{name: "gone with no removal on the timeline", refused: true, unrecorded: true},
+		{name: "merged after an unconfirmed dequeue", reason: "MERGED", actor: "github-merge-queue", receipt: `{"observed": "merged"}`, journalled: "github-merge-queue"},
+		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", actor: "github-merge-queue", journalled: "github-merge-queue"},
+		{name: "removed by a person after a refused dequeue", refused: true, reason: "MANUAL", actor: "alice", journalled: "alice"},
+		{name: "removed by an actor the timeline cannot name after a lost dequeue", reason: "MANUAL", journalled: "unknown"},
+		{name: "gone with no removal on the timeline", refused: true, unrecorded: true, reason: "unattributed", journalled: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, read, writes := newLandingRig(t)
@@ -603,20 +723,21 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 			if len(read.queue) != 1 || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingPassed {
 				t.Fatalf("unfinished dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
 			}
-			read.queue = nil
-			switch {
-			case tc.merged:
+			if tc.unrecorded {
+				read.queue = nil
+			} else {
+				handRemove(t, read, 1, tc.actor, tc.reason)
+			}
+			if tc.reason == "MERGED" {
 				p := read.pull[1]
 				p.Merged, p.Closed = true, true
 				read.pull[1] = p
-			case !tc.unrecorded:
-				read.removals[1] = mergebot.RemovalEvent{Reason: tc.reason, Actor: tc.actor, At: recordEvent(t, read, 1, mergebot.QueueEvent{})}
 			}
 			r.step(t)
 			got := r.first(t)
 			ended := got.Verdict == mergebot.StagingNotReady && !got.EndedAt.IsZero()
-			if ended != tc.ended || writes.dequeues[1] != 1 {
-				t.Fatalf("ended=%t dequeues=%v (verdict %s), want ended=%t and no second dequeue; logs=%s", ended, writes.dequeues, got.Verdict, tc.ended, r.logs.String())
+			if !ended || writes.dequeues[1] != 1 {
+				t.Fatalf("ended=%t dequeues=%v (verdict %s), want ended and no second dequeue; logs=%s", ended, writes.dequeues, got.Verdict, r.logs.String())
 			}
 			var receipt *string
 			if err := r.p.QueryRow(t.Context(), `select response::text from merge_bot_queue_actions where repo=$1 and number=1 and action='dequeue'`, stagingRepo).Scan(&receipt); err != nil {
@@ -648,7 +769,7 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 			if want := tc.journalled; (want == "" && len(actors) != 0) || (want != "" && (len(actors) != 1 || actors[0] != want)) {
 				t.Fatalf("journal holds removed rows of reason %q by %q, want one by %q", tc.reason, actors, want)
 			}
-			if tc.journalled != "" {
+			if tc.journalled != "" && !tc.unrecorded && tc.reason != "MERGED" {
 				for _, want := range []string{"repo=" + stagingRepo, "staging=" + got.ID.String(), "number=1", "actor=" + tc.journalled} {
 					if !strings.Contains(r.logs.String(), want) {
 						t.Fatalf("no warning names %s: %s", want, r.logs.String())
@@ -659,22 +780,39 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 	}
 }
 
-func TestMergeBotLandingReadsHistoryPastClockSkew(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	writes.loseAnswer = 1
-	r.step(t)
-	r.step(t)
-	var intended time.Time
-	if err := r.p.QueryRow(t.Context(), `select intended_at from merge_bot_queue_actions where repo=$1 and number=1 and action='enqueue'`, stagingRepo).Scan(&intended); err != nil {
-		t.Fatal(err)
-	}
-	if len(read.since) == 0 {
-		t.Fatal("recovery read no queue history")
-	}
-	for _, since := range read.since {
-		if intended.Sub(since) < time.Minute {
-			t.Fatalf("history read from %v, within a minute of the intent at %v: GitHub's clock may lag Dispatch's", since, intended)
-		}
+// An enqueue whose answer was lost adopts the App's entry of the pull request at its tested head
+// that GitHub enqueued no earlier than a minute before the intent, since GitHub's clock may lag
+// Dispatch's; an entry enqueued earlier than that is not this enqueue's, and the landing fails.
+func TestMergeBotLandingAdoptsALostEnqueueOnlyWithinTheClockSkew(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		before  time.Duration
+		adopted bool
+	}{
+		{name: "enqueued after the intent", adopted: true},
+		{name: "enqueued within a minute before the intent", before: 50 * time.Second, adopted: true},
+		{name: "enqueued more than a minute before the intent", before: time.Minute + 2*time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, read, writes := newLandingRig(t)
+			writes.loseAnswer = 1
+			r.step(t)
+			if len(read.queue) != 1 || writes.sends[1] != 1 {
+				t.Fatalf("lost-answer setup: queue=%+v sends=%v", read.queue, writes.sends)
+			}
+			if tc.before > 0 {
+				var intended time.Time
+				if err := r.p.QueryRow(t.Context(), `select intended_at from merge_bot_queue_actions where repo=$1 and number=1 and action='enqueue'`, stagingRepo).Scan(&intended); err != nil {
+					t.Fatal(err)
+				}
+				read.queue[0].EnqueuedAt = intended.Add(-tc.before).UTC().Truncate(time.Second)
+			}
+			r.step(t)
+			got := r.first(t)
+			if tc.adopted != (len(read.queue) == len(r.group.Members) && got.Verdict == mergebot.StagingPassed) || writes.sends[1] != 1 {
+				t.Fatalf("adopted=%t: queue=%+v sends=%v staging=%+v logs=%s", tc.adopted, read.queue, writes.sends, got, r.logs.String())
+			}
+		})
 	}
 }
 
@@ -690,7 +828,7 @@ func queueWholeGroup(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites)
 
 func TestMergeBotLandingStopsWhenAConfirmedEntryHasNoHistory(t *testing.T) {
 	r, read, _ := queueWholeGroup(t)
-	read.queue = read.queue[1:]
+	vanish(read, 1)
 	delete(read.timeline, 1)
 	r.step(t)
 	if r.first(t).Verdict != mergebot.StagingNotReady {
@@ -698,10 +836,11 @@ func TestMergeBotLandingStopsWhenAConfirmedEntryHasNoHistory(t *testing.T) {
 	}
 }
 
+// GitHub can report a merged entry's removal before its reason, or the pull request, reads as
+// merged: the landing reads the pull request again before it fails.
 func TestMergeBotLandingWaitsForAMergeReportedAfterItsRemoval(t *testing.T) {
 	r, read, writes := queueWholeGroup(t)
-	read.queue = read.queue[1:]
-	recordEvent(t, read, 1, mergebot.QueueEvent{})
+	handRemove(t, read, 1, "github-merge-queue", "")
 	read.mergeOnRemoval[1] = true
 	r.step(t)
 	var failure string
