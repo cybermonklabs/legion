@@ -239,8 +239,8 @@
 #            packages/claude-envoy/legion under the repository's root (`git
 #            rev-parse --show-toplevel`) are replaced by the tar's content, so
 #            a file the tar lacks is deleted; a failed extraction is an
-#            ::error::. ci.yaml's claude-envoy job runs it to pack the build
-#            into the pull request's tarball, in its own disposable checkout.
+#            ::error::. release.yaml's claude_envoy_build runs it to pack the
+#            build into the release's tarball, in its own disposable checkout.
 #            Neither directory is tracked, and nothing a person runs locally
 #            writes them.
 # handed:    check what a build job handed a publish job before the publish job
@@ -330,8 +330,8 @@
 #            `git archive` copy) is an ::error::, never that exit 0. It reads
 #            HEAD's tree alone - no history, no tag, no working tree, no
 #            CHANGELOG.md - so a shallow checkout without the tags is enough
-#            for it. ci.yaml's lint job runs it over
-#            .github/changelog-packages on every pull request, inside a
+#            for it. //.github/scripts:release_push_fold_orphans runs it over
+#            .github/changelog-packages in a test leg of ci.yaml, inside a
 #            required check: a fragment of a package no release and no
 #            documentation page renders is refused there. Each <package-dir>
 #            is a relative path of letters, digits, '.', '_' and '-'; no
@@ -400,10 +400,10 @@
 #            fix merges. The fragments and their refusals are fold-notes', and
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
-#            and refuses naming it where it is not on PATH. ci.yaml's
-#            tooling-checks job runs it over .github/changelog-packages, with
-#            the changie it installs as the test job does for the
-#            release-push.test.sh cases that need it.
+#            and refuses naming it where it is not on PATH.
+#            //.github/scripts:release_push_fold_check runs it over
+#            .github/changelog-packages in a test leg of ci.yaml, with the
+#            changie the leg installs (.github/actions/install-changie).
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to

@@ -4,8 +4,8 @@
 # and, on a merge group, one payload for each pull request the group lands: every squash commit
 # from main's commit under the group to the group's head, the entries ahead of the group's own pull
 # request among them. And for `merge-group-entries.sh`, the reader of that range which
-# find-pr-payload.sh and priority-conflicts.sh both call, run here on its own over the same
-# checkouts: its lines, oldest first, and each refusal it makes.
+# find-pr-payload.sh calls, run here on its own over the same checkouts: its lines, oldest first,
+# and each refusal it makes, its --staging mode among them.
 #
 # Each case writes the payload Actions would write and runs the script in a checkout of a fixture
 # origin, made as actions/checkout makes one, one commit deep at the group's head, with a stand-in
@@ -19,7 +19,7 @@
 # their own, not the group's commit.
 #
 # Run from anywhere: .github/scripts/find-pr-payload.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:find_pr_payload_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

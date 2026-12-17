@@ -943,14 +943,8 @@ func TestClaimOwedIsTheMergeUntilTheMergersPullRequestIsMerged(t *testing.T) {
 	merger.owesNothing(t)
 }
 
-// A claim the daemon has failed owes nothing, whatever its phase: the failure is the daemon's own
-// word that the claim's work is its architect's to decide. This is what ends the reminding of a
-// session whose provider refuses its turns with a status that cannot clear (dispatch://INFRA-264,
-// dispatch://INFRA-4508): the report of a reminder's own turn, which ran no prompt of the
-// daemon's, is sent over `POST /legion/v1/claims/turn-outcome` marked unprompted with the status
-// the provider refused it with, a 400 fails the claim at once, and the one delayed reminder a
-// refused turn arms asks this route before it goes. A run of refusals fails no claim, so a
-// refusal that cannot clear is the turn-outcome path to a failure.
+// A failed claim's recorded session is told it owes nothing, without checking the secret. The
+// answer carries no work or architect; another session is refused (retired_reports_test.go).
 func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -968,10 +962,24 @@ func TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim(t *testing.T) {
 	if state := h.stored(tester.token).State; state != supervise.StateFailed {
 		t.Fatalf("the refused reminder's turn left %s %s, want it failed", tester.token, state)
 	}
-	// The answer is the whole of nothing: no work, and no architect named for a claim the daemon
-	// has failed.
-	if got := tester.owed(t); got != (OwedResponse{}) {
-		t.Fatalf("the failed %s is told %+v, want nothing at all", tester.token, got)
+	for _, tc := range []struct {
+		name string
+		req  OwedRequest
+	}{
+		{name: "the session it records, with the secret it was issued", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}},
+		{name: "the session it records, with another secret", req: OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: "not-the-secret"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := askOwed(h, tc.req)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("owed for failed %s = %d, want 200; body %s", tester.token, recorder.Code, recorder.Body)
+			}
+			var answer OwedResponse
+			decodeInto(t, recorder, &answer)
+			if answer != (OwedResponse{}) {
+				t.Fatalf("owed for failed %s = %+v, want no work or architect", tester.token, answer)
+			}
+		})
 	}
 }
 
