@@ -167,14 +167,17 @@ CAN_PASS = ("test", "tested-before")
 
 def could_pass(head_runs, state):
     """The head's other runs that have not ended and whose plain ci-ok could still pass, oldest
-    first: those that decided one of CAN_PASS, and those that have not decided, which decide `test`
-    only while an approving review stands. A run that decided `draft`, `unapproved`, `held`,
-    `stale` or `testing-now` posts no plain pass, so a hold over it needs no failing ci-ok of its
-    own: one would stay the head's verdict after the hold ends, since the next run posts under its
-    own name."""
-    approved = state["review_decision"] == APPROVED
+    first: those that decided one of CAN_PASS, and those whose decision is unknown, at any review
+    state. A run that decided `draft`, `unapproved`, `held`, `stale` or `testing-now` posts no
+    plain pass, so a hold over it needs no failing ci-ok of its own: one would stay the head's
+    verdict after the hold ends, since the next run posts under its own name.
+
+    An unknown decision (no record yet, or one that could not be read) counts whatever the review
+    says, because a run can still decide `test` on an unapproved head: `decide_run` tests where it
+    cannot read the pull request's state, before it reads the approval, and the approval's workflow
+    starts no re-run under a hold."""
     return [run["id"] for run in head_runs["runs"] if run["status"] != "completed"
-            and (run["decision"] in CAN_PASS or run["decision"] is None and approved)]
+            and (run["decision"] in CAN_PASS or run["decision"] is None)]
 
 
 def decide_run(kind, event_head, draft, state, head_runs):
