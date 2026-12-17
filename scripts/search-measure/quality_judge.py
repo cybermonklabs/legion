@@ -309,6 +309,10 @@ class JudgingSetup:
     gateway: _Gateway | None
     workers: int
     inputs: dict | None = field(default=None, repr=False)
+    # keep_dir holds new grades in place of the set's issue, for a run that uploads nothing
+    # (score --no-save): each judge's file there is read with the saved grades and rewritten
+    # after grading, so the next run with the same cache grades only what this one did not.
+    keep_dir: Path | None = None
 
 
 def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
@@ -426,9 +430,12 @@ class JudgingResult:
         print(f"second judge {self.second_model}: {self.agreement}")
 
 
-def _judgment_input(judge, artifacts, extra):
+def _judgment_input(judge, artifacts, extra, keep_dir=None):
     data, token = artifacts.read_judgments(judge.filename)
     saved = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename)
+    if keep_dir is not None and (keep_dir / judge.filename).is_file():
+        kept = keep_dir / judge.filename
+        saved = saved | _read_judgments(kept.read_bytes(), judge.model, judge.prompt.hash, label=str(kept))
     local = _read_judgments(extra, judge.model, judge.prompt.hash)
     return local, saved, token
 
@@ -440,13 +447,20 @@ def prepare_judgments(artifacts, setup, extra):
             raise ScoreRefused("a local judgments file needs the judge prompt to check its prompt hash")
         inputs = {}
     else:
-        inputs = {setup.model: _judgment_input(Judge(setup.model, setup.prompt), artifacts, extra)}
+        inputs = {setup.model: _judgment_input(Judge(setup.model, setup.prompt), artifacts, extra, setup.keep_dir)}
         if not (setup.sample or setup.second_uses_pool):
-            inputs[setup.second_model] = _judgment_input(Judge(setup.second_model, setup.prompt), artifacts, b"")
+            inputs[setup.second_model] = _judgment_input(Judge(setup.second_model, setup.prompt), artifacts, b"",
+                                                         setup.keep_dir)
     return replace(setup, inputs=inputs)
 
 
-def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, *, inputs):
+def _write_judgments(path, judgments):
+    with path.open("w", encoding="utf-8") as stream:
+        for row in judgments.values():
+            stream.write(json.dumps(row) + "\n")
+
+
+def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, *, inputs, keep_dir=None):
     local, judgments, token = inputs
     rows = _merge_judgments(local, judgments)
     # A later run retries an unjudged pair, but not a grade or a model refusal.
@@ -490,16 +504,22 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway, worker
             calls += count
             graded += 1
     if graded:
-        # Written before a failure is raised, so the next run grades only what this one did not.
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / judge.filename
-            with path.open("w", encoding="utf-8") as stream:
-                for row in judgments.values():
-                    stream.write(json.dumps(row) + "\n")
-            write_artifact(artifacts.issue, judge.filename, path, token=token, omit_env=gateway.key_env)
+        # Written before a failure is raised, so the next run grades only what this one did not:
+        # to the set's issue, or to keep_dir for a run that uploads nothing.
+        if keep_dir is not None:
+            keep_dir.mkdir(parents=True, exist_ok=True)
+            target = keep_dir / judge.filename
+            _write_judgments(target, judgments)
+            print(f"Kept {graded} new grades in {target}; nothing uploaded (--no-save)")
+        else:
+            target = judge.filename
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / judge.filename
+                _write_judgments(path, judgments)
+                write_artifact(artifacts.issue, judge.filename, path, token=token, omit_env=gateway.key_env)
     if failure is not None:
         if isinstance(failure, GatewayUnavailable):
-            raise ScoreRefused(f"{failure}; {graded} grades written to {judge.filename}") from None
+            raise ScoreRefused(f"{failure}; {graded} grades written to {target}") from None
         raise failure
     rows = _merge_judgments(local, judgments)
     grades = _judgment_grades(rows, stored)
@@ -560,7 +580,7 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
                         merge_candidate(candidates, pair, hit)
     grades, calls, unjudged, refused = _grade(judge, artifacts, items, queries, candidates,
                                              original if use_stored else {}, setup.gateway, setup.workers,
-                                             inputs=setup.inputs[setup.model])
+                                             inputs=setup.inputs[setup.model], keep_dir=setup.keep_dir)
     if not sample:
         pairs = _sample_pairs(original)
         if setup.second_uses_pool:
@@ -569,7 +589,7 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
             candidates = {pair: candidates.get(pair) for pair in pairs}
             second_grades, count, failures, refusals = _grade(
                 Judge(setup.second_model, setup.prompt), artifacts, items, queries, candidates, {},
-                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model])
+                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model], keep_dir=setup.keep_dir)
             sample = {pair: second_grades[pair] for pair in pairs}
             calls += count
             unjudged.update(failures)

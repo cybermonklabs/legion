@@ -212,11 +212,15 @@ class _ScoringInputs:
     judging: JudgingSetup
 
 
+def _cache_dir(args):
+    return args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+
+
 def _scoring_inputs(args, query_set, artifacts, client, judging):
     if not args.no_judge:
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     judging = prepare_judgments(artifacts, judging, args.judgments.read_bytes() if args.judgments else b"")
-    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+    cache = _cache_dir(args)
     # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
     for directory in (cache, *cache.parents):
         if directory.is_symlink() or directory.exists():
@@ -284,6 +288,11 @@ def _score(args):
     if paths and not args.no_save and args.set_file:
         require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
+    if args.no_save:
+        # A run that saves nothing uploads no grades either: its new grades stay in the cache, and
+        # the next run with the same cache reads them back (JudgingSetup.keep_dir).
+        issue = artifacts.issue if artifacts is not None else args.set_issue
+        judging = replace(judging, keep_dir=_cache_dir(args) / "judgments" / issue)
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, artifacts, inputs, runs, groups,
                                baseline_runs=baseline.values())
