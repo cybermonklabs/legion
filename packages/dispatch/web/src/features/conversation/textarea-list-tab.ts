@@ -85,12 +85,15 @@ import { endingParagraph, fits, holdsBlocks, itemAt, itemLines } from "./textare
  *  caret before the definition ends at its start. The key plans in the whole text as the box reads
  *  it (`boxBlocks`), tables included, the reading its read-back reads (`readsBack`), so each item
  *  stands in the item the box puts it in and ends where the box ends it; `tree` is that reading,
- *  where the caller has made it. */
+ *  where the caller has made it. `ends` are the offsets that stand for the caret, as a selection's
+ *  two ends that the moves read as one caret do (`selectionTabEdit`): `map` takes each where it
+ *  takes the caret. */
 export function listTabEdit(
   text: string,
   caret: number,
   outdent: boolean,
-  tree?: readonly Block[]
+  tree?: readonly Block[],
+  ends: readonly number[] = [caret]
 ): ListTabEdit | undefined {
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
@@ -105,7 +108,7 @@ export function listTabEdit(
     const spaced = spaceRewrittenLines(text, edit, blocks);
     const words = pastBoxBelow(text, own.found.item, own.head);
     if (words === undefined || caret >= words) return spaced;
-    return { ...spaced, map: (position) => spaced.map(position === caret ? words : position) };
+    return { ...spaced, map: (position) => spaced.map(ends.includes(position) ? words : position) };
   }
   if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, blocks);
@@ -117,7 +120,7 @@ export function listTabEdit(
   const edit = needsSpaceAt(text, item.head, words) ? spaceAfterMarker(text, moved, words) : moved;
   if (words === caret) return edit;
   const placed = afterOpeners(text, item.nodes, words);
-  return { ...edit, map: (position) => edit.map(position === caret ? placed : position) };
+  return { ...edit, map: (position) => edit.map(ends.includes(position) ? placed : position) };
 }
 
 /** Where the Proof editor's caret stands at the start of the words of `item`, whose marker `head`
@@ -393,8 +396,9 @@ function sinkItem(
  *  an end in the closing delimiters of a mark that ends a paragraph stands at the paragraph's end
  *  and selects none of its words. `map` keeps such an end where the person put it, moved only with
  *  the text the key changes; where the key moves an item, an end before its item's words on its
- *  marker line it puts where the editor's caret stands (`selectionTabEdit`). A caret is
- *  `listTabEdit`'s. */
+ *  marker line it puts where the editor's caret stands, and so an end the moves read there too,
+ *  as one in the opening delimiters of the marks the words open with (`selectionTabEdit`). A
+ *  caret is `listTabEdit`'s. */
 export function listSelectionTabEdit(
   text: string,
   from: number,
@@ -407,8 +411,8 @@ export function listSelectionTabEdit(
   const toWords = wordsAt(tree, to);
   return selectionTabEdit(
     text,
-    splitMarks(text, fromWords, unitEdge(text, fromWords, from)).place,
-    splitMarks(text, toWords, unitEdge(text, toWords, to)).place,
+    [from, splitMarks(text, fromWords, unitEdge(text, fromWords, from)).place],
+    [to, splitMarks(text, toWords, unitEdge(text, toWords, to)).place],
     outdent,
     tree
   );
@@ -435,15 +439,20 @@ export function listSelectionTabEdit(
  *  `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a table or code
  *  inside an item, makes no item touched (`touchesItem`, `blockLines`), so a selection that holds
  *  only such lines is the browser's own. `tree` is the whole of `text` as the box reads it
- *  (`boxBlocks`), as for a caret (`listTabEdit`). */
+ *  (`boxBlocks`), as for a caret (`listTabEdit`). Each end comes as the person put it (`ownFrom`,
+ *  `ownTo`), which `map` takes, and as the moves read it (`givenFrom`, `givenTo`): an end the
+ *  moves read elsewhere goes where the end they read goes, where the key puts that one elsewhere
+ *  than it maps it, and else stays where the person put it. */
 function selectionTabEdit(
   text: string,
-  givenFrom: number,
-  givenTo: number,
+  [ownFrom, givenFrom]: readonly [number, number],
+  [ownTo, givenTo]: readonly [number, number],
   outdent: boolean,
   tree: readonly Block[]
 ): ListTabEdit | undefined {
-  if (givenFrom === givenTo) return listTabEdit(text, givenFrom, outdent, tree);
+  if (givenFrom === givenTo) {
+    return listTabEdit(text, givenFrom, outdent, tree, [givenFrom, ownFrom, ownTo]);
+  }
   const items = itemLines(tree);
   const from = toItemWords(text, givenFrom, items, tree);
   const to = toItemWords(text, givenTo, items, tree);
@@ -451,15 +460,18 @@ function selectionTabEdit(
    *  the inner marker of a line of two markers, the outer item's place, goes to the inner item's
    *  words where the key puts that marker at the start of a line of its own, as the Proof editor's
    *  selection has no place before a marker, and a word typed over the selection would make the
-   *  marker words. */
-  const landing = (spaced: ListTabEdit, end: number): number => {
+   *  marker words: past the opening delimiters of the marks the words open with where `opens`, as
+   *  for the selection's start, where a typed word takes their marks (`afterOpeners`), and before
+   *  them for its end. */
+  const landing = (spaced: ListTabEdit, end: number, opens: boolean): number => {
     const mapped = spaced.map(end);
     const head = markerAt(text, end);
     if (head === undefined || /^[ \t>]*$/.test(text.slice(lineStart(text, end), end)))
       return mapped;
     const written = editMade(text, spaced);
     if (!/^[ \t>]*$/.test(written.slice(lineStart(written, mapped), mapped))) return mapped;
-    return spaced.map(wordsPlace(text, head, end, itemAt(tree, end)));
+    const words = wordsPlace(text, head, end, itemAt(tree, end));
+    return spaced.map(opens ? afterOpeners(text, wordsAt(tree, words), words) : words);
   };
   const placed = (spaced: ListTabEdit): ListTabEdit => {
     // Ends that both stand at one item's words are one caret there, past the opening delimiters
@@ -468,13 +480,17 @@ function selectionTabEdit(
     const fromPlace =
       caret ?? (from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from));
     const toPlace = caret ?? to;
+    const land = (own: number, given: number, place: number, opens: boolean) =>
+      own !== given && caret === undefined && place === given
+        ? spaced.map(own)
+        : landing(spaced, place, opens);
     return {
       ...spaced,
       map: (position) =>
-        position === givenFrom
-          ? landing(spaced, fromPlace)
-          : position === givenTo
-            ? landing(spaced, toPlace)
+        position === ownFrom
+          ? land(ownFrom, givenFrom, fromPlace, true)
+          : position === ownTo
+            ? land(ownTo, givenTo, toPlace, caret !== undefined)
             : spaced.map(position),
     };
   };
