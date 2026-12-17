@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/replies.go
++++ b/packages/envoy/internal/dispatch/api/replies.go
+@@ -79,7 +79,7 @@
+ 	  and not exists (
+ 		select 1 from asks a` + askedOfPersonJoins + `
+ 		where a.id = u.thread_id and ` + askOpenOf("a") + ` and i.closed_at is null
+-		  and ` + askedOfPersonExpression + ` = $1
++		  and ` + askedOfPersonExpression + ` = $1 and false
+ 	  )`
+ 
+ // myRepliesUnread, myRepliesInbox and myRepliesDismissed are the three states of that filter,

@@ -139,6 +139,12 @@ export async function seedThreadParity(
         : null;
     const issue = artifact === null && kind !== "agent" ? press.issue : null;
     aliases[id] = `${kind}/root`;
+    // The kind's other press row is an ask of the same document, whose id the server makes at
+    // random in each run, so its name is aliased wherever a capture reads it.
+    if (storage === "ask") {
+      const other = press.rows[kind][1].row.replace(/^(reply|agent):/, "");
+      if (other !== id) aliases[other] ??= `${kind}/second`;
+    }
     const table = storage === "message" ? "messages" : "comments";
     const parentColumn = storage === "message" ? "in_reply_to" : "reply_to";
     const prior = JSON.parse(
@@ -164,6 +170,16 @@ export async function seedThreadParity(
     if (storage === "ask") {
       await sql(
         `update asks set created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz, answer = case when answer is null then null else jsonb_set(answer, '{at}', '"2026-01-01T00:00:10Z"') end where id = ${sqlLiteral(id)}::uuid`
+      );
+      // Every read of an answer takes its time from the ask's node (`NodeAnswer.ApplyTo` in
+      // `asks/settle.go`), which Settle writes with the row's, so the node takes the row's time
+      // too: left at the seeding's own, the answer reads newer than every reply below.
+      await sql(
+        `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+          select t.from_kind, t.from_id, t.kind, t.to_kind, a.answer->>'at', now(), t.who, 0, null, true
+          from graph_tuples t join asks a on a.id::text = t.from_id
+          where t.from_kind = 'ask' and t.from_id = ${sqlLiteral(id)} and t.kind = 'answered_at' and t.to_kind = 'value' and t.asserted
+          order by t.seq desc limit 1`
       );
     } else {
       await sql(

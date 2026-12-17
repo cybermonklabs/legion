@@ -1119,7 +1119,13 @@ for (const kind of [
         style.disabled = visible;
       }, visible);
     await expose(true);
-    const newest = inboxPane(page).locator("[data-inbox-thread-turn], [data-reply]").last();
+    // A decision's document draws other blocks' threads below its own, so its newest reply is
+    // looked for inside its own block.
+    const host =
+      thread.block === undefined
+        ? inboxPane(page)
+        : inboxPane(page).locator(parityResultSelector(thread));
+    const newest = host.locator("[data-inbox-thread-turn], [data-reply]").last();
     await newest.scrollIntoViewIfNeeded();
     // A third of the dwell is too short to mark: a mark sent by its end would be early.
     await pause(Math.floor(DWELL_MS / 3));
@@ -1132,10 +1138,13 @@ for (const kind of [
     expect(hidden).toEqual([]);
     await expose(true);
     await newest.scrollIntoViewIfNeeded();
-    if (kind !== "open-ask")
+    const marksNothing = kind === "open-ask" || kind === "decision";
+    if (!marksNothing)
       await expect.poll(() => marks.length, { timeout: 10_000 }).toBeGreaterThan(0);
     else {
-      // An open ask's thread holds nothing to mark: one dwell and 150 ms shows none is sent.
+      // An open ask or decision waits on its reader, so the server lists it in her Waiting on you
+      // and never in her unread replies (`myRepliesOwner` in `api/replies.go`), the one set a read
+      // mark watches (`useMarkThreadRead`): one dwell and 150 ms shows none is sent.
       await pause(DWELL_MS + 150);
     }
     const sustained = structuredClone(marks);
@@ -1154,7 +1163,9 @@ for (const kind of [
       const wanted = expectedAgent.map((id) => seed.aliases[id] ?? id).sort();
       expect(wanted.length).toBeGreaterThan(0);
       expect(requested).toEqual(wanted);
-    } else if (kind !== "open-ask") {
+    } else if (marksNothing) {
+      expect(sustained).toEqual([]);
+    } else {
       expect(sustained).toContainEqual({ read_through: "2026-01-01T00:10:00Z" });
     }
     await writeParity(info, [
