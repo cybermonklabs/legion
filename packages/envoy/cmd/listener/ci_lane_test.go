@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -339,6 +340,25 @@ func TestTheWebhookListenerStoresEachCompletedWorkflowJobOnceOnTheCILane(t *test
 	requireDelivered(t, listener, "status", statusGUID, status)
 	expected = append(expected, baseNotificationTopics(t, "status", statusGUID, status)...)
 
+	// With the lane on, the check run still reaches the CI record, under its commit's key.
+	observations := contracts.GithubCIObservations("check_run", checkRun, "")
+	if len(observations) == 0 {
+		t.Fatal("the recorded check run makes no CI observation")
+	}
+	records, err := hub.js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.CIStateBucket, err)
+	}
+	for _, observation := range observations {
+		key := cistore.Key(observation.Owner, observation.Repo, observation.Number, observation.SHA)
+		testwait.Until(t, "the check run's CI record "+key, func() (string, bool) {
+			if _, err := records.Get(key); err != nil {
+				return err.Error(), false
+			}
+			return "", true
+		})
+	}
+
 	held := streamMessages(t, hub.js, ciLaneStreamName)
 	if len(held) != 1 {
 		t.Fatalf("%s holds %d messages, want the completed delivery's one", ciLaneStreamName, len(held))
@@ -522,7 +542,8 @@ func TestAListenerUsesADifferingCIStreamAsItIsAndLogsTheDifference(t *testing.T)
 
 // A listener with ENVOY_CI_LANE unset on a single-server hub publishes what it published before
 // the lane: the notification stream holds each delivery's base messages, nothing of a
-// workflow_job reaches the CI lane's subjects, and it creates no ENVOY_CI_EVENTS.
+// workflow_job reaches the CI lane's subjects, and it sends no JetStream request about
+// ENVOY_CI_EVENTS, so the stream stays absent.
 func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -534,6 +555,17 @@ func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T)
 	}
 	const probe = "CI_LANE_PROBE"
 	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: probe, Subjects: []string{ciLaneSubjects}, Storage: natsgo.MemoryStorage})
+	calls, err := conn.SubscribeSync("$JS.API.*.*." + ciLaneStreamName + ".>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamCalls, err := conn.SubscribeSync("$JS.API.STREAM.*." + ciLaneStreamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	listener := startCILaneListener(t, uri, "ci-lane-unset", true, ciLaneListenerEnv()...)
 	var expected []string
 	for _, name := range []string{"pull_request-opened", "issue_comment-created", "workflow_job-queued", "workflow_job-in_progress", "workflow_job-waiting", "workflow_job-completed"} {
@@ -547,6 +579,11 @@ func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T)
 	}
 	if held := streamMessages(t, js, probe); len(held) != 0 {
 		t.Errorf("%d messages reached %s, want none: the first on %s", len(held), ciLaneSubjects, held[0].Subject)
+	}
+	for _, sub := range []*natsgo.Subscription{calls, streamCalls} {
+		if msg, err := sub.NextMsg(0); err == nil {
+			t.Errorf("the listener sent %s with ENVOY_CI_LANE unset", msg.Subject)
+		}
 	}
 	if !streamAbsent(t, js, ciLaneStreamName) {
 		t.Errorf("the listener created %s with ENVOY_CI_LANE unset", ciLaneStreamName)

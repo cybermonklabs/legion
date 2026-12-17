@@ -21,11 +21,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciLaneCounter is the name the tests give the CI lane's counter.
 const ciLaneCounter = "ci_lane"
 
-// ciLaneRig is a GitHub route with the CI lane on, over a bus client of the test's own server,
-// and the server's CI events stream as the row declares it at one copy, or none (noStream).
+// ciLaneRig is a GitHub route with the CI lane on, over a bus client of a server of the test's own,
+// and that server's CI events stream as the row declares it at one copy, or none.
 type ciLaneRig struct {
 	client   *bus.Client
 	js       nats.JetStreamContext
@@ -33,11 +32,20 @@ type ciLaneRig struct {
 	registry *metrics.Registry
 }
 
-// newCILaneRig starts a rig whose CI events stream is the declared row changed by change, or
-// none when change is nil.
+// newCILaneRig starts a rig on the package's shared server whose CI events stream is the declared
+// row changed by change, or none when change is nil.
 func newCILaneRig(t *testing.T, change func(*nats.StreamConfig)) *ciLaneRig {
 	t.Helper()
-	client := githubStream(t)
+	return newCILaneRigOn(t, testnats.URL(t), change)
+}
+
+// newCILaneRigOn is newCILaneRig on the server at url.
+func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig)) *ciLaneRig {
+	t.Helper()
+	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the bus: %v", err)
+	}
 	js := client.JS()
 	if change != nil {
 		config := ciEventsRow(t).Config()
@@ -275,6 +283,55 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	}
 	if got := rig.counted("completed", "marker"); got != 1 {
 		t.Errorf("counted %d markers, want 1:\n%s", got, rig.registry.Text(ciLaneCounter))
+	}
+}
+
+// The marker threshold is the connected hub's max payload as the server announces it: a body of
+// 100 KiB is stored as a marker on a hub that takes 64 KiB, and whole on one that takes the
+// default 1 MiB.
+func TestTheMarkerThresholdIsTheConnectedHubsMaxPayload(t *testing.T) {
+	t.Parallel()
+	var job map[string]any
+	if err := json.Unmarshal(recordedJob(t, "completed"), &job); err != nil {
+		t.Fatal(err)
+	}
+	job["padding"] = strings.Repeat("x", 100<<10)
+	body, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, config string
+		maxPayload   int64
+		marker       bool
+	}{
+		{"a hub of 64 KiB", "host: 127.0.0.1\nmax_payload: 65536\n", 64 << 10, true},
+		{"a hub of the default 1 MiB", "host: 127.0.0.1\n", 1 << 20, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.StartConfig(t, row.config, []string{"-js"}, true)
+			rig := newCILaneRigOn(t, url, smallStream)
+			if got := rig.client.Conn.MaxPayload(); got != row.maxPayload {
+				t.Fatalf("the hub announces a max payload of %d, want %d", got, row.maxPayload)
+			}
+			if rec := rig.post(t, contracts.GithubWorkflowJob, uuid.NewString(), body); rec.Code != http.StatusOK {
+				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+			}
+			held := rig.messages(t)
+			if len(held) != 1 {
+				t.Fatalf("%s holds %d messages, want one", topology.CIEventsStream, len(held))
+			}
+			payload := envelopeOf(t, held[0]).Payload
+			var marker contracts.GithubCIMarker
+			isMarker := json.Unmarshal([]byte(payload), &marker) == nil && marker.BodyOmitted != ""
+			if isMarker != row.marker {
+				t.Fatalf("the stored payload is a marker: %t, want %t (%d bytes stored)", isMarker, row.marker, len(held[0].Data))
+			}
+			if !row.marker && payload != string(body) {
+				t.Fatalf("the stored payload differs from the %d-byte body GitHub sent", len(body))
+			}
+		})
 	}
 }
 

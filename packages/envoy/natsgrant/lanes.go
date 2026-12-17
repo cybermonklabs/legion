@@ -80,8 +80,8 @@ func WebhookListenerHost(machineID string) Permissions {
 // holds no update of the stream, so it changes nothing of a stream the provisioning Job made, and
 // no stored-message get. A create carries a configuration of the caller's choosing, so these
 // calls reach what Topology's comment, "What its names do not hold back", says the same calls
-// reach. A CI publish that draws "no responders" reads the notification stream's info and the
-// stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
+// reach. A CI publish that draws "no responders" reads ENVOY_CI_EVENTS's info, which this grant
+// adds, and the stream names ($JS.API.STREAM.NAMES), which listenerGrant holds.
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)

@@ -53,10 +53,11 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 // the end of its wait as a request nothing answered.
 type APIRequester struct{ client *Client }
 
-// APIRequester is c's APIRequester.
+// APIRequester is the requester that the webhook listener's start hands internal/topology's
+// CreateOnly, over c's connection.
 func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 
-// RequestWithContext sends data on subject within ctx and returns the answer.
+// RequestWithContext sends data on subject within ctx through requestConfirmed.
 func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return r.client.requestConfirmed(ctx, subject, data)
 }

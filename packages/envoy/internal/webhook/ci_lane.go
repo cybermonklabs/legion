@@ -19,7 +19,8 @@ type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 }
 
-// GitHubOption configures GitHubHandler.
+// GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
+// as any other event it does not record.
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
@@ -49,7 +50,8 @@ func githubHandlerOptions(opts []GitHubOption) githubOptions {
 // delivery's publish; a duplicate, which the stream answered by its Nats-Msg-Id dedupe as a copy it
 // holds; stored as a marker, the body being past the hub's max payload; skipped, an action other
 // than completed, which is not published; refused, a delivery id that is no GUID (answered 422);
-// and failed, a publish that stored nothing (answered 503).
+// and failed, a publish the stream did not confirm (answered 503), which after a lost
+// acknowledgement (bus.ErrUnacknowledged) the stream may still hold.
 const (
 	ciLaneStored    = "stored"
 	ciLaneDuplicate = "duplicate"
@@ -77,8 +79,9 @@ func githubDeliveryGUID(delivery string) bool {
 // publishCILane takes a workflow_job delivery, raw as GitHub sent it and payload decoded, within
 // ctx, counts it by action and result, and reports whether the route goes on to answer it as any
 // other delivery. An action other than completed is counted skipped and goes on unpublished. A
-// completed one whose id is no GUID is answered 422, and one whose publish stored nothing 503 with
-// the failure logged under its delivery id, so GitHub's redelivery can send it again; neither goes
+// completed one whose id is no GUID is answered 422, and one whose publish the stream did not
+// confirm 503 with the failure logged under its delivery id, so GitHub's redelivery can send it
+// again, which the stream's duplicate window keeps to one copy; neither goes
 // on. A completed one is published in the envelope that carries its body whole
 // (contracts.GithubWorkflowJobEnvelope) and goes on once the stream holds it, stored now or a
 // duplicate of a copy it holds. An envelope past the connected server's max payload

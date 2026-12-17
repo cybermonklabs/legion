@@ -5077,9 +5077,9 @@ when no consumer wants it.
 listener stores each completed GitHub `workflow_job` with `ENVOY_CI_LANE=on`.
 It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
 duplicate window, and declares no consumer: a reader reads up to 72 hours back.
-Its byte limit holds 72 hours of the busiest hour's completed jobs at 70%, from the readings in
-`topology/testdata/ci-events-readings.json`; past it, or past a longer outage of a reader, the
-oldest messages are dropped.
+Its byte limit holds 72 hours of the busiest hour's completed jobs at 70%, at the message rate
+and the modelled message size in `topology/testdata/ci-events-readings.json`; past it the oldest
+messages are dropped, sooner where the messages run larger than that model or the rate higher.
 Three replicas need a hub of three or more servers.
 Until a provisioning Job runs `apply`, the webhook listener creates the stream at its start when
 the hub lacks it, exactly as the table declares it, and never updates it: it logs each way a held
@@ -5090,14 +5090,20 @@ envoy-infra topology apply --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token --admit-wait 15m
 envoy-infra topology check --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token
+envoy-infra topology list --json
 ```
+
+`list` prints the table without connecting: one line per store (kind, name, owner), or with
+`--json` one JSON array of the stores, each with the stream configuration nats-server is given,
+its consumers, its owner, the source of its settings and the readings of a byte limit sized from
+them.
 
 The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 The broker must know the `topology` kind before it can admit the Job.
 On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
 seeded user a copy of `natsgrant.Topology()` as its permissions.
 Exactly one credential flag is required.
-Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+`apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
 `check` reads the configuration of each declared stream and of the durable as nats-server returns it, and compares every key of it.
 A key the table declares differs from its declared value.
@@ -5114,7 +5120,7 @@ An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
 
-Both commands read `ENVOY_CONSUMER_NAMES` once.
+`apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
 With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
 The topology command creates no consumer in that mode.
@@ -6259,8 +6265,8 @@ grant names them. The listener's start reads the stream's info and creates the s
 absent, and reads and creates each declared durable, so the CI lane has a stream before the
 provisioning Job applies the table. The set holds no update of the stream, so the listener changes
 nothing of a stream the provisioning Job made, and no stored-message get of it. A CI publish that
-no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` and
-`$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A
+no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, which this set
+adds, and `$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A
 `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,

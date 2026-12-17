@@ -1,8 +1,9 @@
-// Package topology declares JetStream stores of Envoy's hub that no serving program makes for
-// itself, each with its consumers and the source of its settings (Declared): the CI revisions
-// stream with Dispatch's durable, the listener state bucket, the measurement job's stream, the
-// Legion task bucket and the CI events stream. Each call to Declared returns fresh values that
-// callers may change.
+// Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
+// source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
+// state bucket, the measurement job's stream, the Legion task bucket and the CI events stream. No
+// serving program makes these stores for itself but the webhook listener, which creates the CI
+// events stream when the hub lacks it. Each call to Declared returns fresh values that callers may
+// change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -121,11 +122,13 @@ type Consumer struct {
 	Source string
 }
 
-// ByteLimit is how a stream's byte limit is sized from readings: Budget of messages that no
-// reader has acknowledged, written at Multiplier times Rate, each of Size bytes, fills Fill of the
-// limit, so the limit is ⌈Budget × Multiplier × Rate × Size ÷ Fill⌉ bytes, rounded up to a whole
-// MiB. For a stream with no age limit Budget is a capacity, not an expiry; for one with an age
-// limit it is that age, so the stream holds every message until it ages out.
+// ByteLimit is how a stream's byte limit is sized from readings: Budget of the writes the stream
+// holds (under interest retention, those no reader has acknowledged), written at Multiplier times
+// Rate, each of Size bytes, fills Fill of the limit, so the limit is ⌈Budget ×
+// Multiplier × Rate × Size ÷ Fill⌉ bytes, rounded up to a whole MiB. For a stream with no age limit
+// Budget is a capacity, not an expiry; for one with an age limit it is that age, so at that rate
+// and size the stream holds each message until it ages out. Larger messages or a higher rate fill
+// it sooner.
 type ByteLimit struct {
 	// Size is the bytes of one message.
 	Size Reading
@@ -198,12 +201,13 @@ func ciRevisionsLimit() *ByteLimit {
 }
 
 // ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
-// completed workflow_job deliveries at the busiest hour's rate fill 70% of the limit, so at that
-// rate every message ages out (the stream's 72-hour age) before the limit drops it; a store down
-// longer than 72 hours loses the oldest. Size and Rate are the readings of
-// topology/testdata/ci-events-readings.json named "size" and "rate": GitHub's App is not
-// subscribed to workflow_job, so the rate is one delivery for each completed job of GitHub's job
-// records, and the size is GitHub's documented completed example as the webhook route stores it.
+// completed workflow_job deliveries at the busiest hour's rate and the modelled size fill 70% of
+// the limit, so at that rate and size each message ages out (the stream's 72-hour age) before the
+// limit drops it; larger messages or a higher rate make the limit drop the oldest sooner. Size and
+// Rate are the readings of topology/testdata/ci-events-readings.json named "size" and "rate":
+// GitHub's App is not subscribed to workflow_job, so the rate is one delivery for each completed
+// job of GitHub's job records, and the size is GitHub's documented completed example as the
+// webhook route stores it.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Size: Reading{
