@@ -35,7 +35,7 @@ _E2E_LIB_DATA = glob(
 # unread-proc.test.ts, which are targets of their own. Eight workers. tar-pin-verdict.test.ts parses
 # the worker image's Dockerfile. source-scan.ts parses shell with the declared shfmt (the shfmt
 # tool, SOURCE_SCAN_SHFMT), and daemon-go-job.test.ts runs `go test -json` of a stdlib fixture with
-# the declared go.
+# the declared go and packs and reads its archives with the declared tar.
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
@@ -64,6 +64,7 @@ bun_test(
     tools = [
         "go",
         "shfmt",
+        "tar",
     ],
 )
 

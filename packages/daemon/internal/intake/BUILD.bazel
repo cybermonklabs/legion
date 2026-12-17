@@ -172,8 +172,8 @@ go_test(
     },  # keep
     race = "on",  # keep
     # The consumer-lag judge's test runs scripts/e2e/consumer-lag-judge.sh on the declared jq
-    # (tools), the pinned release first on PATH, and the runner's bash and date, host tools
-    # LEGION_RUNNER_TOOLS keys.
+    # (tools), the pinned release first on PATH, and the platform's bash and date, which
+    # LEGION_PLATFORM keys (.github/scripts/platform-identity.sh).
     services = [
         "nats_jetstream_pool",
         "postgres",

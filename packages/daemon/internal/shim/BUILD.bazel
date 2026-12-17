@@ -57,13 +57,15 @@ go_test(
     deadline = 900,  # keep
     embed = [":shim"],
     # Its child-start walk loads this package's source in the tree of its declared files
-    # (source_tree) with the declared go (tools); the jj and git its adoption tests run are the
-    # machine's, which LEGION_RUNNER_TOOLS hashes. No test of this package opens a database. So it
-    # runs in the sandbox under block-network, reads no server a job runs, and its passes are
-    # cached.
+    # (source_tree) with the declared go (tools); its adoption tests and its TestMain's guard
+    # (fixtureenv.MustGuard) run the declared jj (tools), and the platform's git, which
+    # LEGION_PLATFORM keys (.github/scripts/platform-identity.sh). No test of this package opens a
+    # database. So it runs in the sandbox under block-network, reads no server a job runs, and its
+    # passes are cached.
     tags = ["x86_64"],  # keep
     tools = [
         "go",
+        "jj",
         "source_tree",
     ],  # keep
     deps = [

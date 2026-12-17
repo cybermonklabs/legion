@@ -303,11 +303,14 @@ go_test(
     # legion's packages for each release target run the declared go and module proxy in the tree of
     # the files declared here (source_tree, testcheckout): legion's sources (legion_go_srcs) and the
     # workspace and module files (the go tool's //:go_work). Its database tests use a Postgres
-    # server of the target's own (services).
+    # server of the target's own (services). TestMain's fixture guard (fixtureenv.MustGuard) runs
+    # the declared jj, and the gh tests the declared gh (tools).
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     tools = [
+        "gh",
         "go",
+        "jj",
         "source_tree",
     ],  # keep
     deps = [

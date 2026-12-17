@@ -1334,10 +1334,12 @@ with_tools_test(
     ],
     tags = ["x86_64"],
     test = "//bazel/sh:checkout.sh",
+    # pack-envoy-binaries.sh archives the binaries with the declared tar.
     tools = [
         "go",
         "go_licenses",
         "source_tree",
+        "tar",
     ],
 )
 

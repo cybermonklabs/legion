@@ -36,10 +36,12 @@ go_test(
     env = {
         "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
-    # Its integration tests run the `legion` Bazel builds (env), and no test of this package opens
-    # a database or runs a go command, so it runs in the sandbox under block-network, reads no
-    # server a job runs, and its passes are cached on that binary's bytes.
+    # Its integration tests run the `legion` Bazel builds (env), and TestMain's fixture guard runs
+    # the declared jj (tools); no test of this package opens a database or runs a go command, so it
+    # runs in the sandbox under block-network, reads no server a job runs, and its passes are cached
+    # on those binaries' bytes.
     tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",

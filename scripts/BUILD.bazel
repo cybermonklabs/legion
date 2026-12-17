@@ -6,11 +6,10 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 # Job test-x86_64: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`), run by
 # checkout.sh from the root of the tree of the files declared here made a git repository of one
 # commit (source_tree_git). It builds the daemon's legion there with the declared Go SDK and module
-# proxy (the go tool), checks its vcs stamp against that commit, and boots it with the runner's tmux
-# on the Postgres server the target starts (the postgres service), which LEGION_E2E_PG_DSN names, so
-# it starts no container and reaches no server but its own. jj: scripts/e2e/lib/built-from.sh asks
-# it whether the tree is a jj checkout before it reads git's. x86_64: the job that installs tmux is
-# test-x86_64's.
+# proxy (the go tool), checks its vcs stamp against that commit, and boots it with the declared tmux
+# (the tmux tool) on the Postgres server the target starts (the postgres service), which
+# LEGION_E2E_PG_DSN names, so it starts no container and reaches no server but its own. jj:
+# scripts/e2e/lib/built-from.sh asks it whether the tree is a jj checkout before it reads git's.
 # keep
 with_tools_test(
     name = "stage1_skeleton_test",
@@ -40,6 +39,7 @@ with_tools_test(
         "go",
         "jj",
         "source_tree_git",
+        "tmux",
     ],
 )
 

@@ -119,10 +119,12 @@ go_test(
     # My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model, resume and role-session tests run;
     # no test of this package opens a database or runs a go command. So it runs in the sandbox
     # under block-network, reads no server a job runs, and its passes are cached on those binaries'
-    # bytes. Its real-tmux tests run the tmux of the machine, which CI's leg installs and
-    # LEGION_RUNNER_TOOLS hashes.
+    # bytes. Its real-tmux tests run the declared tmux (tools), Ubuntu 24.04's build first on PATH.
     tags = ["x86_64"],  # keep
-    tools = ["omp"],  # keep
+    tools = [
+        "omp",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

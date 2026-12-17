@@ -146,13 +146,17 @@ go_test(
     # //bazel/postgres (tools). The role layouts of namespaceScratch (rolenamespace_test.go) sit
     # outside /tmp, which a role mounts over: under TMPDIR when that is outside /tmp, else under the
     # test's own HOME, or, where that HOME is too long for a unix socket, on a memory filesystem of
-    # the case's own stage (stageScratch).
+    # the case's own stage (stageScratch). TestMain's fixture guard (fixtureenv.MustGuard) and the
+    # jj workspace tests run the declared jj (tools).
     services = ["postgres"],
     tags = [
         "requires-userns",
         "x86_64",
     ],  # keep
-    tools = ["postgresql_server"],  # keep
+    tools = [
+        "jj",
+        "postgresql_server",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",
@@ -203,7 +207,8 @@ go_test(
 # Its walk loads the launcher and every package it imports from source with the declared go, in the
 # tree of its declared files (source_tree, testcheckout): launcher_go_srcs and the workspace and
 # module files (the go tool's //:go_work). It starts no database, so it names no services and takes
-# block-network, which a service wrapper gives the others, as a tag of its own.
+# block-network, which a service wrapper gives the others, as a tag of its own. Its TestMain's
+# fixture guard runs the declared jj: a part names its own tools.
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -221,6 +226,7 @@ go_test_part(
     ],
     tools = [
         "go",
+        "jj",
         "source_tree",
     ],
 )
