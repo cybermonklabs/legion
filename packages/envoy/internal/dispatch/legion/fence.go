@@ -156,7 +156,7 @@ const selectFence = `select epoch, raised_at, raised_by from legion_fences where
 
 // ReadFence is project's fence, read in one statement through db, the pool or a transaction a
 // caller holds: no row is a fence of 0, with no time and no raiser.
-func ReadFence(ctx context.Context, db RowQueryer, project string) (Fence, error) {
+func ReadFence(ctx context.Context, db store.Queryer, project string) (Fence, error) {
 	fence := Fence{Project: project}
 	var raisedAt time.Time
 	var raisedBy string
