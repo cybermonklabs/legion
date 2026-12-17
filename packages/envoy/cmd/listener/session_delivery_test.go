@@ -1388,7 +1388,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 // Nothing reconciles that stream afterwards: a start that owns it (bus.ConnectOwningStream) raises
 // MaxConsumers to the cap the binary compiles, 24000, on every server at or above the floor the
 // bus names (streamMaxConsumersFloor, nats-server v2.12.5, and this module's in-process server is
-// v2.15.1), so the cap holds only while no owning client runs against it. A case that needs a
+// v2.15.4), so the cap holds only while no owning client runs against it. A case that needs a
 // capped stream therefore connects with bus.Connect, which owns and reconciles nothing, and the
 // create below carries every setting such a start would have written that the case reads: the
 // subjects, and the identity a consumer registration answers with and is refused without

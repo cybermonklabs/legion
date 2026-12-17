@@ -314,6 +314,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		Session string          `json:"session"`
 		Topic   wakeReportTopic `json:"topic"`
 		At      int64           `json:"at"`
+		Kept    bool            `json:"kept"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -340,7 +341,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
 }
 
 // maxWakeReportTopicBytes bounds the topic printed in a wake task to the NATS-recommended
@@ -1577,20 +1578,20 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 		return nil, nil
 	}
 	named := repository.String()
+	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
 		if after != record.NoCommit {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
-			return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
 	if after == record.NoCommit {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
-	before, _ := rawString(raw, "before")
 	sender, _ := rawString(raw, "sender")
 	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
 	if named != repository.String() {

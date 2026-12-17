@@ -66,7 +66,7 @@ func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 	requireSameText(t, strings.TrimSuffix(private, privateProjectsTagLines), withoutTag)
 }
 
-// TestTheServerTagReachesTheAuthorizationRequest: nats-server v2.15.1, started in this process on
+// TestTheServerTagReachesTheAuthorizationRequest: nats-server v2.15.4, started in this process on
 // the rendered text, copies the server tag into the authorization request it sends the auth
 // service (server/auth_callout.go, claim.Server.Tags), so the auth service can read from the
 // request alone whether the hub was rendered private. A stub auth service, the rendered service

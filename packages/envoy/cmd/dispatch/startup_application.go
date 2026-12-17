@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // buildAppContext answers closeWatch, the end of the CI verify requests watch of the CI reconcile
@@ -25,7 +26,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// (api.NewParentStatusRule): a key that no project has refuses the boot, named. With no project
 	// listed it reads nothing. The app context is built with it, so the rule reaches the server
 	// (api.DepsInput through appContextOptions).
-	parentStatusRule, err := api.NewParentStatusRule(store.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
+	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		os.Exit(1)
@@ -94,7 +95,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// before the outbox, every loop and the listen. With no project listed it reads and writes
 	// nothing. A stop during it is a clean stop. A reopen that fails is logged and skipped, and the
 	// process serves; only a failure to read the issues to repair ends the boot.
-	if err := api.RunParentStatusRepairAtBoot(store.WithTransactionTracking(ctx), appCtx.APIDeps()); err != nil {
+	if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), appCtx.APIDeps()); err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped during the parent status repair")
 			return nil, false
@@ -109,7 +110,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status repair
 	// just above), and before the outbox, every loop and the listen, so the server serves no project
 	// without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := store.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
