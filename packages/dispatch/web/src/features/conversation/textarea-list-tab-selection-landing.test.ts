@@ -32,7 +32,7 @@ for (const [before, from, to, after, ends, typed] of [
     if (edit === undefined) throw new Error("The key was not taken");
     const moved = applyEdit(before, edit);
     expect(moved).toBe(after);
-    expect([edit.map(from), edit.map(to)]).toEqual(ends);
+    expect([edit.map(from), edit.map(to)]).toEqual([...ends]);
     const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
     expect(itemRuns(over)).toEqual(itemRuns(typed));
   });
@@ -166,7 +166,7 @@ for (const [before, from, to, outdent, after, ends, typed] of [
     if (edit === undefined) throw new Error("The key was not taken");
     const moved = applyEdit(before, edit);
     expect(moved).toBe(after);
-    expect([edit.map(from), edit.map(to)]).toEqual(ends);
+    expect([edit.map(from), edit.map(to)]).toEqual([...ends]);
     const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
     expect(itemRuns(over)).toEqual(itemRuns(typed));
   });
