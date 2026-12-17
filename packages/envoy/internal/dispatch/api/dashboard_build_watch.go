@@ -75,15 +75,37 @@ func (s *server) tellPagesOfTheLiveBuild(ctx context.Context) (time.Duration, er
 		return 0, err
 	}
 	for _, socket := range s.liveSockets.all() {
-		if socket.build == live || len(socket.build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(socket.build) {
-			continue
-		}
-		if retiresIn <= 0 {
-			s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(socket.build))
-			socket.shutWith(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
-			continue
-		}
-		socket.tell(live)
+		s.tellOrRetire(socket, live, retiresIn)
 	}
 	return max(retiresIn, 0), nil
+}
+
+// tellOpenedSocket is tellPagesOfTheLiveBuild's step for one socket just added to the set, read
+// from the registry after the add, so a pass of the watch that ran before the add cannot leave it
+// untold or open past its build's retirement. A read that fails tells nothing; the watch's next
+// pass covers the socket.
+func (s *server) tellOpenedSocket(ctx context.Context, socket *liveSocket) {
+	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
+	if err != nil {
+		s.log().Warn("dispatch: live socket: could not read the live dashboard builds", "error", err)
+		return
+	}
+	if ok {
+		s.tellOrRetire(socket, live, retiresIn)
+	}
+}
+
+// tellOrRetire tells socket which one build the fleet serves, live, or closes it as retired once
+// that build is past buildRetiredAfter (retiresIn zero or less), where its page names another
+// build's entry chunk; any other socket it leaves as it is.
+func (s *server) tellOrRetire(socket *liveSocket, live string, retiresIn time.Duration) {
+	if socket.build == live || len(socket.build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(socket.build) {
+		return
+	}
+	if retiresIn <= 0 {
+		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(socket.build))
+		socket.shutWith(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		return
+	}
+	socket.tell(live)
 }

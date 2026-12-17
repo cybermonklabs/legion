@@ -40,6 +40,10 @@ func (s *server) refuseRetiredPage(handler http.HandlerFunc) http.HandlerFunc {
 			r = r.WithContext(context.WithValue(r.Context(), retiredPageVerdictKey{}, retired))
 		}
 		if retired {
+			// A browser keeps a 410 that carries no Cache-Control as fresh for ever, and the page
+			// that reloads asks the same GETs: kept, the refusal would answer the reloaded page of
+			// the live build too. The header names no build, so the answer must not be kept at all.
+			w.Header().Set("Cache-Control", "no-store")
 			writeError(w, r, apicode.BuildRetired, retiredPageMessage)
 			return
 		}

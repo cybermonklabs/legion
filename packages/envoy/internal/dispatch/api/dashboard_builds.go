@@ -36,9 +36,10 @@ const pageBuildMaxBytes = 256
 const buildRetiredAfter = 10 * time.Minute
 
 // DashboardBuildsChannel is the Postgres channel the registry notifies, with an empty payload, when
-// a process of a dashboard build leaves it: a deregistration or the prune of a process gone without
-// one (migration 20261217022734, the trigger on server_processes). cmd/dispatch hands the shared
-// listener's wake on it to the build watch (runDashboardBuildWatch).
+// a process of a dashboard build joins it (a registration) or leaves it (a deregistration or the
+// prune of a process gone without one), by the triggers on server_processes migration
+// 20261217022734 makes. cmd/dispatch hands the shared listener's wake on it to the build watch
+// (runDashboardBuildWatch).
 const DashboardBuildsChannel = "dispatch_dashboard_builds"
 
 // dashboardBuilds is GET /api/v1/dashboard/builds: the entry chunk of the dashboard build this

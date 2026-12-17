@@ -3420,21 +3420,27 @@ test("a kept 410 BUILD_RETIRED is taken up as still out, and as interrupted past
 // the reload the shell then makes takes it up and sends it again under its key - and only then
 // tells the shell that a press was refused (`requirePressReload`). A quiet write (a read mark) is
 // no press of the reader's and tells the shell nothing; nor does a press refused any other way, nor
-// an inline one, whose surface shows the refusal and which the store does not keep, so a reload
-// would lose it.
-test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told, and a quiet, an inline or another refusal tells it nothing", async () => {
+// an inline one, whose surface shows the refusal and which the store does not keep, nor one the
+// browser's storage refused to keep: a reload would lose either.
+test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told, and a quiet, an inline, an unstored or another refusal tells it nothing", async () => {
   await onFakeClock(async () => {
     const told: Record<string, unknown[]> = {};
     const tabs: KeptTab[] = [];
     try {
-      for (const [name, presentation, code, inline] of [
-        ["pressed", "composer", "BUILD_RETIRED", false],
-        ["quiet", "quiet", "BUILD_RETIRED", false],
-        ["inline", "indicator", "BUILD_RETIRED", true],
-        ["deleted", "composer", "ARTIFACT_DELETED", false],
+      for (const [name, presentation, code, inline, storageRefuses] of [
+        ["pressed", "composer", "BUILD_RETIRED", false, false],
+        ["quiet", "quiet", "BUILD_RETIRED", false, false],
+        ["inline", "indicator", "BUILD_RETIRED", true, false],
+        ["unstored", "composer", "BUILD_RETIRED", false, true],
+        ["deleted", "composer", "ARTIFACT_DELETED", false, false],
       ] as const) {
         const tab = keptTab();
         tabs.push(tab);
+        if (storageRefuses) {
+          spyOn(tab.storage, "setItem").mockImplementation(() => {
+            throw new DOMException("the storage is full", "QuotaExceededError");
+          });
+        }
         const send = spyOn(api, "send").mockRejectedValue(
           new ApiError(410, { code, error: "refused" })
         );
@@ -3468,6 +3474,7 @@ test("a pressed write refused 410 BUILD_RETIRED is kept before the shell is told
         inline: [],
         pressed: [["press-retired", "refused"]],
         quiet: [],
+        unstored: [],
       });
     } finally {
       for (const tab of tabs) tab.close();

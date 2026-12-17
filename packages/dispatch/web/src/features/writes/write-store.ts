@@ -1705,9 +1705,10 @@ export class Writes {
     // A write the reader pressed that Dispatch refused because the page's build is retired, now
     // kept refused: the shell reloads (`requirePressReload`), and the reloaded page takes the write
     // up and makes it again under its key (`#resume`). A quiet write is no press of the reader's,
-    // and an inline one is not kept, so a reload would lose it: its surface shows the refusal, and
-    // the shell offers Reload.
-    if (stays && isBuildRetired(refusal)) requirePressReload();
+    // and an inline one, or one the storage did not keep (an upload whose file the browser kept
+    // nothing of, a full storage), a reload would lose: its surface shows the refusal, and the
+    // shell offers Reload.
+    if (stays && isBuildRetired(refusal) && this.#kept.holds(write.key)) requirePressReload();
   }
 
   /** A sign-out of this page's that ended with its person still signed in - refused, or

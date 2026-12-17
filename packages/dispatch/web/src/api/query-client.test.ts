@@ -10,6 +10,7 @@ import {
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { requireBuildReload } from "./event-compatibility";
 import {
   askSignInAgain,
   DispatchQueryClient,
@@ -958,6 +959,48 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
     jest.useRealTimers();
     for (const unsubscribe of unsubscribes) unsubscribe();
     queryClient.clear();
+  }
+});
+
+// Once Dispatch retires the page's build it answers every request of the page 410 BUILD_RETIRED,
+// so nothing asks on its own again: a read polled every second whose third ask is so refused - the
+// client tells the shell as it reads the refusal (`requireBuildReload`) - asks no more at any
+// interval, nor on focus or reconnect.
+test("a polled read refused 410 BUILD_RETIRED asks no more at any interval, nor on focus or reconnect", async () => {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.mount();
+  let asked = 0;
+  const observer = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      asked += 1;
+      if (asked < 3) return asked;
+      requireBuildReload();
+      throw new ApiError(410, { code: "BUILD_RETIRED", error: "retired" });
+    },
+    queryKey: ["agents"],
+    refetchInterval: 1_000,
+    refetchIntervalInBackground: true,
+  });
+  jest.useFakeTimers();
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    for (let interval = 0; interval < 7; interval += 1) {
+      jest.advanceTimersByTime(1_000);
+      await settle();
+    }
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await settle();
+    expect(asked).toBe(3);
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.unmount();
+    queryClient.clear();
+    focusManager.setFocused(undefined);
   }
 });
 

@@ -243,12 +243,15 @@ func TestTheBuildWatchArmsItsTimerForAPageWhoseSocketOpensAfterItsPass(t *testin
 }
 
 // The registry tells every process on DashboardBuildsChannel when a process of a dashboard build
-// leaves it - a deregistration or the prune of a process gone without one - and only then: a
-// delete that removes no row (the prune's pass over a registry with nothing lapsed) and the delete
-// of a process that serves no dashboard send nothing. Each silence is checked by order: a marker
-// sent after it is the next notification heard, as Postgres delivers notifications in commit
-// order; the first leaving is the control that the listener hears.
-func TestTheRegistryTellsTheFleetWhenAProcessOfADashboardBuildLeaves(t *testing.T) {
+// joins it - a registration - or leaves it - a deregistration or the prune of a process gone
+// without one - and only then: a heartbeat, a delete that removes no row (the prune's pass over a
+// registry with nothing lapsed), and the registration or delete of a process that serves no
+// dashboard send nothing. A joining is what tells a process that started while no other was live
+// - a deploy that stops the old process first - that the fleet now serves one build, so its watch
+// sets its timer for that build's retirement. Each silence is checked by order: a marker sent after
+// it is the next notification heard, as Postgres delivers notifications in commit order; the first
+// joining is the control that the listener hears.
+func TestTheRegistryTellsTheFleetWhenAProcessOfADashboardBuildJoinsOrLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -279,7 +282,18 @@ func TestTheRegistryTellsTheFleetWhenAProcessOfADashboardBuildLeaves(t *testing.
 	}
 
 	publishBuild(t, database, "build-old", "/assets/index-old.js")
-	deregister(t, database, registerProcess(t, database, "build-old", 0))
+	old := registerProcess(t, database, "build-old", 0)
+	if payload := next("build-old's process joining"); payload != "" {
+		t.Fatalf("build-old's process joining told the fleet %q, want the empty payload", payload)
+	}
+	silent("the one joining's second notification")
+
+	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, old); err != nil {
+		t.Fatalf("a heartbeat: %v", err)
+	}
+	silent("a heartbeat")
+
+	deregister(t, database, old)
 	if payload := next("build-old's process leaving"); payload != "" {
 		t.Fatalf("build-old's process leaving told the fleet %q, want the empty payload", payload)
 	}
@@ -291,9 +305,12 @@ func TestTheRegistryTellsTheFleetWhenAProcessOfADashboardBuildLeaves(t *testing.
 	silent("a delete that removed no row")
 
 	deregister(t, database, registerProcess(t, database, "", 0))
-	silent("the leaving of a process that serves no dashboard")
+	silent("the joining and leaving of a process that serves no dashboard")
 
 	lapsed := registerProcess(t, database, "build-old", 3600)
+	if payload := next("build-old's lapsed process joining"); payload != "" {
+		t.Fatalf("build-old's lapsed process joining told the fleet %q, want the empty payload", payload)
+	}
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, lapsed); err != nil {
 		t.Fatalf("prune build-old's lapsed process: %v", err)
 	}

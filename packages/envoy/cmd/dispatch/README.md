@@ -4424,6 +4424,10 @@ The column is a plain nullable add, a catalog change that rewrites no row, and `
 it refuses and rewrites no row.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
+Migration `20261217022734_dashboard_builds_notify` makes the registry notify `dispatch_dashboard_builds`, with an empty payload, when a process of a dashboard build joins it (a row trigger on its insert) or leaves it (the delete trigger of `20261130115613`, whose function it replaces), so every process's build watch tells the open pages of another build which one build the fleet serves, and sets its timer for that build's retirement (`GET /ws/live` in the `internal/dispatch/api` package documentation).
+A heartbeat, the registration's conflict update and a delete that removes no row send nothing; `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction.
+The release before it registers and deregisters the same way, so its processes' joins and leaves are told as this release's are; rolling back past it is an image rollback alone, since an earlier release listens on no such channel.
+
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
 It is a new table that touches no row, which the release before it neither reads nor writes.

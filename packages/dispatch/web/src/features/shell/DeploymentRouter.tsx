@@ -8,11 +8,15 @@ import { losesNothingOnLoad } from "./DeploymentResilience";
 /**
  * The browser history the app's router moves through, except that once `fullLoad` says so a move
  * to another page loads it in full rather than in the old build's code: a push (a link, a
- * `navigate`) asks the browser for the address, and a step back or forward, whose address the
- * browser has already moved to, reloads it. A replace keeps the page, since the app replaces an
- * entry to write a page's own state into its address, not to move to another page.
+ * `navigate`) puts the entry, with any state the move carries, on the browser's history without
+ * telling the router, and reloads it, since the browser keeps an entry's state across a reload; a
+ * step back or forward to another page, whose address the browser has already moved to, reloads
+ * it. A replace keeps the page, since the app replaces an entry to write a page's own state into
+ * its address, not to move to another page, and so does a step between two anchors of one page.
  */
 function fullLoadHistory(browser: BrowserHistory, fullLoad: () => boolean): History {
+  // Set once the page reloads into the entry it pushed, so the router draws nothing of it first.
+  let reloading = false;
   return {
     get action() {
       return browser.action;
@@ -25,19 +29,28 @@ function fullLoadHistory(browser: BrowserHistory, fullLoad: () => boolean): Hist
     encodeLocation: (to) => browser.encodeLocation(to),
     go: (delta) => browser.go(delta),
     // The history tells its listener of a replace and a push it made itself as well as of a step
-    // back or forward (v5Compat), so only the step, whose address the browser has already moved
-    // to, reloads.
-    listen: (listener) =>
-      browser.listen((update) => {
-        if (update.action === Action.Pop && fullLoad()) {
+    // back or forward (v5Compat), so only a step to another page - another path or query, which
+    // an anchor's step keeps - reloads.
+    listen: (listener) => {
+      let shown = browser.location;
+      return browser.listen((update) => {
+        if (reloading) return;
+        const samePage =
+          update.location.pathname === shown.pathname && update.location.search === shown.search;
+        if (update.action === Action.Pop && !samePage && fullLoad()) {
+          reloading = true;
           window.location.reload();
           return;
         }
+        shown = update.location;
         listener(update);
-      }),
+      });
+    },
     push: (to, state) => {
       if (fullLoad()) {
-        window.location.assign(browser.createURL(to).href);
+        reloading = true;
+        browser.push(to, state);
+        window.location.reload();
         return;
       }
       browser.push(to, state);

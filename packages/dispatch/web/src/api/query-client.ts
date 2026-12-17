@@ -28,6 +28,7 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
+import { subscribeReload } from "./event-compatibility";
 import { firstAttemptFunction } from "./first-attempt-function";
 import type { DispatchEvent } from "./types";
 
@@ -164,12 +165,13 @@ function isMeaningTimeoutResult(data: unknown): boolean {
 
 /** `option`, a query's `refetchOnWindowFocus`, `refetchOnReconnect` or `refetchInterval`, as
  *  `defaultQueryOptions` hands it to every query, but `false` while the search is held
- *  (`heldAfterSearchTimeout`). */
-function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearchTimeout>[0], V>(
-  option: V | ((query: Q) => V)
+ *  (`heldAfterSearchTimeout`) or once `retired` says the page's build is retired. */
+function unlessHeldOrRetired<Q extends Parameters<typeof heldAfterSearchTimeout>[0], V>(
+  option: V | ((query: Q) => V),
+  retired: () => boolean
 ): (query: Q) => V | false {
   return (query) => {
-    if (heldAfterSearchTimeout(query)) return false;
+    if (retired() || heldAfterSearchTimeout(query)) return false;
     return typeof option === "function" ? (option as (query: Q) => V)(query) : option;
   };
 }
@@ -204,6 +206,20 @@ export class DispatchQueryClient extends QueryClient {
   /** Every function `defaultQueryOptions` made, so that a wrapped function is never wrapped
    *  again. */
   readonly #told = new WeakSet<object>();
+  /** Whether Dispatch has retired this page's build (`requireBuildReload`, or a refused press's
+   *  `requirePressReload`): it then answers every request of the page `410 BUILD_RETIRED`, so no
+   *  query fetches on its own again - no interval, focus or reconnect fetch - and the page waits
+   *  for its reload. */
+  #retired = false;
+  readonly #stopHearingRetirement = subscribeReload((reason) => {
+    if (reason === "build-retired" || reason === "press-retired") this.#retired = true;
+  });
+
+  /** TanStack's unmount, and this client hears no more of the page's retirement. */
+  override unmount(): void {
+    super.unmount();
+    this.#stopHearingRetirement();
+  }
 
   /** Tells `listener` the hash of a query each time the query calls its function from now on:
    *  once for each attempt of a read - its first and each retry, which TanStack makes within one
@@ -221,7 +237,7 @@ export class DispatchQueryClient extends QueryClient {
    *  they are. Each observer's render passes a function of its own, so a wrapper is made for each
    *  call rather than kept. The query's `refetchOnWindowFocus`, `refetchOnReconnect` and
    *  `refetchInterval` answer `false` for a search that ran past its bound
-   *  (`heldAfterSearchTimeout`). */
+   *  (`heldAfterSearchTimeout`), and for every query once the page's build is retired. */
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -238,12 +254,14 @@ export class DispatchQueryClient extends QueryClient {
     // An object already defaulted is this method's own, held when it was made.
     if (defaulted !== options) {
       // TanStack fetches on focus where it was given no `refetchOnWindowFocus` (`shouldFetchOn`).
-      defaulted.refetchOnWindowFocus = unlessHeldAfterSearchTimeout(
-        defaulted.refetchOnWindowFocus ?? true
+      const retired = () => this.#retired;
+      defaulted.refetchOnWindowFocus = unlessHeldOrRetired(
+        defaulted.refetchOnWindowFocus ?? true,
+        retired
       );
-      defaulted.refetchOnReconnect = unlessHeldAfterSearchTimeout(defaulted.refetchOnReconnect);
+      defaulted.refetchOnReconnect = unlessHeldOrRetired(defaulted.refetchOnReconnect, retired);
       if (defaulted.refetchInterval) {
-        defaulted.refetchInterval = unlessHeldAfterSearchTimeout(defaulted.refetchInterval);
+        defaulted.refetchInterval = unlessHeldOrRetired(defaulted.refetchInterval, retired);
       }
     }
     const { queryFn, queryHash } = defaulted;

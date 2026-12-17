@@ -28,7 +28,9 @@ func pageRequest(t *testing.T, handler http.Handler, method, target string, body
 }
 
 // requireBuildRetired requires response to be the one answer to a request of a retired page:
-// 410 BUILD_RETIRED.
+// 410 BUILD_RETIRED, which no cache may keep. A browser keeps a 410 that carries no Cache-Control
+// as fresh for ever and answers the reloaded page's own request with it, so the reloaded page,
+// whose build is the live one, would be refused too.
 func requireBuildRetired(t *testing.T, response *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	var body struct {
@@ -37,6 +39,9 @@ func requireBuildRetired(t *testing.T, response *httptest.ResponseRecorder, what
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusGone || body.Code != "BUILD_RETIRED" || body.Error == "" {
 		t.Fatalf("%s answered %d %s, want 410 BUILD_RETIRED with its reason", what, response.Code, strings.TrimSpace(response.Body.String()))
+	}
+	if cache := response.Header().Get("Cache-Control"); cache != "no-store" {
+		t.Fatalf("%s answered its 410 with Cache-Control %q, want no-store", what, cache)
 	}
 }
 

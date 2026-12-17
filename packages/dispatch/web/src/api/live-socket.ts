@@ -18,6 +18,7 @@
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_BUILD_RETIRED,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
@@ -93,7 +94,7 @@ const REPLACED = 4000;
  *  handling (`isDeliveryNotConfigured`, the shared retry policy) reads a live refusal as it read
  *  the route's. Any other code is the server's own failure. */
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
-  BUILD_RETIRED: 410,
+  [DISPATCH_BUILD_RETIRED]: 410,
   DELIVERY_NOT_CONFIGURED: 404,
   INVALID_FRAME: 400,
   INVALID_QUERY: 400,
@@ -104,7 +105,7 @@ const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
  *  reloads. */
 const BUILD_RETIRED: LiveError = {
   type: "error",
-  code: "BUILD_RETIRED",
+  code: DISPATCH_BUILD_RETIRED,
   message: "This page runs a version of Dispatch that is retired: reload it to receive updates",
 };
 

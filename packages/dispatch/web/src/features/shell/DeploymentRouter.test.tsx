@@ -24,6 +24,12 @@ function Pages(): React.ReactNode {
       <button onClick={() => navigate("/inbox")} type="button">
         Inbox
       </button>
+      <button
+        onClick={() => navigate("/broadcasts/b-1", { state: { excluded: ["agent-a"] } })}
+        type="button"
+      >
+        Broadcast sent
+      </button>
       <button onClick={() => navigate("?status=closed", { replace: true })} type="button">
         Closed only
       </button>
@@ -35,9 +41,8 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-/** The router as the page mounts it, around `Pages`, with every full load the page asks for held. */
+/** The router as the page mounts it, around `Pages`, with every reload the page asks for held. */
 function renderPages() {
-  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   const view = render(
     <DeploymentRouter>
@@ -45,12 +50,10 @@ function renderPages() {
     </DeploymentRouter>
   );
   return {
-    assign,
     reload,
     page: () => screen.getByRole("status", { name: "Page" }).textContent,
     [Symbol.dispose]() {
       view.unmount();
-      assign.mockRestore();
       reload.mockRestore();
     },
   };
@@ -66,11 +69,12 @@ test("a navigation after a newer build is known is a full page load, and one bef
 
   await user.click(screen.getByRole("link", { name: "First issue" }));
   expect(pages.page()).toBe("/issues/ACME-1");
-  expect(pages.assign).not.toHaveBeenCalled();
+  expect(pages.reload).not.toHaveBeenCalled();
 
   act(() => requireNewerBuild());
   await user.click(screen.getByRole("link", { name: "Second issue" }));
-  expect(pages.assign.mock.calls).toEqual([[`${window.location.origin}/issues/ACME-2`]]);
+  expect(pages.reload).toHaveBeenCalledTimes(1);
+  expect(window.location.pathname).toBe("/issues/ACME-2");
   expect(pages.page()).toBe("/issues/ACME-1");
 });
 
@@ -80,7 +84,8 @@ test("a navigation by code after the page's build is retired is a full page load
 
   act(() => requireBuildReload());
   await user.click(screen.getByRole("button", { name: "Inbox" }));
-  expect(pages.assign.mock.calls).toEqual([[`${window.location.origin}/inbox`]]);
+  expect(pages.reload).toHaveBeenCalledTimes(1);
+  expect(window.location.pathname).toBe("/inbox");
   expect(pages.page()).toBe("/");
 });
 
@@ -94,7 +99,6 @@ test("a replace after a newer build is known stays in the app", async () => {
   act(() => requireNewerBuild());
   await user.click(screen.getByRole("button", { name: "Closed only" }));
   expect(pages.page()).toBe("/?status=closed");
-  expect(pages.assign).not.toHaveBeenCalled();
   expect(pages.reload).not.toHaveBeenCalled();
 });
 
@@ -107,7 +111,7 @@ test("an event this build cannot read leaves navigation in the app", async () =>
   act(() => requireEventReload());
   await user.click(screen.getByRole("link", { name: "First issue" }));
   expect(pages.page()).toBe("/issues/ACME-1");
-  expect(pages.assign).not.toHaveBeenCalled();
+  expect(pages.reload).not.toHaveBeenCalled();
 });
 
 // A full load throws away what the page holds that no store keeps, so where it holds such a thing
@@ -139,7 +143,7 @@ test("a navigation stays in the app while the page holds typed text or a write s
     writeStorage().forget("write-out");
   }
   expect(pages.page()).toBe("/issues/ACME-2");
-  expect(pages.assign).not.toHaveBeenCalled();
+  expect(pages.reload).not.toHaveBeenCalled();
 });
 
 // Back and Forward after a newer build is known load the entry they reach in full too: the browser
@@ -157,5 +161,41 @@ test("Back after a newer build is known reloads the entry it reaches", async () 
     await popped.promise;
   });
   expect(pages.reload).toHaveBeenCalledTimes(1);
+  expect(pages.page()).toBe("/issues/ACME-1");
+});
+
+// A move that carries state - a broadcast's left-out agents, which only the navigation holds -
+// keeps it across the full load: the entry is pushed with its state and reloaded, as the browser
+// keeps an entry's state across a reload, and the old page draws nothing of the new one first.
+test("a navigation that carries state after a newer build is known reloads the entry it pushed, state and all", async () => {
+  const user = userEvent.setup();
+  using pages = renderPages();
+
+  act(() => requireNewerBuild());
+  await user.click(screen.getByRole("button", { name: "Broadcast sent" }));
+  expect(pages.reload).toHaveBeenCalledTimes(1);
+  expect(window.location.pathname).toBe("/broadcasts/b-1");
+  expect((window.history.state as { usr?: unknown } | null)?.usr).toEqual({
+    excluded: ["agent-a"],
+  });
+  expect(pages.page()).toBe("/");
+});
+
+// A step back or forward between two entries of one page that differ only by their anchor - a skip
+// link, a heading's link - moves to no other page, so it stays in the app.
+test("a step between two anchors of one page after a newer build is known stays in the app", async () => {
+  const user = userEvent.setup();
+  using pages = renderPages();
+  await user.click(screen.getByRole("link", { name: "First issue" }));
+  window.history.pushState(window.history.state, "", "/issues/ACME-1#comments");
+
+  act(() => requireNewerBuild());
+  const popped = Promise.withResolvers<void>();
+  window.addEventListener("popstate", () => popped.resolve(), { once: true });
+  await act(async () => {
+    window.history.back();
+    await popped.promise;
+  });
+  expect(pages.reload).not.toHaveBeenCalled();
   expect(pages.page()).toBe("/issues/ACME-1");
 });
