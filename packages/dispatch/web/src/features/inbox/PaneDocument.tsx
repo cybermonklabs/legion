@@ -1873,27 +1873,25 @@ const WAITING_STYLE = {
 
 /**
  * Leaves the blocks of `root`, the retired text, that the open does not show out of layout until
- * they near the view (`content-visibility: auto`), so a long text's open lays out its decision's
- * section and little else: every block after the one holding `block`, and every block more than
- * four screens above the section's heading.
+ * they near the view (`content-visibility: auto`), so a long text's open lays out the decision's
+ * section and four screens either side of it: every block more than four screens past the one
+ * holding `block`, and every block more than four screens above the section's heading, waits.
  *
- * Nothing of the section waits: the column's placement measures its heading and the block, and
- * the section bar stands at the heading's place in the column's content. A block that comes into
- * layout above the heading moves it, and the bar follows a frame later, so none may do so while
- * the bar or the open's first frame shows it. The browser lays a waiting block out once it stands
- * within a margin of the view, a screen and a half in Chromium, and the column opens at most a
- * screen above the heading (a kept turn): four screens laid out above the heading keep every
- * waiting block outside that margin in the open's first frame, and leave the heading more than a
- * screen below the view when the reader's scroll brings one in. A block after the section moves
- * nothing the placement measured. Without a heading the column opens at the text's start, so
- * nothing above the block waits.
+ * The browser lays a waiting block out once it stands within a margin of the view, a screen and a
+ * half in Chromium, at its own height. The column opens at most a screen from the section (a kept
+ * turn, or a card brought into view), so four screens laid out either side keep every waiting block
+ * outside that margin in the open's first frame, which lays out nothing more. Nothing of the
+ * section waits: the column's placement measures its heading and the block, and the section bar
+ * stands at the heading's place in the column's content and follows a move of it a frame later, so
+ * a waiting block above the heading that the reader's scroll brings into layout moves the heading
+ * only while it stands more than a screen below the view. Without a heading the column opens at
+ * the text's start, so nothing above the block waits.
  *
- * A block of text is at least one line tall, so the height it stands at while it waits, one line,
- * is never above its own: the four screens, read at those heights, are at least four, and no block
- * shorter than its estimate pulls a block the browser judged far from view into the open's first
- * frame unpainted. The containment that waiting brings clips what a block paints to its box, which
- * would cut a focus ring round a link that starts a line, so the clip edge stands clear of the box;
- * and it keeps a block's overflow out of the column's scroll, so a block holding preformatted text,
+ * A waiting block stands at one line's height, never above its own, so one that comes into layout
+ * as the reader scrolls down never pulls a block the browser judged far from view into it
+ * unpainted. The containment that waiting brings clips what a block paints to its box, which would
+ * cut a focus ring round a link that starts a line, so the clip edge stands clear of the box; and
+ * it keeps a block's overflow out of the column's scroll, so a block holding preformatted text,
  * whose lines do not wrap, never waits.
  */
 function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): void {
@@ -1902,45 +1900,62 @@ function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): vo
     while (top.parentElement !== null && top.parentElement !== root) top = top.parentElement;
     return top;
   };
-  const mayWait = (element: Element): element is HTMLElement =>
-    element instanceof HTMLElement &&
-    !element.matches("pre") &&
-    element.querySelector("pre") === null;
   const setWaiting = (element: HTMLElement, waits: boolean) => {
     for (const [property, value] of Object.entries(WAITING_STYLE)) {
       if (waits) element.style.setProperty(property, value);
       else element.style.removeProperty(property);
     }
   };
-  for (
-    let next = topLevel(block).nextElementSibling;
-    next !== null;
-    next = next.nextElementSibling
-  ) {
-    if (mayWait(next)) setWaiting(next, true);
-  }
+  /** Every block from `from` on, nearest first, set waiting, but one holding preformatted text. */
+  const waiting = (from: Element | null, step: (each: Element) => Element | null) => {
+    const blocks: HTMLElement[] = [];
+    for (let each = from; each !== null; each = step(each)) {
+      if (
+        each instanceof HTMLElement &&
+        !each.matches("pre") &&
+        each.querySelector("pre") === null
+      ) {
+        setWaiting(each, true);
+        blocks.push(each);
+      }
+    }
+    return blocks;
+  };
+  const placed = topLevel(block);
   const headingId = sectionHeadingId(root, blockId);
   const heading = headingId === undefined ? null : blockElement(root, headingId);
-  if (heading === null) return;
-  const above: HTMLElement[] = [];
-  for (
-    let previous = topLevel(heading).previousElementSibling;
-    previous !== null;
-    previous = previous.previousElementSibling
-  ) {
-    if (mayWait(previous)) {
-      setWaiting(previous, true);
-      above.push(previous);
-    }
+  const sides = [
+    {
+      blocks: waiting(placed.nextElementSibling, (each) => each.nextElementSibling),
+      near: 0,
+      span: (last: HTMLElement) =>
+        last.getBoundingClientRect().bottom - placed.getBoundingClientRect().bottom,
+    },
+  ];
+  if (heading !== null) {
+    sides.push({
+      blocks: waiting(
+        topLevel(heading).previousElementSibling,
+        (each) => each.previousElementSibling
+      ),
+      near: 0,
+      span: (last: HTMLElement) =>
+        heading.getBoundingClientRect().top - last.getBoundingClientRect().top,
+    });
   }
-  // Every height is read before any block is let out of waiting, so the reads lay the text out
-  // once, with all of it waiting but the section.
+  // Each round lets twice as many blocks out as the last on each side still short of its four
+  // screens, and reads every side after writing every side, so a round lays the text out once.
   const room = 4 * window.innerHeight;
-  let near = 0;
-  for (let height = 0; near < above.length && height < room; near += 1) {
-    height += above[near].getBoundingClientRect().height;
+  for (let batch = 4, open = sides; open.length > 0; batch *= 2) {
+    for (const side of open) {
+      const end = Math.min(side.blocks.length, side.near + batch);
+      for (const each of side.blocks.slice(side.near, end)) setWaiting(each, false);
+      side.near = end;
+    }
+    open = open.filter(
+      (side) => side.near < side.blocks.length && side.span(side.blocks[side.near - 1]) < room
+    );
   }
-  for (const each of above.slice(0, near)) setWaiting(each, false);
 }
 
 /**

@@ -4569,22 +4569,25 @@ test("a decision in a retired document is placed at its block in the document's 
   }
 });
 
-// The text after the decision's block waits for the column's view before the browser lays it out,
-// so a long document's open lays out its text down to the block only. Everything the placement
-// measures - the section's heading, the block and what stands between them - is laid out as it is
-// drawn. A block holding preformatted text is laid out too: its lines do not wrap, and the
-// containment that waiting brings would cut what stands past the column's edge out of the column's
-// horizontal scroll.
-test("a retired document's current text past the decision's block waits for the column's view before it is laid out, and nothing of its section waits", async () => {
+/** Each top-level block of a retired document's drawn text, in order, with whether it waits for
+ *  the column's view before it is laid out, drawn with every block a screen tall: the decision's
+ *  own block by that name, and any other by its words. */
+async function retiredBlocksWaiting(markdown: string): Promise<(string | boolean)[][]> {
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
     readinessOf(retired("writable"))
   );
-  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
-    retiredText(
-      `# Plan\n\nBefore the question.\n\n${SHIP_IT_BLOCK}\nAfter the question.\n\n\`\`\`\nconst wide = "a line that does not wrap";\n\`\`\`\n\n- A list after it\n`
-    )
-  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(retiredText(markdown));
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const parent = this.parentElement;
+    if (parent?.parentElement?.hasAttribute("data-inbox-retired-context") !== true) {
+      return new DOMRect(0, 0, 0, 0);
+    }
+    const screen = window.innerHeight;
+    return new DOMRect(0, [...parent.children].indexOf(this) * screen, 0, screen);
+  });
   const asks = mockAskReads([ask]);
   const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
   try {
@@ -4595,32 +4598,52 @@ test("a retired document's current text past the decision's block waits for the 
       if (placed === null) throw new Error("the decision is not placed in the current text");
       return placed;
     });
-    const blocks = [...(block.parentElement?.children ?? [])].map((each) => [
+    return [...(block.parentElement?.children ?? [])].map((each) => [
       each === block ? "the decision's block" : (each.textContent ?? "").trim(),
       getComputedStyle(each).contentVisibility === "auto",
     ]);
-    expect(blocks).toEqual([
-      ["Plan", false],
-      ["Before the question.", false],
-      ["the decision's block", false],
-      ["After the question.", true],
-      ['const wide = "a line that does not wrap";', false],
-      ["A list after it", true],
-    ]);
   } finally {
     view.unmount();
+    rect.mockRestore();
     readiness.mockRestore();
     text.mockRestore();
     asks.mockRestore();
   }
+}
+
+// The text more than four screens past the decision's block waits for the column's view before
+// the browser lays it out, so a long document's open lays out little more than the block's
+// section. The four screens after the block are laid out as they are drawn: the browser lays a
+// waiting block out once it nears the view, and the frame that opens the column would hold that
+// work. A block holding preformatted text never waits: its lines do not wrap, and the containment
+// that waiting brings would cut what stands past the column's edge out of the column's horizontal
+// scroll.
+test("a retired document's current text more than four screens past the decision's block waits for the column's view, and the four screens after it do not", async () => {
+  const code = '```\nconst wide = "a line that does not wrap";\n```\n\n';
+  expect(
+    await retiredBlocksWaiting(
+      `# Plan\n\nBefore the question.\n\n${SHIP_IT_BLOCK}\nNext one.\n\nNext two.\n\nNext three.\n\nNext four.\n\nLater one.\n\n${code}Later two.\n`
+    )
+  ).toEqual([
+    ["Plan", false],
+    ["Before the question.", false],
+    ["the decision's block", false],
+    ["Next one.", false],
+    ["Next two.", false],
+    ["Next three.", false],
+    ["Next four.", false],
+    ["Later one.", true],
+    ['const wide = "a line that does not wrap";', false],
+    ["Later two.", true],
+  ]);
 });
 
-// The text far above the decision's section waits too, and four screens of it next to the
-// section, at the height it waits at, are laid out as they are drawn: the browser lays a waiting
-// block out once it nears the view, which, that close to the section, would move the heading under
-// the section bar while the bar or the first frame shows it. A block with no heading before it
-// opens the column at the text's start, so nothing above it waits.
-test("a retired document's current text far above the decision's section waits for the column's view, and four screens of it next to the section, or all of it above a block with no section, do not", async () => {
+// So does the text more than four screens above the decision's section. Nothing of the section
+// waits, nor the four screens above it: a block above the heading that came into layout as it
+// neared the view would move the heading under the section bar while the bar or the open's first
+// frame shows it. A block with no heading before it opens the column at the text's start, so
+// nothing above it waits.
+test("a retired document's current text more than four screens above the decision's section waits for the column's view, and its section, the four screens above it, or all of it above a block with no section, do not", async () => {
   const above = "Far one.\n\nFar two.\n\nNear one.\n\nNear two.\n\nNear three.\n\nNear four.\n\n";
   const near = [
     ["Near one.", false],
@@ -4628,70 +4651,27 @@ test("a retired document's current text far above the decision's section waits f
     ["Near three.", false],
     ["Near four.", false],
   ];
-  const cases = [
-    {
-      blocks: [
-        ["Plan", true],
-        ["Far one.", true],
-        ["Far two.", true],
-        ...near,
-        ["The question", false],
-        ["the decision's block", false],
-        ["After the question.", true],
-      ],
-      markdown: `# Plan\n\n${above}## The question\n\n${SHIP_IT_BLOCK}\nAfter the question.\n`,
-    },
-    {
-      blocks: [
-        ["Far one.", false],
-        ["Far two.", false],
-        ...near,
-        ["the decision's block", false],
-        ["After the question.", true],
-      ],
-      markdown: `${above}${SHIP_IT_BLOCK}\nAfter the question.\n`,
-    },
-  ];
-  // Each block of the current text a screen tall.
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const drawn = this.parentElement?.parentElement?.hasAttribute("data-inbox-retired-context");
-    return new DOMRect(0, 0, 0, drawn === true ? window.innerHeight : 0);
-  });
-  try {
-    for (const { blocks, markdown } of cases) {
-      const ask = decisionAsk();
-      const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
-        readinessOf(retired("writable"))
-      );
-      const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(retiredText(markdown));
-      const asks = mockAskReads([ask]);
-      const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
-      try {
-        const block = await waitFor(() => {
-          const placed = view.container.querySelector<HTMLElement>(
-            `[data-inbox-retired-context] [data-block-id="ship_it"]:has([data-inbox-placed="${ask.id}"])`
-          );
-          if (placed === null) throw new Error("the decision is not placed in the current text");
-          return placed;
-        });
-        expect(
-          [...(block.parentElement?.children ?? [])].map((each) => [
-            each === block ? "the decision's block" : (each.textContent ?? "").trim(),
-            getComputedStyle(each).contentVisibility === "auto",
-          ])
-        ).toEqual(blocks);
-      } finally {
-        view.unmount();
-        readiness.mockRestore();
-        text.mockRestore();
-        asks.mockRestore();
-      }
-    }
-  } finally {
-    rect.mockRestore();
-  }
+  expect(
+    await retiredBlocksWaiting(
+      `# Plan\n\n${above}## The question\n\nIts context.\n\n${SHIP_IT_BLOCK}\nAfter the question.\n`
+    )
+  ).toEqual([
+    ["Plan", true],
+    ["Far one.", true],
+    ["Far two.", true],
+    ...near,
+    ["The question", false],
+    ["Its context.", false],
+    ["the decision's block", false],
+    ["After the question.", false],
+  ]);
+  expect(await retiredBlocksWaiting(`${above}${SHIP_IT_BLOCK}\nAfter the question.\n`)).toEqual([
+    ["Far one.", false],
+    ["Far two.", false],
+    ...near,
+    ["the decision's block", false],
+    ["After the question.", false],
+  ]);
 });
 
 test("a retired document's current text that cannot be read, or holds no such block, says so and keeps the question", async () => {
