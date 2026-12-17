@@ -341,7 +341,7 @@ func startR4APIHostProcessLabelled(t *testing.T, role, label, bin, commit string
 	}
 	host.binarySHA = verifyRunningProcessExecutable(t, "apihost-harness-"+role, proc.Cmd.Process.Pid, bin)
 	identifierServesDatabase(host.url(""), dbURL)
-	identifierRecordLaunch(dbURL, proc.Output.String)
+	identifierRecordLaunch(dbURL, proc.Output)
 
 	// Confirm the unchanged production router serves real HTTP without adding any host-owned endpoint.
 	probe := doHTTPRequest(t, host.directHTTP, http.MethodGet, host.url("/api/v2/openapi"), idRefCanonicalHost, http.Header{"User-Agent": {"apihost-ready-" + role}}, "")
@@ -386,7 +386,7 @@ func startR4PreStageSeederProcess(t *testing.T, seed identifierSeedBuildInput, r
 	})
 	proc.waitHealthy(t)
 	identifierServesDatabase(proc.url(""), dbURL)
-	identifierRecordLaunch(dbURL, proc.Output.String)
+	identifierRecordLaunch(dbURL, proc.Output)
 	binarySHA := verifyRunningProcessExecutable(t, "prestage-seeder", proc.Cmd.Process.Pid, seed.Bin)
 	verifyDispatchProcessHealth(t, "PRESTAGE-SEEDER", proc, seed.Commit)
 

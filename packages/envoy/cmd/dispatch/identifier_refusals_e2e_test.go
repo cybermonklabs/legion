@@ -1867,7 +1867,7 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	})
 	proc.waitHealthy(t)
 	identifierServesDatabase(proc.url(""), s.DatabaseURL)
-	identifierRecordLaunch(s.DatabaseURL, proc.Output.String)
+	identifierRecordLaunch(s.DatabaseURL, proc.Output)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
@@ -8079,9 +8079,11 @@ type identifierInventoryEffectCapture struct {
 	// readyReports counts the listener_ready reports the listener had logged at the before
 	// snapshot (latestListenerReadyLog).
 	readyReports int
-	// presentedAt counts the credentials the harness had presented to the stack's database at the
-	// before snapshot (identifierPresentedCount).
+	// presentedAt counts the requests the harness had sent to the stack's database at the before
+	// snapshot (identifierPresentedCount), and linesAt is the output length of each process launched
+	// on it then (identifierAccessOffsets), past which the window's access lines are read.
 	presentedAt int
+	linesAt     []int
 	// t is the case the capture runs in, which a hook stack's relay viewer fails where a frame
 	// published before one of its snapshots reaches it after (identifierAgentRelay.reportLate).
 	t identifierAgentRelayCase
@@ -8169,6 +8171,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		return capture
 	}
 	capture.before, capture.readyReports, capture.presentedAt = snap, ready, identifierPresentedCount(s.DatabaseURL)
+	capture.linesAt = identifierAccessOffsets(s.DatabaseURL)
 	capture.logFrom = len(s.Process.Output.String())
 	return capture
 }
@@ -8221,7 +8224,9 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		c.t.Errorf("%s: %s", s.Role, sweep)
 	}
 	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
-	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
+	read := func() []identifierAccessLine {
+		return identifierAccessLinesSince(identifierDatabaseKey(s.DatabaseURL), c.linesAt)
+	}
 	var refreshes []string
 	for _, table := range tables {
 		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {

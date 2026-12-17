@@ -1204,7 +1204,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 		})
 		auxW.waitHealthy(t)
 		identifierServesDatabase(auxW.url(""), w.DatabaseURL)
-		identifierRecordLaunch(w.DatabaseURL, auxW.Output.String)
+		identifierRecordLaunch(w.DatabaseURL, auxW.Output)
 
 		ctx := context.Background()
 		holder, err := w.Pool.Begin(ctx)
