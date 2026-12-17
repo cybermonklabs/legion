@@ -102,19 +102,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The checkout's repository, before any step fetches into it, for every leg to check out.
-      # why: .github/ci-notes/ci-job-targets.md#the-checkout-the-legs-take
-      - name: Pack this checkout's repository for the legs
-        run: tar -cf "$RUNNER_TEMP/source.tar" .git
-      - name: Keep this checkout's repository for the legs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ci-source
-          path: ${{ runner.temp }}/source.tar
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
-          overwrite: true
       - name: Refuse a run no route admits
         id: route
         env:
@@ -149,6 +136,21 @@ jobs:
         id: held
         name: Stop when the queue no longer holds this run's group
         run: .github/scripts/group-held.sh
+      # The checkout's repository, for every leg to check out: after the route check and the
+      # group-held stop, so a refused or released run uploads nothing, and before any step fetches
+      # into it.
+      # why: .github/ci-notes/ci-job-targets.md#the-checkout-the-legs-take
+      - name: Pack this checkout's repository for the legs
+        run: tar -cf "$RUNNER_TEMP/source.tar" .git
+      - name: Keep this checkout's repository for the legs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-source
+          path: ${{ runner.temp }}/source.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
       # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
       # must be an ancestor of the staged tree (--require-ancestor), as ci-leg.sh validate requires.
