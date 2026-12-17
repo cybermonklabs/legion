@@ -1,0 +1,43 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test-arm64: the leg's userland container (start.sh), and the two ways in (run.sh, bin/bazel),
+# with a stand-in docker first on PATH: the whole environment by name, a variable set just before
+# the call and a value with a newline among it, the docker client's own variables by value, PATH
+# less bin/, the command's status, the refusals of a leg with no container and of an image with
+# no digest or no user for the runner's uid, and the container's namespaces and shared directories.
+harness_test(
+    name = "host_userland_test",
+    src = "host-userland.test.sh",
+    data = [
+        "bin/bazel",
+        "run.sh",
+        "start.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# The action env_probe_test reads: LEGION_USERLAND_PROBE as --action_env gives it to every action,
+# and the userland it ran in (/etc/legion-userland, which the host-leg image writes).
+genrule(
+    name = "env_probe_action",
+    outs = ["env-probe-action.txt"],
+    cmd = "printf '%s %s\\n' \"$${LEGION_USERLAND_PROBE:-unset}\" \"$$(cat /etc/legion-userland 2>/dev/null || echo runner)\" > $@",
+    tags = ["manual"],
+)
+
+# Run by probe.sh alone, in leg 1 of each host class (manual: it needs probe.sh's --test_env,
+# --action_env and --test_arg): LEGION_USERLAND_PROBE, set in probe.sh's step, reached this test and
+# :env_probe_action in the leg's userland container.
+harness_test(
+    name = "env_probe_test",
+    src = "env-probe.test.sh",
+    data = [":env_probe_action"],
+    tags = ["manual"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

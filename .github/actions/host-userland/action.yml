@@ -1,0 +1,27 @@
+name: Start the leg's userland
+description: >-
+  Starts one container of the pinned userland image, which every Bazel command of the leg then runs
+  in, so the leg's tests run the image's programs and libraries and not the runner image's
+  (start.sh; .github/ci-notes/ci-caches.md#the-host-userland). Run it before setup-bazel, which
+  puts bin/bazel first on PATH where LEGION_USERLAND is set. With `pull: 'true'` it only starts
+  the image's pull in the background, for an early step, and the start waits for that pull.
+inputs:
+  image:
+    description: The userland image, by digest (.github/ci-images.yaml's host-leg row).
+    required: true
+  pull:
+    description: "'true' to start the pull alone, in the background."
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        PULL: ${{ inputs.pull }}
+      run: |
+        case $PULL in
+          true) bash "$GITHUB_ACTION_PATH/start.sh" --pull "$IMAGE" ;;
+          false) bash "$GITHUB_ACTION_PATH/start.sh" "$IMAGE" ;;
+          *) echo "host-userland: pull must be true or false, not $PULL" >&2; exit 2 ;;
+        esac

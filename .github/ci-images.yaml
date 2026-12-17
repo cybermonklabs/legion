@@ -292,3 +292,12 @@ images:
   - built: .github/tar-build/tar-build.Dockerfile
     tag: tar-build-47667228
     digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+
+  # The userland of ci.yaml's host test legs, Ubuntu 24.04 with the programs the runner image gives
+  # their tests: an index for linux/amd64 and linux/arm64, which image-publish.yaml's host-leg-image
+  # job builds through .github/workflows/ci-image-build.yaml. Each test-arm64 and test-x86_64 leg
+  # runs its Bazel commands in one container of it (.github/actions/host-userland), so its tests'
+  # keys name this digest and no runner image's.
+  - built: .github/host-leg/host-leg.Dockerfile
+    tag: host-leg-62cabcc6
+    digest: sha256:62cabcc6c5c1aa74089e5e456753c3e811486780449c7d4fb995df410e88d09c

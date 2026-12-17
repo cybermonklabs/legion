@@ -569,7 +569,8 @@ printf 'PASS: %s\n' 'autodeploy_test.sh with no group, or with an unknown one, e
 }
 
 url_locale_control() {
-# CI's step 'Generate en_US.UTF-8 where the runner lacks it' runs the same test; the two must match.
+# The host-leg image CI's test legs run in (.github/host-leg/host-leg.Dockerfile) runs the same test
+# when it is built; the two must match.
 # Both URL loops below run under en_US.UTF-8, where bash's [[ =~ ]] ranges such as [a-z] and
 # [0-9] also match non-ASCII characters, so a grammar that left the locale in force would accept
 # what it should refuse. The control needs that locale installed and widening the ranges.

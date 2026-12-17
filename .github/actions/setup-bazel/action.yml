@@ -29,7 +29,10 @@ description: >-
   runner executables, their loader-resolved libraries, Git helpers and templates,
   named compiler support files, the files python3 loads for PyYAML and libpq, and the host's
   PostgreSQL under /usr/lib/postgresql and /usr/share/postgresql with the locale data under
-  /usr/lib/locale that its initdb lists;
+  /usr/lib/locale that its initdb lists; in a host test leg, which started its userland container
+  first (.github/actions/host-userland, LEGION_USERLAND), it reads them in that container, and
+  puts that action's bin/bazel first on PATH, so every later Bazel command of the leg, and every
+  test, runs there;
   LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
   the identities of no services. The service step of .github/scripts/ci-leg.sh records a container
   job's own container (its image and options) in a frozen runtime rc file for its ordinary and
@@ -161,7 +164,10 @@ runs:
       name: Start reading the runner identity's files in the background
       shell: bash
       run: |
-        nohup bash "$GITHUB_ACTION_PATH/warm-runner-inputs.sh" "$GITHUB_WORKSPACE/tools/bazelci/runtimeinputs/runner_tools.txt" \
+        # A host test leg's identity is its userland container's, so the warm-up reads there.
+        run=()
+        if [ -n "${LEGION_USERLAND:-}" ]; then run=(bash "$GITHUB_ACTION_PATH/../host-userland/run.sh"); fi
+        nohup "${run[@]}" bash "$GITHUB_ACTION_PATH/warm-runner-inputs.sh" "$GITHUB_WORKSPACE/tools/bazelci/runtimeinputs/runner_tools.txt" \
           "$RUNNER_TEMP/legion-runner-warm.done" > "$RUNNER_TEMP/legion-runner-warm.log" 2>&1 &
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
@@ -235,6 +241,11 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
+        # In a host test leg, the userland container's bazel, ahead of the bazelisk above, which the
+        # container finds on the same PATH (.github/actions/host-userland/bin/bazel).
+        if [ -n "${LEGION_USERLAND:-}" ]; then
+          realpath "$GITHUB_ACTION_PATH/../host-userland/bin" >> "$GITHUB_PATH"
+        fi
         # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
         # job reads, bazel-diff's in the detached base worktree among them.
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
@@ -370,7 +381,9 @@ runs:
           echo "setup-bazel: the warm-up was still reading"
         fi
         ran=$(date +%s%N)
-        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        run=()
+        if [ -n "${LEGION_USERLAND:-}" ]; then run=(bash "$GITHUB_ACTION_PATH/../host-userland/run.sh"); fi
+        "${run[@]}" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
         echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache

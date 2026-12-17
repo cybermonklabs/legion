@@ -60,8 +60,9 @@ test("a resend whose URL setting carries user info of any length prints no comma
 })
 
 /** The zsh this row runs the resend command under: `LEGION_TEST_ZSH`, else the one on PATH.
- *  CI's `test-arm64` leg installs one (`.github/actions/install-zsh`), so there a missing zsh
- *  fails the row rather than skipping it. */
+ *  CI's host legs run their tests in the host-leg image, which carries one
+ *  (`.github/host-leg/host-leg.Dockerfile`), so there a missing zsh fails the row rather than
+ *  skipping it. */
 const zsh = process.env["LEGION_TEST_ZSH"] ?? Bun.which("zsh")
 
 /** A stand-in `bun` that writes the ENVOY_CONFIG_FILE it was given and then its arguments, each
