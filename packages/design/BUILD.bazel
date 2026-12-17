@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
 # row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
@@ -15,6 +16,36 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]),
+)
+
+# Job test-browser: the consumer page's browser rows (scripts/consumer-browser.sh): its production
+# build in Chromium and WebKit, from the checkout's install and the leg image's browsers. It keeps
+# the record ci-ok's browser row accounting owes the alone target e2e-project:design-consumer.
+step_test(
+    name = "consumer_browser",
+    timeout = "moderate",
+    command = ["scripts/consumer-browser.sh"],
+    data = glob([
+        "consumer/**",
+        "src/**",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "scripts/consumer-browser.sh",
+        "tsconfig.json",
+        "//:bun_install_inputs",
+    ],
+    directory = "packages/design",
+    env_inherit = [
+        "LANG",
+        "LC_ALL",
+        "PLAYWRIGHT_BROWSERS_PATH",
+    ],
+    tags = [
+        "browser",
+        "e2e-project:design-consumer",
+        "no-sandbox",
+    ],
 )
 
 # The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
