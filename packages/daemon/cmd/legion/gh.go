@@ -155,6 +155,13 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 //
 // TLS handshakes belong to the request relay (ghRelays), which records its own timeouts.
 // The guard still reports the stalls of a gh it runs without a relay (guardTLSTimeout).
+//
+// gh runs with the routed directory's own hosts.yml for every command, so it sends, and prints
+// for `gh auth token` and `gh auth status --show-token`, the projection's real token, which the
+// git it starts, its extensions and the tools that read that token take too. A role whose launch
+// names the keeper's mirror (ghairlock.DirVar) is told nothing more: the relay alone sends gh's
+// requests to GitHub's hosts through the airlock with the owner's grant placeholder (ghRelays),
+// and only a call that sends such a request waits for the keeper's first attempt at the grant.
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	started := time.Now()
 	environ := ghRoutedEnviron(os.Environ())
