@@ -224,7 +224,6 @@ NO_DATABASE = [
     "TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg",
     "TestNoRouteIsDeclaredTwice",
     "TestNoSchemaRequiresOneNameTwice",
-    "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters",
     "TestOneConditionOneCode",
     "TestOneMergeSendsOnlyTheCountsItMoved",
     "TestOpenAPIDocumentDeclaresEverySchemaItReferences",
