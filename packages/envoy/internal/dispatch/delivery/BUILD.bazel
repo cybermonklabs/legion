@@ -270,12 +270,8 @@ go_test(
     deadline = 1800,  # keep
     embed = [":delivery"],
     race = "on",  # keep
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -329,8 +325,10 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
-# their prefix, so a row added later lands here.
+# The xid window rows the race build cannot judge, alone (exclusive) in the plain build, by
+# their prefix, so a row added later lands here. They judge gaps
+# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
+# the sandbox.
 # keep
 go_test_part(
     name = "delivery_alone_test",
@@ -341,14 +339,7 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused. These
-    # tags replace the ones it would take from delivery_test, so they name external again.
-    tags = [
-        "exclusive",
-        "external",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

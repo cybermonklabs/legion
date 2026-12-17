@@ -6,9 +6,9 @@
 #   e2e/cross-build-run.sh <previous|first-rollout>
 #
 # The earlier build is the directory DISPATCH_PREVIOUS_BUILD or DISPATCH_FIRST_ROLLOUT_BUILD names
-# where the caller sets it (ci-job-dispatch-two-builds.yaml's steps build both under $RUNNER_TEMP
-# before this target and pass them, with FIRST_ROLLOUT_COMMIT, by --test_env). Where it is unset,
-# the target prepares the build itself into its own $TEST_TMPDIR with
+# where the caller sets it, and passes it, with FIRST_ROLLOUT_COMMIT, by --test_env. Where it is
+# unset, as in ci.yaml's test-x86_64 legs, the target prepares the build itself into its own
+# $TEST_TMPDIR with
 # packages/envoy/scripts/dispatch-build-prepare.sh (a verified copy of a DISPATCH_BUILD_CACHE entry,
 # else the build), and reads the first-rollout commit from that script's pin, so no other test has
 # to run first and no two targets share a directory.
@@ -16,6 +16,9 @@
 # The run writes its Playwright output under e2e/test-results/<target> (--output, which Playwright
 # resolves from this package): a run empties its output directory when it starts, so a shared one
 # would lose the other target's artifacts.
+#
+# e2e/own-network.sh runs it in a network namespace of its own, so an address another container
+# adds to the machine reaches no page of its browser; the script's header says what that avoids.
 #
 # Run from packages/dispatch, as the targets run it (bazel/sh/checkout.sh --in packages/dispatch).
 set -euo pipefail
@@ -46,4 +49,4 @@ if [[ "$build" == first-rollout ]]; then
   [[ -n "$commit" ]] || commit=$("$prepare" resolve first-rollout)
   export DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$commit"
 fi
-exec bun run e2e:multiprocess:run -- --output "e2e/test-results/$target" cross-build.multiprocess
+exec e2e/own-network.sh bun run e2e:multiprocess:run -- --output "e2e/test-results/$target" cross-build.multiprocess

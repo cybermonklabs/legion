@@ -8,6 +8,7 @@ It holds the controller's record and reads the session's liveness from the Envoy
 `operator_token_file` in `legion.yaml` names a file holding one long random string (`openssl rand -hex 32`).
 The Go daemon requires it under every runtime, because the operator routes that spawn and drive claims authenticate against it as well as the controller's (`operator_token_file is required: the operator routes that spawn and drive claims authenticate
 against the bearer it names`).
+It is also one of the credentials `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` admit, which answer no caller without one ([Who reads the state](who-reads-the-state.md#who-reads-the-state)).
 It is read once at boot, and is never an environment variable or a flag.
 
 **The operator-side file.**
@@ -35,7 +36,7 @@ In order, and keeping nothing until the daemon has answered, the command:
    print mode, …; run `legion controller start` at a terminal``), since given step 6's positional word with no terminal Oh My Pi runs headless print mode, which would run the start command only after step 3's mint had revoked the running controller;
    then a `dispatch_url` whose file names neither Dispatch credential, a blank or unreadable Envoy or Dispatch token file, a secrets broker that refuses this machine under `dispatch_token_broker` (which also refuses a machine proving no identity and a deployment naming no broker), a `nats_nkey_seed_file` that is blank, unreadable, readable by its group or others, or holds no nkey user seed, a missing or blank instructions file, and an Oh My Pi invocation that does not resolve;
 
-2. reads the `repositories` block of the daemon's unauthenticated `GET /legion/v1/state`, and refuses a daemon that does not answer, a body with no `repositories` object, and a `live` entry that is not `owner/name`;
+2. reads the `repositories` block of the daemon's `GET /legion/v1/state` with the operator's bearer, and refuses a daemon that does not answer, a body with no `repositories` object, and a `live` entry that is not `owner/name`;
    an empty `live` list, or one whose every repository a role App is missing from, launches the controller all the same, its addressing naming the owners the review App is installed on, or saying it is installed on no owner, so the controller has no GitHub owner, while `legion state` names each repository a role App cannot work and why.
    Then it probes that Oh My Pi as the controller will run it, with `omp models`, which starts no session, and refuses a pi-legion it does not load, or one speaking another daemon API contract, loaded without pi-envoy or with a pi-envoy at another plugin interface version, or loaded beside the pre-split package;
 
@@ -83,8 +84,8 @@ Running the command again mints a new capability and takes the role.
 Closing the terminal leaves the project without a controller until you run it again.
 Failures name what to fix:
 
-- a wrong token: `<daemon_url>/legion/v1/controller/secret: the daemon answered 403 Forbidden: Invalid
-  operator token — the operator token does not match the daemon's operator_token_file`;
+- a wrong token: `<daemon_url>/legion/v1/state: the daemon answered 403: {"error":"Invalid state read credential: …"} — the
+  operator token does not match the daemon's operator_token_file`, from the state read that comes before the mint, so nothing is minted;
 
 - an unreachable daemon: `could not reach the Legion daemon at <daemon_url>: …; is the port-forward
   running? (never falls back to another address)`.

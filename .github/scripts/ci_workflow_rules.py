@@ -236,10 +236,9 @@ def ci_only_documents(documents: dict) -> dict:
     own has runs no caller starts at all. Both cases are in this repository today:
     .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
     to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
-    .github/workflows/ci-job-envoy-go.yaml and ci-job-envoy-go-race-docs.yaml hold the other
-    case: nothing else calls them and they run on workflow_call alone, so a push condition in
-    one of them decides nothing, as in ci.yaml."""
+    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. A file nothing
+    else calls that runs on workflow_call alone is the other case, which no workflow of this
+    repository holds today: a push condition in such a file decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
