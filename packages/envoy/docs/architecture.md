@@ -765,12 +765,12 @@ A retry under the same key is the same request, answered as the first send was. 
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
 as a duplicate is answered `200` while no session receives the message. The sender had the copy's
 dead letter, which tells it to send the message again as a new message with a new key, when its
-publish named a sender session and a walk read the copy within an hour of its keep window ending
-(`judgeKeptRoleCopy`). A copy of a publish that named no sender session, and a stale copy, one no
-walk read until more than an hour after its keep window ended (`roleKeepStaleAfter`), end with
-the drop line (`listener dropped a kept role message older than the keep window`) and no notice to anyone: the
-retry's `200` is the only answer that sender gets. Dispatch's own copies end with an expiry notice
-to Dispatch in place of a dead letter. A
+publish named a sender session (`judgeKeptRoleCopy`), whatever the copy's age: a stale copy, one no
+walk read until more than an hour after its keep window ended (`roleKeepStaleAfter`), gets it too,
+and its drop line and count name it stale. A copy of a publish that named no sender session ends
+with the drop line (`listener dropped a kept role message older than the keep window`) and no
+notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end
+with an expiry notice to Dispatch in place of a dead letter. A
 holder can be handed one message more than once under one event id, which its host shows once: a
 holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
 forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
@@ -884,9 +884,9 @@ subject, as a read of its subjects made for the publish confirms (`bus.ErrSubjec
 from `bus.Client.PublishStoredAs`), is a publish that failed for a reason that can pass: the walk ends
 as a failed one with the copy's claim left, so the copy is not released, and the walk that takes
 the claim over once it is past `bus.KeptRoleClaimWindow` sends the dead letter again
-(`endKeptCopyWithPublish`). A copy whose hour ended more
-than an hour before the walk, and that no walk has claimed, is dropped as stale with no dead
-letter. A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its
+(`endKeptCopyWithPublish`). A copy whose hour ended more than an hour before the walk, and that
+no walk has claimed, is dropped as stale and still gets its dead letter; the drop line and the
+count name it stale. A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its
 hour when the role's live holder does not take its delivery mode, the walk tells Dispatch with an
 expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
 that the publish route kept: at the same two ends, the walk stores the same expiry notice for
@@ -1029,8 +1029,7 @@ what that process received.
 To check one message, read the session's transcript for the card with that event id and `kept_at`.
 The listener's log holds the forward of that event id, `listener role forwarded` with `kept_at`, or
 the drop line `listener dropped a kept role message older than the keep window`. The sender's
-session holds the dead letter that names that event id, when the publish named that session and
-the copy was not dropped as stale.
+session holds the dead letter that names that event id, when the publish named that session.
 
 A role taken by a different session gets the role messages its previous holder did not read. A
 holder stays live for five minutes after its last registration, and every role route judges it by
