@@ -1102,15 +1102,22 @@ class Carry {
         : (client: number, clock: number, length: number, item: Y.Item) => {
             order.hidden.push({ at: tokens.length, child: childOf(item), client, clock, length });
           };
+    // `textBefore` hands every character of a run the run's one marks object.
+    let runMarks: Marks | undefined;
+    let runKey = "";
     const read = this.contentBefore(
       element,
       (text, client, clock, marks, item) => {
+        if (marks !== runMarks) {
+          runMarks = marks;
+          runKey = marksKey(marks);
+        }
         tokens.push({
           client,
           clock,
           key: text,
           length: text.length,
-          marks: marksKey(marks),
+          marks: runKey,
           node: { kind: "text", marks, text },
           own: this.own.has(client),
         });

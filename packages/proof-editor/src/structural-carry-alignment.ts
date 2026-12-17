@@ -323,12 +323,13 @@ const SCALE = 2 ** 24;
 /**
  * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
  * character, scored in this order: the most matched characters; then the most matched
- * characters of other clients than the page's; then the page's own characters matched with the
- * lowest clocks; then the fewest characters matched to a wildcard; then the replacer's
- * characters matched with the lowest clocks. Among equal alignments it matches each character as
- * early in the unit as it can. Answers, for each unit token, the index of the target token it is
- * matched to, or -1. It computes every cell of the table: the planner hands it an element whose
- * `(unit.length + 1) * (target.length + 1)` entries are within `ALIGNMENT_BOUND`.
+ * characters of other clients than the page's; then the fewest matched characters in other marks;
+ * then the page's own characters matched with the lowest clocks; then the fewest characters
+ * matched to a wildcard; then the replacer's characters matched with the lowest clocks. Among
+ * equal alignments it matches each character as early in the unit as it can. Answers, for each
+ * unit token, the index of the target token it is matched to, or -1. It computes every cell of
+ * the table: the planner hands it an element whose `(unit.length + 1) * (target.length + 1)`
+ * entries are within `ALIGNMENT_BOUND`.
  */
 export function alignTokens(
   unit: readonly UnitToken[],
@@ -337,7 +338,35 @@ export function alignTokens(
 ): Int32Array {
   const { length: m } = unit;
   const { length: n } = target;
-  return alignBand(unit, target, replacer, -m, n, m * n).matches;
+  return alignBand(unit, target, replacer, marksOf(unit, target), -m, n, m * n).matches;
+}
+
+/** Each token's marks as a number, equal for equal marks, the unit's and the target's. */
+interface MarkIds {
+  readonly unit: Int32Array;
+  readonly target: Int32Array;
+}
+
+function marksOf(unit: readonly UnitToken[], target: readonly TargetToken[]): MarkIds {
+  const ids = new Map<string | undefined, number>();
+  // The planner gives each character of a run the run's one marks string.
+  let last: string | undefined;
+  let lastId = -1;
+  const idOf = (marks: string | undefined) => {
+    if (lastId >= 0 && marks === last) return lastId;
+    let id = ids.get(marks);
+    if (id === undefined) {
+      id = ids.size;
+      ids.set(marks, id);
+    }
+    last = marks;
+    lastId = id;
+    return id;
+  };
+  return {
+    target: Int32Array.from(target, ({ marks }) => idOf(marks)),
+    unit: Int32Array.from(unit, ({ marks }) => idOf(marks)),
+  };
 }
 
 /** The width of the first band `alignTokensBanded` tries, unless the lengths differ by more. */
@@ -374,13 +403,16 @@ export function alignTokensBanded(
   const { length: n } = target;
   const skew = n - m;
   let computed = 0;
+  // Read once a band is computed: a pair past the cell limit takes the fallback reading nothing.
+  let marks: MarkIds | undefined;
   for (let width = Math.max(FIRST_BAND, Math.abs(skew)); ; width *= 2) {
     const low = Math.ceil((skew - width) / 2);
     const high = Math.floor((skew + width) / 2);
     const cells = bandCells(m, n, low, high);
     if (computed + cells > limit) return undefined;
     computed += cells;
-    const { matches, unmatched } = alignBand(unit, target, replacer, low, high, cells);
+    marks ??= marksOf(unit, target);
+    const { matches, unmatched } = alignBand(unit, target, replacer, marks, low, high, cells);
     // Only a band whose best path leaves at most `width` unmatched certainly holds the whole
     // table's best path, the match count ranking first in `outscores`: another band's matches can
     // differ from the whole table's, so they are dropped.
@@ -410,6 +442,7 @@ function alignBand(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
   replacer: number | undefined,
+  marks: MarkIds,
   low: number,
   high: number,
   cells: number
@@ -422,6 +455,7 @@ function alignBand(
   // one. Row 0 and column 0 score zero, and no row overwrites one of their cells before reading it.
   const span = high - low + 1;
   const counts = new Float64Array(span);
+  const unlikes = new Float64Array(span);
   const owns = new Float64Array(span);
   const wilds = new Float64Array(span);
   const copies = new Float64Array(span);
@@ -430,16 +464,19 @@ function alignBand(
   let at = 0;
   for (let i = 1; i <= m; i++) {
     const token = unit[i - 1];
+    const tokenMarks = marks.unit[i - 1];
     const first = Math.max(1, i + low);
     const last = Math.min(n, i + high);
     let k = first - i - low;
     // The LEFT neighbour is the cell this row scored last, and the DIAGONAL one is the score the
     // cell before read as its UP neighbour, so each cell reads the arrays once.
     let leftCount = k > 0 ? counts[k - 1] : -1;
+    let leftUnlike = k > 0 ? unlikes[k - 1] : 0;
     let leftOwn = k > 0 ? owns[k - 1] : 0;
     let leftWild = k > 0 ? wilds[k - 1] : 0;
     let leftCopy = k > 0 ? copies[k - 1] : 0;
     let diagCount = counts[k];
+    let diagUnlike = unlikes[k];
     let diagOwn = owns[k];
     let diagWild = wilds[k];
     let diagCopy = copies[k];
@@ -447,23 +484,41 @@ function alignBand(
       // A count of -1 is no neighbour yet: every cell on the diagonals outscores it.
       let move = 0;
       let count = -1;
+      let unlike = 0;
       let own = 0;
       let wild = 0;
       let copy = 0;
       let upCount = -1;
+      let upUnlike = 0;
       let upOwn = 0;
       let upWild = 0;
       let upCopy = 0;
       if (k + 1 < span) {
         move = UP;
         count = upCount = counts[k + 1];
+        unlike = upUnlike = unlikes[k + 1];
         own = upOwn = owns[k + 1];
         wild = upWild = wilds[k + 1];
         copy = upCopy = copies[k + 1];
       }
-      if (k > 0 && outscores(leftCount, leftOwn, leftWild, leftCopy, count, own, wild, copy)) {
+      if (
+        k > 0 &&
+        outscores(
+          leftCount,
+          leftUnlike,
+          leftOwn,
+          leftWild,
+          leftCopy,
+          count,
+          unlike,
+          own,
+          wild,
+          copy
+        )
+      ) {
         move = LEFT;
         count = leftCount;
+        unlike = leftUnlike;
         own = leftOwn;
         wild = leftWild;
         copy = leftCopy;
@@ -472,22 +527,27 @@ function alignBand(
       const wildcard = matched.key === WILDCARD;
       if (wildcard || matched.key === token.key) {
         const c = diagCount + (token.own ? SCALE : SCALE + 1);
+        const other = !wildcard && marks.target[j - 1] !== tokenMarks;
+        const a = diagUnlike + (other ? 1 : 0);
         const w = diagOwn + (token.own ? token.clock : 0);
         const x = diagWild + (wildcard ? 1 : 0);
         const p = diagCopy + (matched.fresh && matched.client === replacer ? matched.clock : 0);
-        if (outscores(c, w, x, p, count, own, wild, copy)) {
+        if (outscores(c, a, w, x, p, count, unlike, own, wild, copy)) {
           move = DIAGONAL;
           count = c;
+          unlike = a;
           own = w;
           wild = x;
           copy = p;
         }
       }
       counts[k] = leftCount = count;
+      unlikes[k] = leftUnlike = unlike;
       owns[k] = leftOwn = own;
       wilds[k] = leftWild = wild;
       copies[k] = leftCopy = copy;
       diagCount = upCount;
+      diagUnlike = upUnlike;
       diagOwn = upOwn;
       diagWild = upWild;
       diagCopy = upCopy;
@@ -518,26 +578,31 @@ function alignBand(
 }
 
 /**
- * Whether the score (matched count and its matches of other clients, as `SCALE` folds them; sum
- * of own clocks; matched to a wildcard; sum of the replacer's clocks) beats the second: more
- * matched, then more of other clients, then lower own clocks, then fewer matched to a wildcard,
- * then lower clocks of the replacer. The count decides first, strictly: no preference chooses a
- * path with fewer matches, which is what makes `alignTokensBanded` exact. A wildcard is a
- * collected character whose content is gone: an equal character that is still there is the
- * better counterpart, or a run typed after it is placed at the gone character instead of after
- * the one that stands.
+ * Whether the score (matched count and its matches of other clients, as `SCALE` folds them;
+ * matches in other marks; sum of own clocks; matched to a wildcard; sum of the replacer's clocks)
+ * beats the second: more matched, then more of other clients, then fewer in other marks, then
+ * lower own clocks, then fewer matched to a wildcard, then lower clocks of the replacer. The
+ * count decides first, strictly: no preference chooses a path with fewer matches, which is what
+ * makes `alignTokensBanded` exact. Equal content in other marks is the weaker counterpart: a
+ * writer's marks set by place can sit on an equal neighbour of the letter that holds them. A
+ * wildcard is a collected character whose content is gone: an equal character that is still
+ * there is the better counterpart, or a run typed after it is placed at the gone character
+ * instead of after the one that stands.
  */
 function outscores(
   count: number,
+  unlike: number,
   own: number,
   wild: number,
   copy: number,
   bestCount: number,
+  bestUnlike: number,
   bestOwn: number,
   bestWild: number,
   bestCopy: number
 ): boolean {
   if (count !== bestCount) return count > bestCount;
+  if (unlike !== bestUnlike) return unlike < bestUnlike;
   if (own !== bestOwn) return own < bestOwn;
   if (wild !== bestWild) return wild < bestWild;
   return copy < bestCopy;
