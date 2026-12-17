@@ -1542,9 +1542,11 @@ The broker evaluates every name
   the profile's token itself, for the grant's target and with the same cut, keeps it until five
   minutes before it expires, and puts it in place of the placeholder only in the requests its kind
   and its own `allow` allow.
-  A `"value": "token"` profile of a `github-app` secret behind the airlock mints one token for each
-  scope, and each broker pod keeps it: the exact stored value the release reads (so the App and its
-  key), the account, the repositories and the permissions. Every release of such a scope, a
+  A `"value": "token"` profile of a `github-app` or `github-app-kms` secret behind the airlock mints
+  one token for each scope, and each broker pod keeps it: the exact stored value the release reads
+  (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
+  that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
+  version to that one secret, the account, the repositories and the permissions. Every release of such a scope, a
   session's or the proxy's, for any grant, still runs every check of its own grant and writes its
   own `grant.used` row, and is then served the scope's token while at least five minutes of it are
   left; the release that finds less mints the next one. So the proxy's calls of every grant of one

@@ -851,8 +851,8 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 //
 // project is what the release read of the session's projects' repositories
 // (grantRelease.repositories). airlock says the airlock holds this name back, its value going to
-// the proxy or to nobody. Such a release of a github-app secret's value-token profile
-// (scopeKeyOf) is served the token of its scope that an earlier release minted, while at least
+// the proxy or to nobody. Such a release of a github-app or github-app-kms secret's value-token
+// profile (scopeKeyOf) is served the token of its scope that an earlier release minted, while at least
 // MintAgainBefore of it is left, and else mints the token later releases of the scope are served
 // (scopeTokens.serve), counted by ScopeTokenReleases: the release's own checks have all run by
 // now, and only its mint is shared. Its mintedFrom says whether other releases hold its token
@@ -899,7 +899,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	request := mintRequest(g.name, secretType, served, spend, scope)
 	var token secrets.Minted
 	outcome := ""
-	if key, keyed := scopeKeyOf(secretType, spend, scope); airlock && keyed {
+	if key, keyed := scopeKeyOf(secretType, mintSource(g.name, served), spend, scope); airlock && keyed {
 		var taken, shared bool
 		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
 			return mint(minting, request)
