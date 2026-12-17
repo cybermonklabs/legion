@@ -839,18 +839,29 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 }
 
 // bm25ReadOf is the bm25 read a search of parameters runs before its statement, as readBM25
-// chooses it among the set's four forms.
+// chooses it among the set's four forms and its paths: wide for a search of every project, and
+// narrow for a search of projects, whose few items in a test's fixture are fewer than
+// searchBM25WideItems (searchBM25PathFor).
 func bm25ReadOf(parameters searchParameters) string {
+	path := searchBM25Narrow
+	if parameters.projectScope() == searchOneProject && parameters.project == "" {
+		path = searchBM25Wide
+	}
+	return bm25ReadOn(parameters, path)
+}
+
+// bm25ReadOn is bm25ReadOf on path.
+func bm25ReadOn(parameters searchParameters, path searchBM25Path) string {
 	statements := parameters.statements()
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
-		return statements.bm25ReadSeveralUntil
+		return statements.bm25ReadSeveralUntil[path]
 	case several:
-		return statements.bm25ReadSeveral
+		return statements.bm25ReadSeveral[path]
 	case until:
-		return statements.bm25ReadUntil
+		return statements.bm25ReadUntil[path]
 	}
-	return statements.bm25Read
+	return statements.bm25Read[path]
 }
 
 // bm25ReadPlan is the plan Postgres builds for the bm25 read of parameters (bm25ReadOf), sent as

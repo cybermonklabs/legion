@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,25 +21,26 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The bm25 read orders its body list by each candidate's score computed from its text on the index
-// over every kind (bm25_text_bm25query_score on searchBM25Index), and never by the score that index
-// answers from its postings (bm25_get_current_score). The two can order two candidates apart:
-// pg_textsearch 1.5.1's index scores an unspilled row on its exact document length, and the text
-// score on a rounded one (TestBM25FreshAndSpilledDocumentLengths), which is 1,048 for every length
-// from 1,048 to 1,175 tokens. The near issue says the word 30 times in about 1,060 tokens, and the
-// far one 31 times in about 1,160. The text score reads one length for both and ranks the far
-// issue's 31 first; the index reads the far issue's 100 more tokens and ranks the near issue first.
-// The test holds the fixture to that, since a fixture both scores order alike cannot tell the two
-// reads apart, and then holds the body list to the fixture's two issues and their two spec
-// documents, every match it holds, in the order of their text scores, with the read's own keys
-// after the score (written_at desc, kind, id). The padding is distinct words because a
-// tsvector keeps at most 256 positions of one lexeme, and the length counts those positions.
+// The bm25 read orders its body list by the score each kind's ordered scan of the index over every
+// kind answers from its postings (bm25_get_current_score on searchBM25Index), and tokenizes no
+// candidate's text for it. That score can order two candidates apart from the score computed from
+// their texts (bm25_text_bm25query_score): pg_textsearch 1.5.1's index scores an unspilled row on
+// its exact document length, and the text score on a rounded one (TestBM25FreshAndSpilledDocumentLengths),
+// which is 1,048 for every length from 1,048 to 1,175 tokens. The near issue says the word 30
+// times in about 1,060 tokens, and the far one 31 times in about 1,160. The text score reads one
+// length for both and ranks the far issue's 31 first; the index reads the far issue's 100 more
+// tokens and ranks the near issue first. The test holds the fixture to that, since a fixture both
+// scores order alike cannot tell the two reads apart, and then holds the body list to the
+// fixture's two issues and their two spec documents, every match it holds, in the order of their
+// index scores, with the read's own keys after the score (written_at desc, kind, id). The padding
+// is distinct words because a tsvector keeps at most 256 positions of one lexeme, and the length
+// counts those positions.
 //
-// Control: with the read taking each candidate's score from an ordered scan of searchBM25Index
-// (bm25_get_current_score) where that scan reaches it, the body list holds the near issue before
-// the far one and this test fails; with the read's outer query keeping issues alone, the list
-// lacks the documents and this test fails.
-func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
+// Control: with the read scoring each candidate from its text (searchBM25TextScore on
+// searchBM25Index), as legion-envoy-v40.3.0 did, the body list holds the far issue before the near
+// one and this test fails; with the read's outer query keeping issues alone, the list lacks the
+// documents and this test fails.
+func TestTheBM25ReadOrdersItsCandidatesByTheAllKindsIndexScore(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
@@ -97,8 +100,28 @@ func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatal(err)
 	}
-	index := scores(`select s.kind, s.id, bm25_get_current_score() from search_items s
-		order by (s.text || '') <@> to_bm25query(` + query + `, ` + store.QuoteLiteral(searchBM25Index) + `) limit 100`)
+	type indexed struct {
+		item    string
+		written time.Time
+		score   float64
+	}
+	var ordered []indexed
+	index := map[string]float64{}
+	rows, err := tx.Query(ctx, `select s.kind || ' ' || s.id, s.written_at, bm25_get_current_score() from search_items s
+		order by (s.text || '') <@> to_bm25query(`+query+`, `+store.QuoteLiteral(searchBM25Index)+`) limit 100`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var row indexed
+		if err := rows.Scan(&row.item, &row.written, &row.score); err != nil {
+			t.Fatal(err)
+		}
+		ordered, index[row.item] = append(ordered, row), row.score
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
 		t.Fatal(err)
 	}
@@ -113,20 +136,23 @@ func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 	// The fixture's every match: each issue and its spec document, which holds the same words. The
 	// expected list is built from them and not from the read, so a candidate the read drops or
 	// repeats fails the test too.
-	rows, err := tx.Query(ctx, `select s.kind || ' ' || s.id from search_items s
-		  join unnest($1::text[], $2::text[]) as c(kind, id) on s.kind = c.kind and s.id = c.id
-		 order by bm25_text_bm25query_score(s.text, to_bm25query($3, `+store.QuoteLiteral(searchBM25Index)+`)), s.written_at desc, s.kind, s.id`,
-		[]string{"issue", "issue", "document", "document"},
-		[]string{near, far, nearIssue.PrimaryArtifactID, farIssue.PrimaryArtifactID}, read.engine.ranked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
+	fixture := []string{nearItem, farItem, "document " + nearIssue.PrimaryArtifactID, "document " + farIssue.PrimaryArtifactID}
+	ordered = slices.DeleteFunc(ordered, func(row indexed) bool { return !slices.Contains(fixture, row.item) })
+	slices.SortStableFunc(ordered, func(a, b indexed) int {
+		if c := cmp.Compare(a.score, b.score); c != 0 {
+			return c
+		}
+		if c := b.written.Compare(a.written); c != 0 {
+			return c
+		}
+		return strings.Compare(a.item, b.item)
+	})
+	var want []string
+	for _, row := range ordered {
+		want = append(want, row.item)
 	}
 	if len(want) != 4 || !slices.Equal(body, want) {
-		t.Fatalf("the body list is %v, want the fixture's two issues and two documents in the order of their text scores %v", body, want)
+		t.Fatalf("the body list is %v, want the fixture's two issues and two documents in the order of their index scores %v", body, want)
 	}
 }
 
@@ -331,13 +357,14 @@ func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
 	return body, title
 }
 
-// Missing the GIN count index must not make the read score its candidates as it does while the
-// index over every kind is missing, from the body scans' own kind scores: it scores every
-// candidate from its text on that index. Each of the fixture's candidates holds the word in its
-// text, so a read that took the kind scores would read no text. Control: with searchBM25ReadSQL's
-// allKindMissing true while the count index is missing, the read scored no text and this test
-// failed.
-func TestBM25ReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
+// Missing the GIN count index does not change how the read scores: each kind's body scan reads
+// the index over every kind, and every candidate takes the score that scan answers, so the read
+// scores no candidate from its text. Each of the fixture's candidates holds the word in its text, so
+// a read that scored from texts would read one text for each. Controls: with the body scans on
+// their kinds' own indexes, the plan names no scan of searchBM25Index and this test fails; with the
+// read scoring each candidate from its text, as legion-envoy-v40.3.0 did, it reads every
+// candidate's text and this test fails.
+func TestBM25ReadTakesTheAllKindsScanScoreWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXS")
 	dropSearchIndex(t, w.database, searchBM25CountIndex)
@@ -348,14 +375,23 @@ func TestBM25ReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
-	candidates := make(map[string]bool)
-	for at, kind := range read.kinds {
-		candidates[kind+" "+read.ids[at]] = true
+	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
+	loops := bm25TextReadLoops(t, plan)
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(candidates) == 0 || loops != float64(len(candidates)) {
-		t.Fatalf("missing GIN: the read scored %v of its %d candidates %v from their texts, want every one",
-			loops, len(candidates), candidates)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.ids) == 0 || loops != 0 {
+		t.Fatalf("missing GIN: the read answered %d candidates and scored %v of them from their texts, want candidates and none from text",
+			len(read.ids), loops)
+	}
+	if !strings.Contains(string(plan), `"Index Name": "`+searchBM25Index+`"`) {
+		t.Fatalf("missing GIN: the read's plan scans no %s, want each kind's body scan on it:\n%s", searchBM25Index, plan)
 	}
 }
 
@@ -479,7 +515,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	parameters := searchParameters{text: "orrery", viewer: everyProjectViewer, missingIndexes: missing}
-	if statement := parameters.statements().bm25Read; statement != "" {
+	if statement := parameters.statements().bm25Read; statement != ([searchBM25Paths]string{}) {
 		t.Fatalf("no indexes built, but the BM25 read is %q", statement)
 	}
 	settingsOf := func(q searchQuerier) []string {

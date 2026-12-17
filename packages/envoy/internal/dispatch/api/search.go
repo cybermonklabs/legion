@@ -961,11 +961,12 @@ type searchStatements struct {
 	meaningJoinedUntil        string
 	meaningSeveralJoinedUntil string
 	// bm25Read and its several and Until forms are the bm25 read each statement of the present
-	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction.
-	bm25Read             string
-	bm25ReadSeveral      string
-	bm25ReadUntil        string
-	bm25ReadSeveralUntil string
+	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction, one
+	// of each for each path a read takes (searchBM25Path).
+	bm25Read             [searchBM25Paths]string
+	bm25ReadSeveral      [searchBM25Paths]string
+	bm25ReadUntil        [searchBM25Paths]string
+	bm25ReadSeveralUntil [searchBM25Paths]string
 	// bm25ReadNames says the generated reads use the optional name-query argument.
 	bm25ReadNames bool
 }
@@ -1033,10 +1034,12 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-	pair.bm25Read, pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
-	pair.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
-	pair.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
-	pair.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
+	for path := range searchBM25Paths {
+		pair.bm25Read[path], pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path)
+	}
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
 		return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +

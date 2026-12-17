@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A search of every project, or of projects holding 30% of the search items or more, reads its
+  keyword candidates about four times faster: each kind reads the index over every kind, filtered
+  to the kind, and takes each candidate's score from that scan, so no candidate's text is parsed.
+  On production on 2026-12-17 a search of the largest project read in 0.59 to 0.68 s instead of
+  1.47 to 2.82 s. The scores are the same to a float4's precision. Each kind's candidates are now
+  its best on the score the list ranks by, where before each kind picked by its own statistics and
+  the read rescored them, so a few hits below the top ten can change place. A search of smaller
+  projects reads each kind's own index as before.
+time: 2026-12-17T06:52:54Z
+custom:
+  Issue: INFRA-8556

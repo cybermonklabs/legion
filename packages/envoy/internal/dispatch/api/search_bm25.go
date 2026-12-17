@@ -275,7 +275,7 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // indexes answer nothing of is "", and readBM25 runs no query. names says whether read uses the
 // optional name-query argument; it depends only on kinds and missing, not project scope or window,
 // so all four reads use the same flag.
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) (read string, names bool) {
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
@@ -284,24 +284,15 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
-	bodyScore, titleScore, groupScore := "", "", ""
-	if allKindMissing {
-		bodyScore, titleScore, groupScore = ", bm25_get_current_score() as score", ", null::float8 as score", ", min(score) as score"
-	}
+	titleScore, groupScore := ", null::float8 as score", ", min(score) as score"
 	var scans, named, scored []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if !missing.Has(searchBM25KindIndex(kind)) {
-			if allKindMissing {
-				scored = append(scored, kind)
-			}
-			scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body%[6]s
-   from search_items s
-  where s.kind = %[1]s and %[2]s%[3]s
-  order by s.text <@> to_bm25query($1, %[4]s)
-  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth, bodyScore))
+		if body, ok := searchBM25BodyScan(kind, anyWord, filters, path, missing); ok {
+			scored = append(scored, kind)
+			scans = append(scans, body)
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
@@ -313,10 +304,10 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	}
 	var lists []string
 	if len(scans) > 0 {
-		// When the all-kind text index is missing, kind scans supply body scores. Title scans
-		// supply null, which min skips, so a hit found by both keeps its body score. A title-only
-		// candidate falls back to text scoring if its kind's text index exists.
-		score := searchBM25TextScore(searchBM25Index)
+		// A candidate a body scan found carries that scan's score. A title-only candidate is
+		// scored from its text on the index over every kind, or, while that index is missing, on
+		// its kind's own index if that exists.
+		score := "coalesce(c.score, " + searchBM25TextScore(searchBM25Index) + ")"
 		if allKindMissing {
 			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
 		}
@@ -367,6 +358,79 @@ func searchBM25Label(projects searchProjectScope) string {
 // kind's index, while scores and the few-name scan read the index over every name.
 func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 	return !missing.Has(searchBM25NameIndex) && !missing.Has(searchBM25KindNameIndex("issue")) && !missing.Has(searchBM25KindNameIndex("document"))
+}
+
+// searchBM25Path is how the read finds each kind's body candidates and scores them, chosen for a
+// search by the items its projects hold (searchBM25PathFor). pg_textsearch 1.5.1 tests every
+// narrowing of a search on the rows an index scan hands back, after the scan, and a scan
+// re-drives deeper until enough rows pass: so its cost follows the postings of the query's words
+// it walks, not the rows a search keeps. On production on 2026-12-17
+// (dispatch://INFRA-8556/artifact/bm25-read-label-first-v40-3-0-production-txt) the paths read:
+//
+//	                                   before     wide      narrow    project items
+//	'Spec Legion' in INFRA             2,770 ms   653 ms    2,915 ms  467,337
+//	'stack request' in AHXV6           5,335 ms   16,352    2,468     44,546
+//	'stack request' in JASON           15,189 ms  22,921    3,798     537
+//
+// where before is the read with no label test, each kind on its own index.
+type searchBM25Path int
+
+const (
+	// searchBM25Wide reads each kind's best matches through the index over every kind, filtered
+	// to the kind, and takes each candidate's score from that scan (bm25_get_current_score): the
+	// scores of every kind are on one corpus's statistics, so they compare, each kind's candidates
+	// are its best on the score the read ranks by, and no candidate's text is tokenized. A search
+	// of every project, or of projects holding at least searchBM25WideShare of search_items, reads
+	// this way: its narrowing passes most rows the scan hands back.
+	searchBM25Wide searchBM25Path = iota
+	// searchBM25Narrow reads each kind's best matches through the kind's own index, whose scan
+	// walks only that kind's postings, and scores each candidate from its text on the index over
+	// every kind. A search of projects holding less than searchBM25WideShare reads this way.
+	searchBM25Narrow
+	// searchBM25Paths is how many paths there are.
+	searchBM25Paths
+)
+
+// searchBM25WideShare is the least share of search_items a search's projects must hold for the
+// wide path. On production on 2026-12-17 (dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt)
+// the wide read of INFRA (46.5% of 1.02 million items) took 0.59 to 0.68 s against the narrow
+// read's 1.47 to 2.82 s; of LINUX (22.4%) the two tied, 1.29 to 1.78 s against 1.45 to 1.65 s; and
+// of BET (13.4%), OSSV (9.2%) and AHXV6 (4.4%) the narrow read took as long or less, AHXV6's wide
+// read 5.6 to 17.6 s. A tie reads narrow, whose rows are the read's before the wide path.
+const searchBM25WideShare = 0.30
+
+// searchBM25ProjectShares is the share of search_items each of the projects $1 names holds, read
+// from the statistics Postgres keeps of search_items.project_key (pg_stats' most common values and
+// their frequencies), which ANALYZE and autovacuum refresh: one read of the catalog, with no scan
+// of search_items. A project too small to be among those values, or a table with no statistics
+// yet, reads as no share.
+const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
+  from pg_stats s
+ cross join lateral unnest(s.most_common_vals::text::text[], s.most_common_freqs) as m(project, frequency)
+ where s.schemaname = current_schema() and s.tablename = 'search_items' and s.attname = 'project_key'
+   and m.project = any($1::text[])`
+
+// searchBM25BodyScan is kind's body scan on path, and whether one runs: the wide path's ordered
+// scan of the index over every kind, scored by the scan, or the narrow path's ordered scan of the
+// kind's own index, scored later from its text. While the index over every kind is missing, both
+// scan the kind's own index and take that scan's score, on the kind's own statistics. A scan whose
+// index is missing does not run, and its kind has no body candidates.
+func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, missing store.SearchIndexSet) (string, bool) {
+	scanned, ordered, score := searchBM25Index, "(s.text || '')", "bm25_get_current_score()"
+	switch {
+	case missing.Has(searchBM25Index):
+		scanned, ordered = searchBM25KindIndex(kind), "s.text"
+	case path == searchBM25Narrow:
+		scanned, ordered, score = searchBM25KindIndex(kind), "s.text", "null::float8"
+	}
+	if missing.Has(scanned) {
+		return "", false
+	}
+	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, %[6]s as score
+   from search_items s
+  where s.kind = %[1]s and %[2]s%[3]s
+  order by %[7]s <@> to_bm25query($1, %[4]s)
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(scanned), contracts.SearchKindDepth, score, ordered), true
 }
 
 // searchBM25KindScore scores a title-only candidate on its own built kind index when the all-kind
@@ -894,6 +958,8 @@ type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
 	engine            searchEngine
+	// path is the way the read found and scored its candidates (searchBM25PathFor).
+	path searchBM25Path
 }
 
 // searchBM25ReadArguments binds the read's arguments: words and filters, then the credential,
@@ -934,14 +1000,18 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	statements := parameters.statements()
-	statement := statements.bm25Read
+	path, err := searchBM25PathFor(ctx, tx, parameters)
+	if err != nil {
+		return searchBM25Read{}, err
+	}
+	statement := statements.bm25Read[path]
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
-		statement = statements.bm25ReadSeveralUntil
+		statement = statements.bm25ReadSeveralUntil[path]
 	case several:
-		statement = statements.bm25ReadSeveral
+		statement = statements.bm25ReadSeveral[path]
 	case until:
-		statement = statements.bm25ReadUntil
+		statement = statements.bm25ReadUntil[path]
 	}
 	var engine searchEngine
 	if parameters.engine != nil {
@@ -953,7 +1023,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		}
 		engine = read
 	}
-	read := searchBM25Read{engine: engine}
+	read := searchBM25Read{engine: engine, path: path}
 	if statement != "" {
 		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames)...)
 		if err != nil {
@@ -962,11 +1032,33 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		if read, err = scanBM25Read(rows, engine); err != nil {
 			return searchBM25Read{}, err
 		}
+		read.path = path
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{}, err
 	}
 	return read, nil
+}
+
+// searchBM25PathFor is the path the read of parameters takes (searchBM25Path): wide for a search
+// of every project, and for a search of projects that hold searchBM25WideShare of search_items or
+// more (searchBM25ProjectShares, read in tx), and narrow otherwise.
+func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters) (searchBM25Path, error) {
+	projects := []string{parameters.project}
+	switch {
+	case parameters.projectScope() == searchSeveralProjects:
+		projects = parameters.projectArgument().([]string)
+	case parameters.project == "":
+		return searchBM25Wide, nil
+	}
+	var share float64
+	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
+		return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
+	}
+	if share >= searchBM25WideShare {
+		return searchBM25Wide, nil
+	}
+	return searchBM25Narrow, nil
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,

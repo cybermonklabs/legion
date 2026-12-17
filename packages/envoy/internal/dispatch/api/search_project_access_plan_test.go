@@ -192,11 +192,15 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		return bound
 	}
-	list := []planCorpusStatement{
-		bm25("bm25Read", statements.bm25Read, one),
-		bm25("bm25ReadSeveral", statements.bm25ReadSeveral, several),
-		bm25("bm25ReadUntil", statements.bm25ReadUntil, until),
-		bm25("bm25ReadSeveralUntil", statements.bm25ReadSeveralUntil, severalUntil),
+	list := []planCorpusStatement{}
+	for path, name := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
+		list = append(list,
+			bm25("bm25Read "+name, statements.bm25Read[path], one),
+			bm25("bm25ReadSeveral "+name, statements.bm25ReadSeveral[path], several),
+			bm25("bm25ReadUntil "+name, statements.bm25ReadUntil[path], until),
+			bm25("bm25ReadSeveralUntil "+name, statements.bm25ReadSeveralUntil[path], severalUntil))
+	}
+	list = append(list,
 		search("keyword", statements.keyword, nil, false, true),
 		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
@@ -217,8 +221,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
-	}
+		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
+	)
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
 		if ranked {
@@ -461,7 +465,7 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
 		statements := parameters.statements()
-		mutated := bm25ReadReplacingOwnerFilter(t, statements.bm25Read, func(filter string) string {
+		mutated := bm25ReadReplacingOwnerFilter(t, statements.bm25Read[searchBM25Narrow], func(filter string) string {
 			return strings.Replace(filter, "i.key = s.id and ",
 				"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
 		})
@@ -497,11 +501,11 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		statements := parameters.statements()
 		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames)
 		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments,
-			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read, func(filter string) string {
+			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[searchBM25Narrow], func(filter string) string {
 				return strings.Replace(filter, "i.key = s.id and ",
 					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
 			})}
-		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read, arguments: arguments, bm25Read: true}
+		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[searchBM25Narrow], arguments: arguments, bm25Read: true}
 		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
 		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
