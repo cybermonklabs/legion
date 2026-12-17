@@ -1586,6 +1586,35 @@ func TestATaskThatMergesWithNoStoredRunLeavesTheGateForItsImplementation(t *test
 	}
 }
 
+// C tests A and merges: it implements nothing, and it waits at the merge's gate, its own pull
+// request open, but the record holds no run of its place, so no read of its head can be fenced on a
+// run's entry and the gate can never open. C has no implementation step to return to: it is joined
+// again, so its own step runs again and gives it a run and a read.
+//
+// The fault it catches is a task that merges and implements nothing waiting at its gate for a read
+// nothing can ask.
+func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "c", record.StepWaitAttestation, &since)
+	})
+	if _, err := f.pool.Exec(t.Context(), `delete from step_starts where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"].JoinAttempt
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+	})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.StepWait == record.StepWaitAttestation || c.Place != stepPlace(1) ||
+		c.Counts.Pass != 1 || c.JoinAttempt <= before {
+		t.Fatalf("C, a task that merges and implements nothing, at its gate with no stored run, after a settle = %+v, want it joined again at its step, one pass counted", c)
+	}
+}
+
 // C tests A and passed, but the record holds no run of its place, so no read of its head can be
 // fenced on a run's entry and C can never be done. C implements nothing, so it has no
 // implementation step to return to: it is joined again, so its own step runs again and gives it a
