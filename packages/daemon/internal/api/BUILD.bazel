@@ -564,9 +564,13 @@ go_test_part(
     },
     env_inherit = [],
     services = [],
-    # Its own tags, not api_test's: no x86_64, so it runs in test-arm64.
+    # Its own tags, not api_test's: no x86_64, so it runs in test-arm64. TestMain's fixture guard
+    # (fixtureenv.MustGuard) runs jj, the declared tool.
     tags = [],
-    tools = ["source_tree"],
+    tools = [
+        "jj",
+        "source_tree",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -374,9 +374,10 @@ harness_test(
 # run forced-order.sh on packages/envoy's hooktest packages, which go builds from the declared
 # sources (forced_order_test_go_srcs) and the workspace and module files the go tool holds
 # (//:go_work), as the sibling forced_order_*_test targets run it. Its race builds compile their C
-# with the runner's gcc, and the script runs the runner's patch and jq, whose bytes
-# LEGION_RUNNER_TOOLS holds. It reads no file it does not declare and reaches no network, so it
-# runs in the sandbox and Bazel can reuse its result.
+# with the platform's gcc, and the script runs the declared patch (the patch tool, beside go) and
+# the platform's jq, which LEGION_PLATFORM keys (.github/scripts/platform-identity.sh). It reads no
+# file it does not declare and reaches no network, so it runs in the sandbox and Bazel can reuse
+# its result.
 tool_harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -388,7 +389,10 @@ tool_harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tools = ["go"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # The packages forced-order.test.sh's cases run forced-order.sh on, with every package their tests
@@ -409,8 +413,8 @@ go_srcs(
 # into that tree, so it installs nothing; the tree is its own, so out/e2e is too. natsd claims a
 # loopback address of its own and the listener takes port 0, in the network namespace of the
 # test's own sandbox; every other program it runs (curl, flock, jq, openssl and the shell's
-# utilities) is a host program LEGION_RUNNER_TOOLS keys. The wrapper saves the acceptance
-# evidence on success or failure.
+# utilities) is the platform's, which LEGION_PLATFORM keys (.github/scripts/platform-identity.sh).
+# The wrapper saves the acceptance evidence on success or failure.
 with_tools_test(
     name = "e2e_local",
     timeout = "long",
@@ -627,11 +631,11 @@ exports_files(
 # compiles (go_srcs, and the packages' own files, whose odatrace files no default build compiles),
 # the hooks, and the workspace and module files the go tool holds (//:go_work); a file it does not
 # declare is not in the copy, so a build that needs one fails rather than read the checkout. The
-# race builds compile their C with the runner's gcc, and the script runs the runner's patch and jq,
-# whose bytes LEGION_RUNNER_TOOLS holds. So each runs in the sandbox and Bazel can reuse its
-# result. Go's build cache is the test's own too, under $TEST_TMPDIR, so every run compiles from an
-# empty cache, which the 900-second deadline counts (below). It fails a package whose forced-order
-# tests all skipped.
+# race builds compile their C with the platform's gcc, and the script runs the declared patch (the
+# patch tool, beside go) and the platform's jq, which LEGION_PLATFORM keys. So each runs in the
+# sandbox and Bazel can reuse its result. Go's build cache is the test's own too, under
+# $TEST_TMPDIR, so every run compiles from an empty cache, which the 900-second deadline counts
+# (below). It fails a package whose forced-order tests all skipped.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
@@ -669,7 +673,10 @@ tool_harness_test(
     ],
     deadline = 900,
     tags = ["x86_64"],
-    tools = ["go"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # The Legion rows of the linked run (internal/dispatch/legion's forced_order_quiet_test.go) open
@@ -705,7 +712,10 @@ tool_harness_test(
     deadline = 1800,
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
-    tools = ["go"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
@@ -735,7 +745,10 @@ tool_harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tools = ["go"],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # The shared Go sources of the forced-order runs, with every package their tests import.
@@ -768,8 +781,8 @@ go_srcs(
 # callout-check.sh passes on): it builds nothing. It runs them on the Postgres its services start
 # (LEGION_TEST_PG_DSN), on loopback addresses and ports, in the sandbox, with the psql of the
 # declared PostgreSQL tree (POSTGRES, whose bin/ callout-check.sh puts first on PATH); every other
-# program it runs (curl, jq, python3 and the shell's utilities) is a host program whose bytes
-# LEGION_RUNNER_TOOLS holds. It reads no checkout file but its data, no HOME but harness.sh's, and
+# program it runs (curl, jq, python3 and the shell's utilities) is the platform's, which
+# LEGION_PLATFORM keys. It reads no checkout file but its data, no HOME but harness.sh's, and
 # without --project-access no docker, so Bazel can reuse its result. TMPDIR is the sandbox's own
 # /tmp, since the stack's port keepers serve Unix sockets under it and a socket's path holds at
 # most 107 bytes, which $TEST_TMPDIR's path alone can pass.
