@@ -445,9 +445,11 @@ type sessionRecords struct {
 
 // recordSessionToken records, before the request does anything else, the tie of the session caller
 // names, a verified broker-issued token, to the token's person (access.TieSession, session_owners),
-// as the server's own record of a credential it verified, whatever the caller sees. A token that
-// names a service and no person - a machine's, a read entry's, an account entry's naming no person,
-// a job's - ties its session to nobody.
+// as the server's own record of a credential it verified, whatever the caller sees, on a read as
+// on a write. A token that names a service and no person - a machine's, a read entry's, an account
+// entry's naming no person, a job's - ties its session to nobody, and so does a results token
+// (Caller.ResultsOnly): its session is its workflow's (ci-results:<repository>/<workflow>), which
+// every run of the workflow shares, so no one person acts for it.
 //
 // The tie is written where absent, once a session: this process writes it where the token names a
 // person other than the one it last tied the session to (sessionRecord), so a session's later
@@ -460,7 +462,7 @@ type sessionRecords struct {
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
 // that went on without its tie would act for a person the server holds no record of.
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
-	if s.deps.Store == nil || caller.Person == "" {
+	if s.deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
 	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
