@@ -160,14 +160,14 @@ func TestExplainSearchRefusesWordsThatGivePostgresNoLexeme(t *testing.T) {
 	}
 }
 
-// errSearchPlanNoDatabase is what countedBegins refuses each Begin with.
+// errSearchPlanNoDatabase is what countedBegins refuses each BeginTx with.
 var errSearchPlanNoDatabase = errors.New("this stand-in opens no transaction")
 
-// countedBegins is a SearchPlanBeginner that counts each Begin and refuses it, so a test reads
+// countedBegins is a SearchPlanBeginner that counts each BeginTx and refuses it, so a test reads
 // whether ExplainSearch went as far as the database.
 type countedBegins struct{ begins int }
 
-func (c *countedBegins) Begin(context.Context) (pgx.Tx, error) {
+func (c *countedBegins) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
 	c.begins++
 	return nil, errSearchPlanNoDatabase
 }

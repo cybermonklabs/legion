@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -42,9 +41,9 @@ type SearchPlan struct {
 	Plan json.RawMessage
 }
 
-// SearchPlanBeginner opens the transaction ExplainSearch runs in.
+// SearchPlanBeginner opens the transaction ExplainSearch runs in, as a pool or a connection does.
 type SearchPlanBeginner interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
 // errSearchPlanNoStatement is ExplainSearch's refusal of words the search answers with no
@@ -57,10 +56,11 @@ var errSearchPlanNoStatement = errors.New("explain a search: its words give Post
 // process, such as a production check, that reads the plan of what a search ran: the statement's
 // text and its arguments are built here by the search's own code, so the reader copies neither.
 //
-// In one transaction on db, rolled back at the end, it makes the reads the search makes before its
-// statement, Postgres's reading of the words (readSearchEngine) and the issues they name by key
-// (searchOwnIssueKeys), then sets the settings the search's transaction sets, runs the search's
-// BM25 read and explains the statement with that read's answer bound; a read-only login serves.
+// In one REPEATABLE READ transaction on db, as the search's own is (presentSearchTx), rolled back
+// at the end, it makes the reads the search makes before its statement, Postgres's reading of the
+// words (readSearchEngine) and the issues they name by key (searchOwnIssueKeys), then sets the
+// settings the search's transaction sets, runs the search's BM25 read and explains the statement
+// with that read's answer bound; a read-only login serves.
 // Words that give Postgres no lexeme and name no issue are refused, since the search answers them
 // with no statement. A search of documents, of comments or of both, kinds whose meaning arm the
 // present leaves out (searchMeaningUnindexedKinds), sends the meaning statement explained here
@@ -76,7 +76,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if err != nil {
 		return SearchPlan{}, err
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := db.BeginTx(ctx, presentSearchTx)
 	if err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: begin its transaction: %w", err)
 	}
@@ -108,7 +108,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	}
 	// A search of the present's settings: its scan's, then its BM25 read's, after its bound
 	// (beginSearchRead, searchScanSettings), sent in one statement as beginSearchScan sends them.
-	plan.Settings = searchScanSettings(append(slices.Clip(scan), searchBM25ReadPlanSettings), SearchStatementBound)
+	plan.Settings = searchScanSettings(presentSearchScan(scan), SearchStatementBound)
 	if _, err := tx.Exec(ctx, strings.Join(plan.Settings, "; ")); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: set its transaction's settings: %w", err)
 	}
