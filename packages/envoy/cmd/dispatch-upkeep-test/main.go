@@ -327,10 +327,16 @@ func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o optio
 		endDatabase(err)
 		return result, err
 	}
+	// The drop opens a connection of its own: a case that restarts PostgreSQL has ended conn.
 	defer func() {
 		db.Pool.Close()
-		if err == nil {
-			_, err = conn.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+		if err != nil {
+			return
+		}
+		drop, connectErr := pgx.ConnectConfig(ctx, &admin)
+		if err = connectErr; err == nil {
+			_, err = drop.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+			drop.Close(context.Background())
 		}
 	}()
 	if err = db.Migrate(ctx); err == nil {
