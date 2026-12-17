@@ -109,20 +109,32 @@ const DRAW_MS = 30_000;
 /** The deadline of one document at both windows: the base's page, the head's, and the control. */
 const DOCUMENT_MS = 180_000;
 
+/** A refusal the shallow rows expect: the code the server answers 400 with and, where that code
+ *  covers more than one fault, the start of the server's words for this one. */
+interface Refusal {
+  readonly code: string;
+  readonly words?: string;
+}
+
+/** `INVALID_MARKDOWN` for a typed block whose pointer names no document (pmdoc's ErrBlockPointer). */
+const POINTER_REFUSED: Refusal = { code: "INVALID_MARKDOWN", words: "block pointer refused:" };
+
 /** The corpus documents whose text the server refuses (`POST /api/v1/issues` answers 400), each
- *  with the code it refuses it under: a raw NUL, an ask block whose options have no question, and
- *  a typed block whose pointer names no document. Neither build can draw such a document, so it is
- *  left out; a refusal of any other document, or under another code, fails the row. */
-const REFUSED_TEXTS: Readonly<Record<string, string>> = {
-  "ask-opening-with-a-list": "INVALID_ASK_BLOCK",
-  "byte-order-mark-before-a-nul-and-crlf-line-endings": "NUL_CHARACTER",
-  "footnote-definition-ask-opening-with-a-list": "INVALID_ASK_BLOCK",
-  "nul-characters": "NUL_CHARACTER",
-  "nul-in-a-directive-attribute": "NUL_CHARACTER",
-  "nul-in-a-fence-info-string": "NUL_CHARACTER",
-  "nul-in-a-link-destination": "NUL_CHARACTER",
-  "nul-in-an-image": "NUL_CHARACTER",
-  "requirements-tasks-and-checks": "INVALID_MARKDOWN",
+ *  with the refusal it answers: a raw NUL, an ask block whose options have no question, and a typed
+ *  block whose pointer names no document. Neither build can draw such a document, so it is left
+ *  out; a refusal of any other document, under another code or in other words, fails the row. */
+const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
+  "ask-opening-with-a-list": { code: "INVALID_ASK_BLOCK" },
+  "byte-order-mark-before-a-nul-and-crlf-line-endings": { code: "NUL_CHARACTER" },
+  "footnote-definition-ask-opening-with-a-list": { code: "INVALID_ASK_BLOCK" },
+  "nul-characters": { code: "NUL_CHARACTER" },
+  "nul-in-a-directive-attribute": { code: "NUL_CHARACTER" },
+  "nul-in-a-fence-info-string": { code: "NUL_CHARACTER" },
+  "nul-in-a-link-destination": { code: "NUL_CHARACTER" },
+  "nul-in-an-image": { code: "NUL_CHARACTER" },
+  "requirements-tasks-and-checks": POINTER_REFUSED,
+  "task-form-typed-check": POINTER_REFUSED,
+  "task-form-typed-plan_task": POINTER_REFUSED,
 };
 
 /** What the 2 px control found on a document: the head's blocks parted from the base's, they did
@@ -185,8 +197,8 @@ function readingOf(name: string, window: Viewport): ShallowReading {
 }
 
 /** The server's refusal of the document `name`'s text behind `error`, its code and its words,
- *  where it answered 400 with the code `REFUSED_TEXTS` holds for that document; undefined for any
- *  other failure. `request` (`e2e/api.ts`) words a refusal `<method> <path> failed: <status>
+ *  where it answered 400 with the refusal `REFUSED_TEXTS` holds for that document; undefined for
+ *  any other failure. `request` (`e2e/api.ts`) words a refusal `<method> <path> failed: <status>
  *  <body>`. */
 function textRefusal(error: unknown, name: string): string | undefined {
   const expected = REFUSED_TEXTS[name];
@@ -203,7 +215,8 @@ function textRefusal(error: unknown, name: string): string | undefined {
   }
   if (typeof body !== "object" || body === null) return undefined;
   const { code, error: words } = body as { readonly code?: unknown; readonly error?: unknown };
-  if (code !== expected) return undefined;
+  if (code !== expected.code) return undefined;
+  if (expected.words !== undefined && !String(words).startsWith(expected.words)) return undefined;
   return `${code}: ${String(words)}`;
 }
 

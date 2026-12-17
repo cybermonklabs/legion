@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { EditorState, type Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import {
@@ -7,10 +7,25 @@ import {
   EditorView,
   type NodeViewConstructor,
 } from "@milkdown/kit/prose/view";
+import { HTMLElement as SharedHTMLElement } from "happy-dom";
 import { createHeadlessProof } from "../src/lib-headless";
 import { nestingRoom, nestingRoomPlugin } from "../src/nesting-room";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
+
+/** What drawFonts replaced, put back after each test. Every happy-dom Window in this process
+ *  shares one HTMLElement class, so a replacement left in place would measure the elements of the
+ *  test files that run after this one, and shadow their own stubs of Element's method. */
+const restores: (() => void)[] = [];
+afterEach(() => {
+  for (const restore of restores.splice(0).reverse()) restore();
+});
+
+/** HTMLElement's own `getBoundingClientRect`, if any, as this file found it. */
+const foundMeasure = Object.getOwnPropertyDescriptor(
+  SharedHTMLElement.prototype,
+  "getBoundingClientRect"
+);
 
 /** Happy-dom lays nothing out; the probes use 100px for body text and 300px for headings. */
 function drawFonts(view: EditorView): void {
@@ -20,11 +35,17 @@ function drawFonts(view: EditorView): void {
   const sheet = document.createElement("style");
   sheet.textContent = "p, li, blockquote { font-size: 10px; } h1, h2 { font-size: 30px; }";
   document.head.append(sheet);
-  const measure = window.HTMLElement.prototype.getBoundingClientRect;
-  window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
+  const prototype = window.HTMLElement.prototype;
+  const own = Object.getOwnPropertyDescriptor(prototype, "getBoundingClientRect");
+  const measure = prototype.getBoundingClientRect;
+  prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
     if (this.textContent !== "0".repeat(20)) return measure.call(this);
     return new window.DOMRect(0, 0, Number.parseFloat(this.style.fontSize) * 10, 10);
   };
+  restores.push(() => {
+    if (own === undefined) Reflect.deleteProperty(prototype, "getBoundingClientRect");
+    else Object.defineProperty(prototype, "getBoundingClientRect", own);
+  });
 }
 
 /** Waits out the frames the editor's reading of its fonts runs in. */
@@ -501,4 +522,13 @@ test("a room write hides no font change drawn with it, and starts no reading of 
     expect(rooms(view, "blockquote")).toEqual([450]);
     expect(work).toEqual({ frames: 2, reads: 4, writes: 2 });
   });
+});
+
+// Declared last, so it runs after every test above and its afterEach.
+test("the file leaves the shared HTMLElement's getBoundingClientRect as it found it", () => {
+  const left = Object.getOwnPropertyDescriptor(
+    SharedHTMLElement.prototype,
+    "getBoundingClientRect"
+  );
+  expect(left?.value).toBe(foundMeasure?.value);
 });
