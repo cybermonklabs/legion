@@ -370,16 +370,22 @@ class Provider(http.server.BaseHTTPRequestHandler):
                                  'subagent_type': 'general-purpose'}}]
             reason, kind = 'tool_use', 'spawn'
         elif main and c.background and 'CF_START_BG' in last and not tool_result:
+            # With second_bg the turn starts a second background task that ends seconds after the
+            # first, while the turn Claude Code runs for the first one is in its tool call.
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': 'sleep 3; printf CF_BG_DONE',
                                  'description': 'Trigger a native self-started background turn',
                                  'run_in_background': True}}]
+            if c.second_bg:
+                blocks.append({'type': 'tool_use', 'id': 'toolu_' + str(number) + '_second', 'name': 'Bash',
+                               'input': {'command': 'sleep 8; printf CF_BG_SECOND_DONE', 'description': 'A second background task',
+                                         'run_in_background': True}})
             reason, kind = 'tool_use', 'background'
         elif fold:
             # Each of the first fold_tool answers of the native's own background turn keeps that
             # turn in a tool call, so a frame written meanwhile can only be folded into it.
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
-                       'input': {'command': 'sleep 1; printf CF_FOLD_STEP',
+                       'input': {'command': f'sleep {c.fold_sleep}; printf CF_FOLD_STEP',
                                  'description': 'Keep self-started turn open for native queued_command fold'}}]
             reason, kind = 'tool_use', 'fold_tool'
         elif held_turn:
@@ -505,6 +511,10 @@ class Case:
         # stall is (words, event): a main answer to a turn of those words sends its message_start and
         # waits for event.
         self.stall = None
+        # second_bg starts a second background task beside the first; fold_sleep is how long each
+        # fold_tool call runs.
+        self.second_bg = False
+        self.fold_sleep = 1
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
         # leaving that variable out; capture is whether its capture must start.
         self.env = {}
@@ -3991,7 +4001,7 @@ def lost_unnamed(c):
     return dict(frames=[c.frame], lost=lost, answers=[answer])
 
 
-def lost_fold(c, count=1):
+def lost_fold(c, count=1, mixed=False):
     """Person's Sends folded into the turn Claude Code runs for its own finished background task: a
     Send A with a slow answer lets the task end during A's turn, the targets go to the bridge
     during A, and the bridge hands them over at A's result, where they wait in Claude Code's queue
@@ -4016,7 +4026,24 @@ def lost_fold(c, count=1):
     finally:
         kept_writes(c, lost)
         c.fold_tool = 0
+    if mixed:
+        folds = [r for r in failed_rows(c, lost) if (r.get('attachment') or {}).get('type') == 'queued_command']
+        c.fact(mixed_folds=[dict(uuid=r.get('uuid'), source=r['attachment'].get('source_uuid'), mode=r['attachment'].get('commandMode'))
+                            for r in folds])
+        setup(len(folds) >= 2, f'{len(folds)} queued_command folds reached the lost write: the second task\'s notice did not fold beside the Send')
     return dict(frames=frames, lost=lost, answers=answers)
+
+
+def lost_mixed_folds(c):
+    """Several folds lost in one write: the Send folded at the tool's result of Claude Code's own
+    turn, and, at that same result, the notice of a second background task that ended while the tool
+    ran, Claude Code's own input, folded beside it (the released bridge hands one Send per turn end,
+    so two Sends cannot both wait in Claude Code's queue for one turn)."""
+    c.second_bg, c.fold_sleep = True, 8
+    try:
+        return lost_fold(c, 1, mixed=True)
+    finally:
+        c.second_bg, c.fold_sleep = False, 1
 
 
 def lost_killed_turn(c):
@@ -4092,7 +4119,7 @@ OWNED_FIXTURES = {
     'turn-start': lost_turn_start,
     'unnamed-answer': lost_unnamed,
     'fold': lost_fold,
-    'folds': lambda c: lost_fold(c, 3),
+    'folds': lost_mixed_folds,
     'killed-turn': lost_killed_turn,
 }
 # The fixtures of a turn with no hand-over, which the head does not record (decision 12(a)).
