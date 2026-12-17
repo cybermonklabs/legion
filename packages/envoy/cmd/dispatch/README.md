@@ -3790,6 +3790,21 @@ A test that changes such a column for its own set-up does the same (`api.TestAdv
 Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
 `store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
 
+**A Dispatch login without CREATEROLE runs the migrations once `dispatch_app` and `dispatch_row_limited` exist and it may set `dispatch_app`.**
+Postgres checks CREATEROLE before it checks whether a role exists, and a grant of a role needs the ADMIN option on it, so `20261216193500` and `20261216193501` make each role only where `pg_roles` lacks it, and grant `dispatch_app` to the login `WITH SET TRUE, INHERIT FALSE` only where the login cannot set it yet.
+A deployment whose Dispatch login lacks CREATEROLE makes the two roles beforehand, as an administrator, and grants `dispatch_app` to that login:
+
+```sql
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+GRANT dispatch_app TO <the Dispatch login> WITH SET TRUE, INHERIT FALSE;
+```
+
+`envoy-infra:aws:Dispatch`'s bootstrap does this (`infra/aws/dispatch_bootstrap.sh.tmpl`); a login with CREATEROLE, such as the Cloud SQL user `infra/gcp` makes, lets the migrations make both.
+An `aws:Dispatch` deployment takes the component release whose bootstrap does this before, or with, the Dispatch image that carries these migrations: the bootstrap runs again when its command changes, and the service waits for it, so one `pulumi up` that moves both runs the bootstrap first.
+`dispatch_row_limited` is made as theorem-labs/agent-infra's grants job makes it (`legion/dispatch-read.sh`), so it is the same role whichever makes it first.
+`store.TestTheRoleMigrationsRunAsALoginWithoutCreateRole` holds the rule: both migrations run as a database owner without CREATEROLE once the roles exist.
+
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
 every one of those files keeps the number it landed with, and no number is added again:

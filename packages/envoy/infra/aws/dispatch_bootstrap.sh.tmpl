@@ -14,6 +14,12 @@ SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLIC
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \gexec
 SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \gexec
 SELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \gexec
+SELECT 'CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dispatch_app') \gexec
+SELECT 'CREATE ROLE dispatch_row_limited NOLOGIN'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dispatch_row_limited') \gexec
+SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_username')
+WHERE NOT pg_has_role(:'dispatch_username', 'dispatch_app', 'SET') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \gexec
 SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \gexec
