@@ -28,12 +28,12 @@ def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
 theorem inv_iff_invAt (s : State) : Inv s ↔ InvAt [] s := Iff.rfl
 
 theorem eventOK_settle (s : State) («at» : Core.Time) : EventOK s (NewSettle «at») := by
-  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> simp [NewSettle, EventSettle, EventAwaitAgent, EventDelivered,
-    EventReport] at h
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> intro h <;>
+    simp [NewSettle, EventSettle, EventAwaitAgent, EventDelivered, EventReport] at h
 
 theorem eventOK_agentAvailable (s : State) («at» : Core.Time) (g : Int64) : EventOK s (NewAgentAvailable «at» g) := by
-  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> simp [NewAgentAvailable, EventAgentAvailable, EventAwaitAgent,
-    EventDelivered, EventReport] at h
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> intro h <;>
+    simp [NewAgentAvailable, EventAgentAvailable, EventAwaitAgent, EventDelivered, EventReport] at h
 
 theorem pendAfter_settle («at» : Core.Time) : pendAfter [] (NewSettle «at») = [] := by
   simp [pendAfter, NewSettle, EventSettle, EventAwaitAgent, EventSettleStart]
