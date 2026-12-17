@@ -9,7 +9,6 @@ import {
   useQuoteIntake,
   useQuotePlacement,
   useQuoteTarget,
-  withQuote,
 } from "../threads/quote-reply";
 
 /** What the answer box's Quote reply is handed (`useAnswerQuote`). */
@@ -27,8 +26,9 @@ export interface AnswerQuote {
   /** The body's root, which holds the question and the options. */
   readonly root: Element | null;
   readonly takesAnswer: boolean;
-  /** The box's words as the render that calls this draws them (`useAnswerWords`): the placement
-   *  waits for the render that holds the quote (`useQuotePlacement`). */
+  /** The box's words as the render that calls this draws them (`useAnswerWords`): a quote goes
+   *  into the words of the render after it is handed over, and the placement waits for the render
+   *  that holds it (`useQuotePlacement`). */
   readonly text: string;
 }
 
@@ -62,13 +62,11 @@ export function useAnswerQuote({
   const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), text, () =>
     actionsRef.current === null ? undefined : placeInView(actionsRef.current, { block: "nearest" })
   );
-  const quoteIntoAnswer = (blocks: readonly string[]) => {
-    const quoted = withQuote(text, blocks);
-    if (quoted === null) return;
-    setQuestionChoice(false);
-    words.set(quoted.text);
-    placeQuote(quoted);
-  };
+  const quoteIntoAnswer = (blocks: readonly string[]) =>
+    placeQuote(blocks, (quoted) => {
+      setQuestionChoice(false);
+      words.set(quoted);
+    });
   const rootRef = useMemo(() => ({ current: root }), [root]);
   useQuoteTarget(rootRef, takesAnswer ? { define, quote: quoteIntoAnswer } : null);
   useQuoteIntake(name === undefined ? undefined : hashKey(name), (blocks) => {

@@ -168,7 +168,12 @@ unsubscribe of the process the claim names, by a deregistration
 the live window is kept whatever the session bucket says of the id its holder registered under: a
 holder renews its claim by registering (`renewed_at`), and that is what keeps the role of a
 process whose session id a second process resumed and then deregistered, leaving the record gone
-and the holder running. Past that window the rule is the one dispatch://INFRA-392 settled,
+and the holder running. A claim and each renewal are stamped with the registration time
+(`updated_at`) the same request wrote to the holder's session record just before, the time the
+role lookup lapses the holder by, so a holder the lookup reads as lapsed is one whose claim
+`POST /v1/roles/set` reads as no longer renewed; two requests of one holder that cross on
+listeners whose clocks differ can leave the renewal up to that difference later. Past that window
+the rule is the one dispatch://INFRA-392 settled,
 unchanged: an unmarked claim is kept while its holder's own record reads short of `gone` and
 freed once that session is gone, for a claim that names a process and a claim that names none
 alike, so an `unresponsive` holder keeps its role and the paths that need a live holder report it
@@ -447,7 +452,8 @@ Both record a request ID, the route, the credential class, the verified principa
 A send that names a role also records that role.
 The principal is the broker session, Kubernetes service-account subject, or Google service-account address that authentication verified.
 There is no verified principal for a shared token or an unauthenticated request.
-The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer.
+The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer, and from a forwarding proxy (`ENVOY_TRUSTED_PROXY_RANGES`, and Google's front ends at an edge listener), where it is the client address the proxy appended to `X-Forwarded-For`.
+A request the listener answers before it reads that address, such as the `503` of a starting listener, and the `400` of a request from such a proxy without that address, name the socket peer.
 The record contains no credential or message content.
 The `event_id` of an accepted repeat is the stored copy's, whatever its answer carries.
 The `holder` field names a holder where the role topic resolved one.

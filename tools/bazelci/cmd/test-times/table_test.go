@@ -300,6 +300,25 @@ func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
 	}
 }
 
+func TestOrdinaryRunsSetTheOrdinaryLimit(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	_, status, _, stderr := f.table("--pack-runs", "100", "--ordinary-runs", "101")
+	if status != 1 || !strings.Contains(stderr, "101") {
+		t.Fatalf("missing ordinary metadata: status %d: %s", status, stderr)
+	}
+	f.run(101, candidate, nil)
+	f.write("101/jobs.json", `{"jobs":[{"name":"test-arm64 (1)","conclusion":"success","started_at":"2026-12-10T10:00:00Z","completed_at":"2026-12-10T10:30:00Z","steps":[{"name":"Run this leg's ordinary bazel test","started_at":"2026-12-10T10:05:00Z","completed_at":"2026-12-10T10:25:00Z"}]}]}`)
+	got, status, _, stderr := f.table("--pack-runs", "100", "--ordinary-runs", "101")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	l := got.Limits["test-arm64"]
+	if l.OrdinaryMinutes == nil || *l.OrdinaryMinutes != 45 || l.SetupMinutes == nil || *l.SetupMinutes != 10 {
+		t.Fatalf("limits = %+v", l)
+	}
+}
+
 // A run can lack one started leg's artifact and hold every other (a cancelled leg, a failed
 // upload): only the run's selection says the sample is partial.
 func TestRunShortOfAStartedLegIsPartialAndRefused(t *testing.T) {

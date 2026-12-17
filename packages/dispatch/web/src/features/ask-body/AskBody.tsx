@@ -35,7 +35,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { clarificationFailure } from "../inbox/answer-failure";
@@ -289,6 +289,7 @@ export function AskBody({
   // left. The body holds nothing of its own but its handles on the elements it draws.
   const {
     answerFailure,
+    answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal,
@@ -324,6 +325,7 @@ export function AskBody({
     sendAnswer,
     sendClarification,
     setQuestionChoice,
+    sharedDraft,
     startChanging,
     submit,
     takeChangeFocus,
@@ -346,7 +348,6 @@ export function AskBody({
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
-  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // `b` has no button to describe why Ask back refuses what the box holds, so it says it under the
   // box through the area's own refusal press, which the area hands this body each render.
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
@@ -626,6 +627,7 @@ export function AskBody({
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
+              sharedDraft={sharedDraft}
               writing={dispatchWritingBox("ask-answer", "ask-answer")}
             />
           )}

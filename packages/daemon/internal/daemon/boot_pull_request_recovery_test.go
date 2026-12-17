@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -80,7 +81,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	seed := func(pool *store.Pool) {
 		t.Helper()
 		records := record.NewStore()
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			for i, key := range keys {
 				issue := runningRoot(key, phase.Merging)
 				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
