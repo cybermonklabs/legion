@@ -117,18 +117,3 @@ func TestTheBackoffDoublesAndStopsAtItsMaximum(t *testing.T) {
 		}
 	}
 }
-
-// Every build but a control's gets each rule right: breakForControl is empty, so no released
-// binary carries a break. The control is each break's own row of the k-alerts check, which
-// builds the runner with one.
-func TestAReleasedBuildCarriesNoBreak(t *testing.T) {
-	t.Parallel()
-	if breakForControl != "" {
-		t.Fatalf("this build is broken for a control: %q", breakForControl)
-	}
-	for _, name := range controlBreaks {
-		if broken(name) {
-			t.Errorf("the break %s is on in a build that names none", name)
-		}
-	}
-}

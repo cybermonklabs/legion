@@ -528,15 +528,8 @@ func (r *runner) token(ctx context.Context, project string, now time.Time) (stri
 // so the listener stores it once for the role's holder.
 func dedupeKey(rule, key string, firing uint32) string {
 	digest := sha256.Sum256([]byte(rule + "\x00" + key))
-	dedupe := "alert-runner." + rule + "." + hex.EncodeToString(digest[:16]) + "." + strconv.FormatUint(uint64(firing), 10)
-	if broken(brokenForgetState) {
-		dedupe += "." + processNonce
-	}
-	return dedupe
+	return "alert-runner." + rule + "." + hex.EncodeToString(digest[:16]) + "." + strconv.FormatUint(uint64(firing), 10) + controlDedupeSuffix()
 }
-
-// processNonce names this process, for the forget-state control's dedupe keys alone.
-var processNonce = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 // message is the text the recipient reads: the rule, the issue and the rule's detail, and, for the
 // second message, how long after the first the item is still returned.

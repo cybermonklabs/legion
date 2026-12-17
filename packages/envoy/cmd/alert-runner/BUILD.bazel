@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "main.go",
         "publish.go",
+        "release.go",
         "rules.go",
         "runner.go",
         "store.go",
@@ -28,14 +29,48 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The build of the runner with control breaks, whose tag adds control.go and drops release.go: the
+# k-alerts controls run it, and TestAReleaseBuildHoldsNoControlBreak reads it beside :alert-runner.
+# Gazelle reads the tag as false, so alert-runner_lib holds release.go and not control.go.
+# keep
+go_binary(
+    name = "alert-runner_control",
+    srcs = ["control.go"],
+    embed = [":alert-runner_lib"],
+    gotags = ["alertcontrol"],
+)
+
 go_test(
     name = "alert-runner_test",
     srcs = [
+        "build_test.go",
         "config_test.go",
         "runner_test.go",
         "stack_test.go",
     ],
+    data = [
+        ":alert-runner",
+        ":alert-runner_control",
+    ],  # keep
     embed = [":alert-runner_lib"],
+    # TestAReleaseBuildHoldsNoControlBreak reads the two builds Bazel made (cmdtest's
+    # ENVOY_TEST_BINARIES), the release one and the alertcontrol one, not host go builds.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "alert-runner",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :alert-runner)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "alertcontrol",
+                ],
+                "path": "$(rlocationpath :alert-runner_control)",
+            },
+        ],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",

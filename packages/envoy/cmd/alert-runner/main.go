@@ -54,15 +54,10 @@ func main() {
 	}
 }
 
-// breakForControl names one rule the runner deliberately gets wrong, and is empty in every build
-// but the ones a control builds: the k-alerts check builds the runner once with each break
-// (-ldflags "-X main.breakForControl=<break>") and requires the assertion that break defeats to
-// fail, so no assertion of that check can pass on an instrument that cannot fail. The breaks are
-// the brokenX constants; a build that names one logs an ERROR line at its start, so such a build
-// serving anywhere says so in its first line.
-var breakForControl string
-
-// The breaks a control builds the runner with, each defeating one assertion of k-alerts.
+// The breaks a control builds the runner with, each defeating one assertion of k-alerts. A build
+// with the alertcontrol tag (control.go) takes one by -ldflags "-X main.breakForControl=<break>";
+// every other build (release.go) holds none, and its broken is the constant false, so the compiler
+// drops each branch a break guards (TestAReleaseBuildHoldsNoControlBreak).
 const (
 	// brokenNoFirst never sends an item's first message.
 	brokenNoFirst = "no-first"
@@ -102,8 +97,10 @@ const (
 var controlBreaks = []string{brokenNoFirst, brokenNoRepeat, brokenForgetState, brokenNoRetry, brokenSendCleared, brokenAnyColumns,
 	brokenAnySource, brokenRouteEmptyRoot, brokenShadowSends, brokenUnrecordedRetry, brokenFixedToArchitect, brokenAllVersions, brokenEmptySends}
 
-// broken reports whether this build is a control's with the break name.
-func broken(name string) bool { return breakForControl == name }
+// controlAnnouncement is the line a control's build logs at its start, so such a build serving
+// anywhere says so in its first line. A release build compiles the line away with the branch that
+// logs it, so finding it in a binary finds a control's build.
+const controlAnnouncement = "alert runner: this build is a control's, built to get one rule deliberately wrong; it must serve nothing"
 
 func run() error {
 	cfg, err := readConfig(os.Getenv)
@@ -111,7 +108,7 @@ func run() error {
 		return err
 	}
 	if breakForControl != "" {
-		slog.Error("alert runner: this build is a control's, built to get one rule deliberately wrong; it must serve nothing", "break", breakForControl)
+		slog.Error(controlAnnouncement, "break", breakForControl)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

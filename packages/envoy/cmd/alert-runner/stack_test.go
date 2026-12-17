@@ -10,9 +10,10 @@
 // and the runner from this checkout. ALERT_STACK_SPEED=fast runs the same check in about two
 // minutes, to debug the stack; the check itself runs at the timing the Verification document
 // names (a 1-minute schedule, a 5-minute repeat, 12 minutes of reading and 5 more after the items
-// clear). ALERT_STACK_BREAK builds the runner with one of its control breaks (controlBreaks), and
-// the check must then fail: the Job that runs it requires a failure naming the assertion the break
-// defeats.
+// clear). ALERT_STACK_BREAK builds the runner with one of its control breaks (controlBreaks), with
+// the alertcontrol tag the breaks need (control.go), and the check must then fail: the Job that
+// runs it requires a failure naming the assertion the break defeats. With no break, the check runs
+// the release build, the one the Envoy image ships.
 //
 //	go test -tags alertstack -count=1 -timeout 45m -run '^TestKAlerts$' ./cmd/alert-runner/
 package main
@@ -45,8 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
 
 // stackTiming is the check's timing: each rule's schedule, the repeat interval, the runner's first
 // and longest backoff, when after the start the vanishing item clears and the runner restarts,
@@ -360,7 +359,7 @@ func startStack(t *testing.T, timing stackTiming, brk string) *stack {
 
 	flags := []string{}
 	if brk != "" {
-		flags = []string{"-ldflags", "-X main.breakForControl=" + brk}
+		flags = []string{"-tags", "alertcontrol", "-ldflags", "-X main.breakForControl=" + brk}
 	}
 	listenerBinary := make(chan string, 1)
 	go func() {
