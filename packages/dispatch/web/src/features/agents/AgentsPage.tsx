@@ -61,7 +61,7 @@ import {
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { deliveryModesOf, MODE_LABELS, shownReplies } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
@@ -253,7 +253,7 @@ function AgentTargetedMessage({
   replyDisabled,
 }: AgentExchangeProps): ReactNode {
   const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
-  const replies = read.replies ?? [];
+  const replies = shownReplies(read);
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
     <TargetedMessageCard
@@ -315,7 +315,7 @@ function AgentTargetedMessage({
                 liveAgents={liveAgents}
                 onQuoteReply={onQuoteReply}
                 onReply={onReply}
-                read={read}
+                read={{ ...read, replies }}
                 reply={reply}
                 replyDisabled={replyDisabled}
               />

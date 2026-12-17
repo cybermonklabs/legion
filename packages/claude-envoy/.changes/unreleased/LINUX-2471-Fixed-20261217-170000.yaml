@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A person's Send whose only answer is this session's own moved-Send reply, and whose recovery
+  decides that whether Claude Code has it cannot be told, now gets the cannot-tell reply, which
+  Dispatch puts in the moved reply's place. Before, the plugin read the moved reply as the
+  attempt's settled answer and posted nothing, so Dispatch kept showing the moved reply. Another
+  session's moved-Send reply still stays the attempt's answer.
+time: 2026-12-17T17:00:00Z
+custom:
+    Issue: LINUX-2471

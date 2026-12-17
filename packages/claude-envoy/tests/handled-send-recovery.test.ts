@@ -177,6 +177,7 @@ function dispatchFake(input: {
                   message_id: id,
                   session_id: SESSION,
                   reply_id: replyId,
+                  session_id: SESSION,
                   state: "sent",
                   created_at: input.createdAt ?? CREATED_AT,
                   ...(input.acceptance === "legacy"
@@ -434,10 +435,11 @@ const CANNOT_TELL_REPLY: DeliveryReplyArgs = {
 
 /** S2's frame, brought back to `pane`, cannot be told: it hands the bridge nothing, as a turn or as
  *  a card, and records no write and no take, and S2's attempt gets the cannot-tell reply once where
- *  `posted`; where this session's moved-Send reply or an earlier cannot-tell reply answered the
- *  attempt, Dispatch keeps that answer and nothing is posted. Dispatch's thread is read twice: by
- *  the accept step, and again under the attempt's owner before the reply. A later frame of the
- *  attempt, and a recovery pass, hand nothing over, post nothing more and ask Dispatch nothing. */
+ *  `posted`: where nothing answered the attempt, and where this session's own moved-Send reply did,
+ *  which that reply replaces at Dispatch; where an earlier cannot-tell reply answered it, Dispatch
+ *  keeps that answer and nothing is posted. Dispatch's thread is read twice: by the accept step,
+ *  and again under the attempt's owner before the reply. A later frame of the attempt, and a
+ *  recovery pass, hand nothing over, post nothing more and ask Dispatch nothing. */
 async function expectCannotTell(
   pane: RestartedPane,
   fake: DispatchFake,
@@ -797,9 +799,9 @@ const EARLIER_CARD = [
 // after its moved-Send reply. The card in Claude Code's transcript, alone in its row or folded
 // behind another input, holds the Send's words, which may be that card's or another input's that
 // said the same: the upgraded session's frame of it cannot be told, and goes neither as the
-// person's own turn nor as a card. The moved-Send reply answered the attempt, which Dispatch keeps
-// as its answer, so nothing is posted.
-test("a Send the earlier release showed as a card after its moved-Send reply cannot be told, and goes neither as the person's own turn nor as a card", async () => {
+// person's own turn nor as a card. The moved-Send reply is this session's own, so the cannot-tell
+// reply is posted once, in its place.
+test("a Send the earlier release showed as a card after its moved-Send reply cannot be told, gets the cannot-tell reply once, and goes neither as the person's own turn nor as a card", async () => {
   for (const row of [EARLIER_CARD, `an input before it\n${EARLIER_CARD}`]) {
     const fake = dispatchFake({
       acceptance: "legacy",
@@ -807,7 +809,7 @@ test("a Send the earlier release showed as a card after its moved-Send reply can
     })
     const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }])
     try {
-      await expectCannotTell(pane, fake, false)
+      await expectCannotTell(pane, fake, true)
     } finally {
       await pane.close()
     }
@@ -872,16 +874,16 @@ function standInCard(id: string): string {
 // inside a line. Alone in its row or folded behind another input, it may be the Send's write where
 // its lines are the Send's first lines and its last line starts the Send's next one, so the frame
 // of such a Send cannot be told at any age, and the model never reads that part twice: it gets the
-// cannot-tell reply where Dispatch holds no answer of the attempt, and nothing where the moved-Send
-// reply answered it.
-test("a Send longer than one event that the earlier release showed as a cut card cannot be told, gets the cannot-tell reply where nothing answered its attempt, and goes neither as the person's own turn nor as a card", async () => {
+// cannot-tell reply where Dispatch holds no answer of the attempt, and in place of this session's
+// moved-Send reply where that answered it.
+test("a Send longer than one event that the earlier release showed as a cut card cannot be told, gets the cannot-tell reply once, and goes neither as the person's own turn nor as a card", async () => {
   const card = cutCard(LONG.slice(0, 32_000))
   for (const reply of [{ author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY }, undefined]) {
     for (const row of [card, `an input before it\n${card}`]) {
       const fake = dispatchFake({ acceptance: "legacy", reply, body: LONG })
       const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }])
       try {
-        await expectCannotTell(pane, fake, reply === undefined)
+        await expectCannotTell(pane, fake, true)
       } finally {
         await pane.close()
       }
@@ -917,7 +919,7 @@ test("a stand-in card the earlier release showed of the Send's message makes the
     })
     const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }])
     try {
-      await expectCannotTell(pane, fake, false)
+      await expectCannotTell(pane, fake, true)
     } finally {
       await pane.close()
     }
@@ -966,7 +968,8 @@ test("a Send whose words Claude Code folded into one row with other inputs canno
 // where Claude Code's transcript holds the Send's words, in a row of its own, folded behind another
 // input, or in a card the earlier release showed of it, whole, cut or as a stand-in, the frame
 // cannot be told, moved-Send reply or no answer alike, and goes neither as the turn nor as a card;
-// the attempt gets the cannot-tell reply where nothing answered it.
+// the attempt gets the cannot-tell reply, in place of this session's moved-Send reply where that
+// answered it.
 test("a late frame of a Send whose words Claude Code's transcript holds, in a row, a fold or a card, cannot be told, and goes neither as the person's own turn nor as a card", async () => {
   const rows = [
     { text: ` ${STORED}\n` },
@@ -980,7 +983,7 @@ test("a late frame of a Send whose words Claude Code's transcript holds, in a ro
       const fake = dispatchFake({ acceptance: "legacy", reply, body, createdAt: LATE_CREATED_AT })
       const pane = await restartedPane(fake, [{ text, at: LATE_MS + 60_000 }])
       try {
-        await expectCannotTell(pane, fake, reply === undefined)
+        await expectCannotTell(pane, fake, true)
       } finally {
         await pane.close()
       }
@@ -1027,6 +1030,67 @@ test("a Send the earlier release accepted whose line the bridge answers transcri
     expect(pane.lines).toHaveLength(1)
     expect(fake.replies).toEqual([CANNOT_TELL_REPLY])
     expect(pane.takes).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// The relaunch posted the moved-Send reply on S2's attempt, and the head plugin's recovery reads
+// a row of S2's words in Claude Code's transcript: whether Claude Code has S2 cannot be told. The
+// moved-Send reply says the Send can still reach the agent, so the cannot-tell reply is posted
+// once, which Dispatch puts in that reply's place. Control: an answer step that reads the moved
+// reply as Dispatch's settled answer of the attempt records it and posts nothing.
+test("a Send answered with this session's moved-Send reply whose words Claude Code's transcript holds gets the cannot-tell reply once, in that reply's place", async () => {
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+  })
+  const pane = await restartedPane(fake, [{ text: ` ${STORED}\n`, at: CREATED_MS }])
+  try {
+    await expectCannotTell(pane, fake, true)
+  } finally {
+    await pane.close()
+  }
+})
+
+// The bridge's first start answers the line of a Send this session's moved-Send reply answered
+// transcript_unread, never writing it: the frame answers the attempt with the cannot-tell reply,
+// once, in that reply's place, as it does an attempt nothing answered.
+test("a Send answered with this session's moved-Send reply whose line the bridge answers transcript_unread gets the cannot-tell reply once", async () => {
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+  })
+  const pane = await restartedPane(fake, [], { bridge: "cannot tell" })
+  try {
+    expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
+    expect(pane.lines.map(({ uuid, message }) => ({ uuid, message }))).toEqual([
+      { uuid: OWN_ROW, message: S2 },
+    ])
+    expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`, `thread ${S2}`])
+    expect(fake.replies).toEqual([CANNOT_TELL_REPLY])
+    await pane.router().recover()
+    expect(fake.replies).toEqual([CANNOT_TELL_REPLY])
+  } finally {
+    await pane.close()
+  }
+})
+
+// Another session's moved-Send reply answered S2's attempt, so the frame keeps its card; the
+// bridge answers the card transcript_unread, never writing it. That reply stays the attempt's
+// answer: the card's cannot-tell reply finds it settled and posts nothing.
+test("a card of a Send another session's moved-Send reply answered, which the bridge answers transcript_unread, gets no cannot-tell reply", async () => {
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: "ses_other", body: MOVED_ACCEPTED_SEND_REPLY },
+  })
+  const pane = await restartedPane(fake, [], { bridge: "cannot tell" })
+  try {
+    expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe("refused")
+    expect(pane.lines).toHaveLength(1)
+    expect(pane.lines[0]?.message).toBeUndefined()
+    expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`, `thread ${S2}`])
+    expect(fake.replies).toEqual([])
   } finally {
     await pane.close()
   }

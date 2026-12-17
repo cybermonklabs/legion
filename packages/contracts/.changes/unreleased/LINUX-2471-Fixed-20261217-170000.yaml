@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The Dispatch OpenAPI descriptions of `POST /api/v1/messages/{id}/reply` and
+  `POST /api/v2/messages/{id}/replies` say that a session's cannot-tell reply (an error reply with
+  reason `transcript_unread`) replaces that same session's own moved-Send reply on an attempt it
+  accepted, where any other reply after an answer is a retry of that answer. No field is added,
+  removed or retyped.
+time: 2026-12-17T17:00:00Z
+custom:
+    Issue: LINUX-2471

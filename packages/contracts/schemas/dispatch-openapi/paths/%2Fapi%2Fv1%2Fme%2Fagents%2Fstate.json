@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's per-agent conversation state: cleared_before, read_through, unread_replies (the session's replies to the caller's direct messages newer than both and not read by id), and pinned_at (when the caller pinned the session, which puts it in their sidebar's Agents list). This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "The caller's per-agent conversation state: cleared_before, read_through, unread_replies (the session's replies to the caller's direct messages newer than both, not read by id, and not a moved-Send reply the session's own cannot-tell reply replaced), and pinned_at (when the caller pinned the session, which puts it in their sidebar's Agents list). This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1MeAgentsState",
     "parameters": [
       {

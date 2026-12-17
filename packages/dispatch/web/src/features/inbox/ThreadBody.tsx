@@ -62,6 +62,7 @@ import {
   deliveryMode,
   deliveryOutcome,
   noDeliveryLine,
+  shownReplies,
   targetPart,
 } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -725,7 +726,7 @@ function AgentThreadBody({
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
-  const conversation = read === undefined ? [] : [read.message, ...(read.replies ?? [])];
+  const conversation = read === undefined ? [] : [read.message, ...shownReplies(read)];
   const answeredParents = new Set<string | null>();
   for (const reply of conversation) {
     if (reply.author.kind === "session") answeredParents.add(reply.in_reply_to);
