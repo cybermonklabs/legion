@@ -1649,6 +1649,92 @@ func TestASendWhoseLineCameLateIsHeldTwentySecondsFromItsWaitStart(t *testing.T)
 	r.release("thaw")
 }
 
+// runningScript is a frame the fake Claude Code starts and takes at once, echoing it, and whose
+// turn then runs until the test releases "run".
+const runningScript = "script queued,started,init,echo,gate:run,assistant,result:self:1,completed"
+
+// A Send G waits behind a running turn and behind the frame queued after that turn. G's own 20 s
+// end 3 s after that frame's hand-over, while Claude Code has not started it yet, as Claude Code
+// starts each frame it runs in turn some seconds after its hand-over. G is never reported held
+// behind_undecided nor counted in the session's holds: its wait behind a message whose arrival is
+// not known began only at that hand-over, and Claude Code started the frame 5 s into it. Then the
+// frame, and after it G, are taken in turn.
+func TestASendWhoseTwentySecondsEndWhileTheNextFrameWaitsToStartShowsNoHeldLine(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("running", dispatchUUID, runningScript))
+	r.logged("Envoy delivery running is taken: its echo")
+	chain.writeLine(marked("next", otherUUID, "script gate:go,queued,started,init,echo,assistant,result:self:1,completed"))
+	r.logged("Envoy delivery next waits for the next step")
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits for the next step")
+	queued := clock.time()
+	clock.advance(17 * time.Second)
+	r.release("run")
+	r.waitFor("Claude Code to read the next frame as the running turn ends", func() bool { return r.writes(otherUUID) == 1 })
+	shown := func() bool {
+		calls := held.taken()
+		return slices.Contains(attemptReasons(calls, gAttempt), HeldBehindUndecided) || counted(calls)
+	}
+	clock.advance(queued + untakenReportAfter - clock.time())
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, shown) {
+		t.Fatalf("G was reported held at its own %v, 3 s after the next frame's hand-over:\n%s", untakenReportAfter, heldCallsString(held.taken()))
+	}
+	clock.advance(2 * time.Second)
+	r.release("go")
+	r.logged("Envoy delivery next is taken: its echo")
+	clock.advance(untakenReportAfter)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, shown) {
+		t.Fatalf("G was reported held after the next frame started:\n%s", heldCallsString(held.taken()))
+	}
+	r.takenOnceSynced(chain, "running")
+	r.takenOnceSynced(chain, "next")
+	r.takenOnceSynced(chain, "g")
+	writtenInOrder(t, r, dispatchUUID, otherUUID, gLine["uuid"].(string))
+}
+
+// A Send G reaches its own 20 s behind a running turn. The frame queued after that turn is then
+// handed over, and Claude Code reports nothing of it, as a Claude Code stopped right then does. G
+// is reported held behind_undecided 20 s after that hand-over, not before, which is within 30 s of
+// the wait the held line explains, and the session's count reads it. G keeps that hold until it
+// goes to Claude Code past the frame at the frame's bound, and is then re-reported awaiting_take.
+func TestASendBehindAFrameThatNeverStartsIsHeldTwentySecondsAfterItsHandOver(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	chain := r.dialInbox()
+	chain.writeLine(marked("running", dispatchUUID, runningScript))
+	r.logged("Envoy delivery running is taken: its echo")
+	chain.writeLine(marked("frozen", otherUUID, frozenScript))
+	r.logged("Envoy delivery frozen waits for the next step")
+	clock.advance(time.Second)
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	gUUID := gLine["uuid"].(string)
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits for the next step")
+	clock.advance(24 * time.Second)
+	r.release("run")
+	r.takenOnceSynced(chain, "running")
+	r.waitFor("Claude Code to read the frozen frame as the running turn ends", func() bool { return r.writes(otherUUID) == 1 })
+	boundStarted(r, clock)
+	handed := clock.time()
+	clock.advance(untakenReportAfter - time.Millisecond)
+	if reasons := attemptReasons(held.taken(), gAttempt); slices.Contains(reasons, HeldBehindUndecided) {
+		t.Fatalf("G was reported %v before the frame ahead had gone %v from its hand-over", reasons, untakenReportAfter)
+	}
+	clock.advance(time.Millisecond)
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+	clock.advance(handed + unreadBound - clock.time())
+	chain.undecidedAnswer("frozen")
+	r.waitFor("G to go past the frame at its bound", func() bool { return r.writes(gUUID) == 1 })
+	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldAwaitingTake})
+	r.release("thaw")
+	writtenInOrder(t, r, dispatchUUID, otherUUID, gUUID)
+}
+
 // A person's slash command that its client runs by another way than an inbox line waits in the
 // client's own queue behind three lines Claude Code reports nothing of, and the client announces it
 // on a connection of its own (a waiting line). The bridge reports it held behind_undecided 20 s

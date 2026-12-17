@@ -1,24 +1,26 @@
 kind: Fixed
 body: |-
-    The Claude Code bridge reports a queued Send held `behind_undecided` 20 s after its own wait
-    starts while the frame ahead of it has no take answer, and counts it in the session's held
-    line. The frame ahead can be one Claude Code reports nothing of, as when Claude Code is stopped
-    right after the hand-over. Before, such a Send showed no held line until that frame's 30 s
-    bound, and a Send behind several such frames showed none at all. The Send keeps the hold while
-    it waits, also past each frame ahead that goes on at its bound. It is re-reported
-    `awaiting_take` when it goes to Claude Code, or when a take leaves nothing ahead of it
-    undecided. A Send behind a frame Claude Code runs, or one taken within those 20 s, waits for
-    that turn with no held line, as before. A Send's wait starts at the `wait_start` its line
-    gives, where that is earlier than the line's arrival, since claude-envoy can keep a message in
-    its own queue first. The bridge sets `LEGION_CLAUDE_INBOX_WAITING` and reads claude-envoy's
-    announcement of a slash command, BTW or pick that waits in claude-envoy's queue, or of a
-    message queued behind one, and reports it held by the same rule. It ends that hold when the
-    announcement ends, unless the message's own line has come, whose hold then goes on as any
-    queued line's. A held Send that Claude Code takes before any sync covers its row goes from its
-    hold straight to `awaiting_take` until its settled line, so Dispatch is never told in between
-    that nothing holds it. This holds also for a Send answered undecided before its take, for one
-    whose take the journal could not record at once, and where one take decides several lines of
-    the Send at once, as a restart's replay and the Send's new line.
+    The Claude Code bridge reports a queued Send held `behind_undecided` while the frame ahead of
+    it has no take answer, 20 s after the later of the Send's own wait start and that frame's
+    hand-over, and counts it in the session's held line. The frame ahead can be one Claude Code
+    reports nothing of, as when Claude Code is stopped right after the hand-over. Before, such a
+    Send showed no held line until that frame's 30 s bound, and a Send behind several such frames
+    showed none at all. The Send keeps the hold while it waits, also past each frame ahead that
+    goes on at its bound. It is re-reported `awaiting_take` when it goes to Claude Code, or when a
+    take leaves nothing ahead of it undecided. A Send behind a frame Claude Code runs, or one
+    taken within those 20 s, waits for that turn with no held line, as before. So does a Send that
+    waited behind running turns, as each message of a queue that drains after a journal outage
+    does, in the seconds Claude Code takes to start the next frame. A Send's wait starts at the
+    `wait_start` its line gives, where that is earlier than the line's arrival, since claude-envoy
+    can keep a message in its own queue first. The bridge sets `LEGION_CLAUDE_INBOX_WAITING` and
+    reads claude-envoy's announcement of a slash command, BTW or pick that waits in claude-envoy's
+    queue, or of a message queued behind one, and reports it held by the same rule. It ends that
+    hold when the announcement ends, unless the message's own line has come, whose hold then goes
+    on as any queued line's. A held Send that Claude Code takes before any sync covers its row goes
+    from its hold straight to `awaiting_take` until its settled line, so Dispatch is never told in
+    between that nothing holds it. This holds also for a Send answered undecided before its take,
+    for one whose take the journal could not record at once, and where one take decides several
+    lines of the Send at once, as a restart's replay and the Send's new line.
 time: 2026-12-17T14:37:42Z
 custom:
     Issue: LINUX-2471

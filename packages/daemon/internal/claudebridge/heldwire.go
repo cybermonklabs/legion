@@ -263,8 +263,8 @@ func (b *bridge) reportAwaitingTake() {
 
 // untakenReportAfter is how long a queued frame waits behind a frame with no take answer before
 // the bridge reports it held behind_undecided (holdBehindUntaken): the held line shows within the
-// 30 s from the frame's own wait start that the person is promised, with room for the report's way
-// to Dispatch and the view.
+// 30 s from the start of the wait it explains (untakenDue) that the person is promised, with room
+// for the report's way to Dispatch and the view.
 const untakenReportAfter = 20 * time.Second
 
 // untakenAhead is whether the queue waits on a frame Claude Code may never take: one the bridge is
@@ -309,12 +309,15 @@ func (b *bridge) trackUntaken() {
 	b.endUntakenHolds(false)
 }
 
-// untakenDue is when q, a queued frame, is due its report behind a frame with no take answer: once
-// it has waited untakenReportAfter from its arrival in this bridge's queue (queuedAt). It is due
-// none where it has no report target, is held already for anything but its take, or reached that
-// wait before the queue began to wait on such a frame: a Send that waited that long behind a running
-// turn is not then told it waits behind input the session has not confirmed, each time the next
-// frame goes to Claude Code and before its echo.
+// untakenDue is when q, a queued frame, is due its report behind a frame with no take answer:
+// untakenReportAfter after the later of its own wait's start (queuedAt) and the moment the queue
+// began to wait on such a frame (untakenSince). It is due none where it has no report target or is
+// held already for anything but its take. The held line says that q waits behind an earlier
+// message whose arrival is not yet known, and that wait starts only once such a message is ahead
+// of it, at the frame ahead's hand-over: before then everything ahead of q was confirmed, and the
+// line's words would be false. So the line lands within 30 s of the wait it explains, and a Send
+// that waited behind running turns shows none while Claude Code takes its seconds to start the
+// next frame, as it does for each frame it runs in turn.
 func (b *bridge) untakenDue(q *delivery) (time.Time, bool) {
 	if q.uuid == "" {
 		return time.Time{}, false
@@ -325,11 +328,11 @@ func (b *bridge) untakenDue(q *delivery) (time.Time, bool) {
 	if q.queuedAt.IsZero() {
 		q.queuedAt = b.cfg.clock().Now()
 	}
-	due := q.queuedAt.Add(untakenReportAfter)
-	if due.Before(b.untakenSince) {
-		return time.Time{}, false
+	from := q.queuedAt
+	if b.untakenSince.After(from) {
+		from = b.untakenSince
 	}
-	return due, true
+	return from.Add(untakenReportAfter), true
 }
 
 // untakenWait is the bridge's wait for the next queued or announced frame due its report behind a
