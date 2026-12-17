@@ -1443,7 +1443,6 @@ GROUPS = [
         "TestOutboxMessagePostsItsMarkerAndReturnsReadFailure",
         "TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute",
         "TestOutboxRoleMessageKeptForAnUnresponsiveHolder",
-        "TestOwnerStepsWalkWaitsForBothJoinedReports",
         "TestPGDiskTheSettingReachesTheSandboxRuntime",
         "TestParkedLanesQueueInWakeOrder",
         "TestParseStepsKeepsActualRunProfiles",
