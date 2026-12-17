@@ -293,13 +293,13 @@ func githubLaneSubjects(t *testing.T, js natsgo.JetStreamContext) []string {
 
 // A webhook listener admitted through the auth callout on a three-member hub, with ENVOY_CI_LANE
 // on, creates ENVOY_CI_EVENTS as the topology table declares it, so the table's check finds no
-// difference. A completed workflow_job posted signed to the webhook route lands once on the
-// stream, under GitHub's delivery GUID as its message id, with GitHub's body byte for byte in the
-// envelope's payload; the same delivery sent again leaves one message. The queued, in_progress
-// and waiting deliveries are answered 2xx and store nothing, and check_run, check_suite and
-// status are answered as before and store nothing on the lane. The notification stream holds what the route
-// published there before the lane, and nothing of a workflow_job.
-func TestTheWebhookListenerStoresEachCompletedWorkflowJobOnceOnTheCILane(t *testing.T) {
+// difference. A workflow_job of each action, queued, waiting, in_progress and completed, posted
+// signed to the webhook route lands once on the stream, under GitHub's delivery GUID as its message
+// id, with GitHub's body byte for byte in the envelope's payload; the same delivery sent again
+// leaves one message. check_run, check_suite and status are answered as before and store nothing
+// on the lane. The notification stream holds what the route published there before the lane, and
+// nothing of a workflow_job.
+func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-callout"
 	hub, credential := startCalloutCILaneHub(t, machineID)
@@ -310,13 +310,14 @@ func TestTheWebhookListenerStoresEachCompletedWorkflowJobOnceOnTheCILane(t *test
 		t.Fatalf("the table's check of %s after the listener's start finds %v and owes %v (%v), want no difference", ciLaneStreamName, differences, owed, err)
 	}
 
-	completed, delivery := recordedDelivery(t, "workflow_job-completed"), uuid.NewString()
-	requireDelivered(t, listener, "workflow_job", delivery, completed)
-	requireDelivered(t, listener, "workflow_job", delivery, completed)
-	var expected []string
-	for _, action := range []string{"queued", "in_progress", "waiting"} {
-		requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action))
+	sent := map[string][]byte{}
+	for _, action := range []string{"queued", "waiting", "in_progress", "completed"} {
+		body, delivery := recordedDelivery(t, "workflow_job-"+action), uuid.NewString()
+		sent[delivery] = body
+		requireDelivered(t, listener, "workflow_job", delivery, body)
+		requireDelivered(t, listener, "workflow_job", delivery, body)
 	}
+	var expected []string
 	for _, name := range []string{"check_run-completed", "check_suite-completed", "pull_request-opened"} {
 		event, _, _ := strings.Cut(name, "-")
 		body, guid := recordedDelivery(t, name), uuid.NewString()
@@ -358,44 +359,49 @@ func TestTheWebhookListenerStoresEachCompletedWorkflowJobOnceOnTheCILane(t *test
 	}
 
 	held := streamMessages(t, hub.js, ciLaneStreamName)
-	if len(held) != 1 {
-		t.Fatalf("%s holds %d messages, want the completed delivery's one", ciLaneStreamName, len(held))
+	if len(held) != len(sent) {
+		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries, each sent twice", ciLaneStreamName, len(held), len(sent))
 	}
-	if id := held[0].Header.Get(natsgo.MsgIdHdr); id != delivery {
-		t.Errorf("the stored message's id is %q, want the delivery GUID %q", id, delivery)
-	}
-	var item contracts.Envelope
-	if err := json.Unmarshal(held[0].Data, &item); err != nil {
-		t.Fatalf("decode the stored envelope: %v", err)
-	}
-	if !bytes.Equal([]byte(item.Payload), completed) || item.SourceEventID != delivery || !strings.HasPrefix(held[0].Subject, "notifications.ci.") || !strings.HasSuffix(held[0].Subject, ".workflow_job") {
-		t.Errorf("the stored envelope is on %s with delivery %q, want GitHub's body whole on notifications.ci.<owner>.<repo>.workflow_job", held[0].Subject, item.SourceEventID)
+	for _, msg := range held {
+		delivery := msg.Header.Get(natsgo.MsgIdHdr)
+		body, known := sent[delivery]
+		var item contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &item); err != nil {
+			t.Fatalf("decode the stored envelope: %v", err)
+		}
+		if !known || !bytes.Equal([]byte(item.Payload), body) || item.SourceEventID != delivery || !strings.HasPrefix(msg.Subject, "notifications.ci.") || !strings.HasSuffix(msg.Subject, ".workflow_job") {
+			t.Errorf("the message at %d is on %s under id %q with delivery %q, want a sent delivery's body whole on notifications.ci.<owner>.<repo>.workflow_job under its GUID", msg.Sequence, msg.Subject, delivery, item.SourceEventID)
+		}
+		delete(sent, delivery)
 	}
 	if got := githubLaneSubjects(t, hub.js); !slices.Equal(got, expected) {
 		t.Errorf("the notification stream holds %q on GitHub's lane, want what the route published before the lane, %q", got, expected)
 	}
 }
 
-// A completed workflow_job the lane cannot store is answered 5xx, so GitHub's redelivery can send
-// it again: once ENVOY_CI_EVENTS is gone, and when the stream refuses the message.
-func TestACompletedWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
+// A workflow_job the lane cannot store, of any action, is answered 5xx, so GitHub's redelivery can
+// send it again: once ENVOY_CI_EVENTS is gone, and when the stream refuses the message.
+func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	listener := startCILaneListener(t, hub.url, "ci-lane-refused", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
-	completed := recordedDelivery(t, "workflow_job-completed")
 	if err := hub.js.DeleteStream(ciLaneStreamName, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("delete %s: %v", ciLaneStreamName, err)
 	}
 	hub.cluster.AwaitMetaApplied(t)
-	if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), completed); status < 500 {
-		t.Fatalf("with no %s: status %d %q, want 5xx", ciLaneStreamName, status, answer)
+	for _, action := range []string{"queued", "completed"} {
+		if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action)); status < 500 {
+			t.Fatalf("%s with no %s: status %d %q, want 5xx", action, ciLaneStreamName, status, answer)
+		}
 	}
 	refusing := ciEventsRow(t).Config()
 	refusing.Replicas, refusing.MaxBytes, refusing.MaxMsgSize = 3, 64<<20, 1024
 	testnats.CreateStreamOn(t, hub.conn, refusing)
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
-	if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), completed); status < 500 {
-		t.Fatalf("with a stream that refuses the message: status %d %q, want 5xx", status, answer)
+	for _, action := range []string{"in_progress", "completed"} {
+		if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action)); status < 500 {
+			t.Fatalf("%s with a stream that refuses the message: status %d %q, want 5xx", action, status, answer)
+		}
 	}
 }
 

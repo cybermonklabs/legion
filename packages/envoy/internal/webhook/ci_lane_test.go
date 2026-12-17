@@ -137,53 +137,42 @@ func envelopeOf(t *testing.T, msg *nats.RawStreamMsg) contracts.Envelope {
 	return item
 }
 
-// A completed workflow_job is stored on the CI events stream once, on its repository's CI-lane
-// subject, under GitHub's delivery GUID as its message id, with GitHub's body byte for byte in the
-// envelope's payload, and is answered 200 and counted stored.
-func TestACompletedWorkflowJobIsStoredUnderItsDeliveryGUID(t *testing.T) {
+// Each workflow_job delivery, of every action, is stored on the CI events stream once, on its
+// repository's CI-lane subject, under GitHub's delivery GUID as its message id, with GitHub's body
+// byte for byte in the envelope's payload, and is answered 200 and counted stored under its action.
+func TestEveryWorkflowJobActionIsStoredOnceUnderItsDeliveryGUID(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, smallStream)
-	body, delivery := recordedJob(t, "completed"), uuid.NewString()
-	if rec := rig.post(t, contracts.GithubWorkflowJob, delivery, body); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
-	}
-	held := rig.messages(t)
-	if len(held) != 1 {
-		t.Fatalf("%s holds %d messages, want the delivery's one", topology.CIEventsStream, len(held))
-	}
-	if id := held[0].Header.Get(nats.MsgIdHdr); id != delivery {
-		t.Errorf("the stored message's id is %q, want the delivery GUID %q", id, delivery)
-	}
-	item := envelopeOf(t, held[0])
-	if !bytes.Equal([]byte(item.Payload), body) || item.SourceEventID != delivery || held[0].Subject != item.Topic || !strings.HasPrefix(item.Topic, contracts.CITopicPrefix) {
-		t.Errorf("the stored envelope is on %s with topic %q and delivery %q, want GitHub's body whole on its CI-lane topic", held[0].Subject, item.Topic, item.SourceEventID)
-	}
-	if got := rig.counted("completed", "stored"); got != 1 {
-		t.Errorf("counted %d completed deliveries stored, want 1:\n%s", got, rig.registry.Text(ciLaneCounter))
-	}
-}
-
-// Every action but completed is answered 200, counted under its action, and stored nowhere: a
-// completed delivery carries the job's times and steps, which the others do not add to.
-func TestEveryOtherWorkflowJobActionIsAnsweredAndCountedAndNotStored(t *testing.T) {
-	t.Parallel()
-	rig := newCILaneRig(t, smallStream)
-	for _, action := range []string{"queued", "in_progress", "waiting"} {
-		if rec := rig.post(t, contracts.GithubWorkflowJob, uuid.NewString(), recordedJob(t, action)); rec.Code != http.StatusOK {
+	actions := []string{"queued", "waiting", "in_progress", "completed"}
+	bodies := map[string][]byte{}
+	for _, action := range actions {
+		body, delivery := recordedJob(t, action), uuid.NewString()
+		bodies[delivery] = body
+		if rec := rig.post(t, contracts.GithubWorkflowJob, delivery, body); rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d %q, want 200", action, rec.Code, rec.Body.String())
 		}
-		if got := rig.counted(action, "skipped"); got != 1 {
-			t.Errorf("%s: counted %d skipped, want 1:\n%s", action, got, rig.registry.Text(ciLaneCounter))
+		if got := rig.counted(action, "stored"); got != 1 {
+			t.Errorf("%s: counted %d stored, want 1:\n%s", action, got, rig.registry.Text(ciLaneCounter))
 		}
 	}
-	if held := rig.messages(t); len(held) != 0 {
-		t.Fatalf("%s holds %d messages, want none", topology.CIEventsStream, len(held))
+	held := rig.messages(t)
+	if len(held) != len(actions) {
+		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries", topology.CIEventsStream, len(held), len(actions))
+	}
+	for _, msg := range held {
+		delivery := msg.Header.Get(nats.MsgIdHdr)
+		body, sent := bodies[delivery]
+		item := envelopeOf(t, msg)
+		if !sent || !bytes.Equal([]byte(item.Payload), body) || item.SourceEventID != delivery || msg.Subject != item.Topic || !strings.HasPrefix(item.Topic, contracts.CITopicPrefix) {
+			t.Errorf("the message at %d is on %s under id %q with delivery %q, want a sent delivery's body whole on its CI-lane topic under its GUID", msg.Sequence, msg.Subject, delivery, item.SourceEventID)
+		}
+		delete(bodies, delivery)
 	}
 }
 
-// A completed workflow_job the lane cannot store is answered 5xx, so GitHub's redelivery can send
-// it again: with no CI events stream on the hub, and with a stream that refuses the message.
-func TestACompletedWorkflowJobTheLaneCannotStoreIsAnswered5xx(t *testing.T) {
+// A workflow_job the lane cannot store, of any action, is answered 5xx, so GitHub's redelivery can
+// send it again: with no CI events stream on the hub, and with a stream that refuses the message.
+func TestAWorkflowJobTheLaneCannotStoreIsAnswered5xx(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
@@ -195,17 +184,19 @@ func TestACompletedWorkflowJobTheLaneCannotStoreIsAnswered5xx(t *testing.T) {
 			config.MaxMsgSize = 1024
 		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCILaneRig(t, row.change)
-			rec := rig.post(t, contracts.GithubWorkflowJob, uuid.NewString(), recordedJob(t, "completed"))
-			if rec.Code < 500 {
-				t.Fatalf("status = %d %q, want 5xx", rec.Code, rec.Body.String())
-			}
-			if got := rig.counted("completed", "failed"); got != 1 {
-				t.Errorf("counted %d failed, want 1:\n%s", got, rig.registry.Text(ciLaneCounter))
-			}
-		})
+		for _, action := range []string{"queued", "completed"} {
+			t.Run(row.name+"/"+action, func(t *testing.T) {
+				t.Parallel()
+				rig := newCILaneRig(t, row.change)
+				rec := rig.post(t, contracts.GithubWorkflowJob, uuid.NewString(), recordedJob(t, action))
+				if rec.Code < 500 {
+					t.Fatalf("status = %d %q, want 5xx", rec.Code, rec.Body.String())
+				}
+				if got := rig.counted(action, "failed"); got != 1 {
+					t.Errorf("counted %d failed, want 1:\n%s", got, rig.registry.Text(ciLaneCounter))
+				}
+			})
+		}
 	}
 }
 

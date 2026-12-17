@@ -272,8 +272,8 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 }
 
 // ciEventsMaxBytes is ENVOY_CI_EVENTS's byte limit at the fixture's readings: ⌈259,200 × 1 × r × s
-// ÷ 0.7⌉, rounded up to 42,589 MiB.
-const ciEventsMaxBytes = 44_657_803_264
+// ÷ 0.7⌉, rounded up to 101,265 MiB.
+const ciEventsMaxBytes = 106_184_048_640
 
 // ciEventsReadings are the readings of topology/testdata/ci-events-readings.json by name.
 func ciEventsReadings(t *testing.T) map[string]measuredReading {

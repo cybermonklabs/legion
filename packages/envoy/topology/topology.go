@@ -37,8 +37,8 @@ const (
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
-	// CIEventsStream is the CI lane's stream: each completed GitHub workflow_job the webhook
-	// listener takes, GitHub's body whole in its envelope, on CIEventsSubjects. Until the
+	// CIEventsStream is the CI lane's stream: each GitHub workflow_job delivery, of every action,
+	// the webhook listener takes, GitHub's body whole in its envelope, on CIEventsSubjects. Until the
 	// provisioning Job applies this table, the webhook listener creates it when it is absent and
 	// never changes it (cmd/listener, ENVOY_CI_LANE).
 	CIEventsStream = "ENVOY_CI_EVENTS"
@@ -88,9 +88,9 @@ const revisionsMaxBytes = 48_424 << 20
 const measureMaxBytes = 1 << 20
 
 // ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × r × s ÷ 0.7⌉ rounded up to a
-// whole MiB (ciEventsLimit): r = 11.36138888888889 messages a second and s = 10,615 B give
-// 44,656,880,400.00001 B, 42,588.12 MiB, so 42,589 MiB, which is 44,657,803,264 bytes.
-const ciEventsMaxBytes = 42_589 << 20
+// whole MiB (ciEventsLimit): r = 27.014722222222222 messages a second and s = 10,615 B give
+// 106,183,604,057.14 B, 101,264.58 MiB, so 101,265 MiB, which is 106,184,048,640 bytes.
+const ciEventsMaxBytes = 101_265 << 20
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
@@ -201,13 +201,14 @@ func ciRevisionsLimit() *ByteLimit {
 }
 
 // ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
-// completed workflow_job deliveries at the busiest hour's rate and the modelled size fill 70% of
-// the limit, so at that rate and size each message ages out (the stream's 72-hour age) before the
-// limit drops it; larger messages or a higher rate make the limit drop the oldest sooner. Size and
-// Rate are the readings of topology/testdata/ci-events-readings.json named "size" and "rate":
-// GitHub's App is not subscribed to workflow_job, so the rate is one delivery for each completed
-// job of GitHub's job records, and the size is GitHub's documented completed example as the
-// webhook route stores it.
+// workflow_job deliveries, of every action, at the busiest hour's rate and the modelled size fill
+// 70% of the limit, so at that rate and size each message ages out (the stream's 72-hour age)
+// before the limit drops it; larger messages or a higher rate make the limit drop the oldest
+// sooner. Size and Rate are the readings of topology/testdata/ci-events-readings.json named "size"
+// and "rate": GitHub's App is not subscribed to workflow_job, so the rate is modelled from GitHub's
+// job records, three deliveries for each job that ran and two for each skipped one, and the size is
+// GitHub's documented completed example, the largest of the four actions, as the webhook route
+// stores it.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Size: Reading{
@@ -217,15 +218,15 @@ func ciEventsLimit() *ByteLimit {
 			EvaluatedAt: time.Unix(1797460496, 0).UTC(),
 		},
 		Rate: Reading{
-			Value:       "11.36138888888889",
-			Source:      FromBigQuery,
-			Query:       "SELECT TIMESTAMP_TRUNC(completed_at, HOUR) AS hour, COUNT(*) AS completed_jobs, COUNT(*) / 3600 AS completed_jobs_per_second FROM `<project>.<dataset>.ci_job_times` WHERE completed_at >= TIMESTAMP \"2026-12-09T18:00:00Z\" AND completed_at < TIMESTAMP \"2026-12-16T18:00:00Z\" AND owner IN (<the deployment's two GitHub owners>) GROUP BY hour ORDER BY completed_jobs DESC LIMIT 1",
-			EvaluatedAt: time.Unix(1797460100, 0).UTC(),
+			Value:       "27.014722222222222",
+			Source:      FromModel,
+			Query:       "(3 × 15,451 jobs that ran + 2 × 25,450 jobs skipped before they ran) ÷ 3,600 s = 97,253 deliveries an hour; the counts are the busiest hour of completed jobs in `<project>.<dataset>.ci_job_times` over the 168 hours to 2026-12-16T18:00Z (2026-12-11T07:00Z: 40,901 completed, 40,415 queued, 15,451 in progress, 486 waiting), as the INFRA-3663 plan's W1-A section records them",
+			EvaluatedAt: time.Unix(1797489007, 0).UTC(),
 		},
 		Multiplier: 1,
 		Budget:     72 * time.Hour,
 		Fill:       0.7,
-		Source:     "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the loss of the oldest messages after a store outage of about three days, dispatch://LINUX-2194/comment/6a7a62ff-fc21-4dca-a795-abc92494bb0c",
+		Source:     "dispatch://INFRA-3663/artifact/github-design-md, 5.4 steps 1-2, every action as LINUX-2194's spec R17 asks; the loss of the oldest messages after a store outage of about three days, dispatch://LINUX-2194/comment/6a7a62ff-fc21-4dca-a795-abc92494bb0c",
 	}
 }
 

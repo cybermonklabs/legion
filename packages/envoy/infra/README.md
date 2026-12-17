@@ -5099,10 +5099,10 @@ Its durable must exist before publication starts, because interest retention kee
 when no consumer wants it.
 
 `ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
-listener stores each completed GitHub `workflow_job` with `ENVOY_CI_LANE=on`.
+listener stores each GitHub `workflow_job` delivery, of every action, with `ENVOY_CI_LANE=on`.
 It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
 duplicate window, and declares no consumer: a reader reads up to 72 hours back.
-Its byte limit holds 72 hours of the busiest hour's completed jobs at 70%, at the message rate
+Its byte limit holds 72 hours of the busiest hour's `workflow_job` deliveries at 70%, at the message rate
 and the modelled message size in `topology/testdata/ci-events-readings.json`; past it the oldest
 messages are dropped, sooner where the messages run larger than that model or the rate higher.
 Three replicas need a hub of three or more servers.
@@ -6116,7 +6116,7 @@ server refuses each to every other set built on these entries:
   service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
   deny.
 - `notifications.ci.>`, the CI lane. Only the user of the listener that receives GitHub's webhook
-  publishes it: that listener's webhook route publishes each completed `workflow_job` there, and
+  publishes it: that listener's webhook route publishes each `workflow_job` delivery there, and
   the `ENVOY_CI_EVENTS` stream stores it. `WebhookListenerHostPermissions` and the
   `webhook-listener` kind take this lane off their deny. `DispatchPermissions` and the `dispatch`
   kind keep it open too, though Dispatch publishes nothing there: the deployment repository's pin

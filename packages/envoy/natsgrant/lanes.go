@@ -17,7 +17,7 @@ import (
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
-//     publishes each completed workflow_job there, and the CI events stream
+//     publishes each workflow_job delivery there, and the CI events stream
 //     (topology.CIEventsStream) stores it.
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
@@ -54,7 +54,7 @@ const (
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener as webhookListener changes it for the stores
 // topology declares. That listener's webhook route and CI summary loop publish every GitHub event,
-// and its webhook route each completed workflow_job on the CI lane; no other listener may. The set
+// and its webhook route each workflow_job delivery on the CI lane; no other listener may. The set
 // still denies Dispatch's lane. The auth service answers a service of the kind webhook-listener
 // with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
