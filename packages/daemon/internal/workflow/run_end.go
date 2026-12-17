@@ -343,7 +343,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		}
 		h := runs.handOffs[i]
 		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
-		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place); err != nil {
+		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
 			return err
 		}
 		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
@@ -480,9 +480,9 @@ func (e *Engine) restEnded(ctx context.Context, ancestor string) {
 // the issue's own runs that is over, the run of that place among them (CoreEvents.SettleStart): so
 // the end of the run the issue leaves, or that its place held, comes before the start that follows
 // them. key names the start, from the fact's own key and the place; the event spends no key.
-func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) error {
+func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace, entry int64, role string) error {
 	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
-	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place)
+	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
 }
 
 // settleRuns ends each open run of keys that is over (runOver), with the end the fact named for it
@@ -634,7 +634,7 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
 	place := step.place.TaskPlace()
 	ctx = context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: place.StepPlace(s.taskID.String())})
-	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), place)
+	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), place, 0, "")
 }
 
 // endOpenRun ends row, an open run that is over, with the end the fact named for it or stopped

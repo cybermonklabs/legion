@@ -88,7 +88,7 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 // place that line does not hold), as the loader maps a run's place. An issue the record does not
 // hold ends nothing, nor does a record key that is no issue key, which records no step. key names
 // the start; the event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
-func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error {
+func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
 	if !claim.IsIssueKey(issue) {
 		return nil
 	}
@@ -105,7 +105,7 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if ok {
 		at, name = l.place(place), l.task.Task
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStart(TimeOf(e.core.flow.Now()), name, at))); err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStartAgain(TimeOf(e.core.flow.Now()), name, at, entry, role))); err != nil {
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
 	return nil

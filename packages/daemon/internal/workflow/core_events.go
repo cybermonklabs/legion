@@ -27,7 +27,9 @@ type CoreEvents interface {
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
-	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error
+	// entry and role are the entry and role of the run the start runs again (startAgainAt), 0 and ""
+	// for a start of a new entry or none: the core keeps that run's owed task (LEGION, 2026-12-17T02:45Z).
+	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error
 	// Start hands the core every start of task's step at place of issue the engine makes and the core
 	// did not owe, busy or free, with begun, the start whole: the core decides (INFRA-3570 S2), and
 	// Start answers what it made of it. It owes the start at once where the step's agent is free,
