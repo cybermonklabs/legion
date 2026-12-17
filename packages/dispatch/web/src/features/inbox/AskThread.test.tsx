@@ -981,6 +981,7 @@ test("each later frame of a thread of long replies draws only the few more that 
   try {
     expect(drawnReplies(view.container)).toBe(3);
     const first = view.container.querySelector("[data-reply]");
+    if (first === null) throw new Error("the first draw holds no reply");
     frame();
     expect(drawnReplies(view.container)).toBe(6);
     frame();

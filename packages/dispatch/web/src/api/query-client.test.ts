@@ -150,7 +150,7 @@ test("a refresh asked while a read is out sends nothing until that read's answer
 
       out[1]?.("read 2");
       await settle();
-      expect(queryClient.getQueryData(queryKey)).toBe("read 2");
+      expect(queryClient.getQueryData<string>(queryKey)).toBe("read 2");
       expect(out).toHaveLength(3);
 
       out[2]?.(refusal);

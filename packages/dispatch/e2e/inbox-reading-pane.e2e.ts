@@ -34,7 +34,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { waitOutPlacement } from "./inbox-pane-scroll";
+import { runOutPlacement } from "./inbox-pane-scroll";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -99,6 +99,9 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The placement's bound is run out on the page's clock (`runOutPlacement`), installed before
+    // the first load.
+    await page.clock.install();
     const list = inboxList(page);
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
@@ -138,7 +141,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
             : `from ${top} to ${bottom}, outside the column from ${box.top} to ${box.bottom}`;
         });
       await expect.poll(questionInColumn).toBe("in the column");
-      await waitOutPlacement(page);
+      await runOutPlacement(page);
       expect(await questionInColumn()).toBe("in the column");
     }
 

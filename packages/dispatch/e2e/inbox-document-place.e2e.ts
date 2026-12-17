@@ -53,7 +53,7 @@ import {
 import { setModelRules } from "./fake-model-helpers";
 import { nextFrames } from "./frames";
 import { inboxPane, paneScroller, readingView } from "./inbox-pane";
-import { waitOutPlacement } from "./inbox-pane-scroll";
+import { runOutPlacement } from "./inbox-pane-scroll";
 import { enableOpenMarks } from "./inbox-thread-parity-snapshot";
 import { watchRetiredReadiness } from "./inbox-thread-retired";
 import {
@@ -1133,6 +1133,9 @@ test("below 1280 px the placed comment's mark and the placed decision's question
     const page = await alice.newPage();
     if (!isPhone(page)) await page.setViewportSize({ height: 768, width: 1024 });
     await holdReadMarks(page);
+    // The placement's bound is run out on the page's clock (`runOutPlacement`), installed before
+    // the first load.
+    await page.clock.install();
     const pane = inboxPane(page);
     for (const [row, placed, target] of [
       [
@@ -1149,7 +1152,7 @@ test("below 1280 px the placed comment's mark and the placed decision's question
       await page.goto("/");
       await selectInboxRow(page, row);
       await expect(placed).toBeVisible();
-      await waitOutPlacement(page);
+      await runOutPlacement(page);
       const place = await belowTheStrip(page, target);
       expect(place.stripHidden, `the strip over ${target}`).toBe(false);
       expect(place.top, `${target} against the strip's foot`).toBeGreaterThanOrEqual(
