@@ -10,9 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/inbox", Auth: authAny, Versions: onlyV2,
-		Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the read answers the ask " +
-			"entries open at the cut, by the rule GET /api/v1/inbox applies at a cut, and the ask counts at the cut. It " +
-			"answers no thread entry and no agent conversation: user_threads and the agent marks keep no history."},
+		Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); and the counts " +
@@ -29,8 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, own or inherited, or null. Entries are newest first by at, ids breaking " +
 			"ties; total counts the entries the query keeps. Dispatch-As-Of gives the time of the answer. as_of reads " +
-			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now); " +
-			"that answer holds the asks open then and no thread, and Dispatch-As-Of-Absent names what it leaves out.",
+			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). " +
+			meInboxAtACut,
 		Handler:  s.listMyInboxV2,
 		Resource: "inbox", Kind: kindReport,
 		Query: meInboxQuery{},
@@ -45,3 +43,9 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 	}
 })
+
+// meInboxAtACut is what GET /api/v2/me/inbox answers at a cut, the read class's AtACut, which its
+// description repeats (TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument).
+const meInboxAtACut = "At a cut the read answers the ask entries open at the cut, by the rule GET /api/v1/inbox " +
+	"applies at a cut. It answers no thread entry, no total and no count: user_threads, the agent marks and the " +
+	"snoozes keep no history, and Dispatch-As-Of-Absent names each member it leaves out."
