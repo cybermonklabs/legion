@@ -6,8 +6,7 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
@@ -26,6 +25,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
@@ -53,7 +53,6 @@ import {
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
-  routerWrites,
   thinkingPicked,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -80,6 +79,9 @@ beforeAll(async () => {
 afterAll(async () => {
   if (admissionHome !== undefined) await rm(admissionHome, { recursive: true, force: true })
 })
+/** Each row's state directory, removed after the row; a row ends by waiting for the router's writes
+ *  (`close`), so none lands after the removal. */
+const turnDirectory = temporaryDirectories("claude-envoy-turns")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
@@ -173,8 +175,8 @@ interface Harness {
   readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
   }
-  /** Ends the row: waits for every write the router started (`idle`), then removes the state's
-   *  directory, so no write of the row lands after its directory is gone. */
+  /** Ends the row: waits for every write the router started (`idle`), so none lands after the
+   *  row's directory is removed (`turnDirectory`). */
   readonly close: () => Promise<void>
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
@@ -224,7 +226,7 @@ async function harness(input: {
    *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
   readonly servesPicture?: boolean
 }): Promise<Harness> {
-  const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
+  const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
   const replies: Harness["replies"] = []
@@ -291,10 +293,7 @@ async function harness(input: {
   })
   return {
     accepts,
-    async close() {
-      await router.idle()
-      await rm(directory, { recursive: true, force: true })
-    },
+    close: () => router.idle(),
     directory,
     // As the live view taps the link (`startAgentStream`, `../src/agent-stream-runner`): the
     // Claude Code session sees each event first, then the router.
@@ -550,7 +549,7 @@ test("a frame naming an attempt Dispatch does not confirm never becomes a messag
 })
 
 test("the attempts a session handled survive its restart, and the next process refuses them", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-turns-"))
+  const directory = turnDirectory()
   const sessions: Harness[] = []
   try {
     const first = fakeMod({ "session.message": () => ({ as: "prompt" }) })
@@ -568,7 +567,6 @@ test("the attempts a session handled survive its restart, and the next process r
     expect(second.calls).toEqual([])
   } finally {
     for (const session of sessions) await session.router.idle()
-    await rm(directory, { recursive: true, force: true })
   }
 })
 
@@ -1667,41 +1665,56 @@ test("the router's idle waits for the take a recognised row records, not only fo
   }
 })
 
-// A recovered row records its message on disk and only then starts its take (`recordRecovered`);
-// an `idle` asked while that record is landing must still wait for the take.
-test("the router's idle waits for a take that starts once a state write lands", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-turns-"))
+// A recovered Send records its row on disk and then its take (`recordRecovered`); the router's
+// `idle`, which a stop awaits, must wait for that take as for any other the router started.
+test("the router's idle waits for the take of a recovered Send", async () => {
   const held = Promise.withResolvers<void>()
   let landed = false
-  try {
-    const file = userTurnStateFile(directory, SESSION)
-    const state = userTurnState(file, await readUserTurnState(file))
-    const writes = routerWrites(
-      async () => {
-        await held.promise
-        landed = true
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "prompt", uuid: "recovered-row" }),
+  })
+  const text = "a message the stopped session took through its composer"
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, { ready, current, beforeWrite }) => {
+        expect(key).toBe("Enter")
+        expect(await ready()).toBe(true)
+        expect(current()).toBe(true)
+        beforeWrite()
+        return true
       },
-      state,
-      () => undefined,
-    )
-    const recovering = (async () => {
-      await state.delivered("row-recovered", MESSAGE)
-      void writes.take({ sessionId: SESSION, messageId: MESSAGE })
-    })()
+    },
+    accept: () => accepted(text),
+    taken: async () => {
+      await held.promise
+      landed = true
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends(text)))).toBe(true)
+    expect(session.state.messageOf("recovered-row")).toBe(MESSAGE)
     let idled = false
-    const idle = writes.idle().then(() => {
+    const idle = session.router.idle().then(() => {
       idled = true
     })
-    await recovering
-    // The take has started and is held: an idle that already resolved missed it.
-    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve()
+    // Every write but the held take has landed by the next turn of the event loop: an `idle` that
+    // did not wait for the take has resolved by then.
+    await session.state.idle()
+    const turn = Promise.withResolvers<void>()
+    setImmediate(turn.resolve)
+    await turn.promise
     expect(idled).toBe(false)
     held.resolve()
     await idle
     expect(landed).toBe(true)
   } finally {
     held.resolve()
-    await rm(directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 

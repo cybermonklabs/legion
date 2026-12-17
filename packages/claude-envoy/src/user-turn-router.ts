@@ -422,11 +422,10 @@ export function routerWrites(
         }),
       ),
     async idle() {
-      // The state's writes first: a take can start once one lands (`recordRecovered`), and the
-      // wait over the router's own writes then sees it. No write the router tracks starts a state
-      // write when it settles.
-      await state.idle()
+      // A tracked write can be a state write and the take after it (`record`), so the router's
+      // own writes are waited for first, and then whatever else the state still has queued.
       await writes.idle()
+      await state.idle()
     },
   }
 }
@@ -580,8 +579,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)
-              await state.delivered(uuid, turn.messageId)
-              void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
+              const landed = state.delivered(uuid, turn.messageId)
+              // The record and the take after it are one write the router keeps (`idle`).
+              void writes.track(
+                landed.then(
+                  () => writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId }),
+                  () => undefined,
+                ),
+              )
+              await landed
             },
             failed: (error) => {
               forgetRow(expected)
