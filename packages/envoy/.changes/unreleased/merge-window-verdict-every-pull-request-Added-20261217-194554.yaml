@@ -12,7 +12,9 @@ body: |-
   snapshot. `GET /api/v2/merge-window/decisions?repo=&day=` answers a day's rows, and
   `GET /api/v2/design-gate-changes?day=` a day's changes of issues' design gates, which
   `design_gate_changes` now records. A push's listener envelope carries GitHub's push time
-  (`pushed_at`).
+  (`pushed_at`), and a queue entry or exit is journalled at the time of its event in the pull
+  request's GitHub timeline, which the intake reads as the envelope arrives; where that read fails,
+  no row is journalled.
 time: 2026-12-17T19:45:54Z
 custom:
     Issue: INFRA-7964

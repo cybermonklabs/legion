@@ -494,6 +494,19 @@ A staging's members are historical membership, not a claim that those heads rema
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
 staging departure. A stored notice claim likewise does not prove comment delivery.
 
+The merge window journals each event that can change a pull request's verdict in a repository it
+serves (`merge_window_events`), at the event's own time. For a GitHub event that is GitHub's time:
+a pull request event's `updated_at`, a default-branch push's `pushed_at`, an approval's
+`submitted_at`, a check run's `completed_at`, and a queue entry's or exit's time in the pull
+request's timeline; a dismissal, and a check run whose CI record Dispatch cannot read, take the
+time Dispatch recorded them. A change of rank, issue link, result, design gate or bot group takes
+Dispatch's time. Each pass that judges the repository fills the rows recorded before its snapshot
+with its verdict (`held`, `free` or `unread`), the holders it names and the time it decided.
+`GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
+oldest first. A change of an issue's design gates appends no Dispatch event, so
+`design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
+UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+
 ## Operator checks
 
 `merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
