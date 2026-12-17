@@ -118,8 +118,11 @@ func (b *goalBuild) staging(id string, start, end time.Time, members ...int) *go
 	return b
 }
 
-// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time, and
-// GitHub's merged search of the window lists each pull request whose facts merge it there.
+// record finishes the record as collectGoal does: FirstGroupAt is the earliest group's time, GitHub's
+// merged search of the window lists each pull request whose facts merge it there, and, unless the
+// test set it, main's first-parent history at origin/main holds a squash commit for each merge the
+// two searches list, committed when it merged (a minute apart from the week before's start for
+// the week before's), with its tip an hour past the window's end.
 func (b *goalBuild) record() *goalRecord {
 	r := b.r
 	r.FirstGroupAt = time.Time{}
@@ -129,10 +132,18 @@ func (b *goalBuild) record() *goalRecord {
 		}
 	}
 	r.Merged = []int{}
+	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{}}
+	for i, number := range r.MergedBefore {
+		history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", number), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: number})
+	}
 	for _, pr := range r.PullRequests {
 		if goalMerged(pr, r.From, r.end()) {
 			r.Merged = append(r.Merged, pr.Number)
+			history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", pr.Number), CommittedAt: *pr.MergedAt, Number: pr.Number})
 		}
+	}
+	if r.MainHistory == nil {
+		r.MainHistory = history
 	}
 	return &r
 }
@@ -233,6 +244,14 @@ func goalTopStarvedRecord() *goalRecord {
 				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
 			},
 		})
+	}
+	// main's first-parent history holds a squash commit for each merge both searches list.
+	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{}}
+	for i, n := range r.MergedBefore {
+		r.MainHistory.Commits = append(r.MainHistory.Commits, goalCommit{SHA: fmt.Sprintf("%040d", n), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: n})
+	}
+	for _, pr := range r.PullRequests[1:] {
+		r.MainHistory.Commits = append(r.MainHistory.Commits, goalCommit{SHA: fmt.Sprintf("%040d", pr.Number), CommittedAt: *pr.MergedAt, Number: pr.Number})
 	}
 	return r
 }

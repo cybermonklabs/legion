@@ -242,8 +242,10 @@ type recordPublication struct {
 // goalRecord is goal's input. PullRequests holds GitHub's facts of every pull request merged in the
 // window or ready at any time in it, Merged the numbers of GitHub's pull requests merged in the
 // window and MergedBefore those merged in the 7 days before From, as GitHub's merged search lists
-// them (each nil where unread). JobMinutes is the job-minutes.sh file --job-minutes-file named, as
-// read, for the runner job-minutes the report prints, and JobMinutesError says why it was not read.
+// them (each nil where unread), and MainHistory main's own first-parent history, which holds the two
+// searches to the merges main shows. JobMinutes is the job-minutes.sh file --job-minutes-file named,
+// as read, for the runner job-minutes the report prints, and JobMinutesError says why it was not
+// read.
 type goalRecord struct {
 	Repo            string          `json:"repo"`
 	From            time.Time       `json:"from"`
@@ -252,6 +254,7 @@ type goalRecord struct {
 	PullRequests    []pullRequest   `json:"pull_requests"`
 	Merged          []int           `json:"merged"`
 	MergedBefore    []int           `json:"merged_before"`
+	MainHistory     *goalHistory    `json:"main_history"`
 	Groups          []groupRecord   `json:"groups"`
 	Runs            []workflowRun   `json:"runs"`
 	JobMinutes      json.RawMessage `json:"job_minutes,omitempty"`

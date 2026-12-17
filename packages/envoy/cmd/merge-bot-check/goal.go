@@ -157,10 +157,12 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // groups, stagings and tree checks from the day before the window through its end, and back to the
 // day before the earliest creation among the pull requests merged in the window or ready in it;
 // GitHub's facts of each of those pull requests; the window's group runs; and each landed commit's
-// exact-tree evidence and main record. It records --job-minutes-file, job-minutes.sh's file of
-// each week's runner job-minutes from the spend dataset, as it is (goalReadJobMinutes), and reads no
-// job from GitHub. Every GitHub read keeps to the shared rate budgets (goalBudget): a core read
-// waits for the core budget's reset while the budget is at its floor.
+// exact-tree evidence and main record. It reads main's first-parent history at --main-ref with git
+// in the checkout it runs in, at no GitHub cost (goalMainHistory), and records --job-minutes-file,
+// job-minutes.sh's file of each week's runner job-minutes from the spend dataset, as it is
+// (goalReadJobMinutes); it reads no job from GitHub. Every GitHub read keeps to the shared rate
+// budgets (goalBudget): a core read waits for the core budget's reset while the budget is at its
+// floor.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)
@@ -170,6 +172,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.From, r.Days = from.UTC(), o.days
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
+	r.MainHistory = goalMainHistory(ctx, "", o.mainRef, r.From.Add(-goalWeek), end)
 	c.budget = &goalBudget{remaining: -1}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
@@ -567,6 +570,7 @@ func checkGoal(r *goalRecord, _ options) result {
 	}
 	goalCheckRepeats(r.MergedBefore, "the week before", &out)
 	goalCheckMerged(r, &out)
+	goalCheckHistory(r, &out)
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
 	population, borrowed, ready := goalPopulation(r, readiness, &out)
 	out.summary = append(out.summary, fmt.Sprintf("window %s to %s: %d ready pull requests; %d take their rank from another of their records, their first ready record having none",

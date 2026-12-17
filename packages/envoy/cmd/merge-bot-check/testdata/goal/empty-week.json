@@ -6,6 +6,22 @@
   "pull_requests": [],
   "merged": [],
   "merged_before": [90, 91],
+  "main_history": {
+    "ref": "origin/main",
+    "tip_committed_at": "2026-12-16T06:00:00Z",
+    "commits": [
+      {
+        "sha": "0000000000000000000000000000000000000091",
+        "committed_at": "2026-12-02T05:02:00Z",
+        "number": 91
+      },
+      {
+        "sha": "0000000000000000000000000000000000000090",
+        "committed_at": "2026-12-02T05:01:00Z",
+        "number": 90
+      }
+    ]
+  },
   "groups": [
     {
       "id": "prior",

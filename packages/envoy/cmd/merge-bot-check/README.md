@@ -87,6 +87,17 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `merged_at` inside the window in its own facts, and each whose `merged_at` is inside it must be in
   the search; any other gives UNKNOWN naming it. So does a number that the merged search of the
   window or of the week before lists more than once, which a recorded file can hold.
+  Both merged searches are held to main's own first-parent history, which goal reads with `git log
+  --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in, at no
+  GitHub cost; fetch the ref first. The queue squash-merges, so each landed pull request is one
+  commit whose subject ends `(#N)`. Each such commit committed in the week before or the window,
+  by committer date, must be listed by a merged search: the week before's, or the window's, since
+  the queue commits a group before `main` moves to it; or its own facts must merge it after the
+  window's end. Any other gives UNKNOWN naming it, so a short or broken week-before search over
+  merges `main` shows is never read as a floor of 0, while a genuinely empty week, its history
+  empty too, keeps the floor of 0. History that cannot be read (no such ref, git fails) or whose
+  tip is older than the window's end gives UNKNOWN. Commits with no `(#N)`, direct pushes, are
+  listed in the report and counted nowhere. goal records the history, so `--from-file` replays it.
   Failed targets must occur at the same input key in the complete main record selected at the
   landed commit's merge time. Evidence comes from the exact tree's bound staging run or its own CI
   run, never a later descendant.

@@ -255,6 +255,24 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Groups[i].Judgement++
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
+	// goal runs in a checkout whose origin/main holds a squash commit for each merge the stand-in's
+	// searches list, the week before's and the window's, and a tip past the window's end.
+	type commit = struct {
+		subject string
+		at      time.Time
+	}
+	var history []commit
+	for i, number := range fixture.MergedBefore {
+		history = append(history, commit{fmt.Sprintf("earlier work (#%d)", number), fixture.From.Add(-goalWeek + time.Duration(i+1)*time.Hour)})
+	}
+	for _, pr := range fixture.PullRequests {
+		if goalMerged(pr, fixture.From, fixture.From.Add(2*24*time.Hour)) {
+			history = append(history, commit{fmt.Sprintf("work (#%d)", pr.Number), *pr.MergedAt})
+		}
+	}
+	slices.SortFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
+	history = append(history, commit{"a direct push", fixture.From.Add(3 * 24 * time.Hour)})
+	t.Chdir(goalGitRepo(t, history))
 	var saturated atomic.Bool
 	// pullFails, when set, is the pull request whose facts the stand-in answers 500.
 	var pullFails atomic.Int64
@@ -437,6 +455,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 3 merged and #4, %v, older, prior and ready, and 1",
 			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
 	}
+	if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-1 || collected.MainHistory.ReadError != "" {
+		t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-1)
+	}
 	if !strings.Contains(stdout.String(), "4 ready pull requests") || !strings.Contains(stdout.String(), "ready and not merged: 1 at the start, 1 at the end") {
 		t.Fatalf("stdout %s; want #4 among the 4 ready pull requests, waiting at the start and at the end", &stdout)
 	}
@@ -455,6 +476,20 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes + ".missing"}, &stdout, &stderr); code != 0 ||
 		!strings.Contains(stdout.String(), "runner job-minutes, the window: UNKNOWN (--job-minutes-file "+minutes+".missing cannot be read") {
 		t.Fatalf("a missing job-minutes file: exit %d: %s%s; want exit 0 and the job-minutes UNKNOWN", code, &stdout, &stderr)
+	}
+	// A main ref the checkout does not hold makes the run UNKNOWN naming it, and so does its replay.
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	noRef := filepath.Join(t.TempDir(), "goal-no-ref.json")
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--job-minutes-file", minutes, "--main-ref", "origin/nothing", "--record", noRef}, &stdout, &stderr); code != 3 ||
+		!strings.Contains(stderr.String(), "UNKNOWN: main's first-parent history at origin/nothing cannot be read") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("an unknown main ref: exit %d: %s%s; want exit 3 naming origin/nothing", code, &stdout, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
+		t.Fatalf("its replay: exit %d: %s%s; want the same UNKNOWN", code, &stdout, &stderr)
 	}
 	saturated.Store(true)
 	search.fresh()

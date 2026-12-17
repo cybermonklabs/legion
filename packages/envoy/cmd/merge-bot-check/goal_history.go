@@ -1,0 +1,147 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// goalHistory is main's first-parent history at Ref, read in the checkout goal ran in: the
+// committer date of Ref's tip, and each first-parent commit committed from the week before's start
+// to the window's end; or why it could not be read.
+type goalHistory struct {
+	Ref       string       `json:"ref"`
+	Tip       time.Time    `json:"tip_committed_at"`
+	Commits   []goalCommit `json:"commits"`
+	ReadError string       `json:"read_error,omitempty"`
+}
+
+// goalCommit is one commit of main's first-parent history. Number is the pull request its subject
+// ends with, "(#N)", as the queue's squash merge writes it, and 0 for a direct push.
+type goalCommit struct {
+	SHA         string    `json:"sha"`
+	CommittedAt time.Time `json:"committed_at"`
+	Number      int       `json:"number,omitempty"`
+}
+
+// goalSquashSubject is the end of a squash merge's subject, "(#N)".
+var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
+
+// goalMainHistory reads ref's first-parent history with git in dir, the current directory when
+// empty, at no GitHub cost: the tip's committer date, and every commit committed from start to end,
+// end excluded. The queue commits a group before main moves to it, so committer dates are out of
+// order on main; the whole history is read and each commit kept by its own date. A ref that git
+// cannot read, or that would read as an option, is a read error naming it.
+func goalMainHistory(ctx context.Context, dir, ref string, start, end time.Time) *goalHistory {
+	h := &goalHistory{Ref: ref}
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		h.ReadError = fmt.Sprintf("--main-ref %q is no ref", ref)
+		return h
+	}
+	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--format=%H %cI %s", "--end-of-options", ref, "--")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			h.ReadError = fmt.Sprintf("git log --first-parent %s exited %d: %s", ref, exit.ExitCode(), strings.TrimSpace(string(exit.Stderr)))
+		} else {
+			h.ReadError = fmt.Sprintf("git log --first-parent %s did not run: %v", ref, err)
+		}
+		return h
+	}
+	commits := []goalCommit{}
+	lines := bufio.NewScanner(bytes.NewReader(out))
+	lines.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for first := true; lines.Scan(); first = false {
+		sha, rest, _ := strings.Cut(lines.Text(), " ")
+		date, subject, _ := strings.Cut(rest, " ")
+		at, err := time.Parse(time.RFC3339, date)
+		if len(sha) != 40 || err != nil {
+			h.ReadError = fmt.Sprintf("git log --first-parent %s gave a line that is no commit: %q", ref, lines.Text())
+			return h
+		}
+		if first {
+			h.Tip = at.UTC()
+		}
+		if at.Before(start) || !at.Before(end) {
+			continue
+		}
+		c := goalCommit{SHA: sha, CommittedAt: at.UTC()}
+		if m := goalSquashSubject.FindStringSubmatch(subject); m != nil {
+			c.Number, _ = strconv.Atoi(m[1])
+		}
+		commits = append(commits, c)
+	}
+	if err := lines.Err(); err != nil {
+		h.ReadError = fmt.Sprintf("git log --first-parent %s: %v", ref, err)
+		return h
+	}
+	h.Commits = commits
+	return h
+}
+
+// goalCheckHistory holds GitHub's two merged searches to main's own first-parent history. Each pull
+// request whose squash commit main holds, committed in the week before or the window, must be
+// listed by a merged search: the week before's, or the window's, since a merge comes after the
+// queue commits its group and so can fall in the window; or it merges after the window's end by its
+// own recorded facts. Anything else is UNKNOWN naming it, so a short or broken search, such as an
+// empty week before over merges main shows, is never read as fewer merges. History not read, not
+// readable, or whose tip is older than the window's end is UNKNOWN. Direct pushes, commits with no
+// "(#N)", are listed in the report and counted nowhere.
+func goalCheckHistory(r *goalRecord, out *result) {
+	h := r.MainHistory
+	from, end := r.From, r.end()
+	switch {
+	case h == nil:
+		out.unread("main's first-parent history was not read")
+		return
+	case h.ReadError != "":
+		out.unread("main's first-parent history at %s cannot be read: %s", h.Ref, h.ReadError)
+		return
+	case h.Tip.Before(end):
+		out.unread("main's first-parent history at %s ends at %s, before the window's end %s: fetch it first", h.Ref, h.Tip.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+		return
+	}
+	searched := map[int]bool{}
+	for _, number := range slices.Concat(r.MergedBefore, r.Merged) {
+		searched[number] = true
+	}
+	mergedLater := map[int]bool{}
+	for _, pr := range r.PullRequests {
+		if pr.MergedAt != nil && !pr.MergedAt.Before(end) {
+			mergedLater[pr.Number] = true
+		}
+	}
+	var before, window int
+	var pushes []string
+	for _, c := range h.Commits {
+		inWindow := !c.CommittedAt.Before(from)
+		switch {
+		case c.CommittedAt.Before(from.Add(-goalWeek)) || !c.CommittedAt.Before(end):
+			continue
+		case c.Number == 0:
+			pushes = append(pushes, fmt.Sprintf("%.12s (%s)", c.SHA, c.CommittedAt.UTC().Format(time.RFC3339)))
+			continue
+		case inWindow:
+			window++
+		default:
+			before++
+		}
+		if !searched[c.Number] && !(inWindow && mergedLater[c.Number]) {
+			out.unread("#%d is on main's first-parent history at %s (commit %.12s, committed %s) and in neither GitHub merged search", c.Number, h.Ref, c.SHA, c.CommittedAt.UTC().Format(time.RFC3339))
+		}
+	}
+	out.summary = append(out.summary, fmt.Sprintf("main's first-parent history at %s: %d pull requests landed in the week before and %d in the window", h.Ref, before, window))
+	if len(pushes) > 0 {
+		out.summary = append(out.summary, "direct pushes to main, not counted: "+strings.Join(pushes, ", "))
+	}
+}
