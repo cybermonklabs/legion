@@ -96,13 +96,17 @@ func (h Harness) caseL(ctx context.Context) (err error) {
 	if _, err = h.backendOf(ctx, storeCleanup, t.name); err != nil {
 		return err
 	}
-	if _, err = h.migrate(ctx, "l_alter.up.sql", `alter table `+name+` add column l_migrated integer`); err != nil {
-		return err
-	}
+	// The running cleanup keeps the slow cost it started with; the one the next pass starts after
+	// the give-way, which may connect before the migration commits, runs at the ordinary cost.
 	if err = h.slowVacuums(ctx, false); err != nil {
 		return err
 	}
-	if _, err = h.waitLine(ctx, "the cleanup run again", p, mark, indexupkeep.LineCleanup, name,
+	if _, err = h.migrate(ctx, "l_alter.up.sql", `alter table `+name+` add column l_migrated integer`); err != nil {
+		return err
+	}
+	rerunCtx, cancelRerun := bounded(ctx, 5*time.Minute)
+	defer cancelRerun()
+	if _, err = h.waitLine(rerunCtx, "the cleanup run again", p, mark, indexupkeep.LineCleanup, name,
 		field("outcome", string(indexupkeep.OutcomeCompleted))); err != nil {
 		return failed("cleanup_rerun", "%v", err)
 	}

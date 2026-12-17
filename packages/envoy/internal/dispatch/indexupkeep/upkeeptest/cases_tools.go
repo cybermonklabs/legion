@@ -71,6 +71,21 @@ func (h Harness) waitGone(ctx context.Context, pid int32) error {
 	})
 }
 
+// startedIndex is the index of the rebuild that backend pid runs on table, from the last start line
+// naming that backend; the line is written before the statement is sent.
+func (h Harness) startedIndex(ctx context.Context, p Process, table string, pid int32) (string, error) {
+	var index string
+	err := h.wait(ctx, fmt.Sprintf("the start line of backend %d", pid), func() (bool, error) {
+		for _, l := range after(p, 0, indexupkeep.LineStarted, table) {
+			if l.Field("backend") == fmt.Sprint(pid) && l.Field("statement") == string(indexupkeep.StatementRebuild) {
+				index = l.Field("index")
+			}
+		}
+		return index != "", nil
+	})
+	return index, err
+}
+
 // holdKey takes the maintenance key on a connection of its own, as another session holding it
 // would, so no server's pass gets past its key check, and returns the function that gives it back
 // and closes the connection.
