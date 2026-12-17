@@ -35,7 +35,8 @@ import (
 // An undecided frame is owned: a marked line is answered codeUndecided, an unmarked line's request
 // stays pending, it is never written to this Claude Code again, and later evidence decides it: the
 // read its undecided mark starts looks for its row, and so does the read at its step's end where
-// that step was still open (readStepUndecided).
+// that step was still open (readStepUndecided); after them, reads on the bridge's clock look for
+// it, backing off from 1 s to 30 s, until evidence decides it (rereadOwed).
 // While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
 // final state, no later frame is written: Claude Code would put it into the same model request.
 // An undecided frame holds them so until unreadBound from its hand-over, or from an offer of it
@@ -627,8 +628,10 @@ func (b *bridge) undecide(uuid, why string, taken ...delivery) {
 		b.holdUndecided(d)
 	}
 	// The transcript may record what decides it: its row, or a hook's drop of it
-	// (transcriptEvidence).
+	// (transcriptEvidence). It is read again on the clock while the frame stays undecided, since the
+	// read from now may fail in a session that reads the transcript for nothing else.
 	b.readFromNow()
+	b.rereadOwed()
 	b.startQueued()
 }
 

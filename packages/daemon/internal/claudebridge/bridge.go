@@ -509,9 +509,9 @@ type bridge struct {
 	// attempts is what the durable journal holds of each attempt and what the restart decided of
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
 	// recoverRetry the wait for an earlier Claude Code to end before they are, and after them the
-	// wait for the next read of the transcript while an owed mark waits (rereadOwed), the
-	// owedReads'th in a row. recoveryReading is the read of the restored transcript under way apart
-	// from the loop (startRecoveryRead), nil where none is.
+	// wait for the next read of the transcript while an owed mark or an undecided frame waits
+	// (rereadOwed), the owedReads'th in a row. recoveryReading is the read of the restored
+	// transcript under way apart from the loop (startRecoveryRead), nil where none is.
 	attempts        map[JournalAttempt]*attemptState
 	recovered       bool
 	recoverRetry    <-chan time.Time

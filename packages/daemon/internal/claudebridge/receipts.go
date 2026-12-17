@@ -1104,6 +1104,7 @@ func (b *bridge) awaitRead(d delivery) {
 	b.markUndecided(d.uuid, h)
 	b.holdUndecided(d)
 	b.readFromNow()
+	b.rereadOwed()
 }
 
 // awaitsRehand is whether the delivery at the queue's head is a seen one whose row no client has

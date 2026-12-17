@@ -288,6 +288,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A person's Send is withdrawn, and the Stop names it once the withdrawal is durable, rather than answered not taken, which would have Envoy deliver it again after the person's Stop.
   Any other result of that step leaves its frame to a read of the transcript, since a Stop that ends without the echo shows no drop.
 
+- While a frame stays undecided, the bridge reads the transcript again on its clock, from 1 s after the frame went undecided and backing off to 30 s, until evidence decides it.
+  The reads that its undecided mark and its step's end start may fail, and a session that reads the transcript for nothing else would then never read it again.
+  A read that finds no row of the frame decides nothing, so the frame stays undecided and owned.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository only where both role Apps are installed.

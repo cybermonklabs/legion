@@ -827,6 +827,114 @@ func TestReadsThatKeepFailingLeaveAHandedOverFrameUndecided(t *testing.T) {
 	}
 }
 
+// frozenAgentPastFailedReads hands over an agent's message that Claude Code reports no state of
+// (frozenScript), in an idle session whose transcript held reads at path. Such a line names no
+// Dispatch message, so no owed mark of it has the transcript read for it (tellUntold). At its
+// bound the frame is undecided, and each read from then fails: the one its undecided mark starts,
+// the one its step's end puts off behind that (readStepUndecided), and the read again rereadDelay
+// later. It answers the rig, its clock, the inbox the message came on, its line and path.
+func frozenAgentPastFailedReads(t *testing.T) (*rig, *stopClock, *inboxClient, InboxDelivery, string) {
+	t.Helper()
+	clock := &stopClock{}
+	r := startRig(t, readAhead, clock, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	line := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: frozenScript}
+	inbox.writeLine(line)
+	r.readSucceeds(held, "", 1)
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	clock.raise(unreadBound)
+	r.logged("Envoy delivery agent is undecided: Claude Code reported no state of it within " + unreadBound.String())
+	r.logged("Envoy frame " + dispatchUUID + " is undecided " + unreadBound.String() + " from its hand-over")
+	// The frame's step, which its bound ended, putting a read off behind the mark's.
+	r.stepEnds()
+	r.readFails(held, 1)
+	clock.raise(unreadBound + rereadDelay)
+	// A read on the bridge's clock falls due with the read again: the test ends the read one of them
+	// starts only once the bridge has taken both, or the other could start a read that no end the
+	// test gives ever meets.
+	testwait.Holds(time.Second, 5*time.Millisecond, func() bool {
+		return strings.Count(r.log.String(), "so the transcript is read again in ") >= 2
+	})
+	r.readFails(held, 2)
+	return r, clock, inbox, line, held
+}
+
+// readsRecover ends the reads' failure for good: the held transcript at path becomes a file that
+// holds rows, which a read reads at once, with no end from the test to wait for.
+func readsRecover(t *testing.T, path, rows string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An agent's message whose reads failed past its bound, in an idle session, is read for again on
+// the bridge's clock, which backs off from 1 s: once the transcript can be read and holds the
+// frame's row, the clock's next read, 2 s after the read again, takes the frame from that row,
+// and no read before it does. One take, by its row; its line is answered taken, and Claude Code
+// was written the frame once. A bridge that reads an undecided frame only at its mark and its
+// step's end reads it no more once those reads fail, so the frame stays undecided.
+func TestAnUndecidedFrameWhoseReadsFailedIsTakenFromItsRowOnceReadsRecover(t *testing.T) {
+	r, clock, inbox, _, held := frozenAgentPastFailedReads(t)
+	readsRecover(t, held, nativeRow(dispatchUUID))
+	taken := func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil }
+	next := unreadBound + rereadDelay + readBackoff(2)
+	clock.raise(next - time.Millisecond)
+	if testwait.Holds(200*time.Millisecond, 5*time.Millisecond, taken) {
+		t.Fatalf("the frame was taken before the clock's next read, due at %v; the bridge logged:\n%s", next, r.log)
+	}
+	clock.raise(next)
+	within(t, r, "the clock's next read to take the undecided frame", taken)
+	if got := inbox.answer(); got != (InboxAnswer{ID: "agent", OK: true}) {
+		t.Fatalf("the agent's message got %+v, want taken", got)
+	}
+	takes := slices.DeleteFunc(r.journalOf(JournalTake), func(take JournalRecord) bool { return take.UUID != dispatchUUID })
+	if len(takes) != 1 || takes[0].Evidence != JournalEvidenceRow {
+		t.Fatalf("the journal holds the takes %+v of the frame, want one, by its row", takes)
+	}
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// The same frame, where the transcript the reads recover holds no row of it: the clock's next read
+// succeeds and decides nothing, since Claude Code may still write the row, and so does each read
+// after it, each wait twice the one before, up to unreadBound. The frame stays undecided and
+// owned: its line unanswered, its undecided mark standing, a redelivery of it joined to it
+// unwritten, and Claude Code written it once.
+func TestAnUndecidedFrameARecoveredReadFindsNoRowOfStaysUndecidedAndOwned(t *testing.T) {
+	r, clock, inbox, line, held := frozenAgentPastFailedReads(t)
+	readsRecover(t, held, "")
+	reads := func() int { return strings.Count(r.log.String(), "bytes of the native transcript in") }
+	at := unreadBound + rereadDelay + readBackoff(2)
+	clock.raise(at)
+	within(t, r, "the clock's next read to succeed", func() bool { return reads() >= 2 })
+	for n := 3; n <= 6; n++ {
+		wait := readBackoff(n)
+		r.owedWait(n, wait)
+		at += wait
+		clock.raise(at)
+		within(t, r, fmt.Sprintf("read %d of the transcript to succeed", n), func() bool { return reads() >= n })
+	}
+	r.owedWait(7, unreadBound)
+	inbox.noAnswer()
+	if take, refused := r.journalHolds(JournalTake, dispatchUUID), r.journalHolds(JournalRefused, dispatchUUID); take != nil || refused != nil {
+		t.Fatalf("a read that found no row decided the frame: take %+v, refusal %+v", take, refused)
+	}
+	if r.journalHolds(JournalUndecided, dispatchUUID) == nil {
+		t.Fatal("the journal holds no undecided mark of the frame")
+	}
+	inbox.writeLine(line)
+	inbox.noAnswer()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
 // Under lifecycle states, a Stop is no evidence about the frame whose step it ended. With
 // no row, echo, fold or naming result, the frame is neither answered not taken nor withdrawn: it
 // is undecided at its bound, owned, and a later delivery is written once Claude Code's final state

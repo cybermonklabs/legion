@@ -411,8 +411,8 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 // that the journal leaves undecided. It waits, asking again rereadDelay apart on the clock, while
 // a Claude Code process a handover names still lives, and then reads the restored transcript apart
 // from the loop (startRecoveryRead), whose end decides them (decideRestart). Once they are decided,
-// it is called again on the clock only to read the transcript while an owed mark waits (rereadOwed,
-// decideOwed).
+// it is called again on the clock only to read the transcript while an owed mark or an undecided
+// frame waits (rereadOwed, decideOwed).
 func (b *bridge) recoverJournal() {
 	if b.recovered {
 		b.decideOwed()
@@ -931,14 +931,19 @@ func (b *bridge) heldIntents(p *turnStop) []JournalRecord {
 // hold it queued, so only its row or a lasting drop of its line decides it: the read of the native
 // transcript this starts takes it where it finds the row, and refuses it where a UserPromptSubmit
 // hook removed its line from Claude Code's queue or blocked it at its own turn's start
-// (decideLate). Its absence alone decides nothing. Then the next read waits on the clock
-// (rereadOwed).
+// (decideLate). Its absence alone decides nothing. So too for an undecided frame this bridge
+// handed over: the same read takes it where it finds its row, and refuses it where it finds a
+// hook's drop of it (transcriptEvidence). Then the next read waits on the clock (rereadOwed).
 func (b *bridge) decideOwed() {
 	if b.recoveryReading == nil && len(b.owedAttempts()) > 0 {
 		b.startRecoveryRead()
 	}
 	if b.reading == nil && (b.lateOwedWaits() || b.syncedTakeWaits()) {
 		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a take whose row waits for its sync")
+		b.readNative()
+	}
+	if b.reading == nil && b.handedUndecided() {
+		b.log.Printf("the native transcript is read again for an undecided frame")
 		b.readNative()
 	}
 	b.rereadOwed()
@@ -992,21 +997,36 @@ func (b *bridge) lateOwedWaits() bool {
 	})
 }
 
-// rereadOwed has the transcript read again (decideOwed) while an owed mark waits, or a settled line
-// waits for its row to be found and synced (syncedTakeWaits), so a session that reads it for
-// nothing else still decides it: after a wait on the clock that backs off with each read in a row
-// (readBackoff), from 1 s to 30 s. Once nothing waits, the next one waits 1 s again.
+// handedUndecided is whether a frame this bridge handed over to this Claude Code is undecided,
+// which a read that finds its row or a hook's drop of it still decides (transcriptEvidence).
+func (b *bridge) handedUndecided() bool {
+	for _, h := range b.handed {
+		if h.undecided {
+			return true
+		}
+	}
+	return false
+}
+
+// rereadOwed has the transcript read again (decideOwed) while an owed mark waits, a settled line
+// waits for its row to be found and synced (syncedTakeWaits), or a frame this bridge handed over is
+// undecided (handedUndecided), so a session that reads it for nothing else still decides it: after
+// a wait on the clock that backs off with each read in a row (readBackoff), from 1 s to 30 s. Once
+// nothing waits, the next one waits 1 s again. An undecided frame waits on this clock rather than
+// in awaitsRead: reconciled starts the next read at once after a read that succeeds while
+// awaitsRead holds, and a read that finds no row of the frame leaves it undecided, so it would be
+// read with no pause, and after each failed read only rereadDelay later.
 func (b *bridge) rereadOwed() {
 	if !b.recovered || b.recoverRetry != nil {
 		return
 	}
-	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() {
+	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() && !b.handedUndecided() {
 		b.owedReads = 0
 		return
 	}
 	b.owedReads++
 	wait := readBackoff(b.owedReads)
-	b.log.Printf("an owed mark waits, so the transcript is read again in %v", wait)
+	b.log.Printf("an owed mark or an undecided frame waits, so the transcript is read again in %v", wait)
 	b.recoverRetry = b.cfg.clock().After(wait)
 }
 
