@@ -72,9 +72,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_TABLES": value}, "DISPATCH_INDEX_UPKEEP_TABLES")
 		}
 	},
+	// Each unset default below is written out as a literal, not read from its indexupkeep constant,
+	// so a change to a constant fails here.
 	"DISPATCH_INDEX_UPKEEP_CPU_BAR": func(t *testing.T) {
-		if got := resolveWith(t, nil).IndexUpkeep.CPUBar; got != indexupkeep.DefaultCPUBar {
-			t.Errorf("unset: bar = %v, want %v", got, indexupkeep.DefaultCPUBar)
+		if got := resolveWith(t, nil).IndexUpkeep.CPUBar; got != 0.6 {
+			t.Errorf("unset: bar = %v, want 0.6", got)
 		}
 		for raw, want := range map[string]float64{"0.25": 0.25, " 1 ": 1, "0.001": 0.001} {
 			if got := resolveWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_CPU_BAR": raw}).IndexUpkeep.CPUBar; got != want {
@@ -86,8 +88,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": func(t *testing.T) {
-		if got := resolveWith(t, nil).IndexUpkeep.BuildWorkers; got != indexupkeep.DefaultBuildWorkers {
-			t.Errorf("unset: workers = %d, want %d", got, indexupkeep.DefaultBuildWorkers)
+		if got := resolveWith(t, nil).IndexUpkeep.BuildWorkers; got != 4 {
+			t.Errorf("unset: workers = %d, want 4", got)
 		}
 		for raw, want := range map[string]int{"0": 0, "2": 2, " 3 ": 3, "4": 4} {
 			if got := resolveWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": raw}).IndexUpkeep.BuildWorkers; got != want {
@@ -103,8 +105,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	// with 0 workers 60GB is taken, since such a build takes no shared-memory segment.
 	"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": func(t *testing.T) {
 		unset := resolveWith(t, nil).IndexUpkeep
-		if unset.BuildMemory != indexupkeep.DefaultBuildMemory || unset.BuildMemoryBytes != 44<<30 {
-			t.Errorf("unset: memory = %q (%d bytes), want %s (44 GiB)", unset.BuildMemory, unset.BuildMemoryBytes, indexupkeep.DefaultBuildMemory)
+		if unset.BuildMemory != "44GB" || unset.BuildMemoryBytes != 44<<30 {
+			t.Errorf("unset: memory = %q (%d bytes), want 44GB (44 GiB)", unset.BuildMemory, unset.BuildMemoryBytes)
 		}
 		for _, raw := range []string{"44GB", "46137344kB"} {
 			got := resolveWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": " " + raw + " "}).IndexUpkeep
@@ -123,8 +125,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_INDEX_UPKEEP_DISK_FACTOR": func(t *testing.T) {
-		if got := resolveWith(t, nil).IndexUpkeep.DiskFactor; got != indexupkeep.DefaultDiskFactor {
-			t.Errorf("unset: disk factor = %v, want %v", got, indexupkeep.DefaultDiskFactor)
+		if got := resolveWith(t, nil).IndexUpkeep.DiskFactor; got != 2.0 {
+			t.Errorf("unset: disk factor = %v, want 2.0", got)
 		}
 		for raw, want := range map[string]float64{"1.5": 1.5, " 3 ": 3, "1.01": 1.01} {
 			if got := resolveWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_DISK_FACTOR": raw}).IndexUpkeep.DiskFactor; got != want {
@@ -136,17 +138,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_INDEX_UPKEEP_RESTART_WINDOW": func(t *testing.T) {
-		durationCases(t, "DISPATCH_INDEX_UPKEEP_RESTART_WINDOW", false, indexupkeep.DefaultRestartWindow,
+		durationCases(t, "DISPATCH_INDEX_UPKEEP_RESTART_WINDOW", false, 3*time.Hour,
 			func(boot bootConfig) time.Duration { return boot.IndexUpkeep.RestartWindow },
 			[]string{"90m", "1s", "48h"}, []string{"0s", "-1h", "3", "soon"})
 	},
 	"DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE": func(t *testing.T) {
-		durationCases(t, "DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE", false, indexupkeep.DefaultCycleDeadline,
+		durationCases(t, "DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE", false, 20*time.Hour,
 			func(boot bootConfig) time.Duration { return boot.IndexUpkeep.CycleDeadline },
 			[]string{"1s", "13h20m", "72h"}, []string{"0s", "-20h", "20", "a day"})
 	},
 	"DISPATCH_DATABASE_GAUGE_FAILING_AGE": func(t *testing.T) {
-		durationCases(t, "DISPATCH_DATABASE_GAUGE_FAILING_AGE", false, indexupkeep.DefaultFailingAge,
+		durationCases(t, "DISPATCH_DATABASE_GAUGE_FAILING_AGE", false, time.Hour,
 			func(boot bootConfig) time.Duration { return boot.IndexUpkeep.FailingAge },
 			[]string{"1s", "30m", "6h"}, []string{"0s", "-1h", "60", "never"})
 	},
