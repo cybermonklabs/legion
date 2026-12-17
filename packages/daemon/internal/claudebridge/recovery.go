@@ -535,8 +535,8 @@ func (b *bridge) inHandoverOrder(attempts []JournalAttempt) {
 // owed: unreadBound from now on the bridge's clock, at which the deliveries the journal proves new
 // go past it (passRestart), as later frames go past an undecided one at its evidence bound
 // (passUndecided). Without it a read that keeps failing would hold every later delivery for as
-// long as it fails (sendable). It starts none where the first-start rule may need this start's
-// read (restoredRead): there each later delivery waits for that read within its own bound
+// long as it fails (sendable). It starts none where the journal holds no record of an earlier
+// start's read (restoredRead): there each later delivery waits for that read within its own bound
 // (expireQueue).
 func (b *bridge) boundOwed(open []JournalAttempt, readErr error) {
 	if readErr == nil {
@@ -563,15 +563,18 @@ func (b *bridge) boundOwed(open []JournalAttempt, readErr error) {
 // restoredRead is when the journal's newest transcript_read record was written, and whether the
 // first-start rule may need this start's read of the restored transcript: the journal holds no
 // such record, so a hand-over before that read would make this run's rows the rule's at a later
-// start (recordRestoredRows), or it holds a live restored_rows record, whose rows' words only that
-// read loads (indexRestored).
+// start (recordRestoredRows). A live restored_rows record needs no such read past the bound: it is
+// written in one batch with a transcript_read record, after every row it holds, so a line a server
+// dated later than the newest such record by restoredSkew is no line a row of it may match
+// (restoredRowsAt), a line whose own hand-over the journal holds passed the rule over the same rows
+// then, and every other line waits with the owed attempts for the read that loads those rows
+// (goesPastOwed, releaseWithOwed). Every fresh session's first start writes such a record, for the
+// rows of its own seed, so waiting on it would keep the bound off in every session's first 72
+// hours (restoredRowsLive).
 func (b *bridge) restoredRead() (newest time.Time, needed bool) {
 	read := false
 	for _, r := range b.journal.Records() {
-		switch {
-		case r.Kind == JournalRestoredRows && restoredRowsLive(r):
-			return time.Time{}, true
-		case r.Kind == JournalTranscriptRead:
+		if r.Kind == JournalTranscriptRead {
 			read, newest = true, r.At
 		}
 	}

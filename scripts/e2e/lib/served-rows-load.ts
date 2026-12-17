@@ -1,6 +1,6 @@
 // c-output-durability's Load row, part (b), on one real session: the journal's size while one
 // delivery stays owed and 200 Sends are taken by their echo, and the never-written variant.
-import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { UNDECIDED_LINE } from "./served-rows-held";
 import type { RowContext } from "./served-rows-run";
@@ -27,17 +27,21 @@ function rssKiB(pid: number | undefined): number | undefined {
 }
 
 /** Samples the session's journal (local file, store row and the bridge's memory) every 10 s, and
- *  the local file's inode every 50 ms, which each rewrite replaces, until `stop` is called. */
+ *  the local file's inode every 50 ms, which each rewrite replaces, sampling the journal again at
+ *  once at each new inode (`points`), until `stop` is called. */
 function sampler(session: Session, owned: (record: Record<string, unknown>) => boolean) {
   const samples: LoadSample[] = [];
+  const points: LoadSample[] = [];
   const rewrites: number[] = [];
   let inode = 0;
-  const sample = async () => {
+  const sample = async (into: LoadSample[] = samples) => {
+    const at = Date.now();
     const file = session.journalFile();
+    const fileBytes = statSync(session.journalPath).size;
     const store = await session.journalStore();
-    samples.push({
-      at: Date.now(),
-      fileBytes: statSync(session.journalPath).size,
+    into.push({
+      at,
+      fileBytes,
       fileRecords: file.length,
       responses: file.filter((record) => record.kind === "response").length,
       ownedRecords: file.filter(owned).length,
@@ -49,7 +53,10 @@ function sampler(session: Session, owned: (record: Record<string, unknown>) => b
   const inodes = setInterval(() => {
     try {
       const now = statSync(session.journalPath).ino;
-      if (inode !== 0 && now !== inode) rewrites.push(Date.now());
+      if (inode !== 0 && now !== inode) {
+        rewrites.push(Date.now());
+        sample(points).catch(() => {});
+      }
       inode = now;
     } catch {}
   }, 50);
@@ -62,6 +69,7 @@ function sampler(session: Session, owned: (record: Record<string, unknown>) => b
   })();
   return {
     samples,
+    points,
     rewrites,
     sample,
     async stop() {
@@ -101,19 +109,42 @@ async function stream(
   return sent;
 }
 
+/** How many Sends phase 1 streams past F. Phase 1 appends fewer records than the journal's
+ *  256-append rewrite point, so the journal's first rewrite after the first good read comes in
+ *  phase 2, once the plugin has acked the settled lines that read lets go out: a rewrite before
+ *  those acks would keep those Sends' records. */
+const PAST_F = 5;
+
+/** The limit the unread phase shows, as the row's record states it. */
+const UNREAD_LIMIT =
+  "While every read of the transcript fails, the journal keeps each Send's records and grows, because no rewrite can tell which rows exist; the growth ends at the first good read.";
+
 /**
  * Load (b): F is handed over and the session is killed once the store holds F's handover; the
- * restart keeps F owed, since its read of the restored transcript fails: a project directory
- * planted beside the session's that no one may enter, which that read stats and opens as it does
- * every project, makes every read of it fail until the run lifts it. The stand-in still holds the
- * answer of any request that carries F, so F never runs. F stays undecided and held, its row
- * showing the undecided input's line, and the Sends after it go past it at its 30 s bound: 200
- * Sends go through the live view, each once the turn before has ended, so each is taken by its
+ * restart keeps F owed, since its read of the restored transcript fails. The stand-in still holds
+ * the answer of any request that carries F, so F never runs, and F stays undecided and held, its
+ * row showing the undecided input's line, until the run lifts every plant.
+ *
+ * Phase 1: a project directory planted beside the session's that no one may enter, which every
+ * read of the transcript stats and opens as it does every project, makes each of them fail. Sends
+ * go past F at its 30 s bound. Only a Send the journal proves new goes past F, one whose
+ * published_at, the envelope's time floored to the second, is more than 2 s after the journal's
+ * newest transcript_read record, so the first Send waits until one sent then is. No rewrite can
+ * run, so the journal grows (UNREAD_LIMIT).
+ *
+ * Phase 2: a subagent file of the session that is a directory, which only the read of the
+ * restored transcript reads, takes the first plant's place, so that read alone fails and F stays
+ * owed while every other read succeeds. The first good read lets the next rewrite bring the
+ * journal back within its bound: no more records than it held before the stream and one turn's.
+ * 200 Sends go through the live view, each once the turn before has ended, so each is taken by its
  * echo. Every 10 s the run samples the local file, the store row and the bridge's RSS, and every
- * 50 ms the file's inode, which a rewrite replaces. The size stays bounded while F stays owed:
- * after the first rewrite point no rewrite leaves more records than the first left plus one turn's,
- * and F's records are in every sample; the file and the store row hold the same records. Then the
- * directory is made readable, and a later read of the restored transcript succeeds and decides F.
+ * 50 ms the file's inode, which a rewrite replaces, sampling the journal again at each rewrite.
+ * The size stays bounded while F stays owed: no rewrite leaves more records than the first after
+ * the first good read left plus one turn's, and F's records are in every sample; the file and the
+ * store row hold the same records.
+ *
+ * Then the subagent plant goes too, and a later read of the restored transcript succeeds and
+ * decides F.
  */
 export async function loadStream(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -131,6 +162,7 @@ export async function loadStream(ctx: RowContext): Promise<void> {
   );
   const fId = String(handover.id);
   const poison = join(session.config, "projects", "zz-no-entry");
+  const sidechains = join(session.config, "projects", "zz-subagents");
   await session.crash();
   mkdirSync(poison, { recursive: true });
   chmodSync(poison, 0);
@@ -147,6 +179,7 @@ export async function loadStream(ctx: RowContext): Promise<void> {
         )[0],
       60_000
     ).catch(() => undefined);
+    ctx.facts.owed = owed;
     await view.reload();
     const heldF = await view
       .until(
@@ -158,40 +191,86 @@ export async function loadStream(ctx: RowContext): Promise<void> {
         60_000
       )
       .catch(() => undefined);
+    ctx.facts.heldF = heldF;
+    // Dispatch's time of a Send's message reaches the bridge floored to the second, so a Send
+    // clicked 3 s after the newest read record is dated more than 2 s after it (goesPastOwed).
+    const newestRead = Math.max(
+      ...session
+        .journalFile()
+        .filter((record) => record.kind === "transcript_read")
+        .map((record) => Date.parse(String(record.at)))
+    );
+    ctx.facts.newestRead = newestRead;
+    await sleep(Math.max(0, newestRead + 3100 - Date.now()));
     const watch = sampler(session, (record) => record.id === fId);
     const streamFrom = Date.now();
+    let pastF = 0;
     let sent = 0;
+    let swappedAt = 0;
+    let firstGood: { at: number; line: string } | undefined;
     try {
+      pastF = await stream(ctx, session, view, "past", PAST_F);
+      const firstHanded = session.lines(
+        /Envoy delivery \S+ goes to Claude Code once its client records its handoff/,
+        streamFrom
+      )[0];
+      ctx.facts.pastF = pastF;
+      ctx.facts.passed = session.lines(
+        /the restart keeps attempt \S+ owed \S+ after its failed read: later deliveries/,
+        restartedAt
+      )[0];
+      ctx.facts.firstHanded = firstHanded;
+      ctx.facts.firstHandedAfterMs =
+        firstHanded === undefined ? undefined : firstHanded.at - streamFrom;
+      const fRows = session.userRows(f).length;
+      check(
+        fRows === 0,
+        "F's row is not in the transcript, so only the read of the restored transcript decides F",
+        { fRows }
+      );
+      await watch.sample();
+      mkdirSync(join(sidechains, session.id, "subagents", "poison.jsonl"), { recursive: true });
+      chmodSync(poison, 0o700);
+      swappedAt = Date.now();
+      firstGood = await waitFor(
+        "the first good read of the transcript once only the read of the restored transcript fails",
+        () => session.lines(/read \d+ bytes of the native transcript in/, swappedAt)[0],
+        30_000,
+        100
+      ).catch(() => undefined);
+      ctx.facts.swappedAt = swappedAt;
+      ctx.facts.firstGood = firstGood;
+      ctx.facts.unread = {
+        limit: UNREAD_LIMIT,
+        rewrites: watch.rewrites.filter((at) => at < swappedAt).length,
+        samples: watch.samples.filter((s) => s.at <= swappedAt),
+      };
       sent = await stream(ctx, session, view, "load", 200);
     } finally {
       await watch.stop();
     }
     await view.shot("load-stream");
-    const firstHanded = session.lines(
-      /Envoy delivery \S+ goes to Claude Code once its client records its handoff/,
-      streamFrom
-    )[0];
+    ctx.facts.owedAfterSwap = session
+      .lines(/the read of the restored transcript failed again/, swappedAt)
+      .map((line) => line.line)
+      .slice(0, 3);
     const decidedBefore = session
       .lines(/a read of the restored transcript succeeded/, restartedAt)
       .map((line) => line.line);
-    chmodSync(poison, 0o700);
+    rmSync(sidechains, { recursive: true, force: true });
     const liftedAt = Date.now();
     const decided = await waitFor(
-      "a read of the restored transcript to succeed once the directory is readable",
+      "a read of the restored transcript to succeed once every plant is lifted",
       () => session.lines(/a read of the restored transcript succeeded/, liftedAt)[0],
       180_000,
       500
     ).catch(() => undefined);
-    const { samples, rewrites } = watch;
-    const after = (at: number) => samples.find((s) => s.at > at + 1000);
-    const postRewrite = rewrites.map(after).filter((s): s is LoadSample => s !== undefined);
+    const { samples, points, rewrites } = watch;
+    const goodAt = firstGood?.at ?? Number.POSITIVE_INFINITY;
+    const postRewrite = points.filter((s) => s.at > goodAt);
     const first = postRewrite[0];
+    const base = samples[0];
     const last = samples.at(-1);
-    ctx.facts.owed = owed;
-    ctx.facts.heldF = heldF;
-    ctx.facts.firstHanded = firstHanded;
-    ctx.facts.firstHandedAfterMs =
-      firstHanded === undefined ? undefined : firstHanded.at - streamFrom;
     ctx.facts.sent = sent;
     ctx.facts.rewrites = rewrites.length;
     ctx.facts.postRewrite = postRewrite;
@@ -203,21 +282,26 @@ export async function loadStream(ctx: RowContext): Promise<void> {
     check(
       heldF !== undefined,
       "F stays undecided and held, its row showing the undecided input's line",
-      {
-        heldF,
-      }
+      { heldF }
+    );
+    check(
+      pastF === PAST_F && ctx.facts.passed !== undefined,
+      "Sends go past F at its 30 s bound while every read of the transcript fails",
+      { pastF, passed: ctx.facts.passed, firstHandedAfterMs: ctx.facts.firstHandedAfterMs }
     );
     check(
       decidedBefore.length === 0,
-      "F stays owed while the directory is planted: no read of the restored transcript succeeds",
+      "F stays owed while a plant stands: no read of the restored transcript succeeds",
       { decidedBefore }
     );
-    check(sent === 200, "200 Sends go through past F at its 30 s bound, each taken", {
-      sent,
-      firstHandedAfterMs: ctx.facts.firstHandedAfterMs,
-    });
-    check(rewrites.length >= 4, "the stream crosses the 256-append rewrite points", {
-      rewrites: rewrites.length,
+    check(
+      first !== undefined && base !== undefined && first.fileRecords <= base.fileRecords + 12,
+      "the first good read lets the next rewrite bring the journal back within its bound: no more records than it held before the stream, plus one turn's",
+      { firstGood, before: base?.fileRecords, unread: ctx.facts.unread, first }
+    );
+    check(sent === 200, "200 Sends go through while F stays owed, each taken", { sent });
+    check(postRewrite.length >= 4, "the stream crosses the 256-append rewrite points", {
+      rewrites: postRewrite.length,
     });
     check(
       first !== undefined && postRewrite.every((s) => s.fileRecords <= first.fileRecords + 12),
@@ -225,9 +309,9 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       { first, postRewrite: postRewrite.map((s) => s.fileRecords) }
     );
     check(
-      samples.every((s) => s.ownedRecords > 0),
+      [...samples, ...points].every((s) => s.ownedRecords > 0),
       "F's records are kept in every sample",
-      samples.map((s) => s.ownedRecords)
+      { samples: samples.map((s) => s.ownedRecords), points: points.map((s) => s.ownedRecords) }
     );
     check(
       last !== undefined && last.fileRecords === last.storeRecords,
@@ -236,11 +320,12 @@ export async function loadStream(ctx: RowContext): Promise<void> {
     );
     check(
       decided !== undefined,
-      "once the directory is readable, a later read of the restored transcript succeeds and decides F",
+      "once every plant is lifted, a later read of the restored transcript succeeds and decides F",
       { liftedAt, decided }
     );
   } finally {
     chmodSync(poison, 0o700);
+    rmSync(sidechains, { recursive: true, force: true });
     ctx.provider.release(f);
   }
 }

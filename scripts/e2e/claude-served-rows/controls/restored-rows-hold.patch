@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -574,7 +574,10 @@ func (b *bridge) boundOwed(open []JournalAttempt, readErr error) {
+ func (b *bridge) restoredRead() (newest time.Time, needed bool) {
+ 	read := false
+ 	for _, r := range b.journal.Records() {
+-		if r.Kind == JournalTranscriptRead {
++		switch {
++		case r.Kind == JournalRestoredRows && restoredRowsLive(r):
++			return time.Time{}, true
++		case r.Kind == JournalTranscriptRead:
+ 			read, newest = true, r.At
+ 		}
+ 	}

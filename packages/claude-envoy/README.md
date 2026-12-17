@@ -1140,6 +1140,7 @@ A failed fsync of the directory holds every Send of that file, since each row ne
 Each such failure is kept in memory at once and saved in the turn file (`row_sync_failures`: the file's device and inode, its size after the failure, and whether the directory's fsync failed) with the next save of the turn file that succeeds, so a restarted server holds the same Sends, also one no sync had asked for before the restart, rather than fsync them again: its fresh fsync could succeed without writing the pages the failure dropped.
 A new file that takes a failed file's device and inode is held by that record too, the safe side.
 A restart before any save that succeeds after the failure loses it.
+While every read of the transcript fails, the bridge's journal keeps each Send's records and grows, because no rewrite can tell which rows exist; the growth ends at the first good read.
 Codex's host has no such transcript and syncs nothing.
 Restore reads each unresolved reservation's user row before publishing routing or allowing a Stop to withdraw it.
 On a bridge that sets `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` to its own inbox socket, the server writes a person's Send, and a card of that same attempt, under a row id that names the message and the attempt (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`.
