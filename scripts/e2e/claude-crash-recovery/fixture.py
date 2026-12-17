@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import select
 import shutil
 import signal
 import socket
@@ -3382,7 +3383,8 @@ def undecided_pass(c):
         wire = c.send()
         first = wait_for(lambda: journal_handover(c), "the earlier Send's handover", 30)
         line = base64.b64decode(first['line'])
-        wait_for(lambda: peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0] == line, "the earlier Send waits in the stopped Claude Code's stdin")
+        # A Claude Code stopped soon after its start may hold the bridge's opening lines unread too.
+        wait_for(lambda: peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0].endswith(line), "the earlier Send waits in the stopped Claude Code's stdin")
         time.sleep(3)
         later = later_frame()
         later_wire = c.send(later)
@@ -3397,7 +3399,7 @@ def undecided_pass(c):
         require(gap >= 29, f'the later Send was handed over {gap:.1f} s after the earlier one, before its 30 s bound')
         require(gap <= 70, f'the later Send was handed over {gap:.1f} s after the earlier one, past its pass bound')
         both = line + base64.b64decode(second['line'])
-        stdin = wait_for(lambda: (lambda raw: raw if raw == both else None)(peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0]),
+        stdin = wait_for(lambda: (lambda raw: raw if raw.endswith(both) else None)(peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0]),
                          "both Sends in order in the stopped Claude Code's stdin", 10)
         before = len(c.requests)
         continue_native(c)
@@ -3447,11 +3449,8 @@ def running_turn(c):
         written = journal_handover(c, later['uuid'])
         require(not written, 'the later Send was handed over during the running turn, %.1f s after the earlier one'
                 % (instant(written['at']) - instant(first['at'])) if written else '')
-        later_wire.sock.settimeout(0.2)
-        try:
-            early = json.loads(later_wire.file.readline() or b'null')
-        except socket.timeout:
-            early = None
+        # A socket file that timed out cannot be read again, so readiness is asked of the socket.
+        early = json.loads(later_wire.file.readline() or b'null') if select.select([later_wire.sock], [], [], 0.2)[0] else None
         require(early is None or early.get('code') == 'undecided', 'the later Send was refused while it waited: ' + repr(early))
         turn = wait_for(lambda: turns.turn, "the bridge's turn", 10)
         stopped = stop(c, turn, 4000)
