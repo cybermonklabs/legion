@@ -178,6 +178,40 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
   }
 });
 
+// A shifted letter's key: the item draws it as the keyboard writes it (⇧R), names it Shift+R, and
+// runs on Shift+R alone, beside the item whose key is the letter unshifted.
+test("an item whose key is a shifted letter draws ⇧ and runs on that key, not on the letter", async () => {
+  const user = userEvent.setup();
+  const rewrite = mock(() => {});
+  const withInstructions = mock(() => {});
+  const view = render(
+    <SplitButton
+      groups={[
+        [
+          item("rewrite", "Rewrite", "r", rewrite),
+          item("rewrite-with-instructions", "Rewrite with instructions…", "R", withInstructions),
+        ],
+      ]}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(menuGroups()).toEqual([
+      [
+        { key: "r", label: "Rewrite" },
+        { key: "Shift+R", label: "Rewrite with instructions…" },
+      ],
+    ]);
+    const entry = screen.getByRole("menuitem", { name: "Rewrite with instructions…" });
+    expect(entry.querySelector("kbd")?.textContent).toBe("⇧R");
+    await user.keyboard("{Shift>}R{/Shift}");
+    expect(withInstructions).toHaveBeenCalledTimes(1);
+    expect(rewrite).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
 // Inside `NoTooltips` the menu draws no `title`: a refused item says why it cannot run as its
 // description, read after its name, and the chevron is named by its label alone. Outside it the
 // item's reason and the chevron's name are their tooltips, and the item has no description.
