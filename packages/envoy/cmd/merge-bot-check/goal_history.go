@@ -36,16 +36,13 @@ type goalCommit struct {
 var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
 
 // goalMainHistory reads ref's first-parent history with git in dir, the current directory when
-// empty, at no GitHub cost: the tip's committer date, and every commit committed from start to end,
-// end excluded. The queue commits a group before main moves to it, so committer dates are out of
-// order on main; the whole history is read and each commit kept by its own date. A ref that git
-// cannot read, or that would read as an option, is a read error naming it.
+// empty, at no GitHub cost: the tip's committer date, and, newest first as main reached them, every
+// commit committed from start to end, end excluded. The queue commits a group before main moves to
+// it, so committer dates are out of order on main; the whole history is read and each commit kept
+// by its own date. A ref git cannot read is a read error naming it, and --end-of-options keeps a
+// ref that looks like an option a ref.
 func goalMainHistory(ctx context.Context, dir, ref string, start, end time.Time) *goalHistory {
 	h := &goalHistory{Ref: ref}
-	if ref == "" || strings.HasPrefix(ref, "-") {
-		h.ReadError = fmt.Sprintf("--main-ref %q is no ref", ref)
-		return h
-	}
 	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--format=%H %cI %s", "--end-of-options", ref, "--")
 	cmd.Dir = dir
 	out, err := cmd.Output()
@@ -89,14 +86,19 @@ func goalMainHistory(ctx context.Context, dir, ref string, start, end time.Time)
 	return h
 }
 
-// goalCheckHistory holds GitHub's two merged searches to main's own first-parent history. Each pull
-// request whose squash commit main holds, committed in the week before or the window, must be
-// listed by a merged search: the week before's, or the window's, since a merge comes after the
-// queue commits its group and so can fall in the window; or it merges after the window's end by its
-// own recorded facts. Anything else is UNKNOWN naming it, so a short or broken search, such as an
-// empty week before over merges main shows, is never read as fewer merges. History not read, not
-// readable, or whose tip is older than the window's end is UNKNOWN. Direct pushes, commits with no
-// "(#N)", are listed in the report and counted nowhere.
+// goalCheckHistory holds GitHub's two merged searches to main's own first-parent history. Main
+// moves forward through its first-parent commits in order, so a pull request merges no earlier
+// than its squash commit's committer date and no later than the merge of any commit main reached
+// after it. A pull request whose squash commit main holds, committed in the week before or the
+// window, therefore merged in one of the two when main reached it no later than the newest merge a
+// search lists (the anchor), or, with no anchor, when it was committed before the window: it is
+// judged, and must be listed by a merged search or merge after the window's end by its own facts,
+// else it is UNKNOWN naming it. So a short or broken search, such as an empty week before over
+// merges main shows, is never read as fewer merges. A pull request main reached after the anchor
+// may have merged after the window's end (on cybermonklabs/legion a merge came up to 9 hours after
+// its commit), and is counted, not judged. History not read, not readable, or whose tip is older
+// than the window's end is UNKNOWN. Direct pushes, commits with no "(#N)", are listed in the report
+// and counted nowhere.
 func goalCheckHistory(r *goalRecord, out *result) {
 	h := r.MainHistory
 	from, end := r.From, r.end()
@@ -121,26 +123,28 @@ func goalCheckHistory(r *goalRecord, out *result) {
 			mergedLater[pr.Number] = true
 		}
 	}
-	var before, window int
+	anchor := slices.IndexFunc(h.Commits, func(c goalCommit) bool { return c.Number != 0 && searched[c.Number] })
+	var counted, judged int
 	var pushes []string
-	for _, c := range h.Commits {
-		inWindow := !c.CommittedAt.Before(from)
+	for i, c := range h.Commits {
 		switch {
 		case c.CommittedAt.Before(from.Add(-goalWeek)) || !c.CommittedAt.Before(end):
 			continue
 		case c.Number == 0:
 			pushes = append(pushes, fmt.Sprintf("%.12s (%s)", c.SHA, c.CommittedAt.UTC().Format(time.RFC3339)))
 			continue
-		case inWindow:
-			window++
-		default:
-			before++
 		}
-		if !searched[c.Number] && !(inWindow && mergedLater[c.Number]) {
+		counted++
+		if judge := anchor >= 0 && i >= anchor || anchor < 0 && c.CommittedAt.Before(from); !judge {
+			continue
+		}
+		judged++
+		if !searched[c.Number] && !mergedLater[c.Number] {
 			out.unread("#%d is on main's first-parent history at %s (commit %.12s, committed %s) and in neither GitHub merged search", c.Number, h.Ref, c.SHA, c.CommittedAt.UTC().Format(time.RFC3339))
 		}
 	}
-	out.summary = append(out.summary, fmt.Sprintf("main's first-parent history at %s: %d pull requests landed in the week before and %d in the window", h.Ref, before, window))
+	out.summary = append(out.summary, fmt.Sprintf("main's first-parent history at %s: %d pull requests committed in the week before or the window, %d judged against the merged searches, %d reached by main after the newest merge they list",
+		h.Ref, counted, judged, counted-judged))
 	if len(pushes) > 0 {
 		out.summary = append(out.summary, "direct pushes to main, not counted: "+strings.Join(pushes, ", "))
 	}

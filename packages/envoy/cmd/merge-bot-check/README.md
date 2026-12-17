@@ -90,12 +90,18 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Both merged searches are held to main's own first-parent history, which goal reads with `git log
   --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in, at no
   GitHub cost; fetch the ref first. The queue squash-merges, so each landed pull request is one
-  commit whose subject ends `(#N)`. Each such commit committed in the week before or the window,
-  by committer date, must be listed by a merged search: the week before's, or the window's, since
-  the queue commits a group before `main` moves to it; or its own facts must merge it after the
-  window's end. Any other gives UNKNOWN naming it, so a short or broken week-before search over
-  merges `main` shows is never read as a floor of 0, while a genuinely empty week, its history
-  empty too, keeps the floor of 0. History that cannot be read (no such ref, git fails) or whose
+  commit whose subject ends `(#N)`. `main` moves forward through its first-parent commits in
+  order, so a pull request merges no earlier than its commit's committer date and no later than
+  the merge of any commit `main` reached after it; the queue commits a group before `main` moves
+  to it, and on cybermonklabs/legion a merge came up to 9 hours after its commit. Each such commit
+  committed in the week before or the window, by committer date, that `main` reached no later than
+  the newest merge a search lists (or, when the searches list none, committed before the window)
+  must be listed by a merged search, or its own facts must merge it after the window's end. Any
+  other gives UNKNOWN naming it, so a short or broken week-before search over merges `main` shows
+  is never read as a floor of 0, while a genuinely empty week, its history empty too, keeps the
+  floor of 0. A commit `main` reached after the newest searched merge may have merged after the
+  window's end; the report counts it and does not judge it. History that cannot be read (no such
+  ref, git fails) or whose
   tip is older than the window's end gives UNKNOWN. Commits with no `(#N)`, direct pushes, are
   listed in the report and counted nowhere. goal records the history, so `--from-file` replays it.
   Failed targets must occur at the same input key in the complete main record selected at the
