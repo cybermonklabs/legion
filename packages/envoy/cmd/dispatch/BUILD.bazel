@@ -15,12 +15,15 @@ ALONE = [
     "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
     "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
     "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
-    "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
+    "TestHNSWFreezeSkipsIndexCleanupAndFreezesEveryTable",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
     "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
+    "TestTheFreezeCoversEveryTableItMayVacuumButNoSharedCatalog",
+    "TestTheFreezeJudgesATableByItsToastAge",
+    "TestTheOldestRelationLineFollowsThePass",
 ]
 
 # The rows that build envoy-dispatch with the declared go in the tree of the files their part
