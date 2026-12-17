@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1128,5 +1128,5 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
+ 		s.notTaken = true
+ 		b.recordNotTaken(d, nil, func() {})
+-	case s.output || forwarded:
++	case s.output || forwarded && !s.stopIntent():
+ 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
+ 	// The stop's intent names the Send, also of a card of claude-envoy 7.3.0 to 10.0.6, whose
+@@ -1390,7 +1390,7 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
+ 	if why := b.journal.captureCoverageBar(h.CaptureID); why != "" {
+ 		return why
+ 	}
+-	if forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq); forwarded {
++	if forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq); forwarded && !s.stopIntent() {
+ 		return "the journal holds a model response of capture " + h.CaptureID + " after its handover"
+ 	}
+ 	return ""

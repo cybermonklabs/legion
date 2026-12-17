@@ -1,0 +1,8 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -522,3 +522,3 @@ func (b *bridge) decideRestart(open []JournalAttempt, end recoveryReadEnd) {
+ 	for _, d := range restored {
+-		b.hold(d, HeldAwaitingTake)
++		b.hold(d, HeldBehindUndecided)
+ 	}

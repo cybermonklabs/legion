@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1105,4 +1105,6 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
+ 		b.log.Printf("the restart hands attempt %s over no more: the journal holds that a stop withdrew its Send", a.UUID)
+ 		s.outcome = recoveredWithdrawn
++	case s.stopIntent() && !s.taken:
++		b.withdrawStopped(s, d)
+ 	case readErr != nil:
+ 		b.log.Printf("the restart keeps attempt %s owed: the read of the restored transcript failed: %v", a.UUID, readErr)

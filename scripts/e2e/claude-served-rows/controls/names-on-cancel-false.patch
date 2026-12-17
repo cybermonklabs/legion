@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -584,7 +584,7 @@ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
+ func (b *bridge) unstarted(h *handedFrame) bool {
+-	if h.state == "queued" {
++	if h.state == "queued" || h.state == "started" {
+ 		return true
+ 	}
+ 	writes, known := writesLifecycle(b.claudeVersion)
+ 	return h.state == "" && (b.lifecycleSeen || writes || !known)
+ }
+@@ -631,7 +631,7 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
+ 	var answer struct {
+ 		Cancelled bool `json:"cancelled"`
+ 	}
+-	cancelled := subtype == "success" && json.Unmarshal(body, &answer) == nil && answer.Cancelled
++	cancelled := subtype == "success" && json.Unmarshal(body, &answer) == nil
+ 	b.log.Printf("Claude Code answered %s of %s: %s, cancelled %t", id, c.uuid, subtype, cancelled)
+ 	h := b.handed[c.uuid]
+ 	if h == nil || h.stop != c.p {

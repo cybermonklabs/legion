@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -2130,6 +2130,6 @@ func (b *bridge) result(res resultLine) (another bool) {
+ 		return false
+ 	}
+-	if b.anotherTurns(res.user, res.inputs.named) {
++	if false && b.anotherTurns(res.user, res.inputs.named) {
+ 		b.anotherTurnsResult(res)
+ 		return true
+ 	}

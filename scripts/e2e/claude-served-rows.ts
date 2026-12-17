@@ -47,6 +47,22 @@ import {
   heldTakenNoLine,
   heldUndecidedBehind,
 } from "./lib/served-rows-held";
+import {
+  heldStale,
+  heldStaleRestart,
+  heldStopUndecided,
+  heldUnlisted,
+  stopAgentBehind,
+  stopAgentQueued,
+  stopBeforeRead,
+  stopBeforeReadStart,
+  stopCheck,
+  stopKillResponse,
+  stopKillWithdrawal,
+  stopQueuedCancel,
+  stopStallAhead,
+  stopStartedFrame,
+} from "./lib/served-rows-held-stop";
 import { loadNeverWritten, loadStream } from "./lib/served-rows-load";
 import {
   goneNeverHanded,
@@ -440,6 +456,119 @@ const ROWS: Row[] = [
     hooks: "no: the claims are of the transcript and the page once each turn has ended",
     run: answerRepaired,
   },
+  {
+    name: "held-stop-undecided",
+    check: "c-held-status-view",
+    procedure:
+      "S1 to S4: a Stop while F is undecided and G and H wait behind it, Claude Code continued 0.5 s after the press (the press before F's 30 s bound, where G and H are plain queued lines)",
+    hooks:
+      "no: Claude Code is frozen from before F's handoff to 0.5 s after the press, and the claims are of the bridge's Stop and what the view shows of it",
+    run: heldStopUndecided,
+  },
+  {
+    name: "held-unlisted",
+    check: "c-held-status-view",
+    procedure:
+      "Unlisted, and L-reason's card: F undecided, G handed over past it and H held behind G; the session stopped cleanly, suspended, and only unlisted, past the gone deadline and a quick resume",
+    hooks: "no: Claude Code is frozen through every held claim, and the resume's is the bridge's",
+    run: heldUnlisted,
+  },
+  {
+    name: "held-stale",
+    check: "c-held-status-view",
+    procedure: "Stale: G re-reported awaiting_take within 30 s of F's take, before G's decision",
+    hooks: "no: F's answer is held at the stand-in while G's claims are read",
+    run: heldStale,
+  },
+  {
+    name: "held-stale-restart",
+    check: "c-held-status-view",
+    procedure:
+      "Stale-restart: a restored held frame, behind an input the restart left owed, reported awaiting_take until its take",
+    hooks: "no: the claims are of the restart's reports, with H's answer held at the stand-in",
+    run: heldStaleRestart,
+  },
+  {
+    name: "stop-queued-cancel",
+    check: "c-held-status-view",
+    procedure:
+      "S5a: F queued behind Claude Code's own background-task turn and G in the bridge's queue, cancelled before the interrupt; repeated behind a person's turn",
+    hooks:
+      "its repeat, by design: a project Stop hook of 8 s keeps F in Claude Code's queue behind a person's turn; the first part's turn is Claude Code's own",
+    run: stopQueuedCancel,
+  },
+  {
+    name: "stop-stall-ahead",
+    check: "c-held-status-view",
+    procedure:
+      "S5a-stall: no G, the store stalled 2 s at the press, Claude Code's own turn ahead of F: real, stall first and capture off (the stand-in arrangement is the bridge's unit row)",
+    hooks: "no: F waits behind Claude Code's own background-task turn",
+    run: stopStallAhead,
+  },
+  {
+    name: "stop-started-frame",
+    check: "c-held-status-view",
+    procedure: "S5b: a frame already started when the Stop comes gets no cancel",
+    hooks: "no: F's answer is held at the stand-in, so its turn runs through the press",
+    run: stopStartedFrame,
+  },
+  {
+    name: "stop-agent-queued",
+    check: "c-held-status-view",
+    procedure: "S5c: a queued agent's message gets no cancel",
+    hooks:
+      "yes, by design: a project Stop hook of 8 s keeps the agent's message in Claude Code's queue, as in stop-writable",
+    run: stopAgentQueued,
+  },
+  {
+    name: "stop-before-read",
+    check: "c-held-status-view",
+    procedure:
+      "S5d: the Stop lands before Claude Code reads F's line, its cancel answers false, and Claude Code drops F at dequeue",
+    hooks: "no: Claude Code is frozen from before F's handoff to 0.5 s after the press",
+    run: stopBeforeRead,
+  },
+  {
+    name: "stop-before-read-start",
+    check: "c-held-status-view",
+    procedure: "S5d-start: F starts before the drop and the bridge dies before F's take is durable",
+    hooks: "no: Claude Code is frozen from before F's handoff to 0.5 s after the press",
+    run: stopBeforeReadStart,
+  },
+  {
+    name: "stop-kill-withdrawal",
+    check: "c-held-status-view",
+    procedure:
+      "S5e: kills before and after F's withdrawal record is durable, and one with the restart's read failing (the saved line G's part is the bridge's unit row)",
+    hooks: "no: F waits behind Claude Code's own background-task turn, held at the stand-in",
+    run: stopKillWithdrawal,
+  },
+  {
+    name: "stop-kill-response",
+    check: "c-held-status-view",
+    procedure:
+      "S5e-response: S5e's first kill with Claude Code's own turn's model response begun before the Stop",
+    hooks: "no: F waits behind Claude Code's own background-task turn, its answer stalled",
+    run: stopKillResponse,
+  },
+  {
+    name: "stop-agent-behind",
+    check: "c-held-status-view",
+    procedure:
+      "S5f: an agent's message behind a queued F; and decision 14(b)'s coalesced part, F queued beside Claude Code's own task notice",
+    hooks:
+      "its coalesced part, by design: a project Stop hook of 8 s keeps F and the task notice in Claude Code's queue; the first part waits behind Claude Code's own turn",
+    run: stopAgentBehind,
+  },
+  {
+    name: "stop-check",
+    check: "c-held-status-view",
+    procedure:
+      "Stop-check: a prompt_check result naming the Send with a Stop pending, and repeated with none",
+    hooks:
+      "yes, by design: the person's UserPromptSubmit hook holds F's prompt check, beside the role plugin's, which fails at once",
+    run: stopCheck,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -493,6 +622,25 @@ const CONTROLS: Record<string, string[]> = {
   "held-event-ignored": ["held-event"],
   "gone-ends-unread": ["gone-replied"],
   "gone-ends-taken": ["gone-taken-unsaved"],
+  "stop-plain-interrupt": [
+    "held-stop-undecided",
+    "stop-queued-cancel",
+    "stop-stall-ahead",
+    "stop-before-read",
+    "stop-agent-behind",
+  ],
+  "unlisted-not-delivered": ["held-unlisted"],
+  "stale-keeps-behind": ["held-stale"],
+  "restored-behind-undecided": ["held-stale-restart"],
+  "own-turn-result-ends-step": ["stop-stall-ahead"],
+  "hands-over-behind-queued": ["stop-agent-behind"],
+  "names-on-cancel-false": ["stop-started-frame"],
+  "cancels-agent-message": ["stop-agent-queued"],
+  "ignores-cancelled-state": ["stop-before-read"],
+  "intent-is-withdrawal": ["stop-before-read-start", "stop-kill-withdrawal"],
+  "names-before-withdrawal-record": ["stop-kill-withdrawal"],
+  "restart-withdraws-despite-response": ["stop-kill-response"],
+  "stop-check-not-taken": ["stop-check"],
 };
 
 function flag(args: string[], name: string): string | undefined {
