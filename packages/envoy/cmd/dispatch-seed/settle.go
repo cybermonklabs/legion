@@ -227,12 +227,12 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 }
 
-// taskProgressOwedSettled deletes the rows of task_progress_owed whose issue's count is current
-// (docs.TaskProgressDrift): the issue inserts' trigger (20261217042208) owes each issue the seed
-// writes, since its spec comes in a later transaction, and the spec's writer then records the
-// count and its stamp, which leaves the issue owed and its count current. A server's loop would
-// read each such issue's spec once and delete its row. A row whose issue is still drift stays, for
-// checkNoOwedWork to refuse.
+// taskProgressOwedSettled deletes every row of task_progress_owed whose issue's count is current
+// (docs.TaskProgressDrift), or whose issue is gone: the issue inserts' trigger (20261217042208) owes
+// each issue the seed writes, since its spec comes in a later transaction, and the spec's writer then
+// records the count and its stamp, which leaves the issue owed and its count current. A server's
+// loop would read each such issue's spec once and delete its rows, however many owe it. A row whose
+// issue is still drift stays, for checkNoOwedWork to refuse.
 const taskProgressOwedSettled = `
 	delete from task_progress_owed o
 	where not exists (select 1 from issues i where i.key = o.issue_key and ` + docs.TaskProgressDrift + `)`
@@ -324,9 +324,9 @@ const staleExcerptCountsBeforeFreshness = `
 const searchItemsOwed = `select count(*) from search_items_queue`
 
 // taskProgressOwed is the issues owed their task count, each of which a server's loop would count
-// (docs.Service.RunTaskProgressReconciliation), a statement of its own for the same reason as
-// searchItemsOwed (seedRun.taskProgressOwed).
-const taskProgressOwed = `select count(*) from task_progress_owed`
+// (docs.Service.RunTaskProgressReconciliation) however many rows owe it, a statement of its own for
+// the same reason as searchItemsOwed (seedRun.taskProgressOwed).
+const taskProgressOwed = `select count(distinct issue_key) from task_progress_owed`
 
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),

@@ -93,17 +93,23 @@ func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, mark
 	return recordTaskProgress(ctx, tx, artifactID, progress)
 }
 
-// latestPrimaryVersion is the number of the latest version of issue i's primary document, in a
-// query whose `from issues i` is in scope: the greatest artifact_versions.number of that document,
-// or 0 for an issue whose document has no version row, which a count taken from no version
-// matches. The drift predicate and the reconciliation's batch both read it, so the two never
-// disagree on which version a count names; the owing triggers (migration 20261217042206) spell
-// the same read.
-const latestPrimaryVersion = `(
-	select coalesce(max(v.number), 0)
-	from artifacts a join artifact_versions v on v.artifact_id = a.id
-	where a.issue_key = i.key and a.is_primary
-)`
+// latestPrimaryVersion is the number of the latest version of the primary document of the issue
+// whose key is i.key, in a query where i is in scope: that document's greatest
+// artifact_versions.number, or 0 for an issue whose document has no version row, which a count
+// taken from no version matches. It reads each of two tables through one index probe, so it costs
+// the same for a document of one version as for one of thousands: the primary document's id through
+// the unique partial index artifacts_one_primary, which also holds the scalar subquery to one row,
+// and its newest version through the unique (artifact_id, number) index, read from the top and
+// stopped at its first row. A max() over a join of the two tables would read every version of the
+// document, since Postgres reads a min or max through an index only of one table. The drift
+// predicate, the reconciliation's snapshot and its publish all read it, so they never disagree on
+// which version a count names; the owing trigger function (migration 20261217042206) spells the
+// same read.
+const latestPrimaryVersion = `coalesce((
+	select v.number from artifact_versions v
+	where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
+	order by v.number desc limit 1
+), 0)`
 
 // TaskProgressDrift is the issues whose stored task count is not this build's count of their
 // primary document's latest version, as a parenthesised predicate on `issues i`: a count that
@@ -250,40 +256,60 @@ func flagOnWake(ctx context.Context, wake <-chan struct{}, flag *atomic.Bool) <-
 	return flagged
 }
 
-// taskProgressOweBatch is the most stamps of another rule one transaction of the step that owes
-// them reads (oweOtherRules).
+// taskProgressOweBatch is the most issues one transaction of the step that owes the stamps of
+// another rule owes (oweOtherRules).
 const taskProgressOweBatch = 1000
 
-// taskProgressOweOtherRules owes every issue whose count a stamp of another rule than $1
-// (TaskProgressRule) vouches for. It reads the stamps as two ranges of their rule, below and above
-// $1, which the index of migration 20261217042205 serves, so it is two probes that find nothing
-// while every stamp names $1; `rule <> $1` would read every stamp. A stamp has no foreign key, so
-// the join leaves out one whose issue is gone. It owes the issues in key order.
+// taskProgressOweOtherRules owes, in key order after the key $1, at most $2 issues whose count a
+// stamp of another rule than TaskProgressRule vouches for and that no row of task_progress_owed owes
+// already, and answers how many it owed and the last key it owed, or the empty text. It reads the
+// stamps as two ranges of their rule, below and above this build's, which the index of migration
+// 20261217042205 serves, so it is two probes that find nothing while every stamp names this build's
+// rule; `rule <> ...` would read every stamp. The rule is written into the statement rather than
+// bound, so the planner weighs those ranges by the stamps' statistics in every plan, the generic
+// one included. A stamp has no foreign key, so the join leaves out one whose issue is gone.
 const taskProgressOweOtherRules = `
-	insert into task_progress_owed (issue_key)
-	select r.issue_key from issue_task_progress_rules r join issues i on i.key = r.issue_key
-	where r.rule < $1 or r.rule > $1
-	order by r.issue_key
-	on conflict (issue_key) do nothing`
+	with owed as (
+		insert into task_progress_owed (issue_key)
+		select r.issue_key from issue_task_progress_rules r join issues i on i.key = r.issue_key
+		where (r.rule < '` + TaskProgressRule + `' or r.rule > '` + TaskProgressRule + `')
+		  and r.issue_key > $1
+		  and not exists (select 1 from task_progress_owed o where o.issue_key = r.issue_key)
+		order by r.issue_key
+		limit $2
+		returning issue_key
+	)
+	select count(*), coalesce(max(issue_key), '') from owed`
 
-// oweOtherRules runs taskProgressOweOtherRules in a bounded transaction of its own
-// (runTaskProgressTransaction), logs how many issues it owed where it owed any, and reports
-// whether it ran; a failure is logged, and the caller runs it again on its next pass.
+// oweOtherRules runs taskProgressOweOtherRules in batches, each in a bounded transaction of its own
+// (runTaskProgressTransaction) from the last key the batch before it owed, until a batch owes fewer
+// issues than it may; logs how many issues it owed where it owed any; and reports whether every
+// batch ran. A failure is logged, the batches before it stay committed, and the caller runs the step
+// again on its next pass, which skips the issues they owed.
 func (s *Service) oweOtherRules(ctx context.Context) bool {
+	batch := s.taskProgressTest.oweBatchInForce()
 	var owed int64
-	err := s.runTaskProgressTransaction(ctx, "owe", 0, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, taskProgressOweOtherRules, TaskProgressRule)
+	after := ""
+	for {
+		var taken int64
+		var last string
+		err := s.runTaskProgressTransaction(ctx, "owe", batch, func(ctx context.Context, tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, taskProgressOweOtherRules, after, batch).Scan(&taken, &last); err != nil {
+				return fmt.Errorf("owe the issues another rule's stamp vouches for: %w", err)
+			}
+			return nil
+		})
 		if err != nil {
-			return fmt.Errorf("owe the issues another rule's stamp vouches for: %w", err)
+			if ctx.Err() == nil {
+				s.log().Error("dispatch: issue task progress reconciliation could not owe the counts another rule stamped", "error", err)
+			}
+			return false
 		}
-		owed = tag.RowsAffected()
-		return nil
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: issue task progress reconciliation could not owe the counts another rule stamped", "error", err)
+		owed += taken
+		if taken < int64(batch) {
+			break
 		}
-		return false
+		after = last
 	}
 	if owed > 0 {
 		s.log().Info("dispatch: owed the issue task counts another rule stamped", "issues", owed)
@@ -310,18 +336,18 @@ const (
 var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Cap: taskProgressPassRetryCeiling}
 
 // ReconcileTaskProgress runs one reconciliation pass: batches (reconcileTaskProgressBatch) over
-// task_progress_owed in owed_at order from a cursor, until no owed issue it can lock and record
-// remains. A batch whose snapshot was full moves the cursor past its last issue and goes straight
-// to the next batch: each issue it passed it wrote, or found current, or left owed because another
-// writer held it or moved its version after the snapshot. A batch that reached the end of the owed
-// issues ends the pass where its publish found none owed anywhere, behind the cursor included;
-// where it found some, the pass retries from the first owed issue after a backoff. A batch that
-// failed - a bound that ended one of its transactions, a lock it could not take in time, a failure
-// of the database - wrote and deleted nothing, so the cursor stays where it was and the batch after
-// it reads half as many issues, down to one, after a backoff. Each retry counts against
-// taskProgressPassRetries, and an issue that fails alone is logged, as every failed batch is, and
-// stays owed for a later pass. It reports whether it gave up with an owed issue left; a pass ctx
-// ended reports none.
+// the issues task_progress_owed owes, in the order of each issue's first owed row, from a cursor,
+// until no owed issue it can lock and record remains. A batch whose snapshot was full moves the
+// cursor past its last issue and goes straight to the next batch: each issue it passed it wrote,
+// or found current or gone, or left owed because another writer held it or moved its version after
+// the snapshot. A batch that reached the end of the owed issues ends the pass where its publish
+// found none owed anywhere, behind the cursor included; where it found some, the pass retries from
+// the first owed issue after a backoff. A batch that failed - a bound that ended one of its
+// transactions, a lock it could not take in time, a failure of the database - wrote and deleted
+// nothing, so the cursor stays where it was and the batch after it reads half as many issues, down
+// to one, after a backoff. Each retry counts against taskProgressPassRetries, and an issue that
+// fails alone is logged, as every failed batch is, and stays owed for a later pass. It reports
+// whether it gave up with an owed issue left; a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 	ctx = store.WithTransactionTracking(ctx)
 	counted, retries := 0, 0
@@ -376,11 +402,12 @@ pass:
 	return driftLeft
 }
 
-// taskProgressCursor is where a pass stands in task_progress_owed's order: the owed_at and the key
-// of the last issue a full batch read. The zero cursor stands before the first owed issue.
+// taskProgressCursor is where a pass stands in the order of the owed issues: the id of the first
+// row that owes the last issue a full batch read, and that issue's key. The zero cursor stands
+// before the first owed issue, since every id is positive.
 type taskProgressCursor struct {
-	owedAt time.Time
-	key    string
+	first int64
+	key   string
 }
 
 // taskProgressBatchResult is what one batch did: the keys its snapshot read, in owed order, the
@@ -396,12 +423,14 @@ type taskProgressBatchResult struct {
 // reconcileTaskProgressBatch counts one batch of at most page owed issues after the cursor after,
 // in three phases, none of which waits, parses or backs off while a transaction is open:
 //   - the snapshot (snapshotTaskProgress), one short transaction that reads the owed issues, each
-//     with its primary document's latest version number and markdown, and takes no owner lock;
+//     with the rows that owe it and its primary document's latest version number and markdown, and
+//     takes no owner lock;
 //   - the count (countTaskProgress), with no transaction and no owner lock open;
 //   - the publish (publishTaskProgress), one short transaction that tries each issue's owner lock,
 //     writes the counts and stamps of the issues it took that are still drift at the version the
-//     snapshot read, deletes the owed row of each issue it took that is no longer drift, and leaves
-//     every other one owed, for the next pass or for the writer that moved it.
+//     snapshot read, deletes the rows the snapshot read of each issue it took that it wrote or found
+//     no longer drift or gone, and leaves every other row owed, for the next pass or for the writer
+//     that moved it.
 //
 // Each transaction is bounded (taskProgressBounds), and a failure of either writes nothing.
 func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after taskProgressCursor, page int) (taskProgressBatchResult, error) {
@@ -415,7 +444,7 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after taskProg
 		return result, nil
 	}
 	last := snapshot[len(snapshot)-1]
-	result.last = taskProgressCursor{owedAt: last.owedAt, key: last.key}
+	result.last = taskProgressCursor{first: last.first, key: last.key}
 	s.taskProgressTest.count(ctx, result.keys)
 	written, remaining, err := s.publishTaskProgress(ctx, s.countTaskProgress(snapshot))
 	if err != nil {
@@ -425,46 +454,56 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after taskProg
 	return result, nil
 }
 
-// taskProgressIssue is one issue of a snapshot, and the count taken of it: when it was owed, its
-// key, the latest version of its primary document, that version's markdown (empty where it holds
-// none), and the count the count phase takes of that markdown.
+// taskProgressIssue is one issue of a snapshot, and the count taken of it: the id of its first owed
+// row, its key, the ids of every row that owed it when the snapshot read, the latest version of its
+// primary document, that version's markdown (empty where it holds none or the issue is gone), and
+// the count the count phase takes of that markdown.
 type taskProgressIssue struct {
-	owedAt   time.Time
+	first    int64
 	key      string
+	owedRows []int64
 	version  int
 	markdown string
 	progress pmdoc.TaskProgress
 }
 
-// taskProgressSnapshot reads at most $3 owed issues after the cursor ($1, $2), in owed_at order
-// (the index task_progress_owed_owed_at), each with the latest version of its primary document and
-// the markdown of its newest version that holds markdown, or the empty text. It reads no drift: the
-// publish tests it under the owner locks, and an owed issue a writer has counted since it was owed
-// costs one markdown read before the publish deletes its row.
+// taskProgressSnapshot reads at most $3 owed issues after the cursor ($1, $2), each once however
+// many rows owe it, in the order of its first owed row: that row's id, the issue's key, the ids of
+// every row that owes it, the latest version of its primary document, and the markdown of its newest
+// version that holds markdown, or the empty text. It reads the documents by the owed key and reads
+// no row of issues, so an owed issue that is gone is read too, with no version and no markdown, and
+// the publish deletes its rows. It reads no drift: the publish tests it under the owner locks, and
+// an owed issue a writer has counted since it was owed costs one markdown read before the publish
+// deletes its rows. The owed issues are named i, as the issues are where latestPrimaryVersion reads.
 const taskProgressSnapshot = `
-	select o.owed_at, i.key, ` + latestPrimaryVersion + `,
+	select i.first, i.key, i.owed, ` + latestPrimaryVersion + `,
 	       coalesce((
 	         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
 	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
 	         order by v.number desc limit 1
 	       ), '')
-	from task_progress_owed o join issues i on i.key = o.issue_key
-	where (o.owed_at, o.issue_key) > ($1::timestamptz, $2::text)
-	order by o.owed_at, o.issue_key
-	limit $3`
+	from (
+		select o.issue_key as key, min(o.id) as first, array_agg(o.id order by o.id) as owed
+		from task_progress_owed o
+		group by o.issue_key
+		having (min(o.id), o.issue_key) > ($1::bigint, $2::text)
+		order by min(o.id), o.issue_key
+		limit $3
+	) i
+	order by i.first, i.key`
 
 // snapshotTaskProgress is a batch's snapshot: taskProgressSnapshot in a transaction of its own,
 // whose rows are read whole and closed before it commits.
 func (s *Service) snapshotTaskProgress(ctx context.Context, after taskProgressCursor, page int) ([]taskProgressIssue, error) {
 	var snapshot []taskProgressIssue
 	err := s.runTaskProgressTransaction(ctx, "snapshot", page, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, taskProgressSnapshot, after.owedAt, after.key, page)
+		rows, err := tx.Query(ctx, taskProgressSnapshot, after.first, after.key, page)
 		if err != nil {
 			return fmt.Errorf("list owed issue task counts: %w", err)
 		}
 		snapshot, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskProgressIssue, error) {
 			var issue taskProgressIssue
-			err := row.Scan(&issue.owedAt, &issue.key, &issue.version, &issue.markdown)
+			err := row.Scan(&issue.first, &issue.key, &issue.owedRows, &issue.version, &issue.markdown)
 			return issue, err
 		})
 		if err != nil {
@@ -499,14 +538,16 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 
 // taskProgressPublish writes the counts $3 of $4 at the versions $2 onto the issues $1 whose
 // primary document's latest version is still that version and whose count is still drift, stamps
-// each of them (stampTaskProgress), and deletes the owed row of each issue of $1 it wrote or whose
-// count is no longer drift, in one statement that answers the keys it stamped. Every part of it
-// reads one snapshot, so an issue it did not write is no longer drift only where another writer
-// counted it before that snapshot; one whose version moved after the batch's snapshot, with no
-// count, stays drift and keeps its row. It runs under the caller's owner locks of every issue of
-// $1, so no writer that takes them moves an issue between the parts. It runs no separate locking
-// select: its update takes the rows' locks, and an update of a row another transaction holds
-// without that lock waits for the row at most the transaction's lock_timeout.
+// each of them (stampTaskProgress), and deletes each owed row of $5, the rows the snapshot read of
+// the issues of $1, whose issue it wrote, or whose issue's count is no longer drift or whose issue
+// is gone, in one statement that answers the keys it stamped. A row that committed after the
+// snapshot is not of $5, and stays for the next pass. Every part of the statement reads one
+// snapshot, so an issue it did not write is no longer drift only where another writer counted it
+// before that snapshot; one whose version moved after the batch's snapshot, with no count, stays
+// drift and keeps its rows. It runs under the caller's owner locks of every issue of $1, so no
+// writer that takes them moves an issue between the parts. It runs no separate locking select: its
+// update takes the rows' locks, and an update of a row another transaction holds without that lock
+// waits for the row at most the transaction's lock_timeout.
 const taskProgressPublish = `
 	with batch(key, version, done, total) as (
 		select * from unnest($1::text[], $2::int[], $3::int[], $4::int[])
@@ -519,8 +560,8 @@ const taskProgressPublish = `
 	), stamped as (` + stampTaskProgress + `
 		returning r.issue_key
 	), settled as (
-		delete from task_progress_owed o using batch b
-		where o.issue_key = b.key
+		delete from task_progress_owed o
+		where o.id = any($5::bigint[])
 		  and (o.issue_key in (select key from counted)
 		       or not exists (select 1 from issues i where i.key = o.issue_key and ` + TaskProgressDrift + `))
 	)
@@ -534,11 +575,12 @@ const taskProgressRemaining = `select exists(select 1 from task_progress_owed)`
 // each counted issue without waiting (store.TryLockOwners, the advisory form of `for no key update
 // skip locked`, which beside an earlier build in the fleet tries the owners' rows that way too), so
 // an issue another writer holds stays owed for the next pass; then writes the counts and stamps of
-// the issues it took and deletes their owed rows in one statement (taskProgressPublish), which
-// leaves out an issue whose version moved, or whose count another writer recorded, after the
-// snapshot, and keeps the row of one still drift; then reads whether any issue is still owed
-// (taskProgressRemaining); and commits. After its begin it runs those four statements, and one more
-// where TryLockOwners takes owner rows beside an earlier build. It answers the keys it wrote.
+// the issues it took and deletes the owed rows the snapshot read of them in one statement
+// (taskProgressPublish), which leaves out an issue whose version moved, or whose count another
+// writer recorded, after the snapshot, and keeps the rows of one still drift; then reads whether
+// any issue is still owed (taskProgressRemaining); and commits. After its begin it runs those four
+// statements, and one more where TryLockOwners takes owner rows beside an earlier build. It answers
+// the keys it wrote.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))
@@ -559,15 +601,17 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 			versions := make([]int, 0, len(taken))
 			done := make([]int, 0, len(taken))
 			total := make([]int, 0, len(taken))
+			var owedRows []int64
 			for _, issue := range counted {
 				if held[issue.key] {
 					keys = append(keys, issue.key)
 					versions = append(versions, issue.version)
 					done = append(done, issue.progress.Done)
 					total = append(total, issue.progress.Total)
+					owedRows = append(owedRows, issue.owedRows...)
 				}
 			}
-			rows, err := tx.Query(ctx, taskProgressPublish, keys, versions, done, total)
+			rows, err := tx.Query(ctx, taskProgressPublish, keys, versions, done, total, owedRows)
 			if err != nil {
 				return fmt.Errorf("record owed issues' task progress: %w", err)
 			}
@@ -578,6 +622,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err := tx.QueryRow(ctx, taskProgressRemaining).Scan(&remaining); err != nil {
 			return fmt.Errorf("check for owed issue task counts left: %w", err)
 		}
+		s.taskProgressTest.written(ctx, tx.Conn().PgConn().PID())
 		return nil
 	})
 	if err != nil {
@@ -644,7 +689,7 @@ func (b taskProgressBounds) beginQuery() string {
 // taskProgressTransaction is what a test is told of one transaction the reconciliation opened,
 // once it has ended (taskProgressTest.afterTransaction): its phase ("snapshot", "publish", or
 // "owe" for the step that owes the stamps of other rules), the issues it read or wrote for (the
-// snapshot's limit, the publish's counted issues, 0 for the step), its backend (0 where it never
+// snapshot's limit, the publish's counted issues, the step's batch), its backend (0 where it never
 // began), the moments by this process's clock just before its begin and just after its end, and
 // what it answered.
 type taskProgressTransaction struct {
@@ -698,10 +743,11 @@ func (s *Service) runTaskProgressTransaction(
 // when set, replaces taskProgressRetryFirst as the loop's first retry wait, bounds, when set,
 // replaces taskProgressLimits, and oweBatch, when set, replaces taskProgressOweBatch. inCount runs
 // in a batch's count phase, once its snapshot has committed and before it counts, with no
-// transaction and no owner lock of the batch open, and inPublish in its publish transaction, on
-// that transaction's backend, between the owner locks and the write: a test parks the batch in
-// either. afterTransaction is told of each transaction the reconciliation opened once it has
-// ended. waiting is told each time the loop is about to wait (duty.WokenLoop.Waiting), and
+// transaction and no owner lock of the batch open; inPublish in its publish transaction, on that
+// transaction's backend, between the owner locks and the write; and publishWritten in the same
+// transaction after its write and its read of what is left, before its commit: a test parks the
+// batch in any of them. afterTransaction is told of each transaction the reconciliation opened once
+// it has ended. waiting is told each time the loop is about to wait (duty.WokenLoop.Waiting), and
 // rulesOwed each time the loop has owed the stamps of other rules (oweOtherRules).
 type taskProgressTest struct {
 	firstRetry       time.Duration
@@ -709,6 +755,7 @@ type taskProgressTest struct {
 	oweBatch         int
 	inCount          func(ctx context.Context, keys []string)
 	inPublish        func(ctx context.Context, pid uint32)
+	publishWritten   func(ctx context.Context, pid uint32)
 	afterTransaction func(taskProgressTransaction)
 	waiting          func(at time.Time, ok bool)
 	rulesOwed        func()
@@ -752,6 +799,12 @@ func (t *taskProgressTest) count(ctx context.Context, keys []string) {
 func (t *taskProgressTest) publish(ctx context.Context, pid uint32) {
 	if t != nil && t.inPublish != nil {
 		t.inPublish(ctx, pid)
+	}
+}
+
+func (t *taskProgressTest) written(ctx context.Context, pid uint32) {
+	if t != nil && t.publishWritten != nil {
+		t.publishWritten(ctx, pid)
 	}
 }
 

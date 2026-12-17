@@ -207,10 +207,10 @@ func requireUncounted(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// taskOwedKeys is every issue key task_progress_owed holds, in key order.
+// taskOwedKeys is every issue key task_progress_owed holds, each once, in key order.
 func taskOwedKeys(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select issue_key from task_progress_owed order by issue_key`)
+	rows, err := database.Pool.Query(context.Background(), `select distinct issue_key from task_progress_owed order by issue_key`)
 	if err != nil {
 		t.Fatalf("read the owed issues: %v", err)
 	}
@@ -221,12 +221,86 @@ func taskOwedKeys(t *testing.T, database *store.Store) []string {
 	return keys
 }
 
-// requireTaskOwed fails unless task_progress_owed holds exactly keys, in key order.
+// requireTaskOwed fails unless the issues task_progress_owed owes are exactly keys, in key order,
+// however many rows owe each.
 func requireTaskOwed(t *testing.T, database *store.Store, what string, keys ...string) {
 	t.Helper()
 	if got := taskOwedKeys(t, database); !slices.Equal(got, keys) {
-		t.Fatalf("%s task_progress_owed holds %v, want %v", what, got, keys)
+		t.Fatalf("%s task_progress_owed owes %v, want %v", what, got, keys)
 	}
+}
+
+// taskOwedRowsOf is the id of every row of task_progress_owed that owes issue key, in id order.
+func taskOwedRowsOf(ctx context.Context, database *store.Store, key string) ([]int64, error) {
+	rows, err := database.Pool.Query(ctx, `select id from task_progress_owed where issue_key = $1 order by id`, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the owed rows of %s: %w", key, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the owed rows of %s: %w", key, err)
+	}
+	return ids, nil
+}
+
+// oweAgain appends a row to task_progress_owed that owes issue key, as an owing trigger, the
+// migration that owed the drift standing before them, or another process's step that owes the
+// stamps of another rule writes one, and answers its id.
+func oweAgain(t *testing.T, database *store.Store, key string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`insert into task_progress_owed (issue_key) values ($1) returning id`, key).Scan(&id); err != nil {
+		t.Fatalf("owe %s again: %v", key, err)
+	}
+	return id
+}
+
+// seedCountedIssues commits issues TP-1 to TP-<n> in one transaction, each with a primary document
+// whose version 1 is oneOfTwo, counted 1 of 2 at that version and stamped by this build's rule, so
+// none is drift and the commit owes none, and reads the statistics of the tables the reconciliation
+// reads, as a database that has served a while holds them. It answers the keys.
+func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for _, step := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"create the project", `insert into projects (key, name, default_assignee) values ('TP', 'Task progress', 'alice') on conflict (key) do nothing`, nil},
+		{"create the issues", `
+			insert into issues (key, project_key, number, title, created_by, rank, tasks_done, tasks_total, tasks_version)
+			select 'TP-' || g, 'TP', g, 'Issue', '{"kind":"user","id":"alice"}', 'U', 1, 2, 1 from generate_series(1, $1::int) g`, []any{n}},
+		{"create their primary documents", `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select 'TP-' || g, 'TP', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from generate_series(1, $1::int) g`, []any{n}},
+		{"write version 1 of each", `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, $1, '[]' from artifacts a where a.project_key = 'TP' and a.is_primary`, []any{oneOfTwo}},
+		{"stamp each count", `
+			insert into issue_task_progress_rules (issue_key, counted_version, rule)
+			select 'TP-' || g, 1, $2 from generate_series(1, $1::int) g`, []any{n, TaskProgressRule}},
+	} {
+		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the counted issues: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
+		t.Fatalf("read the statistics of the counted issues: %v", err)
+	}
+	keys := make([]string, n)
+	for index := range keys {
+		keys[index] = fmt.Sprintf("TP-%d", index+1)
+	}
+	return keys
 }
 
 // rowXmin is the transaction that last wrote the row of table whose column holds key.
@@ -974,17 +1048,24 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 // loopMark marks the context of a loop whose statements a markedStatements keeps.
 type loopMark struct{}
 
-// markedStatements is a pgx tracer that keeps the SQL of each statement whose context carries
-// loopMark, in the order they started.
+// loopStatement is one statement a markedStatements kept: its SQL and the arguments it was sent
+// with.
+type loopStatement struct {
+	sql  string
+	args []any
+}
+
+// markedStatements is a pgx tracer that keeps each statement whose context carries loopMark, with
+// its arguments, in the order they started.
 type markedStatements struct {
-	mu  sync.Mutex
-	sql []string
+	mu   sync.Mutex
+	sent []loopStatement
 }
 
 func (m *markedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if ctx.Value(loopMark{}) != nil {
 		m.mu.Lock()
-		m.sql = append(m.sql, data.SQL)
+		m.sent = append(m.sent, loopStatement{sql: data.SQL, args: slices.Clone(data.Args)})
 		m.mu.Unlock()
 	}
 	return ctx
@@ -992,28 +1073,152 @@ func (m *markedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (m *markedStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (m *markedStatements) statements() []string {
+func (m *markedStatements) statements() []loopStatement {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.sql)
+	return slices.Clone(m.sent)
 }
 
-// With nothing owed the loop sends no statement. Three issues are counted and stamped before it
-// starts; over an hour of its clock after its boot round it sends no statement at all, where the
-// boot round sent its own and the round a wake runs after the hour sends its own too. The loop
-// runs on a fake clock (Deps.Clock), so the hour passes when the test moves it, and its pool's
-// tracer keeps each statement whose context carries the loop's mark, so what it keeps is what the
-// loop sent. A loop that armed a timer the hour passes, rather than resting, runs a pass the move
-// does not wait for, so the test then waits for the loop's next wait before it reads the hour.
+// explainedStatement is a statement a passExplainer explained: the hook it was explained at, its
+// SQL, and its plan as it ran.
+type explainedStatement struct {
+	at, sql string
+	plan    explainedPlan
+}
+
+// passExplainer runs `explain (analyze, buffers)` of each statement a loop sends, once armed, on
+// the test's own pool inside a transaction it rolls back, at the first hook of the loop after the
+// statement was sent (explainSent): the batch's count phase, its publish between the owner locks and
+// the write, the end of each of its transactions, and the loop's wait. The database then holds the
+// state the statement read, or the state its own transaction left. It skips only the
+// statements that open and end a transaction (control).
+type passExplainer struct {
+	database *store.Store
+	recorder *markedStatements
+	control  map[string]bool
+	armed    atomic.Bool
+
+	mu        sync.Mutex
+	next      int
+	explained []explainedStatement
+	failures  []error
+}
+
+// arm makes the explainer explain every statement the loop sends from now on.
+func (e *passExplainer) arm() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.next = len(e.recorder.statements())
+	e.armed.Store(true)
+}
+
+// explainSent explains, once armed, every statement sent since the last call, at the hook at.
+func (e *passExplainer) explainSent(at string) {
+	if !e.armed.Load() {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sent := e.recorder.statements()
+	for _, statement := range sent[e.next:] {
+		if e.control[statement.sql] {
+			continue
+		}
+		plan, err := explainAnalyzed(e.database, statement)
+		if err != nil {
+			e.failures = append(e.failures, fmt.Errorf("explain at %s %q: %w", at, statement.sql, err))
+			continue
+		}
+		e.explained = append(e.explained, explainedStatement{at: at, sql: statement.sql, plan: plan})
+	}
+	e.next = len(sent)
+}
+
+// since answers what the explainer explained from the first'th statement it explained on, and
+// the failures of its explains.
+func (e *passExplainer) since(first int) ([]explainedStatement, []error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.explained[first:]), slices.Clone(e.failures)
+}
+
+// count is how many statements the explainer has explained.
+func (e *passExplainer) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.explained)
+}
+
+// explainAnalyzed runs statement under `explain (analyze, buffers, format json)`, with the
+// arguments it was sent with, in a transaction of database's pool that it rolls back, so the
+// statement runs as it ran and writes nothing that stays.
+func explainAnalyzed(database *store.Store, statement loopStatement) (explainedPlan, error) {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return explainedPlan{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var plan explainedPlan
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&plan.text); err != nil {
+		return explainedPlan{}, err
+	}
+	var explained []struct {
+		Plan planNode `json:"Plan"`
+	}
+	if err := json.Unmarshal([]byte(plan.text), &explained); err != nil || len(explained) != 1 {
+		return explainedPlan{}, fmt.Errorf("read the plan: %v: %s", err, plan.text)
+	}
+	plan.root = explained[0].Plan
+	return plan, nil
+}
+
+// rowsRead is how many rows of table every scan of it in the plan examined as it ran, each scan's
+// rows answered and removed by its filter and its recheck, over every loop of it, and the scans
+// that read them by their node types.
+func (p explainedPlan) rowsRead(table string) (rows float64, scans []string) {
+	p.hasNode(func(node planNode) bool {
+		if node.RelationName == table && strings.HasSuffix(node.NodeType, "Scan") {
+			rows += (node.ActualRows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.ActualLoops
+			scans = append(scans, node.NodeType)
+		}
+		return false
+	})
+	return rows, scans
+}
+
+// relationsRead is every relation a node that ran at least once scanned.
+func (p explainedPlan) relationsRead() []string {
+	var relations []string
+	p.hasNode(func(node planNode) bool {
+		if node.RelationName != "" && node.ActualLoops > 0 && !slices.Contains(relations, node.RelationName) {
+			relations = append(relations, node.RelationName)
+		}
+		return false
+	})
+	slices.Sort(relations)
+	return relations
+}
+
+// No pass reads every issue, whether the loop rests or is woken.
+//
+// A thousand issues are counted and stamped before the loop starts. After its boot round, the
+// loop makes no statement and ends no round over an hour of its clock and more than a minute of
+// the real clock: the loop runs on a fake clock (Deps.Clock), so the hour passes when the test
+// moves it, and a timer of the real clock, as the minute's tick of the reconciliation before the
+// owed table was, is reached only by holding the real clock past it. Its pool's tracer keeps each
+// statement whose context carries the loop's mark, so what it keeps is what the loop sent.
+//
+// Then three of the issues are owed, by versions written with no count, and the loop is woken.
+// Each statement the woken pass sends runs again under `explain (analyze)` at the next hook of the
+// pass (passExplainer), and at the loop's rest, which reaches a statement sent after the last
+// batch. Every scan of issues in those plans examines at most the three owed issues' rows. A wake
+// with nothing owed then sends one statement, which reads task_progress_owed alone.
 func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree, noneOfOne)
-	counter, _ := taskProgressService(t, database)
-	if reconcilePass(t, counter) {
-		t.Fatal("the pass left drift with nothing held")
-	}
-	requireTaskOwed(t, database, "once the seeded issues are counted,")
+	keys := seedCountedIssues(t, database, 1000)
+	requireTaskOwed(t, database, "once the counted issues have committed,")
 
 	recorder := &markedStatements{}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
@@ -1024,8 +1229,27 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		NoCompactionQueue: true,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	// The publish's explain runs while the publish waits between its owner locks and its write, so
+	// the idle bound is off: it judges how long a session idles, which this row does not.
+	bounds := taskProgressLimits
+	bounds.idle = 0
+	explainer := &passExplainer{
+		database: database, recorder: recorder,
+		control: map[string]bool{bounds.beginQuery(): true, "commit": true, "rollback": true},
+	}
 	waits := make(chan loopWait, 64)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
+	recordWait := recordWaits(service, waits)
+	service.taskProgressTest = &taskProgressTest{
+		bounds:           &bounds,
+		inCount:          func(context.Context, []string) { explainer.explainSent("the count phase") },
+		inPublish:        func(context.Context, uint32) { explainer.explainSent("the publish, before its write") },
+		afterTransaction: func(record taskProgressTransaction) { explainer.explainSent("the end of the " + record.phase) },
+		waiting: func(at time.Time, ok bool) {
+			explainer.explainSent("the loop's wait")
+			recordWait(at, ok)
+		},
+	}
+	started := time.Now()
 	loop := runTaskProgressLoopIn(t, context.WithValue(context.Background(), loopMark{}, true), service)
 	var booted loopWait
 	for booted.rounds < 1 {
@@ -1044,26 +1268,64 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	if booted.ok && !booted.at.After(end) {
 		testwait.Receive(t, "the loop's wait after the pass its timer ran", waits)
 	}
+	testwait.Span(t, time.Until(started.Add(time.Minute+5*time.Second)),
+		"a loop at rest leaves no state to wait on; a timer of the real clock, which neither Deps.Clock "+
+			"nor synctest.Wait reaches, the loop talking to Postgres, fires only once its minute has passed; "+
+			"and no later action of the test shows a round it was not woken for")
 	if sent := recorder.statements()[boot:]; len(sent) != 0 {
-		t.Fatalf("an hour of the loop's clock sent %d statements, want none: %q", len(sent), sent)
+		t.Fatalf("an hour of the loop's clock and %s of the real one sent %d statements, want none: %v",
+			time.Since(started).Round(time.Second), len(sent), sent)
 	}
 	if booted.ok {
 		t.Fatalf("after its boot round the loop waits for a timer at %s, want a rest with none", booted.at.Format(time.RFC3339))
 	}
 	if rounds := readWorker(t, service).Rounds; rounds != 1 {
-		t.Fatalf("an hour of the loop's clock ran %d rounds after its boot round, want none", rounds-1)
+		t.Fatalf("an hour of the loop's clock and %s of the real one ran %d rounds after its boot round, want none",
+			time.Since(started).Round(time.Second), rounds-1)
 	}
 
+	owed := keys[:3]
+	for _, key := range owed {
+		appendSpecVersion(t, database, key, 2, twoOfThree)
+	}
+	requireTaskOwed(t, database, "once three versions with no count have committed,", owed...)
+	explainer.arm()
 	loop.wake()
 	if rested := awaitRest(t, waits, "the loop to rest after the round its wake ran"); rested.rounds != 2 {
 		t.Fatalf("once woken the loop rested after %d rounds, want its boot round and the woken one", rested.rounds)
 	}
-	if woken := recorder.statements()[boot:]; len(woken) == 0 {
-		t.Fatal("the tracer kept no statement of the round the wake ran")
+	for _, key := range owed {
+		requireCounted(t, database, key, 2, 3, 2)
 	}
-	requireCounted(t, database, keys[0], 1, 2, 1)
-	requireCounted(t, database, keys[1], 2, 3, 1)
-	requireCounted(t, database, keys[2], 0, 1, 1)
+	woken, failures := explainer.since(0)
+	if len(failures) > 0 {
+		t.Fatalf("explaining the woken pass's statements failed: %v", failures)
+	}
+	if len(woken) == 0 {
+		t.Fatal("the explainer explained no statement of the woken pass")
+	}
+	for _, statement := range woken {
+		if read, scans := statement.plan.rowsRead("issues"); read > float64(len(owed)) {
+			t.Errorf("explained at %s, a statement of the woken pass examined %v rows of issues through %v, want at most the %d owed: %s\n%s",
+				statement.at, read, scans, len(owed), statement.sql, statement.plan.text)
+		}
+	}
+
+	first := explainer.count()
+	loop.wake()
+	if rested := awaitRest(t, waits, "the loop to rest after the round a wake with nothing owed ran"); rested.rounds != 3 {
+		t.Fatalf("woken with nothing owed the loop rested after %d rounds, want 3", rested.rounds)
+	}
+	idle, failures := explainer.since(first)
+	if len(failures) > 0 {
+		t.Fatalf("explaining the statements of the wake with nothing owed failed: %v", failures)
+	}
+	if len(idle) != 1 {
+		t.Fatalf("a wake with nothing owed sent %d statements besides its begin and commit, want the owed table's read alone: %v", len(idle), idle)
+	}
+	if read := idle[0].plan.relationsRead(); !slices.Equal(read, []string{"task_progress_owed"}) {
+		t.Errorf("a wake with nothing owed read %v, want task_progress_owed alone: %s\n%s", read, idle[0].sql, idle[0].plan.text)
+	}
 }
 
 // A count a stamp of another rule vouches for is owed at the loop's boot: no trigger follows a
@@ -1144,9 +1406,10 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 
 // The stamps of another rule are owed in batches, each owed and committed in a transaction of its
 // own, until a batch finds fewer stamps than it may take: a boot whose stamps of another rule
-// outnumber a batch owes every one of them, no transaction owing more than a batch, and its round
-// counts each issue again by this build's rule. The batch is three here
-// (taskProgressTest.oweBatch), and seven issues hold a stamp of another rule. The test reads what
+// outnumber a batch owes every one of them, no transaction owing more than a batch, and an issue
+// that is owed already gets no second row. Its round then counts each issue again by this build's
+// rule. The batch is three here (taskProgressTest.oweBatch), and seven issues hold a stamp of
+// another rule, one of them owed before the loop starts. The test reads how many rows
 // task_progress_owed holds as each owe transaction ends: nothing else writes it during the step.
 func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	t.Parallel()
@@ -1162,6 +1425,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 		stampCount(t, database, key, 1, "an-earlier-rule")
 	}
 	requireTaskOwed(t, database, "after the stamps of another rule,")
+	oweAgain(t, database, keys[0])
 	service, _ := hookedTaskProgressService(t, database, Deps{})
 	var mu sync.Mutex
 	var owedAfter []int
@@ -1190,7 +1454,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	if len(failures) > 0 {
 		t.Fatalf("the owe transactions failed: %v", failures)
 	}
-	before := 0
+	before := 1
 	for index, owed := range owedAfter {
 		if owed-before > batch {
 			t.Errorf("owe transaction %d of %d owed %d issues, want at most a batch of %d", index+1, len(owedAfter), owed-before, batch)
@@ -1198,7 +1462,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 		before = owed
 	}
 	if before != len(keys) {
-		t.Errorf("the owe transactions owed %d issues in all (%v after each), want each of the %d a stamp of another rule vouches for",
+		t.Errorf("the owe transactions left %d rows owed (%v after each), want one for each of the %d issues a stamp of another rule vouches for, the one owed before among them",
 			before, owedAfter, len(keys))
 	}
 	for _, key := range keys {
@@ -1207,12 +1471,18 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	requireTaskOwed(t, database, "after the boot round,")
 }
 
-// planNode is a node of a plan as `explain (format json)` writes it.
+// planNode is a node of a plan as `explain (format json)` writes it, with what `analyze` adds:
+// the rows it answered and its loops, and the rows its filter and its recheck removed, each an
+// average over its loops.
 type planNode struct {
-	NodeType     string     `json:"Node Type"`
-	RelationName string     `json:"Relation Name"`
-	IndexName    string     `json:"Index Name"`
-	Plans        []planNode `json:"Plans"`
+	NodeType                  string     `json:"Node Type"`
+	RelationName              string     `json:"Relation Name"`
+	IndexName                 string     `json:"Index Name"`
+	ActualRows                float64    `json:"Actual Rows"`
+	ActualLoops               float64    `json:"Actual Loops"`
+	RowsRemovedByFilter       float64    `json:"Rows Removed by Filter"`
+	RowsRemovedByIndexRecheck float64    `json:"Rows Removed by Index Recheck"`
+	Plans                     []planNode `json:"Plans"`
 }
 
 // explainedPlan is the plan of one statement, as its nodes and as the text explain wrote.
@@ -1250,11 +1520,13 @@ func (p explainedPlan) scansTable(table string) bool {
 	return p.hasNode(func(node planNode) bool { return node.NodeType == "Seq Scan" && node.RelationName == table })
 }
 
-// owePlan is the plan Postgres runs statement with, prepared with its one parameter, the batch,
-// and run with taskProgressOweBatch under plan_cache_mode mode: force_custom_plan plans it for that
-// value, force_generic_plan for none, as a prepared statement may run from its sixth call on. The
-// prepared statement outlives the transaction, so it is deallocated before the rollback.
-func owePlan(t *testing.T, database *store.Store, mode, statement string) explainedPlan {
+// owePlan is the plan Postgres runs the step that owes the stamps of another rule with
+// (taskProgressOweOtherRules), prepared with its two parameters, the cursor and the batch, and run
+// from the empty cursor with taskProgressOweBatch under plan_cache_mode mode and each of settings:
+// force_custom_plan plans it for those values, force_generic_plan for none, as a prepared
+// statement may run from its sixth call on. The prepared statement outlives the transaction, so it
+// is deallocated before the rollback.
+func owePlan(t *testing.T, database *store.Store, mode string, settings ...string) explainedPlan {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -1262,13 +1534,14 @@ func owePlan(t *testing.T, database *store.Store, mode, statement string) explai
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, step := range []string{"set local plan_cache_mode = " + mode, "prepare owe_plan(int) as " + statement} {
+	steps := append([]string{"set local plan_cache_mode = " + mode}, settings...)
+	for _, step := range append(steps, "prepare owe_plan(text, int) as "+taskProgressOweOtherRules) {
 		if _, err := tx.Exec(ctx, step, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
 	var plan explainedPlan
-	explain := "explain (format json) execute owe_plan(" + strconv.Itoa(taskProgressOweBatch) + ")"
+	explain := "explain (format json) execute owe_plan('', " + strconv.Itoa(taskProgressOweBatch) + ")"
 	if err := tx.QueryRow(ctx, explain, pgx.QueryExecModeSimpleProtocol).Scan(&plan.text); err != nil {
 		t.Fatalf("%s under %s: %v", explain, mode, err)
 	}
@@ -1287,36 +1560,34 @@ func owePlan(t *testing.T, database *store.Store, mode, statement string) explai
 
 // The step that owes the stamps of another rule reads them through the index of the stamps by
 // rule (issue_task_progress_rules_rule, migration 20261217042205), and never the whole table, in
-// each plan Postgres can run its statement with: the custom plan, made for the batch a call binds,
-// and the generic plan, made for no value. The stamps are those of a table outside a roll, every
-// one but a few naming this build's rule, with their statistics read. The control is the same
-// statement reading the stamps through `rule <> ...`, which no btree index serves: the same check
-// finds no scan of the index in either of its plans.
+// each plan Postgres can run its statement with: the custom plan, made for the cursor and the batch
+// a call binds, and the generic plan, made for no value. The database is one outside a roll: five
+// thousand counted issues, every stamp but ten naming this build's rule, with the tables'
+// statistics read. The control plans the same statement with every index scan turned off, which
+// leaves it reading the whole table of stamps: the same check finds that plan's read, so it can
+// fail.
 func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	seedCountedIssues(t, database, 5000)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issue_task_progress_rules (issue_key, counted_version, rule)
-		select 'PLAN-' || g, 1, case when g % 500 = 0 then 'an-earlier-rule' else $1 end
-		from generate_series(1, 5000) g`, TaskProgressRule); err != nil {
-		t.Fatalf("stamp the counts: %v", err)
+		update issue_task_progress_rules set rule = 'an-earlier-rule'
+		where issue_key in (select 'TP-' || g from generate_series(500, 5000, 500) g)`); err != nil {
+		t.Fatalf("stamp ten counts by another rule: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `analyze issue_task_progress_rules`); err != nil {
 		t.Fatalf("read the stamps' statistics: %v", err)
 	}
-	const ranges = `(r.rule < '` + TaskProgressRule + `' or r.rule > '` + TaskProgressRule + `')`
-	if !strings.Contains(taskProgressOweOtherRules, ranges) {
-		t.Fatalf("the step's statement reads the stamps through no %s, which the control replaces: %s", ranges, taskProgressOweOtherRules)
-	}
-	control := strings.Replace(taskProgressOweOtherRules, ranges, `r.rule <> '`+TaskProgressRule+`'`, 1)
+	noIndex := []string{"set local enable_indexscan = off", "set local enable_indexonlyscan = off", "set local enable_bitmapscan = off"}
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		if plan := owePlan(t, database, mode, taskProgressOweOtherRules); !plan.scansIndex("issue_task_progress_rules_rule") ||
+		if plan := owePlan(t, database, mode); !plan.scansIndex("issue_task_progress_rules_rule") ||
 			plan.scansTable("issue_task_progress_rules") {
 			t.Errorf("under %s the step's plan does not read the stamps through issue_task_progress_rules_rule alone: %s", mode, plan.text)
 		}
-		if plan := owePlan(t, database, mode, control); plan.scansIndex("issue_task_progress_rules_rule") {
-			t.Errorf("under %s the control's plan, through rule <>, scans issue_task_progress_rules_rule, so the check cannot fail: %s", mode, plan.text)
+		if plan := owePlan(t, database, mode, noIndex...); plan.scansIndex("issue_task_progress_rules_rule") ||
+			!plan.scansTable("issue_task_progress_rules") {
+			t.Errorf("under %s with no index scan the control's plan still reads the stamps through issue_task_progress_rules_rule, or not the whole table, so the check cannot fail: %s", mode, plan.text)
 		}
 	}
 }
@@ -1371,9 +1642,10 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 // so it leaves nothing settled owed and nothing owed settled. The backup is a consistent snapshot
 // in which one issue is owed and its count stale, beside one counted; the loop then counts the
 // stale one; the restore puts every table the drift reads back as the backup held it - the counts
-// of issues, issue_task_progress_rules and task_progress_owed rewritten, and the artifacts and
-// versions found as they were, since a count writes neither; and once the loop boots again no
-// issue is drift and nothing is owed.
+// of issues, issue_task_progress_rules and task_progress_owed rewritten, the owed rows with the
+// ids they held, and the artifacts and versions found as they were, since a count writes neither;
+// and once the loop boots again no issue is drift and nothing is owed. The loop runs on wakes of the
+// test's own that nothing signals, so its boot round alone counts what the restore owed.
 func TestARestoreThatRewindsTheOwedTableLeavesNoDrift(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1405,7 +1677,7 @@ func TestARestoreThatRewindsTheOwedTableLeavesNoDrift(t *testing.T) {
 	exec("take the backup",
 		`create table backup_counts as select key, tasks_done, tasks_total, tasks_version from issues`,
 		`create table backup_stamps as select issue_key, counted_version, rule from issue_task_progress_rules`,
-		`create table backup_owed as select issue_key, owed_at from task_progress_owed`,
+		`create table backup_owed as select id, issue_key, owed_at from task_progress_owed`,
 		`create table backup_artifacts as select id, issue_key, is_primary from artifacts`,
 		`create table backup_versions as select artifact_id, number from artifact_versions`)
 
@@ -1421,7 +1693,17 @@ func TestARestoreThatRewindsTheOwedTableLeavesNoDrift(t *testing.T) {
 		`delete from issue_task_progress_rules`,
 		`insert into issue_task_progress_rules (issue_key, counted_version, rule) select issue_key, counted_version, rule from backup_stamps`,
 		`delete from task_progress_owed`,
-		`insert into task_progress_owed (issue_key, owed_at) select issue_key, owed_at from backup_owed`)
+		`insert into task_progress_owed (id, issue_key, owed_at) overriding system value select id, issue_key, owed_at from backup_owed`)
+	var restored int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from ((select id, issue_key, owed_at from task_progress_owed except select * from backup_owed)
+		                      union all (select * from backup_owed except select id, issue_key, owed_at from task_progress_owed)) o
+	`).Scan(&restored); err != nil {
+		t.Fatalf("compare the owed rows with the backup: %v", err)
+	}
+	if restored != 0 {
+		t.Fatalf("%d owed rows differ from the backup after the restore", restored)
+	}
 	var moved int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from ((select id, issue_key, is_primary from artifacts except select * from backup_artifacts)
@@ -1454,31 +1736,42 @@ func TestARestoreThatRewindsTheOwedTableLeavesNoDrift(t *testing.T) {
 	requireTaskOwed(t, database, "after the restore and a boot,")
 }
 
-// A publish that fails keeps the owed rows of every issue it held: the batch parks in its publish
-// between the owner locks and the write, and the idle bound ends its session, so it writes nothing.
-// The rows stand while it is parked and after it failed, and the retry that counts the issues
-// deletes them, in the transaction that writes their counts.
+// A publish that fails keeps the owed rows of every issue it held, at either of two points: parked
+// in its publish between the owner locks and the write, and parked after its write of the counts,
+// the stamps and its delete of the owed rows, before its commit. At each the idle bound ends its
+// session, so it commits nothing. The rows stand while it is parked and after it failed, so no
+// statement outside the publish's own deleted them, and the attempt after the second failure
+// counts the issues and deletes the rows in the transaction that writes their counts.
 func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
-	publish := newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
+	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
+	rig.test.inPublish = func(_ context.Context, pid uint32) { beforeWrite.park(pid) }
+	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
 	returned := reconcileInTheBackground(t, rig.service)
-	pid := testwait.Receive(t, "the publish to park between its owner locks and its write", publish.parked)
-	requireTaskOwed(t, database, "while the publish is parked,", keys...)
-	awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the parked publish's session")
-	for _, key := range keys {
-		requireUncounted(t, database, key)
+	for _, point := range []struct {
+		where string
+		park  *parkOnce
+	}{
+		{"between its owner locks and its write", beforeWrite},
+		{"after its write, before its commit", afterWrite},
+	} {
+		pid := testwait.Receive(t, "the publish to park "+point.where, point.park.parked)
+		requireTaskOwed(t, database, "while the publish is parked "+point.where+",", keys...)
+		awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the session of the publish parked "+point.where)
+		for _, key := range keys {
+			requireUncounted(t, database, key)
+		}
+		requireTaskOwed(t, database, "once the session of the publish parked "+point.where+" has ended,", keys...)
+		point.park.free()
 	}
-	requireTaskOwed(t, database, "once the parked publish's session has ended,", keys...)
-	publish.free()
 	if testwait.Receive(t, "the pass to return", returned) {
-		t.Fatal("the pass left drift once the parked attempt failed")
+		t.Fatal("the pass left drift once the parked attempts failed")
 	}
 	requireCounted(t, database, keys[0], 1, 2, 1)
 	requireCounted(t, database, keys[1], 2, 3, 1)
 	requireTaskOwed(t, database, "once the retry counted the issues,")
-	rig.requireEndedInTime(t, "a publish parked past the idle bound")
+	rig.requireEndedInTime(t, "publishes parked past the idle bound")
 }

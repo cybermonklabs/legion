@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -89,14 +90,21 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 	}
 }
 
-// A resume ends the pause and returns the worker to its wait, and nothing more: it runs no round.
-// An issue left uncounted while the worker was held stays uncounted through the resume, as a
-// second pause shows, held at once because the worker is back at its wait; the round the next
-// wake starts is the one that counts it.
+// A resume ends the pause and returns the loop to its rest, and nothing more: it runs no round,
+// at once or later. The pause holds the loop while an issue is left uncounted, whose commit owes
+// it; the loop's wakes are the test's own, so no notification of that commit reaches it. After
+// the resume no second pause is asked, which would hold back a round the resume started behind it:
+// the service's clock (Deps.Clock) moves ten minutes on, past any wait a round could arm on it,
+// and the test holds the real clock for a span. Over all of that the loop makes no statement and
+// the issue stays uncounted. A second pause then holds at once, as it does at a loop back at its
+// rest, and once resumed again, the round a wake runs counts the issue.
+//
+// Control: with a round started each time a resume ends a held pause, that round counts the issue
+// inside the span, and this test fails on its statements and the count.
 func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, _ := hookedTaskProgressService(t, database, Deps{})
+	service, counter, fake := tracedTaskProgressService(t, database)
 	loop := runTaskProgressLoop(t, service)
 	loop.awaitRounds(t, 1, "the loop to end its boot round")
 	if got, want := workerShape(pauseWorker(t, service)), "boot_done=true pause=paused rounds=1 last=1:boot:no drift"; got != want {
@@ -104,13 +112,25 @@ func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 	}
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 
+	before := counter.Count()
 	if got, want := workerShape(resumeWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
 		t.Fatalf("the resume answered %s, want %s", got, want)
 	}
-	if got, want := workerShape(pauseWorker(t, service)), "boot_done=true pause=paused rounds=1 last=1:boot:no drift"; got != want {
-		t.Fatalf("the pause after the resume answered %s, want %s: the resume ran a round", got, want)
+	fake.Advance(10 * time.Minute)
+	testwait.Span(t, 2*time.Second,
+		"the test's state does not reach a round the resume started, which the worker does not "+
+			"record, nor does synctest.Wait, the loop talking to Postgres, in its goroutine or one of "+
+			"its own; the second pause, the test's later action, would hold back a round queued "+
+			"behind it, so the span holds the real clock long past the first statement a round makes "+
+			"at once")
+	if made := counter.Count() - before; made != 0 {
+		t.Errorf("the loop made %d statements after the resume, over ten minutes of its clock and a span of the real one, want none: the resume ran a round",
+			made)
 	}
 	requireUncounted(t, database, key)
+	if got, want := workerShape(pauseWorker(t, service)), "boot_done=true pause=paused rounds=1 last=1:boot:no drift"; got != want {
+		t.Fatalf("the pause after the resume answered %s, want %s", got, want)
+	}
 
 	resumeWorker(t, service)
 	loop.wake()
@@ -119,6 +139,21 @@ func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 		t.Fatalf("after the wake the worker reads %s, want %s", got, want)
 	}
 	requireCounted(t, database, key, 1, 2, 1)
+}
+
+// tracedTaskProgressService is a document service with the test hooks on a pool of database's
+// own, every statement of which the counter it answers counts, and on the fake clock it answers
+// (Deps.Clock), shut down when the test ends. Only the service is given that pool, so every
+// statement counted is the service's.
+func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
+	t.Helper()
+	counter := &storetest.StatementCounter{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	_, logger := testLogger(slog.LevelInfo)
+	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	return service, counter, fake
 }
 
 // A service built without Deps.TestHooks refuses each of the worker's hooks, ErrTestHooksOff, and
