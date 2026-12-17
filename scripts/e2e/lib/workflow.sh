@@ -347,22 +347,21 @@ role_handoff() {
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
     order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
 }
-# review_round ISSUE prints the issue's review rounds (each review that requested changes, and on a
-# task each failed step of the type review whose agent is not the owner): 0 before the first. The
-# daemon keeps it where it keeps every count of returns (record.ReturnCounts,
+# review_round ISSUE prints how many times a review sent the issue's work back to implementing: 0
+# before the first. The daemon counts no review rounds; this reads the count of the move back
+# `reviewing-implementing` where it keeps every count of returns (record.ReturnCounts,
 # record.Postgres.PutReturnCounts): on the task the plan runs, for an issue with plan rows at its
-# generation, and on the implementer's one phases row, the row of no step, for one with none; the
-# implementer of an issue with plan rows has a row for each step it runs and one for its retro, and
-# none of them holds the rounds.
+# generation, and on the implementer's one phases row, the row of no step, for one with none. A move
+# made while the daemon's request to merge the base forward was open is counted under no pair.
 review_round() {
   local planned
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
     where p.issue = '$1')")
   if [ "$planned" = t ]; then
-    db_value "select coalesce((select t.rounds from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+    db_value "select coalesce((select (t.backward_moves->>'reviewing-implementing')::int from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
       where t.issue = '$1' and t.state = 'running'), 0)"
   else
-    db_value "select coalesce((select rounds from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
+    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
   fi
 }
 # handoff_word ROLE prints the word of the Dispatch handoff record ROLE's file-backed phase ends

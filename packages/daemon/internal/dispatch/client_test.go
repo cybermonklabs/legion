@@ -1450,69 +1450,85 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-// A handoff record is written for the session the write names, under the write's key, and answers
-// with its issue, phase, version and author. The same key with another body is Dispatch's 422
-// KEY_REUSED, which the error carries. A write whose answer was lost (409 KEY_COMMITTED) answers the
-// phase's newest record only where it is the write's own: the write's session wrote it and its body
-// is the write's. The refusal is answered where another session wrote it, and where the same session
-// wrote another report, as it does in its next round, so the completion never names a record that
-// holds another report.
-func TestWriteHandoffWritesForTheSessionItNamesUnderItsKey(t *testing.T) {
+// A handoff record is written as the daemon itself, naming the step's session in step_session,
+// under the write's key, and answers with its issue, phase, version, author and step session. The
+// same key with another body is Dispatch's 422 KEY_REUSED, which the error carries.
+//
+// An answer is the write's own only where its author is the session the client writes as (the
+// daemon's own) and its step_session is the write's session. A 201 that names no step_session -
+// a Dispatch from before the field took the write and dropped it - or another one is a failed
+// write, refused naming it, so the completion is not answered with a record that names no step.
+// A write whose answer was lost (409 KEY_COMMITTED) answers the phase's newest record only where it
+// is the write's own by the same rule and its body is the write's; any other author, step session
+// or report is the refusal, so the completion never names a record that holds another report.
+func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testing.T) {
 	const key = "legion-handoff-0123"
-	newestBy, newestBody := "ses_implementer_6", `{"head":"lost"}`
+	const daemon = "legion-daemon:LEGION"
+	newestBy, newestStep, newestBody := daemon, "ses_implementer_6", `{"head":"lost"}`
+	answersStep := true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest":
 			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
-				"author": map[string]any{"kind": "session", "id": newestBy}, "body": newestBody})
+				"author": map[string]any{"kind": "session", "id": newestBy}, "step_session": newestStep, "body": newestBody})
 			return
 		case r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-6/handoffs/implement":
 			t.Fatalf("request = %s %s, want the implement handoff write", r.Method, r.URL.Path)
 		}
-		var body struct {
-			Actor actor  `json:"actor"`
-			Body  string `json:"body"`
-		}
+		var body map[string]any
 		decodeJSON(t, r, &body)
-		switch body.Body {
+		switch body["body"] {
 		case `{"head":"lost"}`:
 			writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
 		case `{"head":"changed"}`:
 			writeJSONStatus(t, w, http.StatusUnprocessableEntity, map[string]string{"code": IdempotencyKeyReused, "error": "the key was used for another request"})
 		default:
-			if r.Header.Get(IdempotencyKeyHeader) != key || body.Actor != (actor{Kind: "session", ID: "ses_implementer_6"}) {
-				t.Fatalf("the write's key %q and actor %+v, want %q and the session it names", r.Header.Get(IdempotencyKeyHeader), body.Actor, key)
+			if _, named := body["actor"]; named || r.Header.Get(IdempotencyKeyHeader) != key || body["step_session"] != "ses_implementer_6" {
+				t.Fatalf("the write's key %q and body %v, want %q, no actor and the step's session in step_session", r.Header.Get(IdempotencyKeyHeader), body, key)
 			}
-			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"id": "h-2", "issue_key": "LEGION-6", "phase": "implement", "version": 2,
-				"author": map[string]any{"kind": "session", "id": body.Actor.ID}, "created_at": "2026-10-26T08:00:00Z"})
+			answer := map[string]any{"id": "h-2", "issue_key": "LEGION-6", "phase": "implement", "version": 2,
+				"author": map[string]any{"kind": "session", "id": daemon}, "created_at": "2026-10-26T08:00:00Z"}
+			if answersStep {
+				answer["step_session"] = body["step_session"]
+			}
+			writeJSONStatus(t, w, http.StatusCreated, answer)
 		}
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
 	write := func(body string) (Handoff, error) {
 		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: body, Key: key})
 	}
 	handoff, err := write(`{"head":"c0de"}`)
-	if want := (Handoff{ID: "h-2", IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: "ses_implementer_6"}}); err != nil || handoff != want {
+	if want := (Handoff{ID: "h-2", IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: daemon}, StepSession: "ses_implementer_6"}); err != nil || handoff != want {
 		t.Fatalf("write handoff = %#v, %v; want %#v", handoff, err, want)
 	}
+	answersStep = false
+	if _, err := write(`{"head":"c0de"}`); err == nil || !strings.Contains(err.Error(), "names no step_session") {
+		t.Fatalf("a 201 that names no step_session = %v, want a failed write naming the missing step_session", err)
+	}
+	answersStep = true
 	var refusal *Error
 	if _, err := write(`{"head":"changed"}`); !errors.As(err, &refusal) || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != IdempotencyKeyReused {
 		t.Fatalf("a changed body under the key = %v, want Dispatch's 422 KEY_REUSED", err)
 	}
-	if recovered, err := write(`{"head":"lost"}`); err != nil || recovered.ID != "h-7" || recovered.Version != 7 {
-		t.Fatalf("a lost answer = %#v, %v; want the phase's newest record, the write's own", recovered, err)
+	if recovered, err := write(`{"head":"lost"}`); err != nil || recovered.ID != "h-7" || recovered.Version != 7 || recovered.StepSession != "ses_implementer_6" {
+		t.Fatalf("a lost answer = %#v, %v; want the phase's newest record, the daemon's own for the step's session", recovered, err)
 	}
 	newestBody = `{"head":"c0de"}`
 	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
-		t.Fatalf("a lost answer whose newest record is the session's with another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
+		t.Fatalf("a lost answer whose newest record is the daemon's with another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
 	}
-	newestBy, newestBody = "ses_someone_else", `{"head":"lost"}`
-	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed {
-		t.Fatalf("a lost answer whose newest record is another session's = %v, want the KEY_COMMITTED refusal", err)
+	newestBy, newestBody = "ses_implementer_6", `{"head":"lost"}`
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "not the daemon's own") {
+		t.Fatalf("a lost answer whose newest record another session wrote for the same step = %v, want the KEY_COMMITTED refusal naming its author", err)
+	}
+	newestBy, newestStep = daemon, "ses_someone_else"
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "ses_someone_else") {
+		t.Fatalf("a lost answer whose newest record the daemon wrote for another step's session = %v, want the KEY_COMMITTED refusal naming it", err)
 	}
 }
 
@@ -2166,9 +2182,11 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	for _, read := range reads {
 		listed[read] = "the list of reads"
 	}
-	// A handoff record is written for the session of the completing claim, which the write names,
-	// never for the session the client writes as (TestWriteHandoffWritesForTheSessionItNamesUnderItsKey).
-	listed["WriteHandoff"] = "the writes for a session they name"
+	// A handoff record is written as the daemon itself, its broker token proving the author, and
+	// names the step's session in step_session; its body sends no actor, and the client holds the
+	// answer's author to the session it writes as
+	// (TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey).
+	listed["WriteHandoff"] = "the writes whose route proves the daemon from its own token"
 	// The outage route takes only the project's own proven daemon, whose session its broker token
 	// proves (envoy's route_api_v2_projects_{key}_legion-outages+post.go), so these writes send no
 	// actor and there is no session in their bodies to hold to the one the client writes as.

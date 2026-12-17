@@ -41,7 +41,7 @@ func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T
 			parentKey := "LEGION-208"
 			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parentKey,
 				Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 4}, tc.phase)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: tc.role, Claim: "child-worker", Rounds: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: tc.role, Claim: "child-worker", Pass: 1})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
 			if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-back-to-todo", intake.DispatchIssue{

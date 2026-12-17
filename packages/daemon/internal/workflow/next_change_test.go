@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1116,7 +1115,8 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 // On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
 // a version that changes it restart a, and that restart's start names the defect again; a version
 // that instead removes a and keeps b gives the carry back, so the defect stands open and uncarried,
-// the merge leaves it open, and the change after the merge carries it. On that plan with a stopped
+// the merge leaves it open, and the change after the merge carries it, started once the retro
+// beside the merge reports (an open run holds the change, R22). On that plan with a stopped
 // at its merge, the restart carries the merger's first report for a, and the return out of a's next
 // merge names that report beside the merger's second. No start of another task names a defect
 // carried for a.
@@ -1264,9 +1264,17 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after the merge = %+v, want defect %d open and uncarried: no start named it, so the merge leaves it open", rows, id)
 		}
-		// The merger's completion is owed, which holds the change until an hour after the merge.
+		// The merger's completion is owed, which holds the change until an hour after the merge. The
+		// retro beside c's merge is still open then, and an open run holds the change too (R22): the
+		// read past the hour starts none, and the retro's report, which ends the last open run, starts
+		// it (changeAfterRunEnds).
 		rig.now = merged.Add(time.Hour)
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+		rig.noChange(waitRoot, waitGeneration)
+		if result := rig.fact(intake.RetroReport{Issue: waitRoot, Claim: claim.Token(treeRoleToken(t, waitRoot, claim.RoleImplementer)),
+			Generation: waitGeneration, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); result.Refusal != nil {
+			t.Fatalf("the report of the retro beside c's merge = %+v, want it taken", result.Refusal)
+		}
 		rig.started(waitRoot, changeGeneration, 1)
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != changeGeneration || rows[0].merged {
 			t.Fatalf("the defects after the read = %+v, want defect %d carried by the change after the merge, generation %d", rows, id, changeGeneration)
@@ -1504,63 +1512,6 @@ func TestAMergedChangesOldFailStartsNoThirdChange(t *testing.T) {
 	}
 	if rows := rig.defectRows(waitRoot); len(rows) != 1 || !rows[0].merged {
 		t.Fatalf("the reasons = %+v, want the merged one alone", rows)
-	}
-}
-
-// newCapWaitRig is newWaitRig with a review round cap of reviewRoundCap.
-func newCapWaitRig(t *testing.T, reviewRoundCap int) *waitRig {
-	t.Helper()
-	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: 48 * time.Hour, ReviewRoundCap: reviewRoundCap, Clock: func() time.Time { return rig.now }}, nil)
-	rig.apply = applyFacts(t, rig.pool, rig.engine)
-	return rig
-}
-
-// With review_round_cap 2, five next changes start one after another, each ending with no pull
-// request when its check passes. The second and the fourth each tell the architect and the
-// controller once (next-change-count); the first, third and fifth tell neither. No count stops one.
-func TestEachMultipleOfTheRoundCapTellsTheCountAndGoesOn(t *testing.T) {
-	t.Parallel()
-	rig := newCapWaitRig(t, 2)
-	mergedRoot(t, rig)
-	wantTold := []int{0, 1, 1, 2, 2}
-	for i := range 5 {
-		generation := uint64(waitGeneration + i)
-		rig.readAt(waitRoot, generation, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-"+string(rune('a'+i)))))
-		rig.started(waitRoot, generation+1, i+1)
-		if got := len(noticesOfKind(t, rig.pool, waitRoot, "next-change-count")); got != wantTold[i] {
-			t.Fatalf("after change %d the architect's next-change-count notices = %d, want %d", i+1, got, wantTold[i])
-		}
-		if got := rig.controllerNotices(waitRoot, "next-change-count"); got != wantTold[i] {
-			t.Fatalf("after change %d the controller's next-change-count notices = %d, want %d", i+1, got, wantTold[i])
-		}
-		rig.readAt(waitRoot, generation+1, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
-	}
-}
-
-// The count names each change's pull request (D7), not the newest merged one alone. The root
-// merged #42, its first change merged #44, and the second change, the cap's first multiple,
-// names both.
-func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
-	t.Parallel()
-	rig := newCapWaitRig(t, 2)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-1")))
-	rig.started(waitRoot, changeGeneration, 1)
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitLaterMerge, "result-2")))
-	rig.started(waitRoot, changeGeneration+1, 2)
-
-	told := noticesOfKind(t, rig.pool, waitRoot, "next-change-count")
-	if len(told) != 1 {
-		t.Fatalf("the next-change-count notices = %+v, want one at the second change", told)
-	}
-	for _, number := range []string{"#42", "#44"} {
-		if !strings.Contains(told[0].Reason, number) {
-			t.Errorf("the count notice %q names no pull request %s: want each change's", told[0].Reason, number)
-		}
 	}
 }
 

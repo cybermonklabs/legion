@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -647,8 +648,8 @@ func (r *handoffRecordsLive) retryChanged() {
 }
 
 // recorded requires that Dispatch holds version as the newest of key's records of word, and as
-// many records of word as that version counts, the newest written for session with report as its
-// body byte for byte, and answers it.
+// many records of word as that version counts, the newest written by the issue's daemon for
+// session (writtenForStep) with report as its body byte for byte, and answers it.
 func (r *handoffRecordsLive) recorded(key, word string, version int, session, report string) handoffRecord {
 	r.t.Helper()
 	latest := r.dispatch.latest(key, word)
@@ -658,12 +659,13 @@ func (r *handoffRecordsLive) recorded(key, word string, version int, session, re
 			of++
 		}
 	}
-	if of != version || latest.Version != version || latest.Author.Kind != "session" || latest.Author.ID != session || latest.Body != report {
-		r.t.Fatalf("Dispatch holds %d %s records of %s, the newest %+v; want version %d the newest of %d, written for session %s, its body the report %q",
-			of, word, key, latest, version, version, session, report)
+	if of != version || latest.Version != version || !writtenForStep(latest.Author.Kind, latest.Author.ID, latest.StepSession, key, session) ||
+		latest.Body != report {
+		r.t.Fatalf("Dispatch holds %d %s records of %s, the newest %+v; want version %d the newest of %d, written by %s for session %s, its body the report %q",
+			of, word, key, latest, version, version, dispatch.DaemonSession(key), session, report)
 	}
-	r.note("Dispatch's %s record of %s: version %d (id %s) of %d, written for session %s, its body the report byte for byte (sha256 %s)",
-		word, key, latest.Version, latest.ID, of, latest.Author.ID, digest([]byte(latest.Body)))
+	r.note("Dispatch's %s record of %s: version %d (id %s) of %d, written by %s for session %s, its body the report byte for byte (sha256 %s)",
+		word, key, latest.Version, latest.ID, of, latest.Author.ID, latest.StepSession, digest([]byte(latest.Body)))
 	return latest
 }
 
@@ -1333,18 +1335,28 @@ func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 	return issue
 }
 
-// handoffRecord is a handoff as Dispatch's routes answer it.
+// handoffRecord is a handoff as Dispatch's routes answer it. StepSession is the step's session a
+// record the issue's daemon wrote as itself names (#9774's step_session), "" on a session's own.
 type handoffRecord struct {
-	ID        string `json:"id"`
-	IssueKey  string `json:"issue_key"`
-	Phase     string `json:"phase"`
-	Version   int    `json:"version"`
-	Body      string `json:"body"`
-	CreatedAt string `json:"created_at"`
-	Author    struct {
+	ID          string `json:"id"`
+	IssueKey    string `json:"issue_key"`
+	Phase       string `json:"phase"`
+	Version     int    `json:"version"`
+	Body        string `json:"body"`
+	CreatedAt   string `json:"created_at"`
+	StepSession string `json:"step_session"`
+	Author      struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"author"`
+}
+
+// writtenForStep says whether a handoff record of key is one the issue's daemon wrote as itself
+// for session's step: its author is the session of the daemon of key's project
+// (dispatch.DaemonSession), which only that daemon's broker token proves, and it names session as
+// its step_session.
+func writtenForStep(kind, author, stepSession, key, session string) bool {
+	return kind == "session" && author == dispatch.DaemonSession(key) && stepSession == session
 }
 
 // handoffs is GET /api/v1/issues/<key>/handoffs, newest first: what Conversation lists.

@@ -1159,23 +1159,24 @@ func artifactNotFound(refusal *Error) bool {
 
 // Handoff is one phase handoff record Dispatch keeps on an issue, as the daemon wrote it for a
 // completion: the issue carrying it, its phase word (plan, implement, test or review;
-// phase.Handoff), its version among that phase's records, and the actor it was written for.
+// phase.Handoff), its version among that phase's records, the actor that wrote it, and the session
+// of the step it reports.
 type Handoff struct {
-	ID       string
-	IssueKey string
-	Phase    string
-	Version  int
-	Author   HandoffAuthor
+	ID          string
+	IssueKey    string
+	Phase       string
+	Version     int
+	Author      HandoffAuthor
+	StepSession string
 }
 
-// HandoffAuthor is the actor a handoff record was written for: Kind is `session`, ID the session
-// that holds the completing claim.
+// HandoffAuthor is the actor that wrote a handoff record: Kind is `session`, ID the session that
+// wrote it — the daemon's own, on a record it wrote of a step (Handoff.StepSession), and the
+// step's own, on a record that session wrote itself.
 type HandoffAuthor struct {
 	Kind string
 	ID   string
 }
-
-func (a HandoffAuthor) IsSession(id string) bool { return a.Kind == "session" && a.ID == id }
 
 // HandoffWrite is one handoff record the daemon writes for a completion (HTTPClient.WriteHandoff):
 // Issue's record of the phase word Phase, written for Session, the session of the completing

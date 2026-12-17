@@ -798,7 +798,7 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "held-notice", mustOutboxRow(t, "LEGION-2",
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, clock.Now().Add(time.Hour)))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now().Add(time.Hour)))
 	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
 		live, _ := clock.armed(time.Hour)
 		return live == 1
@@ -816,8 +816,8 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 		return len(delivered) == 1 && outboxRows(t, pool) == 0 && live == 0
 	})
 	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pr-blocked to LEGION-1]" {
-		t.Fatalf("delivered %v, want the held pr-blocked at the root architect", got)
+	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pull-request-missing to LEGION-1]" {
+		t.Fatalf("delivered %v, want the held pull-request-missing at the root architect", got)
 	}
 	_, hours := clock.armed(time.Hour)
 	_, sweeps := clock.armed(outboxLease)
@@ -1071,7 +1071,7 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock, publisher.gate.open)
 
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 	commitRows(t, pool, runner.records, "older", mustOutboxRow(t, "LEGION-2", notice, clock.Now()))
 	testwait.Eventually(t, "the older notice reached the publisher", func() bool { return publisher.gate.entries() == 1 })
 	commitRows(t, pool, runner.records, "newer", mustOutboxRow(t, "LEGION-3", notice, clock.Now()))

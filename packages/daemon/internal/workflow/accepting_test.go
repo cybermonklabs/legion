@@ -198,8 +198,8 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-208/"+string(tc.role)] != 1 {
 				t.Fatalf("starts = %v, want the %s once and nobody else", started, tc.role)
 			}
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 1 || rounds != 0 {
-				t.Fatalf("implementer pass = %d, rounds = %d; want the send-back counted as one pass and no review round", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 1 {
+				t.Fatalf("implementer pass = %d, want the send-back counted as one pass", pass)
 			}
 			var rows int
 			if err := pool.QueryRow(context.Background(), "select count(*) from phases where issue = 'LEGION-208' and role = 'architect'").Scan(&rows); err != nil || rows != 0 {

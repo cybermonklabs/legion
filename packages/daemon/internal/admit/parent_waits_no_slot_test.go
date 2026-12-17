@@ -664,7 +664,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		markGivenEntry(t, pool, implementer, 3)
 		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
 		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer})
-		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
+		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
 		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing), MovedBack: true},
 			fixedNow.Add(-time.Hour))
 		// The backstop an earlier release of the parent's pod armed for its implementer.
@@ -817,7 +817,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// task holds (record.Store.ReturnCounts), are as they were, so is the entry the implementer
 		// stands on, and the tester's run is on a new entry raised as a move back.
 		if counts, entry := pwCounts(t, pool, spParent), roleEntry(t, pool, spParent, claim.RoleImplementer); counts.Pass != counted.Pass ||
-			counts.Rounds != counted.Rounds || !maps.Equal(counts.BackwardMoves, counted.BackwardMoves) || entry != countedEntry {
+			!maps.Equal(counts.BackwardMoves, counted.BackwardMoves) || entry != countedEntry {
 			t.Fatalf("the task's counts after the return = %+v and the implementer's entry %d, want the entry %d and the counts %+v: the return counts no round and no move back",
 				counts, entry, countedEntry, counted)
 		}

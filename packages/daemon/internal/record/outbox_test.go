@@ -165,7 +165,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			PullRequest: "sjawhar/legion#42", Prompt: "Read the reviewer's thread before you write anything."},
 		HookPrompt{Hook: "slow-review", Role: claim.RoleReviewer, From: phase.Accepting, To: phase.Reviewing,
 			Count: 2, Counts: map[string]int{"accepting-reviewing": 2}, Prompt: "Say what the round missed."},
-		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Task default of LEGION-208 reached review_round_cap=3."},
+		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Input task b passed its attestation at head h2."},
 		UpdateAsk{Role: claim.RoleTester, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
 		// The architect's process runs in the pod too, so its ask is a row like a worker's.
 		UpdateAsk{Role: claim.RoleArchitect, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
@@ -1662,7 +1662,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	// as it is in the daemon.
 	//
 	// A field every row leaves at zero is compared zero to zero, and proves nothing of the field:
-	// the comparison below would pass on a publish that dropped it. So the pr-blocked row carries
+	// the comparison below would pass on a publish that dropped it. So the pull-request-missing row carries
 	// a Resends of 1, since any non-zero value puts the field in the comparison, and it stays
 	// there rather than beside the three set aside. The daemon reads this count off the published
 	// payload and nowhere else: it is what stops the
@@ -1696,13 +1696,12 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "worker-background-stalled", Role: claim.RoleTester, Phase: phase.Testing,
 			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
-		{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "pull request #42 is blocked: ci is red at head", Resends: 1},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
 		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
 		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
 			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
-		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208"},
+		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208", Resends: 1},
 		{Kind: "message-refused", Role: claim.RoleArchitect, Reason: "Dispatch refused the message Legion was posting on LEGION-208"},
 		{Kind: "session-lost", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "the session store holds no session for this claim, so its agent starts afresh"},
@@ -1774,7 +1773,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
 		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
-		{Kind: "next-change-count", Role: claim.RoleArchitect, Reason: "ACME-1 started its fourth next change, for check c-done."},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
 		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
@@ -1854,7 +1852,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			// publish untouched. The pacing's account is set aside on the side the daemon wrote
 			// alone, so a publish that let any of it through fails here. Resends is bookkeeping too
 			// and is not among them, because the re-hold reads it back off the publish: the
-			// pr-blocked row above carries one, so the publish is held to carrying it on.
+			// pull-request-missing row above carries one, so the publish is held to carrying it on.
 			want := notice.WithPacingOf(Notice{})
 			want.ResendOf, back.ResendOf = 0, 0
 			if !reflect.DeepEqual(back, want) {

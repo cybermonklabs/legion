@@ -899,7 +899,7 @@ func TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2(t *testing.T)
 func TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer(t *testing.T) {
 	t.Parallel()
 	const refusal = "GET /legion/v1/state answered 200 with a body the daemon API contract does not describe: " +
-		"settings.review_round_cap: Too small: expected number to be >0"
+		"settings.worker_boot_timeout_seconds: Too small: expected number to be >0"
 	quoted := map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []any{
 		map[string]any{"type": "text", "text": "The legion tool said: " + refusal + ". I report it to the controller."},
 	}}}

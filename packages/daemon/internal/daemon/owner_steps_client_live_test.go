@@ -148,10 +148,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	// The plugin's client reads the state's settings with review_round_cap above 0, which the
-	// loader's default always gives a deployment; the package's test config leaves the field 0, so
-	// the run names the default the loader would.
-	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
 	l := newOwnerStepsClientLive(t, proof, 4+len(clientHosts), config.Project{DefaultSteps: steps})
 	planned, returnRefused, stopped, older := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
 	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s, and for the hosts %v %s and %s; daemon at %s (contract %d); client of %s",

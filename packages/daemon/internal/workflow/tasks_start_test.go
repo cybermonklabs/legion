@@ -450,11 +450,24 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								defectStands("before the merge", 0, false)
 								merges("c")
 								defectStands("after the merge", 0, false)
-								// No merger completes here, so the change starts at the completion's fallback (changeDue).
+								// No merger completes here, so the change is due at the completion's fallback (changeDue).
+								// The retro beside c's merge is still open then, and an open run holds the change (R22):
+								// the read starts none, and the retro's report, which ends the last open run, starts it.
 								engine.cfg.Clock = func() time.Time { return stepClock.Add(MergerCompletionBound) }
 								mustSpend(t, "the read of the checks after the merge", apply("read", passingRead(root.Key, root.Generation)))
+								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation || issue.NextChange != 0 {
+									t.Fatalf("%s after the read stands at generation %d with next change %d, want the change held while the retro beside c's merge is open",
+										root.Key, issue.Generation, issue.NextChange)
+								}
+								open := openRunsNow(t, pool, root.Key)
+								if len(open) != 1 || open[0].Role != claim.RoleImplementer {
+									t.Fatalf("the open runs of %s after the read = %+v, want the retro beside c's merge alone", root.Key, open)
+								}
+								mustTake(t, "the report of the retro beside c's merge", apply("retro-c", intake.RetroReport{Issue: root.Key,
+									Claim: open[0].Claim, Generation: root.Generation,
+									PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
 								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation+1 || issue.NextChange != root.Generation+1 {
-									t.Fatalf("%s after the read stands at generation %d with next change %d, want the change %d started",
+									t.Fatalf("%s after the retro's report stands at generation %d with next change %d, want the change %d started",
 										root.Key, issue.Generation, issue.NextChange, root.Generation+1)
 								}
 								defectStands("once the next change started", root.Generation+1, false)

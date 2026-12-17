@@ -12,27 +12,21 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # refusal is a failed job, never a silent pass. Both lists together must name every
 # scripts/e2e/*.sh, so a new script joins one of them or the select job fails.
 #
-# Three starts:
+# Two starts:
 #
 #   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
-#     or without the `.sh`. One proof runs.
-#   * the `e2e` label on a pull request, which runs every hosted proof. This is the one
-#     label-started workflow of this repository. A path filter decides nothing here: each proof
-#     takes minutes of a runner, and the files a change touches do not say whether a live proof
-#     is worth them, so a person asks for the run by adding the label. The workflow starts on the
-#     `labeled` event alone, and the select job runs for that one label.
+#     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
 #   * a nightly schedule, which runs every hosted proof. GitHub starts a scheduled run from the
 #     default branch alone, so the nightly is main's copy of this file, of the list beside it and
 #     of the scripts, never a pull request's.
 #
 # A hosted row marked `dispatch_only` runs on the first start alone, `gh workflow run e2e.yaml
-# --ref <branch> -f script=<name>`, whose checkout is that branch's head: the label checks out a
-# pull request's merge commit, for which no image is built, and the nightly main's head, whose
-# image release.yaml builds only for a push whose paths call it, and maybe not yet when the nightly
-# starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh). A proof
-# that holds the head's whole answer to a frozen baseline commit's (results-many-heads.sh) is
-# dispatch_only too: a merge commit or main's head after an intended change of that answer would
-# fail it for a change that is no defect.
+# --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
+# main's head, whose image release.yaml builds only for a push whose paths call it, and maybe not
+# yet when the nightly starts; such a proof runs the image of its checkout's own commit
+# (shared-clone-kind.sh). A proof that holds the head's whole answer to a frozen baseline
+# commit's (results-many-heads.sh) is dispatch_only too: main's head after an intended change of
+# that answer would fail it for a change that is no defect.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # No hosted proof here needs a secret, and none may: no API key goes into
@@ -57,11 +51,9 @@ on:
         type: string
         required: false
         default: ""
-  pull_request:
-    types: [labeled]
   schedule:
-    # Nightly. The one other schedule of this repository is dispatch-browser-nightly.yaml's,
-    # hours away at 02:17, so the two nightlies do not contend for runners.
+    # Nightly, hours away from dispatch-browser-nightly.yaml's full lane at 02:17, so the two
+    # nightlies do not contend for runners.
     - cron: "41 4 * * *"
 
 # The jobs clone, download pinned tools and modules, and upload an artifact of the run's own.
@@ -79,15 +71,13 @@ env:
 
 jobs:
   # Which proofs this run makes, read from .github/e2e-scripts.json: the one the dispatch input
-  # names, or every hosted proof for a label and for the nightly. A pull request run whose added
-  # label is not `e2e` skips this job, and the proofs with it, so another label takes no runner.
+  # names, or, for the nightly, every hosted proof that is not marked `dispatch_only`.
   #
   # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
   # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
   # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, runs in ci.yaml's
   # test job.
   select:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'e2e'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:

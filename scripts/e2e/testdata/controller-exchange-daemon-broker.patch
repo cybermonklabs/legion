@@ -1,6 +1,6 @@
---- a/packages/daemon/internal/daemon/daemon.go
-+++ b/packages/daemon/internal/daemon/daemon.go
-@@ -1289,2 +1289,19 @@
+--- a/packages/daemon/internal/daemon/daemon_credentials.go
++++ b/packages/daemon/internal/daemon/daemon_credentials.go
+@@ -50,2 +50,19 @@
  func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
 +	if cfg.ControllerOnlyExchange {
 +		identity, err := cipherclient.MachineIdentity(func(name string) string {

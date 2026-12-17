@@ -637,11 +637,10 @@ jobs:
       - &prepare
         name: Prepare this leg's tests
         run: bash .github/scripts/ci-leg.sh prepare "$GITHUB_JOB" "${{ matrix.leg }}"
-      # A step that writes per-target identities goes here, before the rc file is frozen.
+      # A step that writes per-target identities goes here, before the rc file is frozen. The
+      # job's services key no test: a test that reads one is external (ci-leg.sh's header).
       - &service
         name: Write and freeze this leg's runtime.bazelrc
-        env:
-          CI_LEG_SERVICES_JSON: ${{ toJSON(job.services) }}
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
       - &ordinary
         name: Run this leg's ordinary bazel test
@@ -925,8 +924,10 @@ jobs:
       GOPROXY: https://proxy.golang.org|direct
       # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).
       MIGRATION_BASE: ${{ inputs.migration-base }}
-      # The container's image and options, which the service step's `runtime-inputs browser` reads
-      # into the shards' service identities, so a change to either reaches their keys.
+      # The container's image and options, which every test of this class runs in: the service step
+      # keys them in its LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS (a Playwright leg through
+      # `runtime-inputs browser`, which reads them with the shards' other runtime inputs), so a
+      # change to either reaches their keys.
       # why: .github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs
       BROWSER_IMAGE: *browser-image
       BROWSER_CONTAINER_OPTIONS: *browser-options

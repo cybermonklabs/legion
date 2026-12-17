@@ -315,7 +315,7 @@ func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
 
 	due := now.Add(5 * testWakeInterval)
 	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	held := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, now.Add(time.Minute))
+	held := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, now.Add(time.Minute))
 	enqueueOutbox(t, pool, records, held)
 
 	if err := runner.releaseWaiting(ctx, architect); err != nil {
@@ -400,7 +400,7 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 
 	due := now.Add(40 * time.Minute)
 	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect,
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: "max_fix_attempts"}, now))
 
 	if err := runner.RunOnce(ctx); err != nil {

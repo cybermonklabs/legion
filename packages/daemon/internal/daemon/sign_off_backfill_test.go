@@ -144,16 +144,18 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		sentBack(key)
 	}
 	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
-	// sign-off migration does: the sign-off moment's way back drops the column it adds to the
-	// sign-offs the step runs keep, the legacy reviewer runs' way back deletes its version row
-	// alone, and the step-run way back copies run entries back onto the phases rows the backfill
-	// reads.
-	signOffTimeWayBack, err := migrations.WayBack(signOffTimeMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, signOffTimeWayBack); err != nil {
-		t.Fatalf("the sign-off moment's way back: %v", err)
+	// sign-off migration does: the round counts' way back adds back the round columns the step
+	// runs copy, the sign-off moment's way back drops the column it adds to the sign-offs the step
+	// runs keep, the legacy reviewer runs' way back deletes its version row alone, and the step-run
+	// way back copies run entries back onto the phases rows the backfill reads.
+	for _, version := range []int{noRoundCountMigration, signOffTimeMigration} {
+		back, err := migrations.WayBack(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, back); err != nil {
+			t.Fatalf("the way back of %d: %v", version, err)
+		}
 	}
 	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
 	if err != nil {
@@ -184,8 +186,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 4 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs and the sign-off moment", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 5 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the sign-off moment and the round counts' drop", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {

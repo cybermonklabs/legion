@@ -63,7 +63,7 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 // rows under OTHER and under _ queue the notice.
 func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 	t.Parallel()
-	notice := record.Notice{Kind: "pr-blocked", Role: "architect", Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: "architect", Reason: "no pull request"}
 	for _, topic := range []string{
 		"notifications.role.OTHER.legion-legion-legion-1-architect",
 		"notifications.role._.legion-legion-legion-1-architect",
@@ -74,7 +74,7 @@ func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
-			report := laneReport{"evt-exception", "delivery_failed", topic, "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
+			report := laneReport{"evt-exception", "delivery_failed", topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold: %v", err)
 			}
@@ -93,7 +93,7 @@ func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 // `-architect`, in exceptionNotice; both rows queue the notice again.
 func TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing(t *testing.T) {
 	t.Parallel()
-	notice := record.Notice{Kind: "pr-blocked", Role: "architect", Reason: "review_round_cap"}
+	notice := record.Notice{Kind: "pull-request-missing", Role: "architect", Reason: "no pull request"}
 	for _, topic := range []string{
 		"notifications.role.LEGION.legion-legion-legion-1-x-architect",
 		"notifications.role.legion-legion-legion-1-x-architect",
@@ -103,7 +103,7 @@ func TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing(t *testing.T)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
-			report := laneReport{"evt-exception", "delivery_failed", topic, "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
+			report := laneReport{"evt-exception", "delivery_failed", topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold: %v", err)
 			}

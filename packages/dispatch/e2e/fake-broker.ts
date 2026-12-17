@@ -12,7 +12,7 @@ import type {
   RecordResponse,
   StateResponse,
 } from "../web/src/api/types";
-import { fakeBrokerAnswer } from "./fake-broker-token";
+import { fakeBrokerAnswer, fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
 // The secrets broker's reads Dispatch relays on every Inbox and Settings load: `GET /v1/pending`
@@ -39,7 +39,9 @@ import { harnessPorts } from "./harness-ports";
 // the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme:
 // a token minted by e2e/fake-broker-token.ts is live with the answer it carries, and every other
 // token is not. It verifies no caller: the token the server presents,
-// e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
+// e2e/fake-broker-account-token's, is never read. And it answers `POST /v1/oauth/token`, the
+// RFC 8693 trade a Legion daemon on `dispatch_token_broker` makes for its own Dispatch token
+// (tradeAnswer). Every other broker route answers 404.
 // A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
 // /__fixture/decisions exposes the received decision scopes and browser header beside each id.
 
@@ -285,6 +287,75 @@ async function dismiss(recordID: string, request: Request): Promise<Response> {
   return Response.json(dismissal);
 }
 
+/** The person every token the trade mints names: the operator an exchange entry acts for, which
+ *  the daemon requires its own token to name (checkDaemonCaller, packages/daemon). */
+const fakeBrokerOperator = "fake-broker-operator@example.com";
+
+/** What starts the session a Legion daemon writes its project's issues under (oauthwire's
+ *  LegionDaemonSessionPrefix). */
+const legionDaemonSessionPrefix = "legion-daemon:";
+
+/** The key a DPoP proof's header carries, or undefined for a header that is no such proof: the
+ *  fake checks no signature, as it verifies no caller, and takes the key whole. */
+function proofKey(proof: string | null): JsonWebKey | undefined {
+  const header = proof?.split(".")[0];
+  if (header === undefined || header === "") return undefined;
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+    if (typeof decoded !== "object" || decoded === null || !("jwk" in decoded)) return undefined;
+    const jwk = decoded.jwk;
+    return typeof jwk === "object" && jwk !== null ? (jwk as JsonWebKey) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The broker's answer to an RFC 8693 trade, as packages/envoy's cipherclient reads it
+ *  (`access_token`, `token_type` DPoP and a positive `expires_in`): a token e2e/fake-broker-token.ts
+ *  makes, issued to the exchange, bound to the proof's key (`jkt`) and naming the form's `session`
+ *  and fakeBrokerOperator. For the session `legion-daemon:<P>` it is the daemon's own token, which
+ *  the kubernetes provider's daemon entry mints and acceptance/writer-refusals-broker.ts mints
+ *  too: the one project P named, and the scope `legion-status`. Any other session's token names
+ *  no project and holds no scope. The fake checks no subject token, as it verifies no caller; a
+ *  trade with no proof key or no session is refused 400, as the broker refuses it. */
+async function tradeAnswer(request: Request): Promise<Response> {
+  const form = new URLSearchParams(await request.text());
+  const key = proofKey(request.headers.get("DPoP"));
+  if (key === undefined) {
+    return Response.json(
+      { error: "invalid_dpop_proof", error_description: "the trade carries no DPoP proof whose header holds a key" },
+      { status: 400 }
+    );
+  }
+  const session = form.get("session") ?? "";
+  if (session === "") {
+    return Response.json(
+      { error: "invalid_request", error_description: "the trade names no session" },
+      { status: 400 }
+    );
+  }
+  const expiresIn = 3600;
+  const project = session.startsWith(legionDaemonSessionPrefix)
+    ? session.slice(legionDaemonSessionPrefix.length)
+    : "";
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + expiresIn,
+    jkt: await jwkThumbprint(key),
+    person: fakeBrokerOperator,
+    project_scope: "named",
+    session,
+    ...(project === "" ? {} : { projects: [project], scope: "legion-status" }),
+  });
+  return Response.json({
+    access_token: token,
+    token_type: "DPoP",
+    expires_in: expiresIn,
+    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+  });
+}
+
 // FAKE_BROKER_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
 // port bound, which e2e/harness-start.ts reads.
 const server = Bun.serve({
@@ -367,6 +438,9 @@ const server = Bun.serve({
     if (request.method === "POST" && url.pathname === "/v1/oauth/introspect") {
       const form = new URLSearchParams(await request.text());
       return Response.json(fakeBrokerAnswer(form.get("token") ?? ""));
+    }
+    if (request.method === "POST" && url.pathname === "/v1/oauth/token") {
+      return tradeAnswer(request);
     }
     // One person's sign-ins, as internal/cipher/api/handlers_ui_personsignin.go lists them: the
     // person the caller names and nobody else, since that is what keeps one person off another's.

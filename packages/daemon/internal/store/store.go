@@ -360,6 +360,43 @@ func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (i
 	return id, err
 }
 
+// SetBootRelease writes release, the build a daemon with the workflow names itself by, on boot id's
+// daemon_boot row, "" writing none (a release not known). The boot's repair of the open production
+// checks reads it at the next boot (PreviousBootRelease). An id no row carries is refused.
+func (s *Store) SetBootRelease(ctx context.Context, id int64, release string) error {
+	var found bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
+		found = tag.RowsAffected() != 0
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("record the release of boot %d: %w", id, err)
+	}
+	if !found {
+		return fmt.Errorf("record the release of boot %d: no such boot", id)
+	}
+	return nil
+}
+
+// PreviousBootRelease is the release of project's newest boot before boot (daemon_boot's id order)
+// as tx reads it, with known false where no such boot is recorded or its release is not: a boot of
+// a release before the column, or one that recorded none.
+func PreviousBootRelease(ctx context.Context, tx pgx.Tx, project string, boot int64) (release string, known bool, err error) {
+	var stored *string
+	err = tx.QueryRow(ctx, "select release from daemon_boot where project = $1 and id < $2 order by id desc limit 1", project, boot).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the release of the boot of %s before boot %d: %w", project, boot, err)
+	}
+	if stored == nil {
+		return "", false, nil
+	}
+	return *stored, true, nil
+}
+
 // StopBoot stamps the end of one boot. An id no row carries is refused rather
 // than ignored: the caller is stamping a boot that was never recorded.
 func (s *Store) StopBoot(ctx context.Context, id int64, at time.Time) error {

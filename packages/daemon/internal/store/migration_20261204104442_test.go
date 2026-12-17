@@ -123,7 +123,7 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
 			for run := 1; run <= 2; run++ {
-				execAll(t, st, wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 					wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 				if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
 					t.Fatalf("way-back run %d left %q, want the other rows whole %q and all three feature kinds gone", run, got, pending)

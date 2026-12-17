@@ -467,6 +467,9 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.CaseRules",
         "Cores.Workflow.Codec",
+        "Cores.Workflow.DoneOnly",
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestingApprovalRefused",
         "Cores.Workflow.Faults.AttestingFail",
@@ -482,14 +485,20 @@ MODULES = {
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
+        "Cores.Workflow.Faults.DoneByPass",
         "Cores.Workflow.Faults.DoneInputsWait",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.GateReadAfterOthers",
+        "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.L15",
+        "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.MergedHeadProves",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.OnMainHolds",
+        "Cores.Workflow.Faults.OnMainRefusalSpends",
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
@@ -507,6 +516,8 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnRefused2",
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Faults.ReviewReturnWholeSol",
+        "Cores.Workflow.Faults.RevokeLoop",
+        "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RoundStuckOpened",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
@@ -521,12 +532,15 @@ MODULES = {
         "Cores.Workflow.Faults.WithdrawalSilent",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
+        "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.Rows.OpenSpec",
         "Cores.Workflow.Rows.ReturnRule",
@@ -539,8 +553,10 @@ MODULES = {
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.NoFailedInputs",
+        "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
+        "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Words",
     ],
@@ -598,6 +614,16 @@ MODULES = {
         "Cores.Codec",
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.DoneOnly": [
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.DoneOnlyStep": [
+        "Cores.Workflow.DoneOnlyWalk",
+    ],
+    "Cores.Workflow.DoneOnlyWalk": [
+        "Cores.Workflow.DoneOnly",
+    ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
     ],
@@ -645,8 +671,12 @@ MODULES = {
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
     ],
+    "Cores.Workflow.Faults.DoneByPass": [
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.Witnesses.RevokeInputs",
+    ],
     "Cores.Workflow.Faults.DoneInputsWait": [
-        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Faults.EmptyFailedStays": [
@@ -659,18 +689,34 @@ MODULES = {
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",
     ],
+    "Cores.Workflow.Faults.GateWaits": [
+        "Cores.Workflow.LackingRules",
+    ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.LackingWaits": [
+        "Cores.Workflow.LackingRules",
+    ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.MergedHeadProves": [
+        "Cores.Workflow.OwnHeadRead",
+        "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.Workflow.Faults.MootAnyBy": [
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.MootUnentered": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.OnMainHolds": [
+        "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.OnMainRefusalSpends": [
+        "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.OpenOnResend": [
         "Cores.Workflow.C5",
@@ -728,6 +774,12 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Rows.ReturnWhole",
     ],
+    "Cores.Workflow.Faults.RevokeLoop": [
+        "Cores.Workflow.Witnesses.RevokeInputs",
+    ],
+    "Cores.Workflow.Faults.RevokeOnMain": [
+        "Cores.Workflow.Witnesses.RevokeInputs",
+    ],
     "Cores.Workflow.Faults.RoundStuckOpened": [
         "Cores.Workflow.Proofs",
     ],
@@ -776,6 +828,10 @@ MODULES = {
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
     ],
+    "Cores.Workflow.LackingRules": [
+        "Cores.Workflow.OwnHeadRead",
+        "Cores.Workflow.Rows.Inputs",
+    ],
     "Cores.Workflow.Link": [
         "Cores.Workflow.Codec",
         "Cores.Workflow.Faults.Compare",
@@ -783,6 +839,10 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.OwnHeadRead": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -821,6 +881,9 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.RevokeRules": [
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.RoundRules": [
         "Cores.Workflow.Review",
@@ -914,11 +977,18 @@ MODULES = {
     "Cores.Workflow.Witnesses.NoFailedInputs": [
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
+    "Cores.Workflow.Witnesses.OwnHeadRead": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Witnesses.Restated": [
         "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.Witnesses.ReturnSettle": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Witnesses.RevokeInputs": [
+        "Cores.Workflow.RevokeRules",
+        "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",

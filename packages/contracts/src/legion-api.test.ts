@@ -4438,12 +4438,18 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       if (kept.architect !== undefined) {
         narrowed.architect = narrowedClaimView(kept.architect);
       }
+      // A caller below entry no-round-count is served `rounds`, 0, on every worker (the daemon's
+      // `withRounds`).
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
-            isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: narrowedClaimView(worker.claim) }
+            isJsonObject(worker)
+              ? {
+                  ...worker,
+                  ...(worker.claim !== undefined ? { claim: narrowedClaimView(worker.claim) } : {}),
+                  rounds: 0,
+                }
               : worker,
           ])
         );
@@ -4468,6 +4474,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     rank: _rank,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
+  // A caller below entry no-round-count is served `review_round_cap`, 3, in the settings (the
+  // daemon's `withReviewRoundCap`).
   expect(narrowedRest).toEqual(
     belowDeploymentRoles({
       ...rest,
@@ -4475,6 +4483,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       issues: narrowedIssues,
       capabilities: withoutCachesSource,
       admission,
+      settings: { ...(rest.settings as Record<string, unknown>), review_round_cap: 3 },
     })
   );
 
@@ -5253,21 +5262,21 @@ test("a replay or a discard names one form of selection, and a discard names its
 });
 
 // The daemon's resolved legion.yaml (contract 35): the golden carries the file's
-// `review_round_cap` and `worker_boot_timeout_seconds` and its GitHub Apps' ids and
-// installations with no key, a Stage 3 state carries the defaults, the two typed keys are
-// positive integers and the rest rides loosely. No plugin code reads the block, so a body
-// without it is read rather than refused. `max_fix_attempts` rode here until contract 59
-// removed the key.
+// `worker_boot_timeout_seconds` and its GitHub Apps' ids and installations with no key, a
+// Stage 3 state carries the defaults, the typed key is a positive integer and the rest rides
+// loosely. No plugin code reads the block, so a body without it is read rather than refused.
+// `max_fix_attempts` rode here until contract 59 removed the key, and `review_round_cap` until
+// contract no-round-count removed it.
 test("the state golden carries the daemon's settings with no credential", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
-  expect(state.settings?.review_round_cap).toBe(4);
+  expect(state.settings?.review_round_cap).toBeUndefined();
   expect(state.settings?.max_fix_attempts).toBeUndefined();
   expect(state.settings?.worker_boot_timeout_seconds).toBe(180);
   const apps = state.settings?.github_apps as { implement: Record<string, unknown> };
   expect(Object.keys(apps.implement).sort()).toEqual(["app_id", "installations"]);
 
   const stage3 = LegionStateResponse.parse(fixture("state-stage3.json"));
-  expect(stage3.settings?.review_round_cap).toBe(3);
+  expect(stage3.settings?.review_round_cap).toBeUndefined();
   expect(stage3.settings?.max_fix_attempts).toBeUndefined();
   expect(stage3.settings?.worker_boot_timeout_seconds).toBe(120);
 
@@ -5276,11 +5285,11 @@ test("the state golden carries the daemon's settings with no credential", () => 
   expect(LegionStateResponse.safeParse(dropped).success).toBeTrue();
 
   const zero = fixture("state.json") as { settings: Record<string, unknown> };
-  zero.settings.review_round_cap = 0;
+  zero.settings.worker_boot_timeout_seconds = 0;
   expect(LegionStateResponse.safeParse(zero).success).toBeFalse();
 
   const typed = fixture("state.json") as { settings: Record<string, unknown> };
-  typed.settings.review_round_cap = "5";
+  typed.settings.worker_boot_timeout_seconds = "5";
   expect(LegionStateResponse.safeParse(typed).success).toBeFalse();
 
   const text = readFileSync(path.join(fixtureDir, "state.json"), "utf8");

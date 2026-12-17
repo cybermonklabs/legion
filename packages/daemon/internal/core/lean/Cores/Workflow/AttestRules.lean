@@ -67,7 +67,10 @@ def namedCode (inputs : List String) (row : Row) (r : Report) : String :=
   else ""
 
 /-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
-row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review. -/
+row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review. The last
+code is LEGION's decision of 2026-12-16 16:46Z: a failure of a task that implements nothing, every input of which it
+fails (once its attestations are kept) is on main by its own pull request, is main's failure, and nothing is recorded
+(`onMainFailure`). -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
@@ -79,6 +82,7 @@ def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (cu
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
   else if StaleRead t entry r (completionInputs s t t.«at»).1 then "ATTESTATION_STALE_READ"
   else if ∃ i ∈ (completionInputs s t t.«at»).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
+  else if onMainFailure s t entry.entry (attestationsKept s t row entry r) = true then "FAILED_INPUTS_ON_MAIN"
   else ""
 
 /-! ## The copy's two loops -/
@@ -371,6 +375,7 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     exact h1
   · rename_i heq2
     rw [ite_f (head_none (t := t) (r := r) (by head_steps) heq2)]
+    by_cases hm : onMainFailure s t entry.entry (attestationsKept s t row entry r) = true <;> simp [hm]
 
 /-- info: 'Workflow.AttestRules.report_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_rule

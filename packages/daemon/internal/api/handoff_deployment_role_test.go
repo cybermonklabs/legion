@@ -95,7 +95,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: checkerDeployment()})
+				Steps: config.DesignGateRootIssues.Steps(), Deployment: checkerDeployment()})
 			if claim.IsDeploymentRole(tc.role) {
 				seedCheckerStep(t, h, key)
 				seedIssueAt(t, h, key, phase.Step)
@@ -144,7 +144,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	}{{"checker", true}, {"critic", false}} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: deployment})
+				Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment})
 			seedCheckerStep(t, h, key)
 			seedIssueAt(t, h, key, phase.Step)
 			seedPullRequest(t, h, key, headSHA)
