@@ -7,35 +7,38 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-const enqueueQueueMutation = `mutation($id:ID!,$head:GitObjectID!,$intent:String!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,clientMutationId:$intent}){clientMutationId mergeQueueEntry{position pullRequest{id headRefOid}}}}`
-const dequeueQueueMutation = `mutation($id:ID!,$intent:String!){dequeuePullRequest(input:{id:$id,clientMutationId:$intent}){clientMutationId mergeQueueEntry{position pullRequest{id headRefOid}}}}`
+const enqueueQueueMutation = `mutation($id:ID!,$head:GitObjectID!,$intent:String!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,clientMutationId:$intent}){clientMutationId mergeQueueEntry{id enqueuedAt position pullRequest{id headRefOid}}}}`
+const dequeueQueueMutation = `mutation($id:ID!,$intent:String!){dequeuePullRequest(input:{id:$id,clientMutationId:$intent}){clientMutationId mergeQueueEntry{id enqueuedAt position pullRequest{id headRefOid}}}}`
 
 // Enqueue supplies GitHub's expectedHeadOid; GitHub refuses a changed head.
 // https://docs.github.com/en/graphql/reference/pulls#enqueuepullrequestinput
 // The caller records the intent before sending.
-func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
+func (w LandWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (mergebot.QueueEntry, error) {
 	return w.queueMutation(ctx, repo, node, head, intent, true)
 }
 
-func (w LandWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
+// Dequeue removes the pull request's entry, whichever entry it is: GitHub's mutation takes the pull
+// request, and the answer names the entry it removed.
+func (w LandWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (mergebot.QueueEntry, error) {
 	return w.queueMutation(ctx, repo, node, head, intent, false)
 }
 
-func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent string, enqueue bool) (int, error) {
+func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent string, enqueue bool) (mergebot.QueueEntry, error) {
 	if node == "" || head == "" || intent == "" {
-		return 0, &mergebot.QueueRefusal{Reason: "queue mutation lacks a node, tested head or intent"}
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "queue mutation lacks a node, tested head or intent"}
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
-		return 0, err
+		return mergebot.QueueEntry{}, err
 	}
 	token, _, err := w.client.RepositoryQueueToken(ctx, owner, name)
 	if err != nil {
-		return 0, err
+		return mergebot.QueueEntry{}, err
 	}
 	query, operation := dequeueQueueMutation, "dequeuePullRequest"
 	variables := map[string]any{"id": node, "intent": intent}
@@ -47,24 +50,26 @@ func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent 
 	body, status, _, callErr := w.client.GraphQL(ctx, token, query, variables)
 	slog.InfoContext(ctx, "dispatch: merge bot: queue answer", "repo", repo, "operation", operation, "intent", intent, "status", status, "answer", string(body), "error", callErr)
 	if callErr != nil {
-		return 0, callErr
+		return mergebot.QueueEntry{}, callErr
 	}
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		return 0, fmt.Errorf("%s outcome unknown: HTTP %d", operation, status)
+		return mergebot.QueueEntry{}, fmt.Errorf("%s outcome unknown: HTTP %d", operation, status)
 	}
 	if status >= 400 && status < 500 {
-		return 0, &mergebot.QueueRefusal{Reason: fmt.Sprintf("%s returned HTTP %d", operation, status)}
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: fmt.Sprintf("%s returned HTTP %d", operation, status)}
 	}
 	if status != http.StatusOK {
-		return 0, fmt.Errorf("%s outcome unknown: HTTP %d", operation, status)
+		return mergebot.QueueEntry{}, fmt.Errorf("%s outcome unknown: HTTP %d", operation, status)
 	}
 	var answer struct {
 		Errors []graphQLError `json:"errors"`
 		Data   map[string]*struct {
 			ClientMutationID string `json:"clientMutationId"`
 			Entry            *struct {
-				Position int `json:"position"`
-				Pull     *struct {
+				ID         string    `json:"id"`
+				EnqueuedAt time.Time `json:"enqueuedAt"`
+				Position   int       `json:"position"`
+				Pull       *struct {
 					ID   string `json:"id"`
 					Head string `json:"headRefOid"`
 				} `json:"pullRequest"`
@@ -72,22 +77,25 @@ func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent 
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return 0, fmt.Errorf("%s outcome unknown: unreadable answer: %w", operation, err)
+		return mergebot.QueueEntry{}, fmt.Errorf("%s outcome unknown: unreadable answer: %w", operation, err)
 	}
 	if len(answer.Errors) != 0 {
 		if slices.ContainsFunc(answer.Errors, graphQLError.unknownOutcome) {
-			return 0, fmt.Errorf("%s outcome unknown: %s", operation, body)
+			return mergebot.QueueEntry{}, fmt.Errorf("%s outcome unknown: %s", operation, body)
 		}
-		return 0, &mergebot.QueueRefusal{Reason: fmt.Sprintf("%s refused by GitHub: %s", operation, body)}
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: fmt.Sprintf("%s refused by GitHub: %s", operation, body)}
 	}
 	payload := answer.Data[operation]
 	if payload == nil || payload.Entry == nil || payload.Entry.Pull == nil || payload.Entry.Position <= 0 {
-		return 0, fmt.Errorf("%s outcome unknown: the answer names no queue entry", operation)
+		return mergebot.QueueEntry{}, fmt.Errorf("%s outcome unknown: the answer names no queue entry", operation)
 	}
 	if payload.ClientMutationID != intent || payload.Entry.Pull.ID != node || payload.Entry.Pull.Head != head {
-		return 0, &mergebot.QueueRefusal{Reason: fmt.Sprintf("%s returned a mismatched queue entry", operation)}
+		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: fmt.Sprintf("%s returned a mismatched queue entry", operation)}
 	}
-	return payload.Entry.Position, nil
+	if payload.Entry.ID == "" || payload.Entry.EnqueuedAt.IsZero() {
+		return mergebot.QueueEntry{}, fmt.Errorf("%s outcome unknown: the answer names no entry identity", operation)
+	}
+	return mergebot.QueueEntry{Head: payload.Entry.Pull.Head, Position: payload.Entry.Position, ID: payload.Entry.ID, EnqueuedAt: payload.Entry.EnqueuedAt.UTC()}, nil
 }
 
 type graphQLError struct {

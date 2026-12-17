@@ -2,7 +2,6 @@ package mergebot_test
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"testing"
 
@@ -34,11 +33,22 @@ func (t *foreignTeller) toldOf(number int) []mergebot.ForeignDequeue {
 	return told
 }
 
+// removalsToldOf is how many of number's foreign removals the teller was told of, each once
+// however often it was told.
+func (t *foreignTeller) removalsToldOf(number int) int {
+	ids := map[int64]bool{}
+	for _, d := range t.toldOf(number) {
+		ids[d.ID] = true
+	}
+	return len(ids)
+}
+
 const foreignHead = "foreign-head-9"
 
-func enterForeign(r *stagingRig, read *landingGitHub) {
+func enterForeign(t *testing.T, r *stagingRig, read *landingGitHub) {
+	t.Helper()
 	r.g.pull[9] = mergebot.PullRequestState{Head: foreignHead}
-	read.queue = append(read.queue, mergebot.QueueEntry{Number: 9, Head: foreignHead, Position: len(read.queue) + 1})
+	handEnter(t, read, 9, foreignHead)
 	pr := readyPull(9, 1)
 	pr.Head, pr.FactsHead, pr.ChecksHead = foreignHead, foreignHead, foreignHead
 	pr.Rank.IssueKey = "FOREIGN-9"
@@ -100,7 +110,7 @@ func TestMergeBotRemovesForeignEntryAtItsQueueRead(t *testing.T) {
 		r, read, writes := newLandingRig(t)
 		teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
 		r.b.Teller = teller
-		enterForeign(r, read)
+		enterForeign(t, r, read)
 		r.step(t)
 		removedAndTold(t, r, writes, teller)
 		groupInOrder(t, r, read, writes)
@@ -109,7 +119,7 @@ func TestMergeBotRemovesForeignEntryAtItsQueueRead(t *testing.T) {
 		r, read, writes := queueWholeGroup(t)
 		teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
 		r.b.Teller = teller
-		enterForeign(r, read)
+		enterForeign(t, r, read)
 		r.step(t)
 		removedAndTold(t, r, writes, teller)
 		groupInOrder(t, r, read, writes)
@@ -140,7 +150,7 @@ func TestMergeBotRemovesForeignEntryWithNoLandingInFlight(t *testing.T) {
 				t.Fatalf("landing still in flight after every member merged: %t %v", inFlight, err)
 			}
 			r.b.Modes[stagingRepo] = mode
-			enterForeign(r, read)
+			enterForeign(t, r, read)
 			r.step(t)
 			removed := mode == mergebot.ModeLand || mode == mergebot.ModeDrain
 			if got := writes.dequeues[9] == 1; got != removed || (len(teller.toldOf(9)) == 1) != removed {
@@ -149,7 +159,7 @@ func TestMergeBotRemovesForeignEntryWithNoLandingInFlight(t *testing.T) {
 			if removed && len(read.queue) != 0 {
 				t.Fatalf("queue=%+v, want #9 gone", read.queue)
 			}
-			if !removed && fmt.Sprint(read.queue) != fmt.Sprint([]mergebot.QueueEntry{{Number: 9, Head: foreignHead, Position: 1}}) {
+			if !removed && (len(read.queue) != 1 || read.queue[0].Number != 9 || read.queue[0].Head != foreignHead || read.queue[0].Position != 1) {
 				t.Fatalf("%s mode moved the queue: %+v", mode, read.queue)
 			}
 		})
@@ -169,8 +179,7 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterItsLandingRolledBack(t *tes
 	if got := r.first(t); len(read.queue) != 0 || writes.dequeues[1] != 1 || got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() {
 		t.Fatalf("rollback setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, got)
 	}
-	read.queue = []mergebot.QueueEntry{{Number: 1, Head: "head-1", Position: 1}}
-	recordEvent(t, read, 1, mergebot.QueueEvent{Added: true, ByApp: true})
+	handEnter(t, read, 1, "head-1")
 	r.step(t)
 	if writes.dequeues[1] != 2 || len(teller.toldOf(1)) != 1 {
 		t.Fatalf("dequeues=%v told=%+v queue=%+v, want #1 removed again and told", writes.dequeues, teller.toldOf(1), read.queue)
@@ -186,20 +195,12 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterAManualRemoval(t *testing.T
 	teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
 	r.b.Teller = teller
 	first := r.group.Members[0]
-	var rest []mergebot.QueueEntry
-	for _, e := range read.queue {
-		if e.Number != first.Number {
-			rest = append(rest, mergebot.QueueEntry{Number: e.Number, Head: e.Head, Position: len(rest) + 1})
-		}
-	}
-	read.queue = rest
-	read.removals[first.Number] = mergebot.RemovalEvent{Reason: "MANUAL", Actor: "alice", At: recordEvent(t, read, first.Number, mergebot.QueueEvent{})}
+	handRemove(t, read, first.Number, "alice", "MANUAL")
 	r.step(t)
 	if got := r.first(t); got.EndedAt.IsZero() || len(read.queue) != 0 {
 		t.Fatalf("setup: the landing did not roll back after the manual removal: staging=%+v queue=%+v", got, read.queue)
 	}
-	read.queue = []mergebot.QueueEntry{{Number: first.Number, Head: first.Head, Position: 1}}
-	recordEvent(t, read, first.Number, mergebot.QueueEvent{Added: true})
+	handEnter(t, read, first.Number, first.Head)
 	before := writes.dequeues[first.Number]
 	r.step(t)
 	if writes.dequeues[first.Number] != before+1 || len(teller.toldOf(first.Number)) != 1 || len(read.queue) != 0 {
@@ -215,12 +216,6 @@ func removedRows(t *testing.T, r *stagingRig, number int) int {
 		t.Fatal(err)
 	}
 	return rows
-}
-
-func reenter(t *testing.T, read *landingGitHub, member mergebot.Member) {
-	t.Helper()
-	read.queue = []mergebot.QueueEntry{{Number: member.Number, Head: member.Head, Position: 1}}
-	recordEvent(t, read, member.Number, mergebot.QueueEvent{Added: true})
 }
 
 // During drain, an entry of the landing that someone else removes, a person by hand or GitHub, is
@@ -246,14 +241,7 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterTheDrain(t *testing.T) {
 			if tc.reason != "" {
 				// Someone else removes the head entry before the drain reaches it.
 				subject = members[0]
-				var rest []mergebot.QueueEntry
-				for _, e := range read.queue {
-					if e.Number != subject.Number {
-						rest = append(rest, mergebot.QueueEntry{Number: e.Number, Head: e.Head, Position: len(rest) + 1})
-					}
-				}
-				read.queue = rest
-				read.removals[subject.Number] = mergebot.RemovalEvent{Reason: tc.reason, Actor: "alice", At: recordEvent(t, read, subject.Number, mergebot.QueueEvent{})}
+				handRemove(t, read, subject.Number, "alice", tc.reason)
 			}
 			for range len(members) + 2 {
 				r.step(t)
@@ -264,7 +252,7 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterTheDrain(t *testing.T) {
 			if tc.reason != "" && removedRows(t, r, subject.Number) != 1 {
 				t.Fatalf("the drain journalled %d removals of #%d, which %s removed; want one", removedRows(t, r, subject.Number), subject.Number, tc.reason)
 			}
-			reenter(t, read, subject)
+			handEnter(t, read, subject.Number, subject.Head)
 			before := writes.dequeues[subject.Number]
 			r.step(t)
 			if writes.dequeues[subject.Number] != before+1 || len(teller.toldOf(subject.Number)) != 1 || len(read.queue) != 0 {
@@ -276,33 +264,53 @@ func TestMergeBotRemovesForeignEntryEnteredAgainAfterTheDrain(t *testing.T) {
 }
 
 // A rollback that finds one of its confirmed entries gone with no removal GitHub's timeline shows
-// yet ends the staging all the same; the enqueue of a staging that ended is no longer the bot's, so
-// the same pull request entered again at the same head afterwards is removed and its issue told
-// (R7).
+// yet ends the staging all the same, journalling the removal as unattributed; the enqueue of a
+// staging that ended is no longer the bot's, so the same pull request entered again at the same
+// head afterwards is removed and its issue told (R7).
 func TestMergeBotRemovesForeignEntryEnteredAgainAfterAnUnseenRemoval(t *testing.T) {
 	r, read, writes := queueWholeGroup(t)
 	teller := &foreignTeller{stagingTeller: stagingTeller{r.p}}
 	r.b.Teller = teller
 	first := r.group.Members[0]
-	var rest []mergebot.QueueEntry
-	for _, e := range read.queue {
-		if e.Number != first.Number {
-			rest = append(rest, mergebot.QueueEntry{Number: e.Number, Head: e.Head, Position: len(rest) + 1})
-		}
-	}
 	// The entry leaves the queue, and neither the timeline nor a removal event shows it yet.
-	read.queue = rest
+	vanish(read, first.Number)
 	r.b.Modes[stagingRepo] = mergebot.ModeStage
 	r.step(t)
-	if got := r.first(t); got.EndedAt.IsZero() || len(read.queue) != 0 || removedRows(t, r, first.Number) != 0 {
-		t.Fatalf("setup: staging=%+v queue=%+v removed rows=%d; want the rollback ended with #%d's removal unseen", got, read.queue, removedRows(t, r, first.Number), first.Number)
+	var reasons []string
+	rows, err := r.p.Query(t.Context(), `select reason from merge_bot_queue_actions where repo=$1 and number=$2 and action='removed'`, stagingRepo, first.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var reason string
+		if err := rows.Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		reasons = append(reasons, reason)
+	}
+	if rows.Err() != nil {
+		t.Fatal(rows.Err())
+	}
+	if got := r.first(t); got.EndedAt.IsZero() || len(read.queue) != 0 || len(reasons) != 1 || reasons[0] != "unattributed" {
+		t.Fatalf("setup: staging=%+v queue=%+v removed rows=%v; want the rollback ended with #%d's removal journalled as unattributed", got, read.queue, reasons, first.Number)
 	}
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	reenter(t, read, first)
+	handEnter(t, read, first.Number, first.Head)
 	before := writes.dequeues[first.Number]
 	r.step(t)
 	if writes.dequeues[first.Number] != before+1 || len(teller.toldOf(first.Number)) != 1 {
 		t.Fatalf("#%d entered again at %s after its landing ended: dequeues %d -> %d, told=%d, queue=%+v",
 			first.Number, first.Head, before, writes.dequeues[first.Number], len(teller.toldOf(first.Number)), read.queue)
+	}
+}
+
+// The sweep, in land beside a failed landing's rollback and in drain, removes every re-entry of a
+// landing's pull request and tells its issue, and nothing else, after every order of removals and
+// re-entries around the landing's tail entry (endAfterRemovalOrder).
+func TestMergeBotRemovesForeignEntryAfterEachRemovalOrder(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeLand, mergebot.ModeDrain} {
+		for _, order := range removalOrders {
+			t.Run(mode+"/"+order.name, func(t *testing.T) { endAfterRemovalOrder(t, mode, order) })
+		}
 	}
 }

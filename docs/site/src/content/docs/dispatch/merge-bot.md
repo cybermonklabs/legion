@@ -13,13 +13,15 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
   starts no CI run and enqueues or merges no pull request.
 - **Stage** also builds and pushes staging refs, where `ci.yaml`'s push trigger runs each staged
   tree, observes that run and records results. It creates no queue entry or `merge-bot` check. When
-  switched from land, it first removes the previous in-flight landing's entries through journalled
-  dequeues and discards that staging.
+  switched from land, it first removes the previous in-flight landing's own entries through
+  journalled dequeues and discards that staging; a person's re-entry of the same pull request stays.
 - **Land** also posts the `merge-bot` check and enters a passed group's tested heads into GitHub's
   merge queue. When a last merge group's tree differs from the tree its group's staging tested, it
   pushes that merge group's head to the group's next staging ref, where the same push trigger runs
   it. In land and drain mode the bot is the queue's one writer: it removes at once any queue entry
-  its journal did not write.
+  its journal did not write. An entry is the journal's only by the id and enqueue time GitHub's
+  answer to the bot's enqueue gave it, so a pull request removed and entered again, even at the
+  same head, is a new entry and is removed.
 
 The implemented mode surfaces are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
 and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/merge_bot.go).

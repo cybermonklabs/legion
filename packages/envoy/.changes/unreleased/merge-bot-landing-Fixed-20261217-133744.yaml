@@ -1,14 +1,15 @@
 kind: Fixed
 body: |-
-  A drain or a rollback of a landing no longer stops for good when a person
-  removes one of its queue entries and the same pull request, entered again at
-  the same head, is removed as foreign: an entry whose removal is already
-  journalled is not read again. Before it removes an entry, the drain or the
-  rollback reads the timeline from the bot's entry, and journals a removal a
-  person made there first, so an entry removed and entered again just before
-  the bot's removal no longer stops it either. An unknown or stalled ending no
-  longer ends a staging that has already passed, so it cannot end a landing
-  that still has queue entries.
+  The merge bot owns a queue entry only by GitHub's identity of it (the entry's
+  id and enqueuedAt from the bot's own enqueue answer), so a drain, a rollback
+  and the foreign sweep no longer mistake a re-entry of the same pull request
+  for the bot's entry, or the bot's entry for a re-entry, whatever order
+  removals and re-entries come in. GitHub's timeline only names who removed a
+  journalled entry, the first removal after that entry's own add; an
+  unreadable or late timeline costs a log line and never stops a drain or a
+  rollback. A stage rollback no longer removes a person's re-entry. An unknown
+  or stalled ending no longer ends a staging that has already passed, so it
+  cannot end a landing that still has queue entries.
 time: 2026-12-17T13:37:44Z
 custom:
   Issue: merge-bot-landing

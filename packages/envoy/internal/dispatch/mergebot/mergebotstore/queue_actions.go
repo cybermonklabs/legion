@@ -78,6 +78,23 @@ func (s *Store) ConfirmQueueActionAt(ctx context.Context, id int64, response str
 	return nil
 }
 
+// AdoptQueueEntry records, for an enqueue whose answer was lost or holds no entry, the identity of
+// the entry a queue read adopted for it (receipt names it), and confirms the enqueue at enqueuedAt
+// where it is unconfirmed. An enqueue whose receipt already names another entry is refused.
+func (s *Store) AdoptQueueEntry(ctx context.Context, id int64, receipt string, enqueuedAt time.Time) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_queue_actions set confirmed_at=coalesce(confirmed_at,$3::timestamptz),
+		response=coalesce(response,'{}'::jsonb) || $2::jsonb
+		where id=$1 and action='enqueue' and failure='' and (response is null or response->>'entry' is null or response->>'entry'=$2::jsonb->>'entry')`,
+		id, receipt, enqueuedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("queue action %d is absent or names another entry", id)
+	}
+	return nil
+}
+
 func (s *Store) RefuseQueueAction(ctx context.Context, id int64, reason string) error {
 	if reason == "" {
 		return errors.New("queue refusal needs a reason")
@@ -108,16 +125,20 @@ func (s *Store) HeadChecksState(ctx context.Context, repo string, staging uuid.U
 }
 
 func (s *Store) QueueActions(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.QueueAction, error) {
-	rows, err := s.pool.Query(ctx, `select id,number,head,action,intended_at,confirmed_at,failure from merge_bot_queue_actions where repo=$1 and staging=$2 order by id`, repo, staging)
+	rows, err := s.pool.Query(ctx, `select id,number,head,action,intended_at,confirmed_at,failure,coalesce(response->>'entry',''),(response->>'enqueued_at')::timestamptz
+		from merge_bot_queue_actions where repo=$1 and staging=$2 order by id`, repo, staging)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.QueueAction, error) {
 		var action mergebot.QueueAction
-		var confirmed *time.Time
-		err := row.Scan(&action.ID, &action.Number, &action.Head, &action.Action, &action.IntendedAt, &confirmed, &action.Failure)
+		var confirmed, enqueued *time.Time
+		err := row.Scan(&action.ID, &action.Number, &action.Head, &action.Action, &action.IntendedAt, &confirmed, &action.Failure, &action.Entry, &enqueued)
 		if confirmed != nil {
 			action.ConfirmedAt = *confirmed
+		}
+		if enqueued != nil {
+			action.EnqueuedAt = enqueued.UTC()
 		}
 		return action, err
 	})
