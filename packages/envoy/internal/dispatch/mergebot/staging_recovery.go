@@ -138,30 +138,21 @@ var stagingSetupSteps = [...]string{
 	"Run docker/setup-buildx-action",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
-	"Install pinned Quint for model replay",
 	"Install the prepush strace recorder",
-	"Run bun install --frozen-lockfile --ignore-scripts",
 	// Images and the job's service.
 	"Pull the test container images",
-	"Pull test container images",
 	"Read the service's settings back",
 	"Check the service allows the tests' Dispatch processes",
-	"Check the service allows this lane's Dispatch processes",
-	"Postgres service version",
-	// Probes started before the tests.
-	"Record the runner's facts and start its CPU sample",
-	"Sample the service's connections while the unit tests run",
-	"Time round trips to the idle service and start the round-trip probe",
+	// The queue-hold reads (group-held.sh): a staging push tests no queue group, so each exits 0, and
+	// a failure of one is the runner's or git's, not the members' change.
+	"Stop when the queue no longer holds this run's group",
+	"Start no tests for a group the queue no longer holds",
+	"Withhold the verdict of a group the queue no longer holds",
 	// Uploads of evidence the steps before them wrote, which GitHub's artifact service fails, as it
-	// did answering HTML at FinalizeArtifact. The leg's upload finds no file only as a
-	// warning. The go test events' upload fails on none: in envoy-go's legs the events check before
-	// it fails that first, as the leg's own; in envoy-go-race-docs, which has no such check, a leg
-	// that wrote no events reads as setup, so the staging runs again within recovery's bound and
-	// never lands on that failure.
+	// did answering HTML at FinalizeArtifact. The leg's upload finds no file only as a warning.
 	"Keep this leg's evidence",
 	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
 	"Warn that this leg's evidence was not kept",
-	"Upload the go test events",
 }
 
 // StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the

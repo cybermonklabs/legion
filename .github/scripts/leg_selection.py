@@ -1,8 +1,8 @@
 """The one reader of a run's leg inventory: the selection.json of its ci-targets artifact.
 
-Every reader of a run's test-leg evidence (`.github/scripts/go_cpu_record.py coverage`,
-`bazel/coverage-list.py --from-bep` and `tools/bazelci/cmd/test-times`, which holds the same
-contract in Go) asks this module which legs the run started and what each of them owes, rather
+Every reader of a run's test-leg evidence (`bazel/coverage-list.py --from-bep` and
+`tools/bazelci/cmd/test-times`, which holds the same contract in Go) asks this module which legs
+the run started and what each of them owes, rather
 than reading the artifacts it happens to hold or a job's display name. A run can lack one leg's
 evidence and hold every other leg's: a leg that was cancelled, whose upload failed, or whose
 ordinary run wrote no build-event file (a non-empty part that fails by name, .github/scripts/

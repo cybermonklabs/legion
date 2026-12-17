@@ -8,8 +8,7 @@
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          dispatch_build_cache, daily: [...]}; daily is the leg's labels tagged
-#                          daily-compare, attr(tags, '\bdaily-compare\b', part);
+#                          dispatch_build_cache};
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -35,9 +34,11 @@
 #             class that selected nothing (targets.py gives such a class one leg, since GitHub
 #             fails a job whose matrix has no row), else empty=false, so an empty leg skips every
 #             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
-#             where it holds a test of the infra module (a label under //packages/envoy/infra), else
-#             go-envoy-infra=false, so the leg restores that 1.2 GB entry only where a test reads
-#             it; go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
+#             where it holds one of that entry's two host-go readers,
+#             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
+#             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
+#             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
+#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
 #             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
 #             build cache (about 1 GB, ci.yaml's test-x86_64); and dispatch-build-cache, the entry's
 #             fact. A leg number the manifest does not hold fails here, first, as validate says. It
@@ -49,9 +50,8 @@
 #             for this job and leg, which refuses a leg number the manifest does not hold (targets
 #             writes each job's legs 1 to the count its selection needs, and the job's matrix is
 #             those numbers), or a malformed one; no part file; an entry whose labels differ
-#             from the part file's lines; a daily set holding a label the part does not, or one
-#             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
-#             Actions, the no-base fact. A manifest of an earlier
+#             from the part file's lines; no base.txt, or one that is neither one 40-hex commit id
+#             nor, outside Actions, the no-base fact. A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
 #             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
@@ -92,15 +92,15 @@
 #             no image of the tag, or one whose platform is not linux/amd64, the platform the
 #             readers run (`docker image inspect`, its ID and platform). The images are recorded
 #             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
-#             each; every later subcommand exports each recorded variable, so the ordinary and daily
-#             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
+#             each; every later subcommand exports each recorded variable, so the ordinary run
+#             passes it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
 #             (the same query), the Go commands the live stacks start, built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
 #             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
 #             as data, so its bytes affect the test key. The build fails the leg by name on error
 #             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
-#             as it exports leg/images, so the ordinary and daily runs pass the directory to the
+#             as it exports leg/images, so the ordinary run passes the directory to the
 #             tests that inherit it and to no other; where a target of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
@@ -152,12 +152,12 @@
 #             truncates the BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
 #             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
-#             Go ledger, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads, under
-#             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
+#             Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
+#             leg/ordinary/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
-#   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs and its Go tests' test2json events (each
+#   evidence  ci-leg.sh evidence <job> <leg>: leg-evidence.sh beside this file, which keeps the
+#             ordinary run's results, testlogs and its Go tests' test2json events (each
 #             executed result's file listed in the ledger's executed.jsonl), then the rest of the
 #             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
 #             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
@@ -165,32 +165,17 @@
 #             service_test does, never a shell service_test. A run that started no bazel test (a
 #             validated empty part) has no ledger, and gets none. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
-#   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
-#             runtime.bazelrc's SHA-256 is not the one the service step recorded. With an empty daily
-#             set it writes leg/daily/empty, naming the leg and its part, and runs nothing (the
-#             comparator refuses an empty --target list). Else it writes the set to
-#             leg/daily/set.txt, runs the fresh run over it (--nocache_test_results
-#             --noremote_accept_cached --noremote_upload_local_results; BEP in leg/fresh/bep.json,
-#             status in leg/fresh/status; its own Go ledger under leg/fresh/go-test-events/bazel/,
-#             the set as its targets.txt), keeps its evidence as evidence does (fresh), and calls the
-#             comparator once, `bazel-cache daily` with a --target for each label of the set and
-#             --artifacts leg/daily, its status in leg/daily/status and its output in
-#             leg/daily/comparison.txt. It runs after a failed ordinary run too, so the pair is kept.
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
 #             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
 #             complete true overall and for every label of the part, so a FLAKY summary or any
-#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             Where a daily pair is owed (leg/daily exists, or this is a scheduled run of main), it
-#             passes leg/daily/empty, or else judges leg/fresh/bep.json the same way over the set
-#             and requires the comparator's status 0, so two equal FLAKY or FAILED results, which
-#             the comparator may call equal, never pass. Each judgment is kept as
-#             leg/<run>/verdict.json.
+#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by
+#             name. The judgment is kept as leg/ordinary/verdict.json.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images and
+# service and ordinary do nothing. Then each exports the variables leg/images and
 # leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
@@ -201,10 +186,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|evidence <job> <leg>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | evidence:3) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -220,10 +205,6 @@ case "$job" in
 esac
 if ! [[ $leg =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::ci-leg: leg $leg is not a leg number from 1; $usage" >&2
-  exit 2
-fi
-if [ "$command" = evidence ] && [ "$4" != ordinary ] && [ "$4" != fresh ]; then
-  echo "::error::ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" >&2
   exit 2
 fi
 
@@ -279,7 +260,7 @@ no_later_attempt() {
 }
 
 # validate_selection: checks the manifest, the part and the base (the header's validate), sets
-# labels, daily, bun_checkout, playwright, machine_watch and manifest_sha from them, and exports
+# labels, bun_checkout, playwright, machine_watch and manifest_sha from them, and exports
 # LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
@@ -297,9 +278,8 @@ validate_selection() {
   entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs | if type == "object" then .[$job] else null end | if type == "object" then .[$leg] else null end' "$manifest")
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
-    and (.daily | type == "array" and all(.[]; type == "string"))
     and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label list labels and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -308,13 +288,7 @@ validate_selection() {
     diff <(printf '%s\n' "$listed") <(printf '%s\n' "$parted") >&2 || true
     fail "the selection manifest's entry for $job leg $leg differs from its part file $part (above: < the manifest, > the part)"
   fi
-  local strays
-  strays=$(jq -r '(.daily - .labels) | join(" ")' <<<"$entry")
-  [ -z "$strays" ] || fail "the daily set of $job leg $leg names labels its part does not hold: $strays"
-  jq -e '(.daily | length) == (.daily | unique | length)' <<<"$entry" > /dev/null ||
-    fail "the daily set of $job leg $leg names a label twice"
   mapfile -t labels < <(jq -r '.labels[]' <<<"$entry")
-  mapfile -t daily < <(jq -r '.daily[]' <<<"$entry")
   bun_checkout=$(jq -r '.bun_checkout' <<<"$entry")
   playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
@@ -548,7 +522,7 @@ fetch_history() {
 # as daemon-go's merge-order unit stamped its run (--stamp
 # --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
 # leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
-# the frozen runtime.bazelrc, so the ordinary and the daily runs take them and no other leg does.
+# the frozen runtime.bazelrc, so the ordinary run takes them and no other leg does.
 # The status command runs scripts/daemon-contract-order.sh over the history fetch_history fetched.
 stamp_leg() {
   local stamped=$1
@@ -757,17 +731,11 @@ test_target_of() {
   done
 }
 
-# go_ledger <run> <the labels file the run requests>: the run's Go ledger before Bazel starts,
-# which leg-evidence.sh writes (its ledger form) and its evidence form completes.
-go_ledger() {
-  bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$1" "$2"
-}
-
-# cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
+# cmd_evidence: leg-evidence.sh, which keeps the ordinary run's evidence and the rest of its Go
 # ledger, and its status.
 cmd_evidence() {
   local status=0
-  bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$1" || status=$?
+  bash "$script_dir/leg-evidence.sh" "$job" "$leg" || status=$?
   exit "$status"
 }
 
@@ -780,7 +748,9 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
-  go_ledger ordinary "$part"
+  # The run's Go ledger before Bazel starts, which leg-evidence.sh writes (its ledger form) and its
+  # evidence form completes.
+  bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
@@ -802,40 +772,6 @@ cmd_ordinary() {
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
 
-cmd_daily() {
-  mkdir -p "$legdir/daily"
-  frozen_rc
-  if [ "${#daily[@]}" -eq 0 ]; then
-    jq -n --arg leg "$job-$leg" --arg part "$part" \
-      '{leg: $leg, part: $part, labels: $ARGS.positional, comparison: "none owed: the part holds no daily-compare target"}' \
-      --args "${labels[@]}" > "$legdir/daily/empty"
-    echo "ci-leg: $job leg $leg: the part holds no daily-compare target, so no fresh run and no comparison"
-    return 0
-  fi
-  printf '%s\n' "${daily[@]}" > "$legdir/daily/set.txt"
-  mkdir -p "$legdir/fresh"
-  go_ledger fresh "$legdir/daily/set.txt"
-  local status=0
-  bazel --bazelrc="$rc" test --config=ci --nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
-    --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
-  printf '%s\n' "$status" > "$legdir/fresh/status"
-  local evidence=0
-  bash "$script_dir/leg-evidence.sh" "$job" "$leg" fresh || evidence=$?
-  local targets=() label
-  for label in "${daily[@]}"; do
-    targets+=(--target "$label")
-  done
-  status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
-    --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
-    --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
-  printf '%s\n' "$status" > "$legdir/daily/status"
-  cat "$legdir/daily/comparison.txt"
-  echo "ci-leg: $job leg $leg: the fresh run exited $(< "$legdir/fresh/status") and the comparator $status; the verdict step judges both"
-  [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed with status $evidence (leg-evidence.sh, with its Go ledger)"
-}
-
 problems=()
 problem() {
   echo "::error::ci-leg: $job leg $leg: $*" >&2
@@ -852,46 +788,43 @@ report_ordinary_work() {
   echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
 }
 
-# judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
-# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
+# judge: reads bazel-cache verdict's judgment of leg/ordinary/bep.json over the part, kept as
+# leg/ordinary/verdict.json, and names each reason it is not a pass.
 judge() {
-  local run=$1 requested=$2
-  local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
+  local bep=$legdir/ordinary/bep.json verdict=$legdir/ordinary/verdict.json
   if [ ! -f "$bep" ]; then
-    problem "a non-empty part whose $run run left no BEP: $bep is missing"
-    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
+    problem "a non-empty part whose ordinary run left no BEP: $bep is missing"
+    report_ordinary_work unknown
     return 0
   fi
   local status=0
   bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
-    --requested "$requested" "$bep" > "$verdict" || status=$?
+    --requested "$part" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
-    problem "the verdict reader failed on the $run run's BEP: it exited $status"
-    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
+    problem "the verdict reader failed on the ordinary run's BEP: it exited $status"
+    report_ordinary_work unknown
     return 0
   fi
   if ! jq -e 'type == "object" and (.outcome | type) == "string" and (.targets | type) == "array"' "$verdict" > /dev/null 2>&1; then
-    problem "the verdict reader printed no judgment of the $run run: $(head -c 300 "$verdict")"
-    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
+    problem "the verdict reader printed no judgment of the ordinary run: $(head -c 300 "$verdict")"
+    report_ordinary_work unknown
     return 0
   fi
-  if [ "$run" = ordinary ]; then
-    local actual
-    actual=$(jq -r '
-      if (.test_work.seconds | type) != "number" then "unknown"
-      elif .test_work.complete == true then (.test_work.seconds | tostring)
-      else ((.test_work.seconds | tostring) + " (partial BEP)") end
-    ' "$verdict")
-    report_ordinary_work "$actual"
-  fi
+  local actual
+  actual=$(jq -r '
+    if (.test_work.seconds | type) != "number" then "unknown"
+    elif .test_work.complete == true then (.test_work.seconds | tostring)
+    else ((.test_work.seconds | tostring) + " (partial BEP)") end
+  ' "$verdict")
+  report_ordinary_work "$actual"
   local reasons reason
-  reasons=$(jq -r --rawfile requested "$requested" --arg run "$run" '
+  reasons=$(jq -r --rawfile requested "$part" '
     ($requested | split("\n") | map(select(length > 0))) as $want
     | (reduce .targets[] as $t ({}; .[$t["label"]] = $t)) as $by
     | (if .outcome == "PASS" and .complete == true then empty
-       else "the \($run) run is \(.outcome), complete \(.complete)\(if (.reasons // []) == [] then "" else ": " + (.reasons | join("; ")) end)" end),
+       else "the ordinary run is \(.outcome), complete \(.complete)\(if (.reasons // []) == [] then "" else ": " + (.reasons | join("; ")) end)" end),
       ($want[] as $wanted | $by[$wanted] as $t
-       | if $t == null then "\($wanted): no judgment in the \($run) run"
+       | if $t == null then "\($wanted): no judgment in the ordinary run"
          elif $t.outcome == "PASS" and $t.complete == true then empty
          else "\($wanted): \($t.outcome), complete \($t.complete): \([$t.reasons[]?, ($t.configurations[]? | .reasons[]?)] | join("; "))" end)
   ' "$verdict")
@@ -911,21 +844,7 @@ cmd_verdict() {
     echo "ci-leg: $job leg $leg: PASS, a validated empty part (selection.json $manifest_sha)"
     return 0
   fi
-  judge ordinary "$part"
-  if [ -d "$legdir/daily" ] || { [ "${GITHUB_EVENT_NAME:-}" = schedule ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
-    if [ -f "$legdir/daily/empty" ]; then
-      echo "ci-leg: $job leg $leg: no daily comparison owed ($legdir/daily/empty)"
-    elif [ ! -f "$legdir/daily/set.txt" ]; then
-      problem "a daily pair is owed and the daily step left neither $legdir/daily/empty nor its set $legdir/daily/set.txt"
-    else
-      judge fresh "$legdir/daily/set.txt"
-      local compared=missing
-      if [ -f "$legdir/daily/status" ]; then
-        compared=$(< "$legdir/daily/status")
-      fi
-      [ "$compared" = 0 ] || problem "the daily comparator's status is $compared, not 0 ($legdir/daily/comparison.txt)"
-    fi
-  fi
+  judge
   if [ "${#problems[@]}" -gt 0 ]; then
     echo "ci-leg: $job leg $leg: FAIL, ${#problems[@]} reason(s) above" >&2
     exit 1
@@ -938,7 +857,7 @@ cmd_restores() {
   [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
+      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
       //packages/envoy:go_vet_darwin) darwin_vet=true ;;
     esac
   done
@@ -954,7 +873,7 @@ cmd_restores() {
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
 if [ "$command" = evidence ]; then
-  cmd_evidence "$4"
+  cmd_evidence
 fi
 validate_selection
 export_prepared

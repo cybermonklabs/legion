@@ -97,17 +97,17 @@ output shapes of the CI before Bazel chose the jobs' work):
 --from-bep <dir> --run <id>: the head's list from a run under Bazel, from what `gh run download
 <id> -p 'bazel-bep-*' -p ci-targets` put in <dir>: ci-targets/selection.json, the targets job's
 manifest, which says which legs that run's route started (.github/scripts/leg_selection.py), and
-each started leg's bazel-bep-<job>-<leg> artifact, its ordinary/bep.json and, where the leg ran
-the daily fresh pair, its fresh/bep.json, its job read against the units (a job id holds dashes)
-and its unit the job's one unit. The manifest must name the run `--run` names. Every started leg
-owes its artifact and, in it, its ordinary invocation, with a test result for each label of its
-part, or the empty-part record of a leg that ran no test; a leg short of any of these, and an
-artifact of a leg the run did not start, are refused as UNKNOWN rather than left out, since the
-list would be partial. Its testResult events are the targets the leg ran; its canonical
-command line, which holds the build settings each --config expands to
-(`--@@rules_go+//go/config:race=true`), says the tags and race those Go targets ran under, with
-each target's own gotags and race. The tests each target holds are read from the head's graph, as
---from-graph reads them (`bazel query` of those labels and of the inner tests in their data).
+each started leg's bazel-bep-<job>-<leg> artifact (.github/scripts/ci-leg.sh), its
+ordinary/bep.json, its job read against the units (a job id holds dashes) and its unit the job's
+one unit. The manifest must name the run `--run` names. Every started leg owes its artifact and,
+in it, its ordinary invocation, with a test result for each label of its part, or the empty-part
+record of a leg that ran no test; a leg short of any of these, and an artifact of a leg the run
+did not start, are refused as UNKNOWN rather than left out, since the list would be partial. Its
+testResult events are the targets the leg ran; its canonical command line, which holds the build
+settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the tags and race
+those Go targets ran under, with each target's own gotags and race. The tests each target holds
+are read from the head's graph, as --from-graph reads them (`bazel query` of those labels and of
+the inner tests in their data).
 
 --from-graph: the head's list from its graph, in one query: `bazel query
 --output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
@@ -139,15 +139,13 @@ services), and one with neither fails the list. Then, by its rule:
                        (checkout.sh --in <dir> -- <command>) each *.sh, *.ts or *.py file its
                        command's words name from <dir>, and each browser test its Playwright
                        script lists;
-  job-steps.sh         each test file among its job's step files, which run when the job does;
+  job-steps.sh         (the step-file check of the jobs a past run still ran outside Bazel) each
+                       test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Each job of ci.yaml that runs in a merge group (its `if:` holds in a merge group's context, or
 reads what this reader cannot settle) and runs no unit also holds the tests its own steps run,
 through local workflow calls with their typed inputs.
-Native Go-leg commands run their real go_legs.py lister for every full-inventory leg, with the
-command's build flags; a projected matrix uses the command's explicit full manifest count.
-This includes packages the lister assigns to the last leg at run time.
 Native Bun commands use their package.json script and path filters.
 A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
 projects from Playwright itself, listed as `browser` tests.
@@ -192,8 +190,8 @@ from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent
 
-# The stems of the events files the old workflows wrote from a -race run: go_legs.py's daemon and
-# envoy race legs, race-unit.sh, race_memory.py, and forced-order.sh, which passes -race itself.
+# The stems of the events files the old workflows wrote from a -race run: the daemon and envoy race
+# legs, race-unit.sh, the race memory sampler, and forced-order.sh, which passes -race itself.
 RACE_STEMS = ("daemon-race", "envoy-race", "race-unit", "race-memory", "forced-order")
 RACE_IMPOSSIBLE = "race-impossible"
 # The tags the script that wrote a stem's events passes go test itself, whichever test files ran:
@@ -1225,8 +1223,8 @@ def playwright_tests(checkout, directory, command):
 
 
 def native_step_tests(checkout, step):
-    """The tests a step of a job runs itself: the harnesses, Go packages (through the go_legs.py
-    lister it runs), Python modules, Bun files and Playwright tests its script names."""
+    """The tests a step of a job runs itself: the harnesses, Python modules, Bun files and
+    Playwright tests its script names."""
     run = step.get("run")
     if not isinstance(run, str):
         return set()
@@ -1239,33 +1237,6 @@ def native_step_tests(checkout, step):
                 held.add(("harness", path))
     for line in run.replace("\\\n", " ").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if "go_legs.py" in line:
-            legs = (step.get("_matrix") or {}).get("leg") or []
-            if not isinstance(legs, list) or not legs:
-                # A PR projection is not the complete native inventory. The lister still takes
-                # its full manifest count, which it validates against the manifest at run time.
-                command = shlex.split(re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", "1", line))
-                at = next((at for at, word in enumerate(command) if os.path.basename(word) == "go_legs.py"), None)
-                count = command[at + 4] if at is not None and len(command) > at + 4 else ""
-                if not count.isdigit() or int(count) < 1:
-                    raise Failed(f"native go_legs.py command has no static full leg count: {line}")
-                legs = range(1, int(count) + 1)
-            for leg in legs:
-                expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
-                expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
-                command = shlex.split(expanded)
-                pipe = command.index("|") if "|" in command else len(command)
-                lister = command[:pipe]
-                if "${{" in " ".join(lister):
-                    raise Failed(f"unresolved native go_legs.py inventory: {line}")
-                packages = shlex.split(native_command(checkout, lister, base))
-                tags, race, _ = go_flags(shlex.split(str((step.get("_env") or {}).get("GOFLAGS", ""))) + command)
-                for package in packages:
-                    if not package.startswith("-"):
-                        path = os.path.normpath(os.path.join(base, package))
-                        if checkout.go_test_files(path):
-                            held.add(("go", go_test(path, tags, race)))
             continue
         command = command_words(line)
         if command and command[0].endswith(".sh"):
@@ -1354,13 +1325,11 @@ def job_steps(checkout, document, job, source, seen, inputs=None):
                 pass
             yield from job_steps(checkout, inner, name, called, seen, given)
         return
-    env = {**(document.get("env") or {}), **(definition.get("env") or {})}
     default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
-        yield source, {**step, "_env": {**env, **(step.get("env") or {})},
-                       "_matrix": (definition.get("strategy") or {}).get("matrix") or {}}
+        yield source, step
 
 
 def held_by_units(units, tests, rules, checkout, listing):
@@ -1456,15 +1425,11 @@ def from_bep(directory, run_id, checkout, units_file):
         print(f"coverage-list: {older}", file=sys.stderr)
     legs = []
     for where, leg in bep_legs(directory, units, started):
-        path = Path(directory) / leg.artifact
-        ordinary, fresh = path / "ordinary" / "bep.json", path / "fresh" / "bep.json"
-        reads = {}
-        for run, bep in (("ordinary", ordinary), ("fresh", fresh)):
-            try:
-                reads[run] = read_bep(bep) if bep.is_file() else None
-            except (OSError, UnicodeError, ValueError) as error:
-                raise Failed(f"UNKNOWN: {leg_selection.unreadable_why(leg.artifact, error, run)}") from error
-        read, ran_fresh = reads["ordinary"], reads["fresh"]
+        bep = Path(directory) / leg.artifact / "ordinary" / "bep.json"
+        try:
+            read = read_bep(bep) if bep.is_file() else None
+        except (OSError, UnicodeError, ValueError) as error:
+            raise Failed(f"UNKNOWN: {leg_selection.unreadable_why(leg.artifact, error, 'ordinary')}") from error
         # The one decision every reader of the run's evidence makes (leg_selection.Leg.short_of):
         # the artifact, its ordinary/bep.json or empty-part record, a result there for each label.
         why = leg.short_of(directory, None if read is None else read[1])
@@ -1472,8 +1437,6 @@ def from_bep(directory, run_id, checkout, units_file):
             raise Failed(f"UNKNOWN: {why}")
         if read is not None:
             legs.append((where, *read))
-        if ran_fresh is not None:
-            legs.append((where, *ran_fresh))
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})

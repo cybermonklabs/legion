@@ -1,8 +1,9 @@
 /** The first-rollout run of e2e/cross-build.multiprocess.e2e.ts: Dispatch B is the first-rollout
- *  build, the newest release before the first that registers its schema numbers. CI's
- *  dispatch-two-builds job sets `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` to that build's commit (its
- *  `FIRST_ROLLOUT_COMMIT`, which `firstRolloutRelease` in
- *  packages/envoy/cmd/dispatch/twobuild_harness_test.go holds too) for its second browser run.
+ *  build, the newest release before the first that registers its schema numbers.
+ *  e2e/cross-build-run.sh, the command of //packages/dispatch:e2e_cross_build_first_rollout, sets
+ *  `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` to that build's commit: `FIRST_ROLLOUT_COMMIT` where it is
+ *  set, else the pin of packages/envoy/scripts/dispatch-build-pins.txt, which `firstRolloutRelease`
+ *  in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds too.
  *  The variable holds the run to two things: B's `COMMIT` file is that commit, and the live
  *  registry reads a lowest schema version of 0 while B is live, since a process of a build before
  *  the fleet columns registers no numbers. A run whose B fails either one tests another build than

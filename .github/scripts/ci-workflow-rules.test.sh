@@ -92,8 +92,7 @@ replace() {
 has() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
 # calls_workflow <root>: a `suite` job of ci.yaml that calls .github/workflows/suite.yaml, whose
-# `rows` job builds ./cmd/app, with the verdict job's need that goes with it, as ci.yaml's
-# envoy-go-legs job calls ci-job-envoy-go.yaml.
+# `rows` job builds ./cmd/app, with the verdict job's need that goes with it.
 calls_workflow() {
   local root=$1
   replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" \

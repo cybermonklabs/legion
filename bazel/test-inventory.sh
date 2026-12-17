@@ -29,8 +29,6 @@
 # Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
 # - is in the data of at least one test that is not ci-inner, which runs it;
-# - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
-#   goes on the wrapper;
 # - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
 #   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
 #   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
@@ -408,9 +406,6 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
     (if ($wrappers | length) > 0 then empty else
        "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
      end),
-    (if tagged("daily-compare") then
-       "\($inner.name) is tagged ci-inner and daily-compare: the daily comparison pairs only the tests it selects, so the tag goes on the test that wraps it\(if ($wrappers | length) > 0 then " (" + ([$wrappers[].name] | join(", ")) + ")" else "" end), never on its inner"
-     else empty end),
     ($wrappers[] as $wrapper
      | ($attrs | split(","))[] as $attr
      | ($inner.attrs[$attr] // {set: false, values: []}) as $i
