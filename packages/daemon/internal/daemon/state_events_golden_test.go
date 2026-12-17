@@ -526,6 +526,22 @@ func TestStateEventsGolden(t *testing.T) {
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8", "LEGION-9"})})
 			})
 		}},
+		// The root's spec gate opens and closes on the lane: its registration, which holds the
+		// tree's work, is a designGate change of the spec step from null to closed, and a person's
+		// approval of its version moves it to open. Dispatch observes neither.
+		{"the root's architect registers its spec", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1})
+			})
+		}},
+		{"a person approves the root's spec", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1, ApprovedVersion: new(1),
+					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
+			})
+		}},
 	}
 	var golden stateEventsGolden
 	for i, step := range steps {

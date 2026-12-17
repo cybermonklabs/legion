@@ -174,6 +174,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-this-r
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md`](rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md#rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake).
 
+#### Rolling back the release that publishes each design gate's opening and closing
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-publishes-each-design-gates-opening-and-closing.md`](rollbacks/sections/rolling-back-the-release-that-publishes-each-design-gates-opening-and-closing.md#rolling-back-the-release-that-publishes-each-design-gates-opening-and-closing).
+
 #### Rolling back the release whose check report names its check
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md`](rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md#rolling-back-the-release-whose-check-report-names-its-check).
