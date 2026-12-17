@@ -959,7 +959,7 @@ credential is configured.
 The listener is `envoy-listener` in the `ghcr.io/cybermonklabs/legion/envoy` image. Pin it by digest and
 verify it as [Running Dispatch](/legion/dispatch/running-dispatch/) shows.
 
-It needs nats-server v2.15.0 or later, and the hubs this repository deploys run v2.15.1. An
+It needs nats-server v2.15.0 or later, and the hub this repository deploys runs v2.15.4. An
 earlier server loses a message it is pushing to the listener's durable consumer as that
 consumer's only subscriber goes, as at a restart or a cut connection: it miscounts that push and
 drops the message at the ack wait, with no redelivery, so a session never receives it.
@@ -1378,8 +1378,8 @@ something else on the machine uses one, move it in `.env` (`NATS_PORT`, `NATS_MO
 `ENVOY_LISTENER_PORT`) and use that port wherever a command or the `envoy.json` below names the
 default.
 
-The file pins nats-server 2.15.1 by digest: the release Envoy's own tests run their embedded server
-on, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
+on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
 because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
 stream that sets no cap is capped by the server at its own default of 1000, where an older server
 leaves such a stream with no limit at all and the listener leaves it as it is. What an older server
@@ -1389,8 +1389,8 @@ start; a server that creates the stream takes the cap at any version. A machine 
 earlier version of this file has an older server and a stream in its `envoy-single-node_nats-data`
 volume: update your checkout, then
 `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait`,
-which starts 2.15.1 on the same volume, and the listener's next start sets the cap. A store
-written by nats-server 2.10.29 opens on 2.15.1 with its stream, its messages and its consumers
+which starts 2.15.4 on the same volume, and the listener's next start sets the cap. A store
+written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
 **The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
@@ -1399,7 +1399,7 @@ in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message 
 filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
 both forms of its name), so on such a server a session would lose messages with no error. No 2.10
 release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.1 this file pins is past all of them; a machine still on an earlier file's
+candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
 2.10 moves to it as above.
 
 1. Write the machine's settings:

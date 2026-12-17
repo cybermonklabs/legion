@@ -93,7 +93,7 @@ CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-CGO_ENABLED=0 GOBIN="$work/bin" go install github.com/nats-io/nats-server/v2@v2.15.1
+CGO_ENABLED=0 GOBIN="$work/bin" go install github.com/nats-io/nats-server/v2@v2.15.4
 
 build_driver() {
   CGO_ENABLED=0 go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon
