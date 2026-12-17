@@ -187,17 +187,17 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // answers: the upstream did what was asked, and a call that makes something, as a token request
 // does, gives back what that answer made, which the next attempt's answer would otherwise leave
 // behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts) and whether any of them may have reached the upstream
-// unanswered (MintAnswerLost). The first attempt is made whatever time the caller's deadline
-// leaves, and a deadline that ends it fails the call as upstream; a retry is made only when that
-// deadline leaves its wait and a whole attempt after it (retryFits).
+// the number of attempts made (MintAttempts). An attempt that may have reached the upstream
+// unanswered is recorded on mint whatever the call's end (mintRetry.lost). The first attempt is
+// made whatever time the caller's deadline leaves, and a deadline that ends it fails the call as
+// upstream; a retry is made only when that deadline leaves its wait and a whole attempt after it
+// (retryFits).
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
-	lost := false
 	for attempt := 1; ; attempt++ {
 		body, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit)
 		outcome, retry := classify(ctx, err)
@@ -210,7 +210,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
-		lost = lost || served
+		mint.lost = mint.lost || served
 		again := retry && resendable && (!served || resendLost)
 		if !again || !mint.again(ctx, attempt, err) {
 			if again && errors.Is(ctx.Err(), context.Canceled) {
@@ -218,7 +218,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 				// attempt's failure, which its leaving cut short as it would an attempt.
 				err = &callerLeftError{err: err}
 			}
-			return body, &attemptsError{err: err, attempts: attempt, lost: lost}
+			return body, &attemptsError{err: err, attempts: attempt}
 		}
 	}
 }

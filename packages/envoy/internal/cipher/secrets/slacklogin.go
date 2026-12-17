@@ -41,12 +41,13 @@ const SlackLoginRefreshedMessage = "broker: a Slack login was refreshed"
 // publish; past that, the login needs a new sign-in.
 const SlackLoginRotationLostMessage = "broker: Slack rotated a Slack login's tokens and the broker could not store them"
 
-// SlackLoginMayHaveRotatedMessage is logged, at WARN, by a release whose refresh may have reached
-// Slack and got no answer the broker could read: an attempt that was sent and failed in transport,
-// or that its deadline cut, whether it was the last attempt or one sent again (MintAnswerLost). It
-// is followed by name=, source= and error=, the refresh's failure; never a token. Slack may have
-// rotated the chain, and the next refresh sends the refresh token the store still holds, which
-// Slack then takes only within the grace period SlackLoginRotationLostMessage names.
+// SlackLoginMayHaveRotatedMessage is logged, at WARN, by a release whose refresh failed after an
+// attempt that may have reached Slack and got no answer the broker could read: one that was sent
+// and failed in transport, or that its deadline cut (mintRetry.lost), whatever ended the refresh
+// after it, an answer to an attempt sent again that the refresh cannot use included. It is followed
+// by name=, source= and error=, the refresh's failure; never a token. Slack may have rotated the
+// chain, and the next refresh sends the refresh token the store still holds, which Slack then
+// takes only within the grace period SlackLoginRotationLostMessage names.
 const SlackLoginMayHaveRotatedMessage = "broker: a Slack login's refresh may have reached Slack and its answer was lost, so Slack may have rotated its tokens"
 
 // SlackLoginServedStoredMessage is logged, at WARN, by a release whose refresh failed for Slack's
@@ -209,9 +210,9 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		// the work's end and leaves the write of that answer the other half.
 		refreshing, stopRefreshing := context.WithDeadline(work, time.Now().Add(time.Until(end)/2))
 		defer stopRefreshing()
-		next, err := m.refresh(refreshing, req.Type, signIn, current)
+		next, lost, err := m.refresh(refreshing, req.Type, signIn, current)
 		if err != nil {
-			if MintAnswerLost(err) {
+			if lost {
 				m.logger().Warn(SlackLoginMayHaveRotatedMessage, "name", req.Name, "source", req.Source, "error", err)
 			}
 			if MintErrorClass(err) != "upstream" || current.Access == "" || !m.now().Before(current.Expires) {
@@ -263,8 +264,11 @@ func (m *SlackLogin) gate(ctx context.Context, key string) (func(), error) {
 }
 
 // refresh asks Slack for the next state of the chain current, of the sign-in signIn, counting its
-// attempts under secretType.
-func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn SlackLoginValue, current slackChain) (slackChain, error) {
+// attempts under secretType. lost reports whether an attempt may have reached Slack and got no
+// answer the refresh could read (mintRetry.lost): Slack may have rotated the chain on that attempt
+// whatever the refresh's end, an answer to an attempt sent again that the refresh cannot use
+// included.
+func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn SlackLoginValue, current slackChain) (next slackChain, lost bool, err error) {
 	const what = "refresh Slack login"
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {current.Refresh}, "client_id": {signIn.ClientID}}
 	if signIn.ClientSecret != "" {
@@ -275,17 +279,24 @@ func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn Slac
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, cmp.Or(m.TokenURL, signIn.TokenURL), strings.NewReader(form.Encode()))
 	if err != nil {
-		return slackChain{}, fmt.Errorf("%w: create Slack refresh request: %w", ErrMintUpstream, err)
+		return slackChain{}, false, fmt.Errorf("%w: create Slack refresh request: %w", ErrMintUpstream, err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 	// Read before the call, so the expiry below is measured from no later than the moment the
 	// answer describes.
 	asked := m.now()
-	payload, err := mintCall(m.Retry.start(secretType), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Slack", http.StatusOK, mintResponseLimit, true, nil)
-	if err != nil {
-		return slackChain{}, err
+	share := m.Retry.start(secretType)
+	payload, err := mintCall(share, redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Slack", http.StatusOK, mintResponseLimit, true, nil)
+	if err == nil {
+		next, err = readSlackRefresh(payload, current, asked)
 	}
+	return next, share.lost, err
+}
+
+// readSlackRefresh is the next state of the chain current that Slack's answer payload to a refresh
+// asked at asked names.
+func readSlackRefresh(payload []byte, current slackChain, asked time.Time) (slackChain, error) {
 	var answer slackRefreshAnswer
 	// encoding/json's syntax errors quote the offending byte, so this decode does not wrap its
 	// error: Slack's answer holds the new tokens.

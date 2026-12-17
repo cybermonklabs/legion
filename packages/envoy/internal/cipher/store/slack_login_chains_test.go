@@ -137,15 +137,17 @@ func TestASlackLoginChainsUseWaitsForTheOneBeforeIt(t *testing.T) {
 
 // TestTwoUsesSeedingOneChainAtOnceStoreOneSeed: two pods' first uses of one chain at once both
 // bring a seed. The second's insert waits on the first's, then stores nothing, and the second reads
-// what the first stored once it commits, on a database of either default level.
+// what the first stored once it commits, on a database of either default level. Each level seeds a
+// chain of its own, so the level that runs second finds no row and races the insert too.
 func TestTwoUsesSeedingOneChainAtOnceStoreOneSeed(t *testing.T) {
 	for name, st := range chainStores(t, storetest.Open(t)) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
+			chain := "fresh " + name
 			entered, release := make(chan struct{}), make(chan struct{})
 			first := make(chan error, 1)
 			go func() {
-				first <- st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "fresh", []byte("first's seed"), func([]byte) ([]byte, error) {
+				first <- st.WithSlackLoginChain(ctx, "SLACK_LOGIN", chain, []byte("first's seed"), func([]byte) ([]byte, error) {
 					close(entered)
 					<-release
 					return []byte("first's refresh"), nil
@@ -158,13 +160,21 @@ func TestTwoUsesSeedingOneChainAtOnceStoreOneSeed(t *testing.T) {
 			}
 			second, secondEnded := make(chan []byte, 1), make(chan error, 1)
 			go func() {
-				secondEnded <- st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "fresh", []byte("second's seed"), func(sealed []byte) ([]byte, error) {
+				secondEnded <- st.WithSlackLoginChain(ctx, "SLACK_LOGIN", chain, []byte("second's seed"), func(sealed []byte) ([]byte, error) {
 					second <- bytes.Clone(sealed)
 					return nil, nil
 				})
 			}()
 			waitOnTheChainsRow(t, st)
+			var stored int
+			counted := st.Pool.QueryRow(ctx, `select count(*) from slack_login_chains where source = 'SLACK_LOGIN' and chain = $1`, chain).Scan(&stored)
 			close(release)
+			if counted != nil {
+				t.Fatalf("count the chain's stored rows: %v", counted)
+			}
+			if stored != 0 {
+				t.Fatalf("the chain had a stored row while the second use waited; want the second waiting on the first's uncommitted insert")
+			}
 			if err := <-first; err != nil {
 				t.Fatalf("the first use: %v", err)
 			}
@@ -180,9 +190,9 @@ func TestTwoUsesSeedingOneChainAtOnceStoreOneSeed(t *testing.T) {
 
 // TestASecretsStaleChainsAreDeleted: a use of a chain deletes the secret's other chains that no
 // use has seeded or refreshed for a day, as an older sign-in's chain is once a new sign-in replaced
-// it, so its live refresh token does not stay in the database; another secret's chain and a chain
-// touched within the day stay, as an older sign-in's chain does while a pod that has not yet read
-// the new value still uses it.
+// it, so its live refresh token does not stay in the database; another secret's chain, a chain
+// seeded within the day, and one seeded before it but refreshed within it stay, as an older
+// sign-in's chain does while a pod that has not yet read the new value still uses it.
 func TestASecretsStaleChainsAreDeleted(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -194,8 +204,12 @@ func TestASecretsStaleChainsAreDeleted(t *testing.T) {
 	}
 	seed("SLACK_LOGIN", "old")
 	seed("SLACK_LOGIN", "recent")
+	seed("SLACK_LOGIN", "refreshed")
 	seed("OTHER_LOGIN", "old")
-	if _, err := st.Pool.Exec(ctx, `update slack_login_chains set created_at = now() - interval '25 hours' where chain = 'old'`); err != nil {
+	if _, err := st.Pool.Exec(ctx, `update slack_login_chains set created_at = now() - interval '25 hours' where chain in ('old', 'refreshed')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(ctx, `update slack_login_chains set refreshed_at = now() - interval '1 hour' where chain = 'refreshed'`); err != nil {
 		t.Fatal(err)
 	}
 	seed("SLACK_LOGIN", "new")
@@ -214,7 +228,7 @@ func TestASecretsStaleChainsAreDeleted(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"OTHER_LOGIN/old", "SLACK_LOGIN/new", "SLACK_LOGIN/recent"}; !slices.Equal(left, want) {
+	if want := []string{"OTHER_LOGIN/old", "SLACK_LOGIN/new", "SLACK_LOGIN/recent", "SLACK_LOGIN/refreshed"}; !slices.Equal(left, want) {
 		t.Fatalf("the chains left are %v; want %v", left, want)
 	}
 }

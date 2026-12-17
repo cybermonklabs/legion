@@ -830,22 +830,30 @@ func mayHaveRotated(t *testing.T, lines string) bool {
 // TestASlackRefreshWhoseAnswerWasLostSaysSlackMayHaveRotated: a refresh with an attempt that may
 // have reached Slack and got no answer, which Slack read and then closed the connection on, writes
 // one WARN line saying Slack may have rotated the login's tokens, naming the secret and no token,
-// whether that attempt was the last or one sent again that got Slack's 503. A refresh Slack
-// answered with its failure and one that reached no Slack at all write no line: Slack did nothing
-// with either.
+// whether that attempt was the last or one sent again got an answer the refresh could not use:
+// Slack's 503, Slack's 200 with "ok": false, a refusal or its own failure, an answer that is no
+// JSON, past the size cap or with no access token. A refresh Slack answered with its failure and
+// one that reached no Slack at all write no line: Slack did nothing with either.
 func TestASlackRefreshWhoseAnswerWasLostSaysSlackMayHaveRotated(t *testing.T) {
 	unreachable := httptest.NewServer(http.NotFoundHandler())
 	unreachable.Close()
+	lostThen := func(second reply) []reply { return []reply{{lost: true}, second} }
 	for _, row := range []struct {
 		name    string
 		replies []reply
 		retried bool
 		lost    bool
+		class   string
 	}{
-		{"an attempt Slack read and never answered", []reply{{lost: true}}, false, true},
-		{"an unanswered attempt, then Slack's 503 to each attempt sent again", []reply{{lost: true}, answered(http.StatusServiceUnavailable, nil), answered(http.StatusServiceUnavailable, nil)}, true, true},
-		{"Slack's 503", []reply{answered(http.StatusServiceUnavailable, nil)}, false, false},
-		{"an attempt that reached no Slack", nil, false, false},
+		{"an attempt Slack read and never answered", []reply{{lost: true}}, false, true, "upstream"},
+		{"an unanswered attempt, then Slack's 503 to each attempt sent again", []reply{{lost: true}, answered(http.StatusServiceUnavailable, nil), answered(http.StatusServiceUnavailable, nil)}, true, true, "upstream"},
+		{"an unanswered attempt, then Slack's refusal of the attempt sent again", lostThen(reply{status: http.StatusOK, body: `{"ok":false,"error":"invalid_refresh_token"}`}), true, true, "refused"},
+		{"an unanswered attempt, then Slack's own failure code", lostThen(reply{status: http.StatusOK, body: `{"ok":false,"error":"internal_error"}`}), true, true, "upstream"},
+		{"an unanswered attempt, then an answer that is no JSON", lostThen(reply{status: http.StatusOK, body: "not json"}), true, true, "upstream"},
+		{"an unanswered attempt, then an answer with no access token", lostThen(reply{status: http.StatusOK, body: `{"ok":true}`}), true, true, "upstream"},
+		{"an unanswered attempt, then an answer past the size cap", lostThen(reply{status: http.StatusOK, body: strings.Repeat(" ", 1<<20+1)}), true, true, "upstream"},
+		{"Slack's 503", []reply{answered(http.StatusServiceUnavailable, nil)}, false, false, "upstream"},
+		{"an attempt that reached no Slack", nil, false, false, "upstream"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var logged logtest.Buffer
@@ -859,8 +867,8 @@ func TestASlackRefreshWhoseAnswerWasLostSaysSlackMayHaveRotated(t *testing.T) {
 			}
 			value := slackValue(t, map[string]any{"expires_at": slackNow.Add(-time.Minute).Format(time.RFC3339)})
 			minted, err := minter.Mint(t.Context(), slackRequest(value))
-			if minted.Value != "" || secrets.MintErrorClass(err) != "upstream" {
-				t.Fatalf("Mint = %+v, %v (class %s); want upstream, with no value", minted, err, secrets.MintErrorClass(err))
+			if minted.Value != "" || secrets.MintErrorClass(err) != row.class {
+				t.Fatalf("Mint = %+v, %v (class %s); want %s, with no value", minted, err, secrets.MintErrorClass(err), row.class)
 			}
 			lines := logged.String()
 			if row.lost && (strings.Count(lines, "\n") != 1 || !mayHaveRotated(t, lines)) {
@@ -911,12 +919,14 @@ func TestASlackLoginServesItsStoredTokenWhenSlackFailsBeforeItExpires(t *testing
 		answers []slackAnswer
 		failure string
 		lost    bool
+		retried bool
 	}{
-		{"a 503", []slackAnswer{{http.StatusServiceUnavailable, "unavailable"}, rotated("access-2", "refresh-2")}, "Slack answered HTTP 503", false},
-		{"an internal error", []slackAnswer{refusedBySlack("internal_error"), rotated("access-2", "refresh-2")}, "Slack could not refresh a Slack login: internal_error", false},
-		{"a rate limit", []slackAnswer{refusedBySlack("ratelimited"), rotated("access-2", "refresh-2")}, "Slack could not refresh a Slack login: ratelimited", false},
-		{"a Slack the broker could not reach", []slackAnswer{rotated("access-2", "refresh-2")}, "Slack could not be reached", false},
-		{"a refresh Slack read and never answered", []slackAnswer{unanswered, rotated("access-2", "refresh-2")}, "Slack ended its answer early", true},
+		{"a 503", []slackAnswer{{http.StatusServiceUnavailable, "unavailable"}, rotated("access-2", "refresh-2")}, "Slack answered HTTP 503", false, false},
+		{"an internal error", []slackAnswer{refusedBySlack("internal_error"), rotated("access-2", "refresh-2")}, "Slack could not refresh a Slack login: internal_error", false, false},
+		{"a rate limit", []slackAnswer{refusedBySlack("ratelimited"), rotated("access-2", "refresh-2")}, "Slack could not refresh a Slack login: ratelimited", false, false},
+		{"a Slack the broker could not reach", []slackAnswer{rotated("access-2", "refresh-2")}, "Slack could not be reached", false, false},
+		{"a refresh Slack read and never answered", []slackAnswer{unanswered, rotated("access-2", "refresh-2")}, "Slack ended its answer early", true, false},
+		{"an unanswered refresh, then Slack's internal error to the one sent again", []slackAnswer{unanswered, refusedBySlack("internal_error"), rotated("access-2", "refresh-2")}, "Slack could not refresh a Slack login: internal_error", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			slack := newFakeSlack(t, row.answers...)
@@ -924,6 +934,9 @@ func TestASlackLoginServesItsStoredTokenWhenSlackFailsBeforeItExpires(t *testing
 			var logged logtest.Buffer
 			minter := slackMinter(&memoryChains{}, slack, &clock)
 			minter.Log = slog.New(slog.NewTextHandler(&logged, nil))
+			if row.retried {
+				minter.Retry, _, _ = testRetry(atTheBottom)
+			}
 			if len(row.answers) == 1 {
 				minter.TokenURL, minter.HTTP = unreachable.URL, &http.Client{Transport: &http.Transport{}}
 			}
