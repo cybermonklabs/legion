@@ -284,18 +284,25 @@ func (b *bridge) awaitTake(d delivery) {
 }
 
 // awaitSettled reports a, an attempt whose take owes its client a settled line that waits for its
-// row's sync, held awaiting_take where this bridge holds no hold of it: a Send answered before its
-// take was decided (undecided, marked row_seen, or take_unrecorded where its take could not be
-// recorded) waits as one held for its row's sync does (holdUnsynced). Only once the restart has
-// decided its attempts, whose report clears an earlier bridge's holds (reportRecovered). A take
-// recorded unsynced is not held again: its transcript_unread line told its client what it can.
+// row's sync, held awaiting_take where this bridge holds no hold of it and holdsForSettled lets
+// it: a Send answered before its take was decided (undecided, marked row_seen, or take_unrecorded
+// where its take could not be recorded) waits as one held for its row's sync does (holdUnsynced).
 func (b *bridge) awaitSettled(a JournalAttempt) {
-	if b.cfg.Held == nil || !b.recovered || b.attempts[a] != nil && b.attempts[a].unsynced {
+	if b.cfg.Held == nil || !b.holdsForSettled(a) {
 		return
 	}
 	if _, held := b.heldSends[a]; !held {
 		b.awaitTake(b.heldDelivery(a))
 	}
+}
+
+// holdsForSettled is whether a, whose take owes its client a settled line that waits for its row's
+// sync, is held awaiting_take for it (awaitSettled): only once the restart has decided its
+// attempts, whose report clears an earlier bridge's holds (reportRecovered), and not where its take
+// is recorded unsynced, whose transcript_unread line told its client what it can.
+func (b *bridge) holdsForSettled(a JournalAttempt) bool {
+	s := b.attempts[a]
+	return b.recovered && (s == nil || !s.unsynced)
 }
 
 // heldDelivery is a delivery of attempt a with the identities its hold is reported by: those of
@@ -426,15 +433,26 @@ func (b *bridge) answerSynced(d delivery) {
 	}
 }
 
-// takeAwaitsSync is whether answerSynced answers the durable take of d codeTakeUnrecorded and holds
-// its attempt awaiting_take for its row's sync (holdUnsynced), its last branch.
-func (b *bridge) takeAwaitsSync(d delivery) bool {
-	if !syncAnswered(d) {
-		return false
-	}
+// settledAwaitsSync is whether the durable take of d owes its client a settled line that waits for
+// its row's sync, for which its attempt is held awaiting_take until that line goes out: no sync
+// covers the row yet, though one still can, and the line is owed by an answer of d's attempt that
+// answerSynced gives take_unrecorded (holdUnsynced): d's own, another delivery's decided with it
+// (answering, unhold), or one that already holds the attempt for its row's sync (syncWaits). Or,
+// where holdsForSettled lets that hold be, it is owed by d's answer given already (owed) or by the
+// journal, as for a Send answered before its take (awaitSettled).
+func (b *bridge) settledAwaitsSync(d delivery, owed, answering bool) bool {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	synced, found, lost := b.rows.rowSync(b.rowOf(a))
-	return !b.journal.settledAcked(a) && !synced && !lost && !b.restartFoundNoRow(a, found)
+	if synced || lost {
+		return false
+	}
+	answered := syncAnswered(d) || answering || slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool { return w.attempt() == a })
+	if answered && !b.journal.settledAcked(a) && !b.restartFoundNoRow(a, found) {
+		return true
+	}
+	return b.holdsForSettled(a) && (owed || slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
+		return r.Of == JournalAckSettled && r.Attempt == a
+	}))
 }
 
 // restartFoundNoRow is whether a, a take an earlier bridge recorded, has no row the restart's read

@@ -551,6 +551,11 @@ type bridge struct {
 	// syncWaits is each person's Send answered take_unrecorded, or to be once its owed mark is
 	// durable, whose row no sync covered at its take, until its bound (holdUnsynced).
 	syncWaits []*syncWait
+	// answering counts, per attempt, the takes answerTaken has begun of a person's Send whose client
+	// waits for its take answer, until answerSynced has given that answer, or, where the journal
+	// could not record the take at once, until the owed mark of its take_unrecorded answer is
+	// durable: until then the take may owe a settled line that nothing else shows (unhold).
+	answering map[JournalAttempt]int
 	// rowFoundWaits is each take a restart decided whose own row its read found and no sync had
 	// covered yet, until one does (recordRowsFound).
 	rowFoundWaits []delivery

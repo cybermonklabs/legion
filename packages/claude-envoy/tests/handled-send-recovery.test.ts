@@ -177,7 +177,6 @@ function dispatchFake(input: {
                   message_id: id,
                   session_id: SESSION,
                   reply_id: replyId,
-                  session_id: SESSION,
                   state: "sent",
                   created_at: input.createdAt ?? CREATED_AT,
                   ...(input.acceptance === "legacy"

@@ -222,6 +222,23 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
 					t.Fatalf("the unmarked Send got %+v, want taken only once durable", got)
 				}
+			} else {
+				// Its take_unrecorded answer owes a settled line, and no read has found its row yet:
+				// the hold goes straight to awaiting_take, and only that line, which goes out on a
+				// receipts connection once a sync covers the row, ends it.
+				awaiting := report
+				awaiting.reason = HeldAwaitingTake
+				calls := r.reported(held, awaiting)
+				var reasons []HeldReason
+				for _, c := range calls {
+					if c.method == report.method && c.attempt == report.attempt && c.message == report.message {
+						reasons = append(reasons, c.reason)
+					}
+				}
+				if !slices.Equal(reasons, []HeldReason{HeldRecordUnsaved, HeldAwaitingTake}) {
+					t.Fatalf("once the take was durable the Send was reported %v, want record_unsaved and then awaiting_take, with no none between:\n%s", reasons, heldCallsString(calls))
+				}
+				r.acknowledgedOnce(JournalAckSettled, "send")
 			}
 			r.reported(held, report)
 			calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
@@ -994,8 +1011,8 @@ func TestARefusedSendsHoldAwaitsItsTakeOnceTheJournalRecordsAgain(t *testing.T) 
 	b.hold(agent, HeldRecordUnsaved)
 	b.journalOutageSince = time.Now()
 	b.journaled(nil)
-	b.unhold(agent)
-	b.unhold(send)
+	b.unhold(agent, false, false)
+	b.unhold(send, false, false)
 	want := []heldCall{
 		{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved},
 		{method: "Session", count: 1, reason: HeldRecordUnsaved},
@@ -1438,12 +1455,40 @@ func attemptReasons(calls []heldCall, a HeldAttempt) []HeldReason {
 	return reasons
 }
 
+// messageReasons is the reasons of the Message reports calls holds of message, in their order.
+func messageReasons(calls []heldCall, message string) []HeldReason {
+	var reasons []HeldReason
+	for _, c := range calls {
+		if c.method == "Message" && c.message == message {
+			reasons = append(reasons, c.reason)
+		}
+	}
+	return reasons
+}
+
 // handedOver is whether the bridge has handed the frame of uuid to Claude Code: its handover record
-// is in the journal, and the bridge writes Claude Code the frame right after. A fake Claude Code
-// held by a frozen frame reads one line past it (readAhead) and no more until it thaws, so a later
-// frame's write shows only in this record until then.
+// is in the journal's file, and the bridge writes Claude Code the frame once that record is durable.
+// A fake Claude Code held by a frozen frame reads one line past it (readAhead) and no more until it
+// thaws, so a later frame's write shows only in this record until then.
 func handedOver(r *rig, uuid string) bool {
 	return r.journalHolds(JournalHandover, uuid) != nil
+}
+
+// boundStarted waits for the bridge to start the bound of a frame handed over at clock's time, which
+// ends unreadBound on. The bridge starts it as it writes the frame, once the frame's handover record
+// is durable (handOver), which comes after handedOver holds: a row that moves the clock on in
+// between has the bound start late, past every time the row moves the clock to.
+func boundStarted(r *rig, clock *advanceClock) {
+	r.t.Helper()
+	at := clock.time() + unreadBound
+	r.waitFor(fmt.Sprintf("the bridge to start the frame's bound, which ends at %v", at), func() bool { return clock.waiting(at) })
+}
+
+// waiting is whether a timer that ends at at waits on the clock.
+func (c *advanceClock) waiting(at time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.timers, func(t advanceTimer) bool { return t.at == at })
 }
 
 // A frame F Claude Code reports nothing of after its hand-over, as a Claude Code stopped right then
@@ -1532,6 +1577,7 @@ func TestTheFourthSendBehindThreeFrozenFramesKeepsItsHeldLineUntilItGoes(t *test
 	for i, uuid := range ahead[1:] {
 		clock.advance(time.Duration(i+1)*unreadBound - clock.time())
 		r.waitFor("the next frame ahead of S to go at the bound of the one before it", func() bool { return handedOver(r, uuid) })
+		boundStarted(r, clock)
 		if reasons := attemptReasons(held.taken(), sAttempt); !slices.Equal(reasons, []HeldReason{HeldBehindUndecided}) || handedOver(r, sUUID) {
 			t.Fatalf("S, still queued, was reported %v and handed over %v, want its hold kept and nothing handed over", reasons, handedOver(r, sUUID))
 		}

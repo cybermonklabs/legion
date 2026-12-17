@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1060,8 +1061,11 @@ func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testin
 
 // A Send answered undecided whose late take waits only for its row's sync is reported held
 // awaiting_take until its settled line goes out, as one answered take_unrecorded for that wait
-// is: Dispatch shows it waiting, with no held line. A bridge without this rule reports no hold of
-// it while its row's fsync is held.
+// is: Dispatch shows it waiting, with no held line. It goes there straight from its hold as the
+// undecided input, with no none between its take and that hold, and none comes before its settled
+// line. A bridge without this rule reports no hold of it while its row's fsync is held; one that
+// clears its hold at the take and holds it again for the settled line has a reader that loads the
+// attempt in between see it held by nothing.
 func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *testing.T) {
 	reports, files, loss := &fakeHeld{}, &journalFiles{}, &powerLoss{hold: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(loss.hold) })
@@ -1076,15 +1080,212 @@ func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *test
 	inbox.undecidedAnswer("send")
 	receipts := r.receiptsReading("receipts")
 	r.release("late")
-	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake})
+	want := []HeldReason{HeldUndecidedInput, HeldAwaitingTake}
+	calls := r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, attempt); !slices.Equal(reasons, want) {
+		t.Fatalf("by its late take, its row unsynced, the Send was reported %v, want %v, with no none between:\n%s", reasons, want, heldCallsString(calls))
+	}
 	receipts.noAnswer()
-	if slices.Contains(reports.taken()[slices.Index(reports.taken(), heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake}):],
-		heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) {
-		t.Fatalf("the hold was cleared before the settled line went out:\n%s", heldCallsString(reports.taken()))
+	if calls := reports.taken(); !slices.Equal(attemptReasons(calls, attempt), want) {
+		t.Fatalf("the hold changed before the settled line went out:\n%s", heldCallsString(calls))
 	}
 	release()
 	receipts.receiptsOf(JournalAckSettled, "send")
 	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+}
+
+// A marked Send whose take the journal cannot record at once is answered take_unrecorded, which
+// owes it a settled line, and held record_unsaved. Once the journal records the take, its row
+// still unsynced, the Send goes from that hold straight to awaiting_take, with no none between,
+// though the owed mark that makes the journal owe that line is not durable yet, and none comes
+// before its settled line. A bridge that clears the hold at the take and holds it again only once
+// the mark is durable has a reader that loads the attempt in between see it held by nothing.
+func TestASendTakenWhileTheJournalCannotRecordGoesStraightToAwaitingTakeOnceItCan(t *testing.T) {
+	reports, loss := &fakeHeld{}, &powerLoss{hold: make(chan struct{})}
+	files := &journalFiles{failSyncOf: `"kind":"take"`}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript, cfg.Held = files.open, loss.sync, reports
+	}, "-p", "--resume", sessionID)
+	line, attempt := guardedSend(t, "send", "dispatch-send", 1, sendScript)
+	uuid := line["uuid"].(string)
+	inbox := r.dialInbox()
+	inbox.writeLine(line)
+	inbox.refusedAs("send", codeTakeUnrecorded)
+	if !files.failedOnce() {
+		t.Fatalf("the Send was answered %s, but no sync of its take failed; the bridge logged:\n%s", codeTakeUnrecorded, r.log)
+	}
+	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
+	receipts := r.receiptsReading("receipts")
+	want := []HeldReason{HeldRecordUnsaved, HeldAwaitingTake}
+	calls := r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake})
+	if reasons := attemptReasons(calls, attempt); !slices.Equal(reasons, want) {
+		t.Fatalf("once the journal recorded its take, its row unsynced, the Send was reported %v, want %v, with no none between:\n%s", reasons, want, heldCallsString(calls))
+	}
+	r.waitFor("the take's owed mark", func() bool { return r.journalHolds(JournalOwed, uuid) != nil })
+	receipts.noAnswer()
+	if calls := reports.taken(); !slices.Equal(attemptReasons(calls, attempt), want) {
+		t.Fatalf("the hold changed before the settled line went out:\n%s", heldCallsString(calls))
+	}
+	release()
+	receipts.receiptsOf(JournalAckSettled, "send")
+	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+}
+
+// A restart hands a marked Send's frame over once more (a replay), held record_unsaved, and the
+// plugin's new line of the same attempt waits on that frame. One echo takes both in one turn. The
+// replay's own delivery waits for no answer and the journal owes its attempt nothing yet, but the
+// new line waits for its answer, which is take_unrecorded while no sync covers the row: the attempt
+// goes from record_unsaved straight to awaiting_take, with no none between, and gets one settled
+// line once a sync covers the row. A bridge that decides each delivery's hold alone reports none
+// at the replay's take, and the new line's answer then holds the attempt again.
+func TestAReplayAndANewLineOfOneAttemptTakenTogetherGoStraightToAwaitingTake(t *testing.T) {
+	frame, err := userLine("script gate:together,queued,started,init,echo,assistant,completed,result:self:1", nil, dispatchUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []JournalRecord{
+		{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion},
+		{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Line: frame, ReceiptRequired: true, CaptureID: "capture"},
+	}
+	reports, loss := &fakeHeld{}, &powerLoss{hold: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.syncTranscript, cfg.Held = loss.sync, reports
+		seedJournal(t, *cfg, seed)
+	}, "-p", "--resume", sessionID)
+	r.logged("the restart hands attempt " + dispatchUUID + " over once more")
+	r.reported(reports, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
+	r.waitFor("Claude Code to read the replay", func() bool { return r.writes(dispatchUUID) == 1 })
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	inbox.noAnswer()
+	receipts := r.receiptsReading("receipts")
+	r.release("together")
+	if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the new line got %+v before the row's sync, want %s; the bridge logged:\n%s", got, codeTakeUnrecorded, r.log)
+	}
+	want := []HeldReason{HeldRecordUnsaved, HeldAwaitingTake}
+	if calls := reports.taken(); !slices.Equal(messageReasons(calls, "dispatch-send"), want) {
+		t.Fatalf("by the new line's answer, the row unsynced, the attempt was reported %v, want %v, with no none between:\n%s", messageReasons(calls, "dispatch-send"), want, heldCallsString(calls))
+	}
+	receipts.noAnswer()
+	if calls := reports.taken(); !slices.Equal(messageReasons(calls, "dispatch-send"), want) {
+		t.Fatalf("the hold changed before the settled line went out:\n%s", heldCallsString(calls))
+	}
+	release()
+	receipts.receiptsOf(JournalAckSettled, "send")
+	receipts.noAnswer()
+	r.waitFor("the hold cleared once the settled line went out", func() bool {
+		return slices.Equal(messageReasons(reports.taken(), "dispatch-send"), []HeldReason{HeldRecordUnsaved, HeldAwaitingTake, HeldNone})
+	})
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("Claude Code read the frame %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// A restart decides taken a marked Send's attempt an earlier bridge handed over, whose row the
+// restored transcript holds, and holds it record_unsaved until that decision is durable; a new line
+// of the attempt that comes before then waits for the decision. Once it is durable, the restart's
+// own delivery waits for no answer and the journal owes its attempt nothing, but the waiting line
+// waits for its answer, which is take_unrecorded while no sync covers the row: the attempt goes
+// from record_unsaved straight to awaiting_take, with no none between, until its settled line. A
+// bridge that clears the restart's hold before it answers the waiting line reports none, and the
+// line's answer then holds the attempt again.
+func TestARestartsDecidedTakeWithALineWaitingForItsAnswerGoesStraightToAwaitingTake(t *testing.T) {
+	frame, err := userLine(sendScript, nil, dispatchUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []JournalRecord{{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Line: frame, ReceiptRequired: true}}
+	reports, files, loss := &fakeHeld{}, &journalFiles{}, &powerLoss{hold: make(chan struct{})}
+	files.holdSyncs(t)
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript, cfg.Held = files.open, loss.sync, reports
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+		seedJournal(t, *cfg, seed)
+	}, "-p", "--resume", sessionID)
+	// Registered after the rig's cleanup, so it runs first: the bridge's end waits on no held sync.
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	heldSyncOf(t, r, files, JournalDecided, dispatchUUID)
+	r.reported(reports, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	inbox.noAnswer()
+	freeHeldSyncs(files)
+	if got := inbox.answer(); got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the waiting line got %+v before the row's sync, want %s; the bridge logged:\n%s", got, codeTakeUnrecorded, r.log)
+	}
+	want := []HeldReason{HeldRecordUnsaved, HeldAwaitingTake}
+	if calls := reports.taken(); !slices.Equal(messageReasons(calls, "dispatch-send"), want) {
+		t.Fatalf("by the waiting line's answer, the row unsynced, the attempt was reported %v, want %v, with no none between:\n%s", messageReasons(calls, "dispatch-send"), want, heldCallsString(calls))
+	}
+	release()
+	r.acknowledgedOnce(JournalAckSettled, "send")
+	r.waitFor("the hold cleared once the settled line went out", func() bool {
+		return slices.Equal(messageReasons(reports.taken(), "dispatch-send"), []HeldReason{HeldRecordUnsaved, HeldAwaitingTake, HeldNone})
+	})
+	if n := r.writes(dispatchUUID); n != 0 {
+		t.Fatalf("Claude Code read the decided frame %d times, want never:\n%s", n, r.recorded())
+	}
+}
+
+// A take of a person's Send that waits for its answer counts among its attempt's answering takes
+// (bridge.answering) until answerSynced has given that answer, or, where the journal could not
+// record the take at once, until the owed mark of its take_unrecorded answer is durable, and no
+// longer. A count left standing would let a later delivery of the attempt hold it awaiting_take
+// once nothing owes a settled line that could end that hold.
+func TestATakesAnsweringCountEndsWithItsAnswer(t *testing.T) {
+	for _, outage := range []bool{false, true} {
+		t.Run(map[bool]string{false: "recorded at once", true: "recorded once the journal records again"}[outage], func(t *testing.T) {
+			files := &journalFiles{}
+			if outage {
+				files.failSyncOf = `"kind":"take"`
+			}
+			j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), openFile: files.open})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := make(chan struct{})
+			t.Cleanup(func() {
+				close(stop)
+				_ = j.Close()
+			})
+			// A read under way, so the answer's wish for a read of the transcript starts none here.
+			b := &bridge{log: log.New(io.Discard, "", 0), reading: make(chan nativeSnapshot)}
+			b.journal, b.journalDone, b.stop, b.recovered, b.restoredLoaded = j, make(chan error), stop, true, true
+			answer := make(chan InboxAnswer, 1)
+			d := delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", receipts: true, answer: answer}
+			a := JournalAttempt{ID: d.id, UUID: d.uuid}
+			b.answerTaken(d, JournalEvidenceEcho)
+			if n := b.answering[a]; n != 1 {
+				t.Fatalf("the take began with its attempt counted %d times, want once", n)
+			}
+			settleJournal(t, b)
+			if outage {
+				if got := testwait.Receive(t, "the take's answer", answer); got.ID != "send" || got.Code != codeTakeUnrecorded {
+					t.Fatalf("the take was answered %+v while the journal could not record it, want %s", got, codeTakeUnrecorded)
+				}
+				if n := b.answering[a]; n != 1 {
+					t.Fatalf("while its record waited for the journal the attempt was counted %d times, want once", n)
+				}
+				b.journalRetry, b.journalDown = nil, false
+				b.pumpJournal()
+				settleJournal(t, b)
+				if n := b.answering[a]; n != 1 {
+					t.Fatalf("before its owed mark was durable the attempt was counted %d times, want once", n)
+				}
+				settleJournal(t, b)
+			}
+			if n, counted := b.answering[a]; counted {
+				t.Fatalf("once the take's answer path ended its attempt was still counted %d times", n)
+			}
+		})
+	}
 }
 
 // A restart clears any hold an earlier bridge reported of a Send marked row_seen whose take the

@@ -77,17 +77,19 @@ func (b *bridge) holdAs(d delivery, reason HeldReason, untaken bool) {
 
 // unhold ends d's hold, d's take being durable, and re-reports the frames that waited behind it
 // (reportAwaitingTake, endUntakenHolds). A person's Send whose client takes no receipts keeps its
-// hold until a sync covers its row (awaitRow). A marked Send whose take is answered
-// take_unrecorded, its row unsynced (takeAwaitsSync), goes from its hold straight to
-// awaiting_take, which its settled line ends (holdUnsynced, endAwaitingTake): a none written
-// between the two would show the Send with no held line while its row is unsynced, to a reader
-// that loads the attempt then, or for good where the second report fails.
-func (b *bridge) unhold(d delivery) {
+// hold until a sync covers its row (awaitRow). A Send whose take owes its client a settled line
+// that waits for its row's sync (settledAwaitsSync) goes from its hold straight to awaiting_take,
+// which that line ends (endAwaitingTake): a none written between the two would show the Send with
+// no held line while its row is unsynced, to a reader that loads the attempt then, or for good
+// where the second report fails. owed is whether d was answered already in a way that owes its
+// client that line, before its owed mark is durable (answerTaken); answering is whether another
+// delivery of d's attempt, decided with it, waits for the take answer answerSynced gives it.
+func (b *bridge) unhold(d delivery, owed, answering bool) {
 	if b.cfg.Held == nil {
 		return
 	}
 	if s, ok := b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}]; ok && !b.awaitRow(d) {
-		if b.takeAwaitsSync(d) {
+		if b.settledAwaitsSync(d, owed, answering) {
 			b.awaitTake(d)
 			b.reportSession()
 		} else {
