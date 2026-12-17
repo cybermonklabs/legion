@@ -1294,8 +1294,8 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 }
 
 // D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
-// its gate. X, another task of the plan, still runs: D's gate stays shut until X is done, so the
-// merge does not move the issue on while work of its plan runs.
+// its gate. X, a task D needs, runs again after it passed: D's gate stays shut until X is done, so
+// the merge does not move the issue on while work of its plan runs.
 //
 // The fault it catches is a gate that opens for a merged D before it checks the other tasks.
 func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
@@ -1303,7 +1303,7 @@ func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a", "x"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
 			return err
@@ -1338,6 +1338,9 @@ func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	pr := f.pulls["c"]
 	pr.State = record.PullRequestMerged
 	seedPR(t, f.pool, pr)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", "head-c")
+	})
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 	result := f.complete("c", claim.RoleTester, "test-c", "fail", "c-failed")
 	if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
