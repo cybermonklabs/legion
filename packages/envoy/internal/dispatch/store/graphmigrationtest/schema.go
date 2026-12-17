@@ -207,9 +207,12 @@ func graphSchemaForms(s sqlStatement, schema graphSchema) []GraphSchemaForm {
 		trigger := s.tree.GetCreateTrigStmt()
 		function, defined := schema.functions[qualifiedFunction(names(trigger.GetFuncname()))]
 		on := trigger.GetRelation().GetRelname()
-		before := trigger.GetTiming()&(triggerTypeBefore|triggerTypeInstead) != 0
-		keeps := trigger.GetEvents()&^(triggerEventInsert|triggerEventUpdate) == 0 && beforeTriggerKeepsRows(function, schema.added[on])
-		if defined && !trigger.GetReplace() && (!before || keeps) {
+		// Only a row-level BEFORE trigger hands rows back: a statement-level one's return value is
+		// ignored, so one of a same-file function that writes no graph data is schema as an AFTER
+		// trigger is, BEFORE TRUNCATE included.
+		rowBefore := trigger.GetRow() && trigger.GetTiming()&(triggerTypeBefore|triggerTypeInstead) != 0
+		keeps := !rowBefore || (trigger.GetEvents()&^(triggerEventInsert|triggerEventUpdate) == 0 && beforeTriggerKeepsRows(function, schema.added[on]))
+		if defined && !trigger.GetReplace() && keeps {
 			table, kinds = on, []GraphSchemaKind{GraphSchemaTrigger}
 		}
 	case "IndexStmt":

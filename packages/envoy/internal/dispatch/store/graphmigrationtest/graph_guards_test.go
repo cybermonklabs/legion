@@ -1,12 +1,26 @@
 package graphmigrationtest
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
+
+// unlistedWriterMessage is the refusal of the unlisted file named file below foundation that
+// writes a graph or protocol table, with the reasons that refused it and the re-version fix.
+func unlistedWriterMessage(file string, foundation int, reasons ...string) string {
+	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table (%s); give it a version after foundation %d and the protocol", file, strings.Join(reasons, "; "), foundation)
+}
+
+// unlistedWriter says whether refusals is the one refusal of an unlisted graph-writing file below
+// foundation, whatever reasons it names, with the re-version fix.
+func unlistedWriter(refusals []string, file string, foundation int) bool {
+	return len(refusals) == 1 && strings.HasPrefix(refusals[0], "unlisted migration "+file+" predates the graph transaction protocol and writes a graph or protocol table (") &&
+		strings.HasSuffix(refusals[0], fmt.Sprintf("); give it a version after foundation %d and the protocol", foundation))
+}
 
 // guardFoundation is the foundation these tests read files against, a file one version below it
 // with no receipt and a file above it.
@@ -82,12 +96,12 @@ select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text
 
 // CREATE INDEX on a protocol table is protocol-table DDL: a file above the foundation is refused by
 // the S3 rule, not only for a missing matrix row, and a file below the foundation with no receipt is
-// refused by name as a protocol write, told to take a version after the foundation (acceptance F4).
-// The control is the same index on a table the protocol does not own.
+// refused by name with that rule and table, told it is forbidden in any version (acceptance F4 and
+// N1). The control is the same index on a table the protocol does not own.
 func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
 	t.Parallel()
 	const s3 = "statement 1: S3: graph/protocol table DDL is forbidden: graph_transactions"
-	const unlisted = "unlisted migration 20261217103956_guard.up.sql predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261217103957 and the protocol"
+	const unlisted = "unlisted migration 20261217103956_guard.up.sql predates the graph transaction protocol and writes a graph or protocol table (" + s3 + "); protocol-table DDL is forbidden in any version"
 	below, above := guardRefusals("create index graph_transactions_opened_at on graph_transactions (opened_at);")
 	if !slices.Contains(below, unlisted) || !slices.Contains(above, s3) {
 		t.Errorf("an index on graph_transactions: refusals below=%q above=%q; want %q below and %q above", below, above, unlisted, s3)

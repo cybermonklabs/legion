@@ -72,7 +72,7 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 		refuse("historical graph-writing migration is not one of the pinned legacy graph writers")
 	}
 	if beforeFoundation && !receipted && graph {
-		return []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation %d and the protocol", m.Name, foundation)}
+		return []string{unlistedWriterRefusal(m, foundation, statements, hidden, scope)}
 	}
 	for i, s := range statements {
 		marker := i == 0 && migrationFileMarker(s, m.Name)
@@ -228,6 +228,68 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 		refuse("migration holds %d distinct node heads, above %d", len(declared), graphRowBound)
 	}
 	return refusals
+}
+
+// unlistedWriterRefusal is the one refusal of a file below the foundation with no receipt that
+// writes a graph or protocol table. It names what refuses the file, its statements read as a later
+// graph-writing file's are (graphStatementSafety, callOfHiddenWriter), each with its rule and
+// table, or, for a statement no rule names, the table it writes (graphWriteTable), as a graph_nodes
+// update by its primary key, which only the protocol admits. Then the fix: a version after the
+// foundation and the protocol, or, for protocol-table DDL, that it is forbidden in any version.
+func unlistedWriterRefusal(m pgmigrate.Migration, foundation int, statements []sqlStatement, hidden map[string]bool, scope graphSafetyScope) string {
+	scope.graphWriting = true
+	var reasons []string
+	protocolDDL := false
+	for i, s := range statements {
+		named := len(reasons)
+		for _, why := range graphStatementSafety(s, i == 0 && migrationFileMarker(s, m.Name), false, scope) {
+			reasons = append(reasons, fmt.Sprintf("statement %d: %s", i+1, why))
+			if table, ddl := strings.CutPrefix(why, "S3: graph/protocol table DDL is forbidden: "); ddl && table != "graph_nodes" && table != "graph_tuples" {
+				protocolDDL = true
+			}
+		}
+		if name := callOfHiddenWriter(s, hidden); name != "" {
+			reasons = append(reasons, fmt.Sprintf("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name))
+		}
+		if table := graphWriteTable(s); len(reasons) == named && table != "" && graphSchemaForms(s, scope.schema) == nil {
+			reasons = append(reasons, fmt.Sprintf("statement %d writes %s outside the graph transaction protocol", i+1, table))
+		}
+	}
+	found := ""
+	if len(reasons) > 0 {
+		found = " (" + strings.Join(reasons, "; ") + ")"
+	}
+	fix := fmt.Sprintf("give it a version after foundation %d and the protocol", foundation)
+	if protocolDDL {
+		fix = "protocol-table DDL is forbidden in any version"
+	}
+	return fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table%s; %s", m.Name, found, fix)
+}
+
+// graphWriteTable names the graph or protocol table s inserts into, updates, deletes from, merges
+// into or alters, "" where it names none directly.
+func graphWriteTable(s sqlStatement) string {
+	_, msg, ok := nodeOf(s.tree)
+	if !ok {
+		return ""
+	}
+	var table string
+	switch n := msg.Interface().(type) {
+	case *pg_query.InsertStmt:
+		table = n.GetRelation().GetRelname()
+	case *pg_query.UpdateStmt:
+		table = n.GetRelation().GetRelname()
+	case *pg_query.DeleteStmt:
+		table = n.GetRelation().GetRelname()
+	case *pg_query.MergeStmt:
+		table = n.GetRelation().GetRelname()
+	default:
+		table = graphDDLTable(msg, true)
+	}
+	if !GraphTable(table) {
+		return ""
+	}
+	return table
 }
 
 // graphNodeKey is a node's primary key, its kind and its full id, as graph_node_heads keys a head.

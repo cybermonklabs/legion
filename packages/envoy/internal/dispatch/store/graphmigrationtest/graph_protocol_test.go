@@ -625,15 +625,18 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 	const foundation = 20261210183000
 	const file = "20261201120000_unlisted.up.sql"
 	// A file below the foundation with no receipt is read as a file above it: admitted when it
-	// writes no graph or protocol table, refused by name when it does, with later files' rules.
-	graphWrite := []string{"unlisted migration " + file + " predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol"}
+	// writes no graph or protocol table, refused by name when it does, with later files' rules
+	// and the rule and table that refused it (unlistedWriterRefusal).
+	graphWrite := func(reasons ...string) []string {
+		return []string{unlistedWriterMessage(file, foundation, reasons...)}
+	}
 	for _, tc := range []struct {
 		sql  string
 		want []string
 	}{
-		{`alter table graph_tuples alter column kind type varchar(64);`, graphWrite},
-		{`update graph_nodes set state = 'gone' where kind = 'person' and id = 'unlisted';`, graphWrite},
-		{`create function w() returns void language sql as $$ delete from graph_tuples where false $$; select w();`, graphWrite},
+		{`alter table graph_tuples alter column kind type varchar(64);`, graphWrite("statement 1: S3: graph/protocol table DDL is forbidden: graph_tuples")},
+		{`update graph_nodes set state = 'gone' where kind = 'person' and id = 'unlisted';`, graphWrite("statement 1 writes graph_nodes outside the graph transaction protocol")},
+		{`create function w() returns void language sql as $$ delete from graph_tuples where false $$; select w();`, graphWrite("statement 1: S4: raw graph/protocol DML is forbidden: graph_tuples", "statement 1: function or procedure body hides a graph/protocol writer", "statement 2 calls w, whose body hides a graph/protocol writer")},
 		{`create table ordinary_table (id integer);`, nil},
 		{``, nil},
 		{`select pg_stat_reset();`, []string{"statement 1: S2: statistics reset is forbidden: pg_stat_reset"}},
@@ -706,7 +709,6 @@ end $$;
 `
 	const flagDomain = `create domain graph_flag as integer check (value >= 0);
 `
-	graphWrite := []string{"unlisted migration " + file + " predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol"}
 	form := func(table string, kind GraphSchemaKind) GraphSchemaForm {
 		return GraphSchemaForm{Table: table, Kind: kind}
 	}
@@ -768,6 +770,29 @@ set local search_path = public, pg_catalog;
 alter table graph_tuples add column token uuid;`, false, nil},
 		{"ADD COLUMN of pg_catalog.uuid after the file sets search_path", `set local search_path = public, pg_catalog;
 alter table graph_tuples add column token pg_catalog.uuid;`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaColumn)}},
+		{"statement-level marks: AFTER triggers with transition rows and BEFORE TRUNCATE, as #6552 writes them", `create function public.backlink_mark_graph_nodes() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.backlink_marks (relation, op) select tg_table_name, 'insert' from new_rows limit 1;
+  else
+    insert into public.backlink_marks (relation, op) select tg_table_name, 'delete' from old_rows limit 1;
+  end if;
+  return null;
+end $$;
+create function public.backlink_mark_truncate() returns trigger language plpgsql as $$
+begin
+  insert into public.backlink_marks (relation, op) values (tg_table_name, 'truncate');
+  perform pg_catalog.pg_notify('dispatch_backlink_marks', '');
+  return null;
+end $$;
+create trigger backlink_mark_graph_nodes_insert after insert on public.graph_nodes referencing new table as new_rows for each statement execute function public.backlink_mark_graph_nodes();
+create trigger backlink_mark_graph_nodes_delete after delete on public.graph_nodes referencing old table as old_rows for each statement execute function public.backlink_mark_graph_nodes();
+create trigger backlink_mark_graph_nodes_truncate before truncate on public.graph_nodes for each statement execute function public.backlink_mark_truncate();`, true, []GraphSchemaForm{
+			form("graph_nodes", GraphSchemaTrigger), form("graph_nodes", GraphSchemaTrigger), form("graph_nodes", GraphSchemaTrigger),
+		}},
+		{"a statement-level BEFORE trigger on INSERT", quiet + strings.Replace(quietTrigger, "before insert or update on graph_tuples for each row", "before insert on graph_tuples for each statement", 1), true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
+		{"a row-level BEFORE DELETE trigger that returns new", `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin return new; end $$;
+` + strings.Replace(quietTrigger, "insert or update", "delete", 1), false, nil},
 		{"an AFTER trigger on a function the file defines", quiet + afterTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
 		{"CREATE OR REPLACE TRIGGER", quiet + strings.Replace(afterTrigger, "create trigger", "create or replace trigger", 1), false, nil},
 		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},
@@ -793,8 +818,8 @@ select graph_reader_index();`, true, []GraphSchemaForm{form("graph_tuples", Grap
 						t.Errorf("refusals=%q; want none", got)
 					}
 				case mode.version < foundation:
-					if !slices.Equal(got, graphWrite) {
-						t.Errorf("refusals=%q; want %q", got, graphWrite)
+					if !unlistedWriter(got, file, foundation) {
+						t.Errorf("refusals=%q; want the refusal of an unlisted graph writer with the re-version fix", got)
 					}
 				case !slices.ContainsFunc(got, func(refusal string) bool {
 					return strings.Contains(refusal, "S3: graph/protocol table DDL is forbidden: graph_")
@@ -886,7 +911,7 @@ $$;`
 		below, above string
 	}{
 		{"a DO body", `do $$ begin perform 1 as "a"; if exists (select from public.issues where key = 'NOPE-1') then insert into public.graph_tuples (kind) values ('x'); end if; perform 1 as "%rowtype"; end $$;`,
-			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol",
+			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table (",
 			"statement 1: DO body hides a graph/protocol writer"},
 		{"a function body", `create function f() returns void language plpgsql as $$ begin perform 1 as "a"; delete from public.graph_tuples where kind = 'x'; perform 1 as "%rowtype"; end $$;`,
 			"statement 1: function or procedure body hides a graph/protocol writer",
@@ -895,7 +920,7 @@ $$;`
 		// trigger a write, not schema.
 		{"a BEFORE trigger's function", `create function public.keep() returns trigger language plpgsql as $$ begin perform 1 as "a"; new.kind := 'x'; perform 1 as "%rowtype"; return new; end $$;
 create trigger keep before insert on graph_tuples for each row execute function public.keep();`,
-			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol",
+			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table (",
 			"graph-writing migration requires marker, open, seal and final close firing"},
 	} {
 		for _, version := range []int{foundation - 1, foundation + 1} {
@@ -906,7 +931,7 @@ create trigger keep before insert on graph_tuples for each row execute function 
 			if version < foundation {
 				marker = probe.below
 			}
-			if !slices.Contains(want, marker) {
+			if !slices.ContainsFunc(want, func(refusal string) bool { return strings.HasPrefix(refusal, marker) }) {
 				t.Fatalf("%s at version %d, control: refusals=%q; want %q", probe.name, version, want, marker)
 			}
 			if got := GraphMigrationRefusals(m, foundation, false, nil); !slices.Equal(got, want) {

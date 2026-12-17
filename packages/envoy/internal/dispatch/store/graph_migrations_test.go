@@ -202,9 +202,10 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 		}
 	}
 	// A pre-foundation file without a receipt, as an open change below the foundation holds, is
-	// admitted when it writes no graph or protocol table and refused by name when it does.
+	// admitted when it writes no graph or protocol table and refused by name when it does, with
+	// what it writes.
 	graphWriter := pgmigrate.Migration{Version: graphProtocolFoundation - 1, Name: fmt.Sprintf("%d_unlisted.up.sql", graphProtocolFoundation-1), SQL: `update graph_nodes set state='gone' where kind='person' and id='unlisted'`}
-	want := []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation %d and the protocol", graphWriter.Name, graphProtocolFoundation)}
+	want := []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table (statement 1 writes graph_nodes outside the graph transaction protocol); give it a version after foundation %d and the protocol", graphWriter.Name, graphProtocolFoundation)}
 	if got := graphmigrationtest.GraphMigrationRefusals(graphWriter, graphProtocolFoundation, false, historical); !slices.Equal(got, want) {
 		t.Fatalf("unlisted graph-writing file refusals=%q; want %q", got, want)
 	}
