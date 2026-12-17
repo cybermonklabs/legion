@@ -391,6 +391,15 @@ query_key_line() {
   [[ "$rest" != *"$quoted_word"* ]]
 }
 
+# word_only_in TEXT FRAGMENT...: TEXT spells the word, and every spelling of it is inside one of
+# the FRAGMENTs, so a line that holds an admitted call beside a step list is no admission.
+word_only_in() {
+  local rest="$1" fragment
+  shift
+  for fragment in "$@"; do rest="${rest//"$fragment"/}"; done
+  [[ "$rest" != *"$quoted_word"* ]]
+}
+
 # step_admission PATH NUMBER TEXT: what R11 keeps line NUMBER of PATH, whose text is TEXT, for, or
 # nothing. Each line is admitted by its text, and a line that is the word alone by the declaration
 # it stands in too, never by its file: any other line of the same file that spells the word is a
@@ -478,10 +487,9 @@ step_admission() {
       fi
       ;;
     packages/dispatch/e2e/issue-page-q.e2e.ts)
-      [[ "$text" != *"openPreset(page, seeded.key, ${quoted_word})"* &&
-        "$text" != *"presetPath(seeded.key, ${quoted_word})"* &&
-        "$text" != *"presetPath(issue.key, ${quoted_word})"* &&
-        "$text" != *"presetPath(key, ${quoted_word})"* ]] ||
+      ! word_only_in "$text" "openPreset(page, seeded.key, ${quoted_word})" \
+        "presetPath(seeded.key, ${quoted_word})" "presetPath(issue.key, ${quoted_word})" \
+        "presetPath(key, ${quoted_word})" ||
         printf 'test material: the Decisions filter of the issue page' ;;
     # The issue page's views a switch from Plan is timed to: the Decisions view by its name.
     packages/dispatch/e2e/issue-page-view-ack.ts)
@@ -491,7 +499,7 @@ step_admission() {
       ;;
     # The views a stored version is read in: the history read's Decisions view by its name.
     packages/contracts/src/dispatch-api-history.ts)
-      [[ "$text" != *"HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* ]] ||
+      ! word_only_in "$text" "HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
         printf 'the Decisions view a stored version is read in (HISTORICAL_TREE_VIEWS)' ;;
     packages/dispatch/web/src/features/refs/page-routes.ts)
       if [[ "$text" == *"| { key: string; kind: ${quoted_word} }"* ]]; then
@@ -728,6 +736,12 @@ done
 # The word alone admitted by TIMED_VIEWS in its own declaration alone: the same line added at the end
 # of issue-page-view-ack.ts, under the file's last declaration, must be a hit.
 plant_step packages/dispatch/e2e/issue-page-view-ack.ts "  $planted_word,"
+# An admitted call or list beside a step list, in the very file whose admission names it: each
+# admission takes a line only where every spelling of the word is inside its own text.
+plant_step packages/dispatch/e2e/issue-page-q.e2e.ts \
+  "await registerGate(page, { steps: [$planted_word] }, presetPath(issue.key, $planted_word));"
+plant_step packages/contracts/src/dispatch-api-history.ts \
+  "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const; export const SENT_STEPS = [$planted_word];"
 git -C "$work/planted-step" init -q ||
   fail step "make the planted instance's scratch repository" "git init failed in $work/planted-step"
 sweep_root="$work/planted-step"
