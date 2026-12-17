@@ -80,13 +80,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
   median wait of the merged pull requests and the runner job-minutes of both weeks, from
   `--job-minutes-file` (below); these gate nothing.
-  Merged pull requests come from one GitHub search per day, and group runs from separate push
-  and merge-group queries per day. A day at GitHub's 1,000-result limit gives UNKNOWN rather
-  than a partial verdict.
-  Each pull request the window's merged search lists must have a
-  `merged_at` inside the window in its own facts, and each whose `merged_at` is inside it must be in
-  the search; any other gives UNKNOWN naming it. So does a number that the merged search of the
-  window or of the week before lists more than once, which a recorded file can hold.
+  Merged pull requests come from one GitHub search per day, `is:merged base:main`, so merges a day
+  count merges into `main`; group runs come from separate push and merge-group queries per day. A
+  day at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
+  Each pull request the window's merged search lists must have a `merged_at` inside the window and
+  base `main` in its own facts, and each whose `merged_at` is inside it and whose base is `main`
+  must be in the search; any other gives UNKNOWN naming it, and so does a merge in the window whose
+  base was not read. A pull request merged in the window into another branch, a stacked one, landed
+  nothing on `main`: the report lists it outside the count, it needs no landed evidence, and it
+  waits no longer. A number that the merged search of the window or of the week before lists more
+  than once, which a recorded file can hold, also gives UNKNOWN.
   Both merged searches are held to main's own first-parent history, which goal reads with `git log
   --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in, at no
   GitHub cost; fetch the ref first. The queue squash-merges, so each landed pull request is one
