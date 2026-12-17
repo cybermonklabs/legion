@@ -1108,6 +1108,54 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	r.quiet()
 }
 
+// A person's Stop the bridge presses before it has read Claude Code's queued row of the session's
+// first frame, so before this Claude Code has shown any lifecycle state, still cancels that frame:
+// its version writes those states (writesLifecycle), so a frame it holds no state of yet may be
+// queued. The cancel goes before the interrupt, Claude Code drops the frame unrun, and the stop
+// withdraws it with the Send still in the bridge's queue and answers stopped within 2 s, waiting
+// on no read of the transcript. A stop that cancels only frames Claude Code has reported queued
+// writes no cancel here, so its interrupt leaves the frame queued to run after the stopped turn,
+// and its answer names only the queued Send.
+func TestNativeStopBeforeTheFirstFramesQueuedRowCancelsIt(t *testing.T) {
+	clock := &stopClock{}
+	r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+	watch := r.idleWatch()
+	d := r.dialInbox()
+	d.person("waiting", "dispatch-waiting", "background-first aborted queued cancelled stop late")
+	turn := watch.turnState("watch", true)
+	r.expect("agent_start", nil)
+	d.person("next", "dispatch-next", "say next")
+	r.logged("Envoy delivery next waits")
+	r.sawInput("background-first")
+	pressed := time.Now()
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("background")
+	expectAbortedFrame(t, r.rig)
+	if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+		t.Fatalf("background report: %+v", report)
+	}
+	r.release("own")
+	r.expect("agent_end", nil)
+	var got stopWireAnswer
+	stop.readLine(&got)
+	answered := time.Since(pressed)
+	if got.ID != "stop" || !got.OK || got.Error != "" || got.Code != "" || got.Outcome != "stopped" || !slices.Equal(got.Withdrawn, []string{"dispatch-waiting", "dispatch-next"}) {
+		t.Fatalf("stop answer %+v, want stopped withdrawing [dispatch-waiting dispatch-next]; Claude Code read:\n%s\nthe bridge logged:\n%s", got, claudeRead(r.recorded()), r.log)
+	}
+	if answered > 2*time.Second {
+		t.Fatalf("the stop answered %v after it was pressed, past 2s; the bridge logged:\n%s", answered, r.log)
+	}
+	read := r.recorded()
+	if cancel, interrupt := strings.Index(read, "cancel_async_message"), strings.Index(read, `"subtype":"interrupt"`); cancel < 0 || cancel > interrupt {
+		t.Fatalf("Claude Code read no cancel of the frame before the stop's interrupt:\n%s", claudeRead(read))
+	}
+	d.deliveryAnswer("waiting", "withdrawn by a stop of turn "+turn, "withdrawn")
+	d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
+	expectNoExtraReport(t, r)
+	r.quiet()
+}
+
 // Through Run: an interrupted foreign result captured while Stop is pending is displayed once as
 // aborted across own-result (Stop pending or expired) and exit paths, never lost or relabelled
 // error. No-Stop keeps error display; clean background and own 529 provider failure stay controls.

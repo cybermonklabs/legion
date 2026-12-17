@@ -896,6 +896,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireStop()
 		case <-b.pressBoundPassed():
 			b.expirePress()
+		case <-b.cancelBound():
+			b.lapseCancels()
 		case snapshot := <-b.reading:
 			b.reconciled(snapshot)
 		case <-b.settleBound():
@@ -2118,6 +2120,10 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 		b.input.deferred, b.input.hasDeferred = res, true
 	}
 	b.ownTurnEnds()
+	// A stop that already waits no more for its cancels' answers settles now, as at their lapse.
+	if p := b.pendingStop; p != nil && p.cancelsLapsed && b.stoppedAnotherTurn(p) {
+		b.settleStoppedAnotherTurn(p)
+	}
 }
 
 // showFailure puts a failed result on the pane as Oh My Pi reports a failed step, the assistant
