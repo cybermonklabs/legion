@@ -65,12 +65,13 @@ type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "labe
 /**
  * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
  * under "Writing": the keys that send and add a line, the two marks the live view's box reads in
- * what is typed, the three marks that open the reference picker, then the list keys. Enter sends
- * or saves in two boxes, the live view's and the one at the bottom of the new issue page
- * (`IssueComposer`), whose newline key is Shift+Enter. An ask's option label adds the next option
- * on Enter, Ctrl+Enter included, since a label is one line. Every other box adds a line on Enter,
- * and that includes each box of the default issue page, its Conversation tab's box too. Each row of
- * Enter or Shift+Enter therefore names the boxes it holds for. `/` opens the live view's list
+ * what is typed, the three marks that open the reference picker, then the list keys: the newline
+ * key's two rows, Tab, Shift+Tab and the exit. Enter sends or saves in two boxes, the live view's
+ * and the one at the bottom of the new issue page (`IssueComposer`), whose newline key is
+ * Shift+Enter. An ask's option label adds the next option on Enter, Ctrl+Enter included, since a
+ * label is one line. Every other box adds a line on Enter, and that includes each box of the
+ * default issue page, its Conversation tab's box too. Each row of Enter or Shift+Enter therefore
+ * names the boxes it holds for. `/` opens the live view's list
  * where it starts the message or follows a space or a line break (`AgentThread.tsx`'s
  * `slashAtCaret`), and `!` at the start of a Send or Aside is the session's shell input. `@`, `#`
  * and `[[` open the reference picker on the kinds each mark names (`REF_PICKER_TRIGGERS`), and
@@ -98,14 +99,14 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "new-line",
     keys: ["Enter"],
     label:
-      "New line, or the next list item, in every other box, including each box of the default issue page. The next option in an ask's option label",
+      "New line in every other box, including each box of the default issue page. The next option in an ask's option label",
   },
   {
     enabled: true,
     id: "new-line-where-enter-sends",
     keys: ["Shift+Enter"],
     label:
-      "New line, or the next list item, in the live view's box and the new issue page's bottom box. A plain new line in every other box",
+      "New line in the live view's box and the new issue page's bottom box. A plain new line in every other box",
   },
   {
     enabled: true,
@@ -139,6 +140,20 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     keys: ["[["],
     label:
       "At the start of a word, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+  },
+  {
+    enabled: true,
+    id: "next-item",
+    keys: ["Enter", "Shift+Enter"],
+    label:
+      "After a list item's marker, start the next item with the line's indent, quote marks and last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+  },
+  {
+    enabled: true,
+    id: "end-list",
+    keys: ["Enter", "Shift+Enter"],
+    label:
+      "On a list item that holds only its marker, end the list: the line is left blank and the cursor goes to a new line below. Shift+Enter in the live view's box and the new issue page's bottom box",
   },
   { enabled: true, id: "indent", keys: ["Tab"], label: "Indent a list item" },
   { enabled: true, id: "outdent", keys: ["Shift+Tab"], label: "Outdent a list item" },

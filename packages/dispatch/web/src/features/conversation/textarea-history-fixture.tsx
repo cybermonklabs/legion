@@ -5,8 +5,8 @@ import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { appendToDraft, appendUploadText, markHostEdit } from "./textarea-edit";
 import { resetTextareaHistory, useTextareaHistory } from "./textarea-history";
-import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
-import { useTextareaListInput } from "./useTextareaListInput";
+import { textareaListNewline } from "./textarea-list-keys";
+import { textareaListKey } from "./textarea-list-tab";
 
 // The boxes `textarea-history.test.tsx` draws a box's undo history in, and the browser's own
 // events its rows send where user-event has no form for them.
@@ -19,8 +19,8 @@ export const SECOND = "[trace.txt](dispatch://CORE-1/artifact/trace-txt@v1)";
 
 /** A box as a host draws one: its text is the host's, which the box's change writes, rewritten
  *  as the host takes it (`normalize`) where the host rewrites it, and the list keys' edits
- *  (`textareaListKey`, `textareaListNewline`) and list typing where the host makes them
- *  (`listKeys`), as `MentionField` does. */
+ *  (`textareaListKey`, `textareaListNewline`) where the host makes them (`listKeys`), as
+ *  `MentionField` does. */
 function Box({
   draft,
   field,
@@ -38,17 +38,13 @@ function Box({
   onText: (text: string) => void;
   text: string;
 }): ReactNode {
-  const own = useRef<HTMLTextAreaElement>(null);
-  const none = useRef<HTMLTextAreaElement>(null);
-  const host = field ?? own;
   const ref = useTextareaHistory({
     draft,
-    hostRef: host,
+    hostRef: field,
     normalize,
     value: text,
     write: onText,
   });
-  useTextareaListInput(listKeys ? host : none);
   return (
     <textarea
       aria-label={label}
@@ -180,7 +176,8 @@ export function OneLine({ normalize }: { normalize: (text: string) => string }):
   return <Box label="Title" normalize={normalize} onText={setText} text={text} />;
 }
 
-/** A comment's box, whose host makes the list keys' edits (`textareaListKey`). */
+/** A comment's box, whose host makes the list keys' edits (`textareaListKey`,
+ *  `textareaListNewline`). */
 export function ListDraft({ initial }: { initial: string }): ReactNode {
   const [text, setText] = useState(initial);
   return <Box label="Draft" listKeys onText={setText} text={text} />;

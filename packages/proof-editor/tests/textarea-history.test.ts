@@ -83,26 +83,6 @@ test("close() splits a typed run into two undos", () => {
   expect(history.canUndo).toBe(false);
 });
 
-test("a mark's restore goes back to the history as it stood, undo and redo steps included, each time", () => {
-  const [history, box] = open("", 0);
-  const typed = typeRun(history, box, "ab", START);
-  history.close();
-  typeRun(history, typed, "cd", START + 200);
-  expect(history.undo()).toEqual({ text: "ab", start: 2, end: 2 });
-  const mark = history.mark();
-  expect(mark.text).toBe("ab");
-  for (const time of [START + 1000, START + 2000]) {
-    type(history, typed, "x", time);
-    expect([history.text, history.canRedo]).toEqual(["abx", false]);
-    mark.restore();
-    expect([history.text, history.canRedo]).toEqual(["ab", true]);
-  }
-  expect(history.redo()).toEqual({ text: "abcd", start: 4, end: 4 });
-  expect(history.undo()).toEqual({ text: "ab", start: 2, end: 2 });
-  expect(history.undo()).toEqual({ text: "", start: 0, end: 0 });
-  expect(history.canUndo).toBe(false);
-});
-
 test("after Select All and typing over, undo gives back the replaced text with all of it selected", () => {
   // Select All moves the selection alone, which fires no input.
   const [history] = open("old words", 9);

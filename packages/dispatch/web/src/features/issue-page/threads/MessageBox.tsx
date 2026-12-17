@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
@@ -13,9 +14,9 @@ import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
 import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
-import { textareaListKey, textareaListNewline } from "../../conversation/textarea-list-keys";
+import { textareaListNewline } from "../../conversation/textarea-list-keys";
+import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
-import { useTextareaListInput } from "../../conversation/useTextareaListInput";
 import {
   type AgentRow,
   addressNames,
@@ -112,7 +113,10 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
-  useTextareaListInput(field);
+  useEffect(() => {
+    const node = field.current;
+    return () => cancelListTabExit(node);
+  }, []);
   // The box's own undo history, which writes an undo back through the store as the box's own
   // change does where the browser makes no native edit.
   const writeBody = (next: string) =>

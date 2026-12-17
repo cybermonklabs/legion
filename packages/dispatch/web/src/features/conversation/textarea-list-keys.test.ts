@@ -1,193 +1,177 @@
 /**
- * The box's own list keys as a textarea takes them: one native command for each key that changes
- * the text, the caret it leaves where the editor's caret stands, the moves of a selection refused
- * whole past maxLength, and the input, keys and states it leaves to the browser or the host.
+ * The box's newline key as a textarea takes it (`textareaListNewline`): one native command for
+ * each key, so one undo step, an edit past maxLength left to the browser, and the keys, input and
+ * states it leaves to the browser or the host. The lines the key writes are
+ * `list-line-keys.test.ts`'s.
  */
 
 import { expect, test } from "bun:test";
+import { render } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { createElement } from "react";
 
-import {
-  COMMAND_ENGINES,
-  expectMarked,
-  markedBox,
-  standInExecCommand,
-} from "./textarea-list-fixture";
-import { listenListTyping, textareaListKey, textareaListNewline } from "./textarea-list-keys";
-import { listSelectionTabEdit } from "./textarea-list-tab";
+import { box, ListDraft, withInsertText } from "./textarea-history-fixture";
+import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 
-// Native insertText can cut a replacement at maxLength, so the moves of a selection that would
-// pass it are refused whole: the key is taken and the text stays, though moving the first item
-// alone would fit.
-test("a selection's moves past maxLength are refused whole", () => {
-  const text = "- One\n- Two\n- Three";
-  const [from, to] = [text.indexOf("Two"), text.length];
-  const edit = listSelectionTabEdit(text, from, to, false);
-  expect(edit === undefined ? 0 : edit.replacement.length - (edit.end - edit.start)).toBe(4);
+const UNDO = "{Control>}z{/Control}";
+const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
+
+/** Where `marked` puts the box's selection: the caret at its `|`, or the text between its two. */
+function markedSelection(marked: string): readonly [number, number] {
+  const start = marked.indexOf("|");
+  const end = marked.indexOf("|", start + 1);
+  return [start, end === -1 ? start : end - 1];
+}
+
+/** `field`'s text with `|` at each end of its selection, as the rows mark it. */
+function marked(field: HTMLTextAreaElement): string {
+  const { selectionEnd, selectionStart, value } = field;
+  const ends = selectionStart === selectionEnd ? [selectionStart] : [selectionStart, selectionEnd];
+  return ends.reduceRight((text, at) => `${text.slice(0, at)}|${text.slice(at)}`, value);
+}
+
+/** A box holding `marked` without its `|` marks, with the selection they put, alone in the
+ *  document: a native edit edits only a box in the document (`replaceNatively`). */
+function markedBox(marked: string): HTMLTextAreaElement {
   const field = document.createElement("textarea");
-  field.value = text;
-  field.maxLength = text.length + 2;
-  field.setSelectionRange(from, to);
-  const event = new KeyboardEvent("keydown", { cancelable: true, key: "Tab", keyCode: 9 });
-  expect(textareaListKey(event, field)).toBe(true);
-  expect(event.defaultPrevented).toBe(true);
-  expect(field.value).toBe(text);
-  expect([field.selectionStart, field.selectionEnd]).toEqual([from, to]);
-});
-
-for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] as const) {
-  test(`leaves ${state} input alone`, () => {
-    const field = document.createElement("textarea");
-    field.value = "- Before\n- Target";
-    field.setSelectionRange(field.value.length, field.value.length);
-    field.readOnly = state === "readOnly";
-    field.disabled = state === "disabled";
-    if (state === "held") {
-      const group = document.createElement("fieldset");
-      group.setAttribute("aria-disabled", "true");
-      group.append(field);
-    }
-    const event = new KeyboardEvent("keydown", {
-      cancelable: true,
-      isComposing: state === "composing",
-      key: "Tab",
-      keyCode: state === "keyCode229" ? 229 : 9,
-    });
-    expect(textareaListKey(event, field)).toBe(false);
-    expect(event.defaultPrevented).toBe(false);
-    expect(field.value).toBe("- Before\n- Target");
-  });
+  document.body.replaceChildren(field);
+  field.value = marked.replaceAll("|", "");
+  field.setSelectionRange(...markedSelection(marked));
+  return field;
 }
 
-// The box makes a key's edit with one native insertText, so one undo takes it back; a key taken
-// with no change makes no command, so it adds no undo step. Where the key moves an item, a caret,
-// or an end of a selection, that stood before an item's words on their line ends where the
-// editor's caret stands: at the start of the words, past the opening delimiters of a mark they
-// open with. Where the key moves nothing, as on a list's first item, every caret and end stays
-// where it was. Any other caret or end stays where the person put it, moved only by the indent the
-// key adds or takes away, at the start of the words before a mark's delimiters, inside an autolink
-// or a picture alike. The newline key at those places still puts its caret where the editor's
-// stands: past the opening delimiters of the new item's words, before an autolink the split leaves
-// whole, and at the start of the new item's words. A caret on a later line of an item's words, in
-// them or in the line's indent, stays where the person put it after Tab and Shift+Tab, which move
-// that item or are taken with no change, and the newline key, which splits the item there, ends it
-// at the start of the new item's words. At an empty item's bare marker, the space the key writes
-// after it where it moves the item is part of the same command. `|` marks the caret, or the
-// selection's ends, before and after the key.
-for (const [key, before, after, made] of [
-  ["Tab", "- Alpha\n|- Bravo", "- Alpha\n  - |Bravo", 1],
-  ["Tab", "|- Alpha\n- Bravo", "|- Alpha\n- Bravo", 0],
-  ["Tab", "|- **Bravo**", "|- **Bravo**", 0],
-  [
-    "Tab",
-    "- a ![a|lt](https://example.com/a.png) c",
-    "- a ![a|lt](https://example.com/a.png) c",
-    0,
-  ],
-  ["Tab", "|- **Bold text** Alpha", "|- **Bold text** Alpha", 0],
-  ["Tab", "- |**Bold text** Alpha", "- |**Bold text** Alpha", 0],
-  ["Tab", "- Alpha\n- |**Bravo**", "- Alpha\n  - |**Bravo**", 1],
-  ["Shift+Tab", "- Alpha\n  - |**Bravo**", "- Alpha\n- |**Bravo**", 1],
-  ["Enter", "- Alpha\n- |**Bravo**", "- Alpha\n- \n- **|Bravo**", 1],
-  ["Tab", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n  - a <ht|tps://example.com>", 1],
-  ["Shift+Tab", "- Alpha\n  - a <ht|tps://example.com>", "- Alpha\n- a <ht|tps://example.com>", 1],
-  ["Enter", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n- a \n- |<https://example.com>", 1],
-  ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1. |Bravo", 1],
-  ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n2. |Bravo", 1],
-  ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo", 1],
-  ["Tab", "- One\n-| Tw|o\n- Three", "- One\n  - |Tw|o\n- Three", 1],
-  [
-    "Shift+Tab",
-    "- [ ] One\n  - [| ] Two\n  - [ ] Th|ree",
-    "- [ ] One\n- [ ] |Two\n- [ ] Th|ree",
-    1,
-  ],
-  ["Tab", "- |One\n-| Two", "- |One\n-| Two", 0],
-  ["Tab", "- Zero\n- Alpha\n  mo|re", "- Zero\n  - Alpha\n    mo|re", 1],
-  ["Shift+Tab", "- Zero\n  - Alpha\nmo|re", "- Zero\n- Alpha\nmo|re", 1],
-  ["Tab", "- Alpha\n | more", "- Alpha\n | more", 0],
-  ["Enter", "- Zero\n- Alpha\n | more", "- Zero\n- Alpha\n- |more", 1],
-  ["Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n|  *\n* Charlie", 0],
-  ["Shift+Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n* |\n* Charlie", 1],
-] as const) {
-  test(`${key} puts the caret where the editor's caret stands: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const { commands, restore } = standInExecCommand(field);
-    try {
-      const event = new KeyboardEvent("keydown", {
-        cancelable: true,
-        key: key === "Enter" ? "Enter" : "Tab",
-        shiftKey: key === "Shift+Tab",
-      });
-      const taken =
-        key === "Enter"
-          ? textareaListNewline(event, field, "Enter")
-          : textareaListKey(event, field);
-      expect(taken).toBe(true);
-      expect(event.defaultPrevented).toBe(true);
-      expect(commands).toHaveLength(made);
-      expectMarked(field, after);
-    } finally {
-      restore();
-    }
+/** Runs `row` with a stand-in for `document.execCommand("insertText")`, which happy-dom lacks,
+ *  that replaces `field`'s selection and puts the caret after its text, and records each command
+ *  it is given. */
+function withCommands(
+  field: HTMLTextAreaElement,
+  row: (commands: readonly (readonly [string, string])[]) => void
+): void {
+  const commands: (readonly [string, string])[] = [];
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: (command: string, _ui: boolean, text = "") => {
+      commands.push([command, text]);
+      const { selectionEnd, selectionStart, value } = field;
+      field.value = value.slice(0, selectionStart) + text + value.slice(selectionEnd);
+      field.setSelectionRange(selectionStart + text.length, selectionStart + text.length);
+      return true;
+    },
   });
-}
-
-test("one native newline command leaves the caret after the new marker when later lines move", () => {
-  const field = markedBox("9. Nine|\n   1. Child");
-  const { commands, restore } = standInExecCommand(field);
   try {
-    const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
-    expect(textareaListNewline(event, field, "Enter")).toBe(true);
-    expect(event.defaultPrevented).toBe(true);
-    expect(commands).toHaveLength(1);
-    expect(field.value).toBe("9. Nine\n10. \n    1. Child");
-    expect([field.selectionStart, field.selectionEnd]).toEqual([12, 12]);
+    row(commands);
   } finally {
-    restore();
+    Reflect.deleteProperty(document, "execCommand");
   }
-});
+}
 
-for (const [value, at, after, caret] of [
-  ["- Alpha\n- Bravo", 12, "- Alpha\n- Br\n- avo", 15],
-  ["- Bravo", 0, "- \n- Bravo", 5],
-  ["- Alpha\n  - - Bravo", 14, "- Alpha\n\n  - - \n    - Bravo", 22],
-  ["- Parent\n  - ", 13, "- Parent\n- ", 11],
-] as const) {
-  test(`one native newline command leaves the specified value and caret: ${JSON.stringify(value)} at ${at}`, () => {
-    const field = markedBox(`${value.slice(0, at)}|${value.slice(at)}`);
-    const { commands, restore } = standInExecCommand(field);
-    try {
-      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
-      expect(textareaListNewline(event, field, "Enter")).toBe(true);
-      expect(event.defaultPrevented).toBe(true);
-      expect(commands).toHaveLength(1);
-      expect(field.value).toBe(after);
-      expect([field.selectionStart, field.selectionEnd]).toEqual([caret, caret]);
-    } finally {
-      restore();
-    }
+/** A press of `newlineKey`: Enter, or Shift+Enter. */
+function newlinePress(newlineKey: NewlineKey): KeyboardEvent {
+  return new KeyboardEvent("keydown", {
+    cancelable: true,
+    key: "Enter",
+    keyCode: 13,
+    shiftKey: newlineKey === "Shift+Enter",
   });
 }
 
-// The newline key's command is the box's own edit, never typing for list typing to take in its
-// place, whichever events the engine fires for it: at the start of a line of two markers, where
-// list typing has an edit for the command's words were they typed (`listTypingEdit`), the key
-// still makes its one insertText, though WebKit fires a `beforeinput` for it. `|` marks the caret
+// The box's own newline key, Enter where Enter adds a line and Shift+Enter where Enter sends,
+// writes its edit with one native insertText, so one undo takes it back. `|` marks the caret
 // before and after the key.
-for (const engine of COMMAND_ENGINES) {
-  test(`the newline key's command is no typing at a line of two markers in ${engine}`, () => {
-    const field = markedBox("- |- Bravo");
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field, engine);
-    try {
-      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
-      expect(textareaListNewline(event, field, "Enter")).toBe(true);
-      expect(commands).toEqual([["insertText", "\n- "]]);
-      expectMarked(field, "- \n- |- Bravo");
-    } finally {
-      restore();
-      stopListTyping();
-    }
+for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
+  for (const [before, after] of [
+    ["- Alpha|", "- Alpha\n- |"],
+    ["- Al|pha", "- Al\n- |pha"],
+    ["1. Alpha|", "1. Alpha\n2. |"],
+    ["- [x] Done|", "- [x] Done\n- [ ] |"],
+    ["- |", "\n|"],
+    ["> - |", "> \n> |"],
+  ] as const) {
+    test(`${newlineKey}, the box's newline key, makes one native command: ${JSON.stringify(before)}`, () => {
+      const field = markedBox(before);
+      withCommands(field, (commands) => {
+        const event = newlinePress(newlineKey);
+        expect(textareaListNewline(event, field, newlineKey)).toBe(true);
+        expect(event.defaultPrevented).toBe(true);
+        expect(commands).toHaveLength(1);
+        expect(marked(field)).toBe(after);
+      });
+    });
+  }
+}
+
+/** A comment's box, whose newline key is Enter, holding `before` without its `|` marks, with the
+ *  selection they put, focused, with the page given the browser's `insertText` command. */
+async function withListBox(
+  before: string,
+  row: (field: HTMLTextAreaElement, user: UserEvent) => Promise<void>
+): Promise<void> {
+  await withInsertText(async () => {
+    const user = userEvent.setup();
+    render(createElement(ListDraft, { initial: before.replaceAll("|", "") }));
+    const field = box();
+    await user.click(field);
+    field.setSelectionRange(...markedSelection(before));
+    await row(field, user);
+  });
+}
+
+// One Undo of the newline key puts back the text and the caret from before the key, and Redo
+// puts back the caret the key left.
+for (const [before, after] of [
+  ["- Alpha Br|avo", "- Alpha Br\n- |avo"],
+  ["- Alpha\n- |", "- Alpha\n\n|"],
+] as const) {
+  test(`one Undo of the newline key puts back its caret, and Redo the key's: ${JSON.stringify(before)}`, async () => {
+    await withListBox(before, async (field, user) => {
+      await user.keyboard("{Enter}");
+      expect(marked(field)).toBe(after);
+      await user.keyboard(UNDO);
+      expect(marked(field)).toBe(before);
+      await user.keyboard(REDO);
+      expect(marked(field)).toBe(after);
+    });
+  });
+}
+
+test("each Undo of two newline keys puts back the caret before its own key", async () => {
+  await withListBox("- One|", async (field, user) => {
+    await user.keyboard("{Enter}{Enter}");
+    expect(marked(field)).toBe("- One\n\n|");
+    await user.keyboard(UNDO);
+    expect(marked(field)).toBe("- One\n- |");
+    await user.keyboard(UNDO);
+    expect(marked(field)).toBe("- One|");
+  });
+});
+
+test("Undo of words typed after the newline key leaves the key's edit, and the next Undo takes back the key", async () => {
+  await withListBox("- One|", async (field, user) => {
+    await user.keyboard("{Enter}x");
+    expect(marked(field)).toBe("- One\n- x|");
+    await user.keyboard(UNDO);
+    expect(marked(field)).toBe("- One\n- |");
+    await user.keyboard(UNDO);
+    expect(marked(field)).toBe("- One|");
+  });
+});
+
+// The native edit lifts the box's maxLength while it runs, so the key refuses an edit that would
+// pass it whole and leaves the press to the browser, whose own newline adds what still fits.
+for (const [room, taken] of [
+  [2, false],
+  [3, true],
+] as const) {
+  test(`the newline key ${taken ? "takes" : "leaves to the browser"} an edit with ${room} characters of room under maxLength for its 3`, () => {
+    const field = markedBox("- Alpha|");
+    field.maxLength = "- Alpha".length + room;
+    withCommands(field, (commands) => {
+      const event = newlinePress("Enter");
+      expect(textareaListNewline(event, field, "Enter")).toBe(taken);
+      expect(event.defaultPrevented).toBe(taken);
+      expect(commands).toHaveLength(taken ? 1 : 0);
+      expect(marked(field)).toBe(taken ? "- Alpha\n- |" : "- Alpha|");
+    });
   });
 }
 
@@ -210,34 +194,34 @@ for (const state of [
   "Enter where Enter sends",
 ] as const) {
   test(`the newline key leaves ${state} input alone`, () => {
-    const field = document.createElement("textarea");
-    field.value = "- Before\n- Target";
-    field.setSelectionRange(state === "selection" ? 11 : 17, 17);
+    const field = markedBox(state === "selection" ? "- Before\n- T|arget|" : "- Before\n- Target|");
     field.readOnly = state === "readOnly";
     field.disabled = state === "disabled";
     if (state === "held") {
       const group = document.createElement("fieldset");
       group.setAttribute("aria-disabled", "true");
       group.append(field);
+      document.body.replaceChildren(group);
     }
-    const event = new KeyboardEvent("keydown", {
-      altKey: state === "altKey",
-      cancelable: true,
-      ctrlKey: state === "ctrlKey",
-      isComposing: state === "composing",
-      key: "Enter",
-      keyCode: state === "keyCode229" ? 229 : 13,
-      metaKey: state === "metaKey",
-      shiftKey: state === "Shift+Enter where Enter adds a line",
+    withCommands(field, (commands) => {
+      const event = new KeyboardEvent("keydown", {
+        altKey: state === "altKey",
+        cancelable: true,
+        ctrlKey: state === "ctrlKey",
+        isComposing: state === "composing",
+        key: "Enter",
+        keyCode: state === "keyCode229" ? 229 : 13,
+        metaKey: state === "metaKey",
+        shiftKey: state === "Shift+Enter where Enter adds a line",
+      });
+      if (state === "prevented") event.preventDefault();
+      const newlineKey = state === "Enter where Enter sends" ? "Shift+Enter" : "Enter";
+      expect(textareaListNewline(event, field, newlineKey)).toBe(false);
+      expect(event.defaultPrevented).toBe(state === "prevented");
+      expect(commands).toEqual([]);
+      expect(marked(field)).toBe(
+        state === "selection" ? "- Before\n- T|arget|" : "- Before\n- Target|"
+      );
     });
-    if (state === "prevented") event.preventDefault();
-    const newlineKey = state === "Enter where Enter sends" ? "Shift+Enter" : "Enter";
-    expect(textareaListNewline(event, field, newlineKey)).toBe(false);
-    expect(event.defaultPrevented).toBe(state === "prevented");
-    expect(field.value).toBe("- Before\n- Target");
-    expect([field.selectionStart, field.selectionEnd]).toEqual([
-      state === "selection" ? 11 : 17,
-      17,
-    ]);
   });
 }

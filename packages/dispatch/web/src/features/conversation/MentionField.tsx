@@ -43,14 +43,10 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { nativeEditOf, replaceInTextareaOrNote } from "./textarea-edit";
+import { replaceInTextareaOrNote } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
-import {
-  listenListTyping,
-  type NewlineKey,
-  textareaListKey,
-  textareaListNewline,
-} from "./textarea-list-keys";
+import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
+import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
 const ON_PAGE = {
@@ -83,20 +79,6 @@ function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
   const minimum = node.clientHeight;
   node.style.height = `${Math.min(LOOK_LINE_MAX, node.scrollHeight)}px`;
   return minimum;
-}
-
-/** `pending`, the input type of the record of a paste's or a drop's `beforeinput`, where the
- *  native edit running in `node` is list typing's own in place of that paste or finishing that
- *  drop (`nativeEditOf`'s `finishes`), which reaches the host as that input; undefined for any
- *  other record or edit. */
-function finishedInputType(
-  node: HTMLTextAreaElement,
-  pending: string | undefined
-): "insertFromPaste" | "insertFromDrop" | undefined {
-  const finishes = nativeEditOf(node)?.finishes;
-  if (finishes === "paste" && pending === "insertFromPaste") return pending;
-  if (finishes === "drop" && pending === "insertFromDrop") return pending;
-  return undefined;
 }
 
 /** An ask's unsent draft that other mounted boxes may show too: its answer
@@ -147,9 +129,7 @@ export interface MentionFieldHandle {
  * the host's, as it always was, but for Tab and Shift+Tab in a list item, which go ahead of the
  * host (`textareaListKey`). After the host, the box's newline key (`newlineKey`) continues a
  * list (`textareaListNewline`), picker or no picker: the picker leaves Shift+Enter, and an Enter
- * with no row under it, to the box. Words typed, pasted, dropped or written with an input method
- * before the inner marker of a line of two markers go on the outer item's own line, as in the
- * document editor (`listenListTyping`).
+ * with no row under it, to the box.
  */
 export function MentionField({
   askAnswer = false,
@@ -305,15 +285,10 @@ export function MentionField({
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
-   *  replaces, which a host following block spans maps them through (`followEdit`), or no range
-   *  where the edit's own range is not one of the text the host holds. */
-  const pendingTextEdit = useRef<
-    { inputType: string; range: TextEditRange | undefined } | undefined
-  >(undefined);
-  /** The text React drew into the box last. React reports an input, through `onChange`, only
-   *  where it leaves the box holding other text. */
-  const drawnBody = useRef(body);
-  drawnBody.current = body;
+   *  replaces, which a host following block spans maps them through (`followEdit`). */
+  const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
+    undefined
+  );
   const listboxId = useId();
   const delivered = writing.delivers;
   // What a stopped role's row says is what this write does with its mention, read off the box's
@@ -393,19 +368,7 @@ export function MentionField({
     owedCaret.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
-    // Chromium and Firefox send no `beforeinput` for an edit of the app's own, so a paste's or a
-    // drop's record that no `input` of its own took is still pending here: it is the edit's only
-    // where the edit finishes that paste or drop.
-    const node = element.current;
-    const pasteOrDrop =
-      pending?.inputType === "insertFromPaste" || pending?.inputType === "insertFromDrop";
-    const stale =
-      pasteOrDrop &&
-      node !== null &&
-      nativeEditOf(node) !== undefined &&
-      finishedInputType(node, pending?.inputType) === undefined;
-    const record = stale ? undefined : pending;
-    onChange({ body: value, inputType: record?.inputType, range: record?.range });
+    onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
     setCaret(selectionStart ?? value.length);
   };
   /** The keys an open picker owns, and the list keys (`textareaListKey`) while the picker is
@@ -436,26 +399,9 @@ export function MentionField({
     event.stopPropagation();
     if (result.action === "took") takePick(result.insertion);
   };
-  // Record the native `beforeinput` type and selection so `mapSpans` can follow cuts, drags,
-  // pastes and drops. React's `onBeforeInput` uses `textInput`, which has no input type and does
-  // not fire for deletions. List typing reads the event after this listener, and may write a
-  // paste's or a drop's words with its own native edit, which finishes that input (`finishes`).
-  // Chromium and Firefox fire only `input` for that edit, so the paste's or the drop's record stays
-  // pending until `changed` consumes it, and `editRange` keeps its range only where the text
-  // outside it is unchanged, else reads the range from the texts before and after. WebKit also
-  // fires `beforeinput` for the edit, and the record keeps the paste's or the drop's input type
-  // for it. No other edit of the app's own takes that record, in either engine
-  // (`finishedInputType`): a paste the browser makes no change for, as into a full box, fires no
-  // `input` and leaves its record pending, and the next edit of the app's own, an undo's
-  // write-back among them, is no paste.
-  // A paste's own `beforeinput` was cancelled, so the edit's range is one of the text the host
-  // holds, and the record takes it. A drop's words are already in the box, so the edit's range
-  // is one of the dropped text, which the host has not read: the record takes no range, and
-  // `editRange` reads it from the texts before and after. An input that makes no edit reaches no
-  // `changed`: a `beforeinput` list typing cancelled fires no `input`, as for blanks pasted before
-  // an inner marker, and an `input` that leaves the box holding the text React drew fires no
-  // `onChange`, as when list typing takes a drop's blanks out again. Listeners after list
-  // typing's drop the record of either, so the next edit carries its own input type.
+  // The body field records each edit from the browser's own `beforeinput`: its type, which tells
+  // `mapSpans` a cut or a paste, and the range it replaces. React's `onBeforeInput` is the
+  // `textInput` event, which carries no type and which no deletion or cut fires.
   const bodyFieldRef = useCallback(
     (node: HTMLTextAreaElement | null) => {
       element.current = node;
@@ -468,36 +414,14 @@ export function MentionField({
           start = Math.max(0, start - 1);
         if (start === end && input.inputType === "deleteContentForward")
           end = Math.min(node.value.length, end + 1);
-        // A pending paste's or drop's type is kept only for list typing's own edit in its place,
-        // and a drop's record then takes no range.
-        const kept = finishedInputType(node, pendingTextEdit.current?.inputType);
-        pendingTextEdit.current = {
-          inputType: kept ?? input.inputType,
-          range: kept === "insertFromDrop" ? undefined : { end, start },
-        };
-      };
-      // The box's history listens in the capture phase, ahead of these. Listeners of one node in
-      // one phase run in the order they were added, so these read what list typing did with the
-      // event, and React's, at the root, run after them. Where list typing made its own edit in
-      // place of the input, that edit's `input` has already run `changed`, which took the record.
-      const forgetCancelledEdit = (input: InputEvent) => {
-        if (input.defaultPrevented) pendingTextEdit.current = undefined;
-      };
-      const forgetUnreportedEdit = () => {
-        if (node.value === drawnBody.current) pendingTextEdit.current = undefined;
+        pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
       };
       const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
       node.addEventListener("beforeinput", recordEdit);
-      const stopListTyping = listenListTyping(node);
-      node.addEventListener("beforeinput", forgetCancelledEdit);
-      node.addEventListener("input", forgetUnreportedEdit);
       node.addEventListener("keydown", pickerKeyDown);
       return () => {
         cancelListTabExit(node);
         node.removeEventListener("beforeinput", recordEdit);
-        stopListTyping();
-        node.removeEventListener("beforeinput", forgetCancelledEdit);
-        node.removeEventListener("input", forgetUnreportedEdit);
         node.removeEventListener("keydown", pickerKeyDown);
         attachHistory(null);
         element.current = null;

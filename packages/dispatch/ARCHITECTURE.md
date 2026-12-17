@@ -38,14 +38,11 @@ Each concern goes through one module (paths under `web/src/`):
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
-  A writing box's list keys (Tab, Shift+Tab and the newline key) go through `features/conversation/textarea-list-keys.ts` instead.
+  A writing box's list keys go through `features/conversation/` instead: Tab and Shift+Tab through `textarea-list-tab.ts`, the newline key through `textarea-list-keys.ts`.
 
-- Textarea list editing: `features/conversation/`.
-  One module parses a box's Markdown, `textarea-list-reading.ts`: every list key and its check read the source through it and the box's reading built on it, and field components do not parse prefixes themselves.
-  A newline plan names what the key means before the one check judges its forms, so a form's reading cannot choose what the key meant, and every handled newline plan passes that check.
-  Tab and Shift+Tab pass a read-back that finds each block by the same identity and holder as that check.
-  The newline key lifts an empty item with Shift+Tab's own lift.
-  Where the newline key splits words inside marks, one module (`textarea-list-newline-mark-split.ts`) chooses each delimiter, backslash and drop at the cut from CommonMark's delimiter-run rules over the box's reading, with no parse of a trial spelling, so a press stays linear in the paragraph's length; the check reads the result back and stays the guard.
+- A textarea's newline key: one helper beside `MentionField`, `list-line-keys.ts`, that every textarea calls through `textarea-list-keys.ts`.
+  It reads only the caret's line and parses no Markdown, as GitHub's and Slack's comment boxes do, by the owner's choice: the text agrees with the document editor once it is rendered, not on each press.
+  Its edit is one native edit (`replaceNatively`), so the box's own undo history takes each press back in one step.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

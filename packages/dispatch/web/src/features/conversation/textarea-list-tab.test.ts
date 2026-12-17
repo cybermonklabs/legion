@@ -1,21 +1,8 @@
-/**
- * Tab and Shift+Tab at a caret: which item moves and how far, one level, with its subtree and its
- * later lines; a bare marker and a new empty item; the inner item of a line of two markers; and
- * where the key is the browser's own or is taken with no change.
- */
-
 import { expect, test } from "bun:test";
-import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { gfmItems } from "../../__tests__/markdown-list-items";
-import {
-  applyEdit,
-  applyListKey,
-  expectMarked,
-  itemDepth,
-  markedBox,
-} from "./textarea-list-fixture";
-import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
+import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
+import { listTabEdit, textareaListKey } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
   ["- Parent\n  - Child\n- Target", "- Parent\n  - Child\n  - Target", false],
@@ -36,7 +23,7 @@ for (const [before, after, outdent] of [
   ],
   [
     "10. Parent\n    - Target\n      - Descendant\n11. Tail",
-    "10. Parent\n11. Target\n    - Descendant\n11. Tail",
+    "10. Parent\n- Target\n  - Descendant\n11. Tail",
     true,
   ],
   [
@@ -44,14 +31,13 @@ for (const [before, after, outdent] of [
     "- Parent\n  - Before\n- Target\n  more\n- Tail",
     true,
   ],
-  ["- Parent\n- Target\n  - > -\tb", "- Parent\n  - Target\n    - > - b", false],
 ] as const) {
   test(`moves only the item subtree: ${JSON.stringify(before)}`, () => {
     const caret = before.indexOf("Target") + 3;
     const edit = listTabEdit(before, caret, outdent);
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No list edit");
-    expect(applyEdit(before, edit)).toBe(after);
+    expect(before.slice(0, edit.start) + edit.replacement + before.slice(edit.end)).toBe(after);
     expect(edit.map(caret)).toBe(after.indexOf("Target") + 3);
   });
 }
@@ -61,7 +47,7 @@ test("indent preserves the selected text through a following sibling", () => {
   const edit = listTabEdit(before, 14, false);
   expect(edit).toBeDefined();
   if (edit === undefined) throw new Error("No list edit");
-  const after = applyEdit(before, edit);
+  const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
   const selection = [edit.map(14), edit.map(22)] as const;
   expect(after).toBe("- Before\n  - Target\n- Tail");
   expect(selection).toEqual([16, 24]);
@@ -75,7 +61,7 @@ for (const continuation of ["continuation", " continuation"]) {
     const edit = listTabEdit(before, caret, true);
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No list edit");
-    const after = applyEdit(before, edit);
+    const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
     const continuationStart = before.indexOf("continuation");
     const selection = [
       edit.map(continuationStart + 3),
@@ -114,6 +100,49 @@ for (const text of [
     expect(edit?.replacement).toBe("");
     expect(edit?.map(3)).toBe(3);
   });
+}
+
+for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] as const) {
+  test(`leaves ${state} input alone`, () => {
+    const field = document.createElement("textarea");
+    field.value = "- Before\n- Target";
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.readOnly = state === "readOnly";
+    field.disabled = state === "disabled";
+    if (state === "held") {
+      const group = document.createElement("fieldset");
+      group.setAttribute("aria-disabled", "true");
+      group.append(field);
+    }
+    const event = new KeyboardEvent("keydown", {
+      cancelable: true,
+      isComposing: state === "composing",
+      key: "Tab",
+      keyCode: state === "keyCode229" ? 229 : 9,
+    });
+    expect(textareaListKey(event, field)).toBe(false);
+    expect(event.defaultPrevented).toBe(false);
+    expect(field.value).toBe("- Before\n- Target");
+  });
+}
+
+/** How many list items CommonMark puts around the item whose own first line reads `text`, the item
+ *  itself counted; 0 when no list item reads it, as when its line is another item's paragraph. */
+function itemDepth(markdown: string, text: string): number {
+  let found = 0;
+  const walk = (node: MarkdownNode, depth: number) => {
+    const inner = node.type === "listItem" ? depth + 1 : depth;
+    if (node.type === "listItem" && found === 0 && itemWords(node) === text) found = inner;
+    for (const child of node.children ?? []) walk(child, inner);
+  };
+  walk(fromMarkdown(markdown), 0);
+  return found;
+}
+
+function applyListKey(text: string, caret: number, outdent: boolean): string | undefined {
+  const edit = listTabEdit(text, caret, outdent);
+  if (edit === undefined) return undefined;
+  return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
 // Tab nests the item one level, in the Markdown CommonMark reads. An ordered list interrupts a
@@ -157,17 +186,16 @@ for (const [parent, marker] of [
 
 // A bare marker, with no space after it, nested on the line after its parent's words is no list
 // item to CommonMark: `-` underlines the parent's words as a heading, and `*` or `1.` is more of
-// them. Tab nests a bare marker, and Shift+Tab still finds a nested one, so the focus stays in the
-// box, and outdents it. Either key writes the space after the bare marker that words typed into
-// the item need, as the newline key does. An outdent gives the item the marker of the list it
-// joins, as it does for a marker with a space: after `1. Parent` the item is `2.`.
+// them. Shift+Tab still finds the item, so the focus stays in the box, and outdents it. An outdent
+// keeps the item's number, as it does for a marker with a space, and `1.` after `1.` is the next
+// item of the same list.
 for (const [before, nested, outdented] of [
-  ["- Parent\n-", "- Parent\n  -", "- Parent\n- "],
-  ["* Parent\n*", "* Parent\n  *", "* Parent\n* "],
-  ["1. Parent\n2.", "1. Parent\n   1.", "1. Parent\n2. "],
+  ["- Parent\n-", "- Parent\n  -", "- Parent\n-"],
+  ["* Parent\n*", "* Parent\n  *", "* Parent\n*"],
+  ["1. Parent\n2.", "1. Parent\n   1.", "1. Parent\n1."],
 ] as const) {
   test(`Tab nests a bare marker and Shift+Tab outdents it: ${JSON.stringify(before)}`, () => {
-    expect(applyListKey(before, before.length, false)).toBe(`${nested} `);
+    expect(applyListKey(before, before.length, false)).toBe(nested);
     const after = applyListKey(nested, nested.length, true);
     expect(after).toBe(outdented);
     expect(itemDepth(after ?? "", "Parent")).toBe(1);
@@ -189,335 +217,5 @@ for (const [before, word, later] of [
     expect(after).toBeDefined();
     expect(itemDepth(after ?? "", word)).toBe(1);
     expect(itemDepth(after ?? "", later)).toBe(2);
-  });
-}
-
-// Where the key moves nothing, as Tab on the first item of a list, Shift+Tab on an item at the
-// first level, and Tab at a bare marker the box reads as the first item of its parent's sublist,
-// the key is taken, and the text, the caret and the selection stay where they were: no move to the
-// start of the item's words, and no space after a bare marker, which go with a move of the item.
-// That holds for a caret at the line's start, in the marker, in a task's box, before a mark's or a
-// link's delimiters and on a marker line whose words open on the next line, and for an end of a
-// selection there. `|` marks the caret, or the selection's ends, before and after the key.
-for (const [key, before] of [
-  ["Tab", "|- Alpha\n- Bravo"],
-  ["Tab", "-| Alpha\n- Bravo"],
-  ["Tab", "- [|x] Alpha\n- Bravo"],
-  ["Tab", "|- **Bravo**"],
-  ["Tab", "|- [ref text][r]\n\n[r]: https://example.com"],
-  ["Tab", "- |\n  more\n- Bravo"],
-  ["Tab", "* Alpha\n|  *\n* Charlie"],
-  ["Tab", "* Alpha\n  *|\n* Charlie"],
-  ["Tab", "+ Alpha\n|  +\n+ Charlie"],
-  ["Tab", "1. Alpha\n|   1.\n2. Charlie"],
-  ["Shift+Tab", "- Alpha\n|- Bravo"],
-  ["Shift+Tab", "- Alpha\n-| Bravo"],
-  ["Tab", "|- Alpha|\n- Bravo"],
-  ["Tab", "- Al|pha\n-| Bravo"],
-  ["Shift+Tab", "- Alpha\n|- Bra|vo"],
-] as const) {
-  test(`${key} that moves nothing keeps the text and the selection: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    const { selectionEnd, selectionStart, value } = field;
-    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
-    if (edit === undefined) throw new Error("The key was not taken");
-    field.value = applyEdit(value, edit);
-    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
-    expectMarked(field, before);
-  });
-}
-
-// On a line of two markers, a caret past the place after the first marker stands in the inner
-// item, as the editor's does, and the keys move that item. It is the first item of its list, so
-// Tab moves nothing, and Shift+Tab lifts it out after the item it stood in, which is left empty,
-// with the items after it in its list as its children. An item after it moves by it. The lifted
-// item's new line keeps the line's quotes, and a quote with no blank after its `>` takes one there
-// where spaces follow it, so the lifted item stays in each item the line stands in.
-for (const [before, caret, outdent, after, place, items] of [
-  [
-    "- One\n- - Bravo",
-    10,
-    false,
-    "- One\n- - Bravo",
-    10,
-    [
-      ["One", null, 1, null],
-      ["", null, 1, null],
-      ["Bravo", "", 2, null],
-    ],
-  ],
-  [
-    "- One\n- 1. Bravo",
-    11,
-    false,
-    "- One\n- 1. Bravo",
-    11,
-    [
-      ["One", null, 1, null],
-      ["", null, 1, null],
-      ["Bravo", "", 2, null],
-    ],
-  ],
-  [
-    "1. One\n2. - Bravo",
-    12,
-    false,
-    "1. One\n2. - Bravo",
-    12,
-    [
-      ["One", null, 1, null],
-      ["", null, 1, null],
-      ["Bravo", "", 2, null],
-    ],
-  ],
-  [
-    "- One\n- - ",
-    10,
-    false,
-    "- One\n- - ",
-    10,
-    [
-      ["One", null, 1, null],
-      ["", null, 1, null],
-      ["", "", 2, null],
-    ],
-  ],
-  [
-    "- - Bravo",
-    6,
-    true,
-    "-\n- Bravo",
-    6,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    "- - Bravo",
-    3,
-    true,
-    "-\n- Bravo",
-    4,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    "- - Bravo\n  - Kid\n  more",
-    4,
-    true,
-    "-\n- Bravo\n  - Kid\n  more",
-    4,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-      ["Kid\nmore", "Bravo", 2, null],
-    ],
-  ],
-  [
-    "1. One\n2. - Bravo",
-    12,
-    true,
-    "1. One\n2.\n3. Bravo",
-    13,
-    [
-      ["One", null, 1, null],
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    "1. - Bravo",
-    5,
-    true,
-    "1.\n2. Bravo",
-    6,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    "- 1. Bravo",
-    5,
-    true,
-    "-\n- Bravo",
-    4,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    "- - - Bravo",
-    6,
-    true,
-    "- -\n  - Bravo",
-    8,
-    [
-      ["", null, 1, null],
-      ["", "", 2, null],
-      ["Bravo", "", 2, null],
-    ],
-  ],
-  [
-    "- - ",
-    4,
-    true,
-    "-\n- ",
-    4,
-    [
-      ["", null, 1, null],
-      ["", null, 1, null],
-    ],
-  ],
-  [
-    "> - - Bravo",
-    6,
-    true,
-    "> -\n> - Bravo",
-    8,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    ">- - Bravo",
-    5,
-    true,
-    ">-\n>- Bravo",
-    6,
-    [
-      ["", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    ">- > - - Bravo",
-    9,
-    true,
-    ">- > -\n>   > - Bravo",
-    15,
-    [
-      ["", null, 1, null],
-      ["", "", 2, null],
-      ["Bravo", "", 2, null],
-    ],
-  ],
-  [
-    "- - A\n  - B",
-    10,
-    false,
-    "- - A\n    - B",
-    12,
-    [
-      ["", null, 1, null],
-      ["A", "", 2, null],
-      ["B", "A", 3, null],
-    ],
-  ],
-] as const) {
-  test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} on a line of two markers moves the inner item: ${JSON.stringify(before)}`, () => {
-    const edit = listTabEdit(before, caret, outdent);
-    if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
-    expect(moved).toBe(after);
-    expect(edit.map(caret)).toBe(place);
-    expect(gfmItems(moved)).toEqual(items);
-  });
-}
-
-// At the nesting limit Tab moves nothing: it is taken, and the text and a caret at the item's line
-// start stay as they were.
-test("Tab at the nesting limit keeps the text and the caret", () => {
-  const levels = maxBlockNesting / 2;
-  const lines = Array.from(
-    { length: levels },
-    (_, index) => `${"  ".repeat(index)}- Level${index}`
-  );
-  lines.push(`${"  ".repeat(levels - 1)}- Target`);
-  const before = lines.join("\n");
-  const caret = before.lastIndexOf("\n") + 1;
-  const edit = listTabEdit(before, caret, false);
-  if (edit === undefined) throw new Error("The key was not taken");
-  expect(edit.replacement).toBe("");
-  expect(edit.map(caret)).toBe(caret);
-});
-
-// A list marker alone on the line right under an item's words is a setext underline to GFM, which
-// then reads those words as a heading, but the box reads them as the item's paragraph and the
-// marker as the empty item Tab writes there: Tab on those words moves the item with that item.
-test("Tab moves an item whose words a bare marker under them underlines in GFM", () => {
-  const text = "- Zero\n- Alpha\n  - ";
-  const caret = text.indexOf("Al") + 2;
-  const edit = listSelectionTabEdit(text, caret, caret, false);
-  if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(text, edit)).toBe("- Zero\n  - Alpha\n    - ");
-});
-
-// `[X]` alone on its marker line asks for no task in the editor (`taskFromBox`), which holds it as
-// the item's words: Tab and Shift+Tab move the item with those words, and the caret keeps its
-// place in them, where a caret before them stands at their start, as the editor's caret does. GFM
-// reads the words `[X]` in the moved item (`items`). `|` marks the caret before the key and after
-// it.
-for (const [before, outdent, after, items] of [
-  [
-    "- Alpha\n|- [X] ",
-    false,
-    "- Alpha\n  - |[X] ",
-    [
-      ["Alpha", null, 1, null],
-      ["[X]", "Alpha", 2, null],
-    ],
-  ],
-  [
-    "- Alpha\n- [|X] ",
-    false,
-    "- Alpha\n  - [|X] ",
-    [
-      ["Alpha", null, 1, null],
-      ["[X]", "Alpha", 2, null],
-    ],
-  ],
-  [
-    "- Alpha\n  - |[X] ",
-    true,
-    "- Alpha\n- |[X] ",
-    [
-      ["Alpha", null, 1, null],
-      ["[X]", null, 1, null],
-    ],
-  ],
-  [
-    "- Alpha\n  - [X]| ",
-    true,
-    "- Alpha\n- [X]| ",
-    [
-      ["Alpha", null, 1, null],
-      ["[X]", null, 1, null],
-    ],
-  ],
-  [
-    "- [x] One\n  - [|X]",
-    true,
-    "- [x] One\n- [|X]",
-    [
-      ["One", null, 1, true],
-      ["[X]", null, 1, null],
-    ],
-  ],
-] as const) {
-  test(`${outdent ? "Shift+Tab" : "Tab"} moves an item whose words are an uppercase box alone with its caret in them: ${JSON.stringify(before)}`, () => {
-    const caret = before.indexOf("|");
-    const text = before.replace("|", "");
-    const edit = listTabEdit(text, caret, outdent);
-    if (edit === undefined) throw new Error("No list edit");
-    const moved = applyEdit(text, edit);
-    expect(moved).toBe(after.replace("|", ""));
-    expect(edit.map(caret)).toBe(after.indexOf("|"));
-    expect(gfmItems(moved)).toEqual(items);
   });
 }

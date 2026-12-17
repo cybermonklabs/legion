@@ -13,8 +13,7 @@ import { inputMethodKey } from "./inputMethodKey";
  * line.
  *
  * The box's newline key - Enter, or Shift+Enter in those two boxes - on a list item's line splits
- * the item at the caret, the next item taking the rest of the line, and on an empty item lifts it
- * out of its sublist, leaves a paragraph line of the parent item, or ends the list
+ * the line at the caret into a new item below, and on a line of markers alone ends the list
  * (`textareaListNewline` in `features/conversation/textarea-list-keys.ts`), once the box's send
  * keys have passed the press. Shift+Enter in any other box stays a plain new line.
  *

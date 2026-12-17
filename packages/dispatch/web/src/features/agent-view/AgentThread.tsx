@@ -17,7 +17,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { armsListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
   type ChangeEvent,
@@ -84,9 +84,9 @@ import {
   type TextareaEdit,
 } from "../conversation/textarea-edit";
 import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
-import { textareaListKey, textareaListNewline } from "../conversation/textarea-list-keys";
+import { textareaListNewline } from "../conversation/textarea-list-keys";
+import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { useTextareaListInput } from "../conversation/useTextareaListInput";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -1278,7 +1278,10 @@ export function AgentThread({
   // it back, and so does the control while the box holds a draft. Only below `md`, where the box
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  useTextareaListInput(inputRef);
+  useEffect(() => {
+    const node = inputRef.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const [typing, setTyping] = useState(false);
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
