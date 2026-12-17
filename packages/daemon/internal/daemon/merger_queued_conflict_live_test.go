@@ -28,8 +28,8 @@
 // its noreply address, so its launch gives the merger's pane the implement App's bot to commit as
 // and the table of role identities `legion jj`'s push step reads, as it does from a real App's
 // lease: the run's daemon has no GitHub App. GitHub as the daemon reads it is versionNewsGitHub,
-// which newSessionsLive boots the daemon with when a test names no GitHub of its own, and the
-// daemon's own notices go to the package's noticeListener.
+// which sessionsRun.boot boots the daemon with, and the daemon's own notices go to the package's
+// noticeListener.
 //
 // The run records each push command the merger's pane runs, whatever git or jj answered it. The
 // pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
