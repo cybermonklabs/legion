@@ -1767,8 +1767,13 @@ document websocket, as the dashboard's editor does
   the token frame (the dashboard's token is its schema version), then sync step 1. It answers the
   room's sync step 1 and applies every update the room relays. It is synced once the room's sync
   step 2 has arrived.
-- The editors connect when the step starts, at the start of the warm-up. An editor whose
-  connection ends or fails connects again 1 s later, with a new copy of the document.
+- The editors connect before the step starts, and the step waits, up to 2 min, until every editor
+  is synced (`run.log`: `editors: <n> of <N> synced <t> after the first dial, before the load
+  starts`); only then do the warm-up, the events and the requests start. Dialled under a load that
+  saturates the server, an editor's upgrade can wait past its 10 s handshake timeout again and
+  again, and an editor that is not synced sends nothing, so the step would measure a fraction of
+  the editors' rate. An editor whose connection ends or fails connects again 1 s later, with a new
+  copy of the document.
 - Each editor sends updates at `--editor-rate` per second, open-loop Poisson from the RNG seed
   (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
@@ -1807,7 +1812,13 @@ The two latencies:
   time late (±10 ms). A marker not found 60 s after its send is given up: `markers` minus
   `markers_found`.
 
-Both latencies count only the updates whose schedule is in the window, as the other workloads do.
+- **Delivery beyond the store**: for each marker update, each of its relay latencies minus that
+  same marker's durable latency (`editors.delivery_over_store_ms`): the delivery delay one edit
+  sees beyond its own store, paired edit by edit rather than as two percentiles over different
+  edits. `editors.paired_markers` counts the markers with both a durable latency and a receipt.
+  The durable side is up to 10 ms late (above), so a value can be below 0.
+
+The latencies count only the updates whose schedule is in the window, as the other workloads do.
 
 ### Open documents
 
@@ -3683,7 +3694,9 @@ warm-up and grace included.
 | `closes by code` | count | The connections the room ended, per WebSocket close code (`1006`: no close frame), most first; `read error` and `unreadable frame` for the other ends. `0` when the room ended none. | `editors.closes` |
 
 `editors` also holds `readonly_connections` (the room admitted the editor read-only, so it
-refused its updates) and `auth_denied` (the room refused the token frame).
+refused its updates), `auth_denied` (the room refused the token frame), and `paired_markers` and
+`delivery_over_store_ms` (Delivery beyond the store, Editors, above), which the Hold check table
+reads.
 
 ### Document rooms
 
@@ -3758,6 +3771,36 @@ prepares the insert is not timed.
 | `artifact_versions KiB/s` | KiB per second | The growth of `artifact_versions` divided by the seconds between the two reads. Postgres grows a relation by 8 KiB pages, so the growth is exact to a few pages per relation. | `rooms.versions.bytes_per_s` |
 | `versions written` | count | The rows `artifact_versions` gained. | `rooms.versions.written` |
 | `version insert ms p50 / p99 (count, total ms)` | ms, then count and ms | The timed version inserts: p50 / p99 over those the proxy's ring of the latest 16,384 still held (`insert_samples_missing` counts the rest), then their count and their time in all, which are exact. | `rooms.versions.insert_ms`, `.insert_count`, `.insert_total_ms` |
+
+### Store wait parts
+
+Only for a build that serves `dispatch_rooms.hold_ms` (the store hold of dispatch://INFRA-9179):
+each part of a browser update's wait for its store, as the window's difference of five
+histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000, 5,000 and
+10,000 ms. Each cell is p50 / p95 / p99, each the upper bound of the bucket it falls in
+(`> 10,000` past the last), then the count.
+
+| Column | What it counts |
+| --- | --- |
+| `queued` | Each stored update, from its classification to the start of the room append that stores it: the wait for the room's appender. |
+| `locked` | From that start, or its classification if later, to the answer of the append's opening pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read. |
+| `committed` | From there to the commit's answer. |
+| `released` | Each held message, from the last commit it waited for to its release: the hold's own lag. |
+| `held` | Each held message, from its offer to its release: the whole wait it sees. |
+
+### Hold check
+
+c-hold-delay's judgments (dispatch://INFRA-9179, verification), for each step with editors. A
+step whose editors sent under 90% of their target rate is `UNKNOWN` on every judgment: its editors
+measured a fraction of the load. Which step each judgment binds at is the check's (10x for 1 and
+2, 5x for 3), not the table's.
+
+| Column | Judgment | Source |
+| --- | --- | --- |
+| `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
+| `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
+| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. `UNKNOWN` under 1,000 paired markers. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers` |
+| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. `UNKNOWN` when the probe found no marker. | `editors.relay_ms`, `editors.durable_ms.max` |
 
 ### Requests by route
 

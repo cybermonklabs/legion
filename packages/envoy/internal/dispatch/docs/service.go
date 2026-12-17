@@ -733,7 +733,9 @@ type Service struct {
 	// appendFigures counts what the rooms' browser append transactions did (room_appends.go), for
 	// the room figures, as settlementWakeups counts the wakes of the waits for a room's appends
 	// (settlementWoke).
-	appendFigures     roomAppendFigures
+	appendFigures roomAppendFigures
+	// holdTimings is the store wait's parts (hold_timings.go), which RoomFigures serves as HoldMs.
+	holdTimings       holdTimings
 	settlementWakeups atomic.Uint64
 	// warmingAppends is set while warmRoomAppends opens a connection of the room-appends pool, so
 	// rooms that load together open one, not one each.
@@ -1468,6 +1470,9 @@ type RoomFigures struct {
 	Preloads           int               `json:"preloads"`
 	ResidentBytes      int64             `json:"resident_bytes"`
 	SettlementWakeups  uint64            `json:"settlement_wakeups"`
+	// HoldMs is each part of a browser update's store wait and of a held message's release
+	// (holdTimingParts): how many fell in each bucket, by its upper bound in milliseconds.
+	HoldMs map[string]map[string]uint64 `json:"hold_ms"`
 }
 
 // RoomPoolFigures is the room-appends and the rooms pools' PoolFigures.
@@ -1506,6 +1511,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
+		HoldMs:            s.holdTimings.figures(),
 	}
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {

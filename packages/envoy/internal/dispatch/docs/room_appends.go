@@ -172,6 +172,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if flush != nil {
 		flush.service.awaitStoreDelay(ctx)
 	}
+	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
@@ -268,6 +269,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -349,6 +351,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("commit document update: %w", err)
 	}
 	last := plan.last
+	if flush != nil {
+		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
+	}
 	open, stored = false, int64(last)
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {

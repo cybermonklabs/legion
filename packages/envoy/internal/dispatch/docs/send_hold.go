@@ -377,7 +377,9 @@ func (s *Service) releaseHeld(room string, instance *roomInstance) {
 			continue
 		}
 		instance.unstoredMu.Lock()
-		instance.releaseThroughLocked(oldest.position, s.clock.Now(), s.storeDelivery)
+		for _, offered := range instance.releaseThroughLocked(oldest.position, s.clock.Now(), s.storeDelivery) {
+			s.holdTimings.record(holdHeld, s.clock.Now().Sub(offered))
+		}
 		instance.unstoredMu.Unlock()
 	}
 }
@@ -386,7 +388,7 @@ func (s *Service) releaseHeld(room string, instance *roomInstance) {
 // the store has met, and with them each later one that may go now and whose own limit, counted
 // from when it was offered, has not passed by now: a later message whose limit has passed is the
 // next oldest, whose wait answers late (awaitDeliverable). The instance's unstoredMu is held.
-func (instance *roomInstance) releaseThroughLocked(oldest uint64, now time.Time, limit time.Duration) {
+func (instance *roomInstance) releaseThroughLocked(oldest uint64, now time.Time, limit time.Duration) (offered []time.Time) {
 	delivery := &instance.delivery
 	released := 0
 	for _, held := range delivery.waiting {
@@ -394,10 +396,12 @@ func (instance *roomInstance) releaseThroughLocked(oldest uint64, now time.Time,
 			break
 		}
 		close(held.release)
+		offered = append(offered, held.offered)
 		released++
 	}
 	clear(delivery.waiting[:released])
 	delivery.waiting = delivery.waiting[released:]
+	return offered
 }
 
 // awaitDeliverable waits until the store holds everything a document message instance offered at
@@ -462,6 +466,13 @@ func (s *Service) awaitDeliverable(ctx context.Context, instance *roomInstance, 
 		return errStoreLate
 	case !appended:
 		return errStoreDropped
+	}
+	var lastCommit int64
+	for _, class := range classes {
+		lastCommit = max(lastCommit, class.committedAt.Load())
+	}
+	if lastCommit > 0 {
+		s.holdTimings.record(holdReleased, time.Since(time.Unix(0, lastCommit)))
 	}
 	return nil
 }

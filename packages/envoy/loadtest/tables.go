@@ -272,6 +272,8 @@ func renderTables(steps []stepData) string {
 	mentionsTable(&md, steps)
 	editorsTable(&md, steps)
 	roomsTable(&md, steps)
+	holdPartsTable(&md, steps)
+	holdCheckTable(&md, steps)
 	routesTable(&md, steps)
 	recoveryTable(&md, steps)
 	recoveryWindowsTable(&md, steps)
@@ -914,6 +916,169 @@ func editorsTable(md *markdown, steps []stepData) {
 	}
 	for _, n := range notes {
 		md.line("\n%s.", strings.TrimSuffix(n, "."))
+	}
+}
+
+// holdParts are the store wait's parts a build serves in dispatch_rooms.hold_ms, in order.
+var holdParts = []string{"queued", "locked", "committed", "released", "held"}
+
+// holdPartsTable is each part of the store wait (dispatch_rooms.hold_ms) in the window, on a build
+// that serves them.
+func holdPartsTable(md *markdown, steps []stepData) {
+	served := false
+	for _, s := range steps {
+		served = served || (s.sum.Rooms != nil && s.sum.Rooms.Batches != nil && s.sum.Rooms.Batches.HoldMs != nil)
+	}
+	if !served {
+		return
+	}
+	md.line("\n## Store wait parts\n")
+	md.line("Each browser update a room append stored, from dispatch_rooms.hold_ms in the window: queued, from its classification to the start of the append that stored it; locked, from that start (or the classification, if later) to the answer of the append's opening pipeline (a room-appends connection, the document's advisory lock, begin, the gate's read); committed, from there to the commit's answer. Released: from the last commit a held message waited for to its release. Held: from a held message's offer to its release. Each cell is p50 / p95 / p99 as the upper bound of the bucket it falls in (1, 2, 5, 10, 20, 50 ... 10,000 ms, then more), with the count.\n")
+	columns := append([]string{"step"}, holdParts...)
+	md.header(columns...)
+	for _, s := range steps {
+		if s.sum.Rooms == nil || s.sum.Rooms.Batches == nil || s.sum.Rooms.Batches.HoldMs == nil {
+			md.emptyRow(s.label(), len(columns))
+			continue
+		}
+		cells := []string{s.label()}
+		for _, part := range holdParts {
+			cells = append(cells, holdPartText(s.sum.Rooms.Batches.HoldMs[part]))
+		}
+		md.row(cells...)
+	}
+}
+
+// holdPartText is one part's histogram as "p50 / p95 / p99 (n)", each the upper bound of the bucket
+// the quantile falls in, "> 10,000" past the last; "-" for none.
+func holdPartText(buckets map[string]uint64) string {
+	n := holdCount(buckets)
+	if n == 0 {
+		return "-"
+	}
+	text := func(q float64) string { return holdBoundText(holdQuantile(buckets, q)) }
+	return fmt.Sprintf("%s / %s / %s (%s)", text(0.50), text(0.95), text(0.99), num(float64(n), 0))
+}
+
+// holdCount is how many durations a part's histogram counted.
+func holdCount(buckets map[string]uint64) (n uint64) {
+	for _, count := range buckets {
+		n += count
+	}
+	return n
+}
+
+// holdQuantile is the upper bound, in milliseconds, of the bucket of a part's histogram the q-th
+// quantile falls in, +Inf past the last bound; NaN for a histogram that counted nothing.
+func holdQuantile(buckets map[string]uint64, q float64) float64 {
+	type bucket struct {
+		upper float64
+		count uint64
+	}
+	var all []bucket
+	var n uint64
+	for label, count := range buckets {
+		upper := math.Inf(1)
+		if label != "inf" {
+			parsed, err := strconv.ParseFloat(label, 64)
+			if err != nil {
+				continue
+			}
+			upper = parsed
+		}
+		all = append(all, bucket{upper, count})
+		n += count
+	}
+	if n == 0 {
+		return math.NaN()
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].upper < all[j].upper })
+	var cum uint64
+	for _, b := range all {
+		cum += b.count
+		if float64(cum) >= q*float64(n) {
+			return b.upper
+		}
+	}
+	return all[len(all)-1].upper
+}
+
+// holdBoundText is a bucket's upper bound as a cell reads it: "> 10,000" past the last bound.
+func holdBoundText(upper float64) string {
+	if math.IsInf(upper, 1) {
+		return "> 10,000"
+	}
+	return num(upper, 0)
+}
+
+// holdMinSentShare is the share of their target rate a step's editors must send for the hold check
+// to judge it: under it the editors measured a fraction of the load, and every limit is UNKNOWN.
+const holdMinSentShare = 0.9
+
+// holdMinPairedMarkers is how many marker edits with both a delivery and a store wait a step needs
+// for the hold check to judge the delivery beyond the store; under it that limit is UNKNOWN.
+const holdMinPairedMarkers = 1000
+
+// holdCheckTable judges each step with editors on c-hold-delay's three judgments: 1, the hold's
+// own part (commit to release, dispatch_rooms.hold_ms "released") p95 at most 50 ms and p99 at
+// most 200 ms; 2, for each marker edit, its delivery delay minus its own store wait
+// (editorsSummary.DeliveryOverStoreMs) p95 at most 50 ms and p99 at most 200 ms; 3, delivery p95
+// at most 500 ms and p99 at most 2 s, with the longest store wait under 10 s. Which step each
+// judgment is read at is the check's (10x for the first two, 5x for the third); the table judges
+// every step on all three.
+func holdCheckTable(md *markdown, steps []stepData) {
+	any := false
+	for _, s := range steps {
+		any = any || s.sum.Editors != nil
+	}
+	if !any {
+		return
+	}
+	md.line("\n## Hold check\n")
+	md.line("c-hold-delay's judgments for each step with editors. 1: the hold's own part (Store wait parts, released) p95 at most 50 ms and p99 at most 200 ms, by the upper bound of each one's bucket. 2: for each marker edit, its delivery delay to another editor minus its own store wait (the durable probe's send-to-found time for that marker), p95 at most 50 ms and p99 at most 200 ms over a step's paired markers, UNKNOWN under %s of them. 3: delivery p95 at most 500 ms and p99 at most 2 s, and the longest store wait under 10 s. A step whose editors sent under %s of their target rate is UNKNOWN on every judgment.\n", num(holdMinPairedMarkers, 0), num(100*holdMinSentShare, 0)+"%")
+	columns := []string{"step", "editors sent of target", "1: hold's own part p95 ≤ 50, p99 ≤ 200 ms", "2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms", "3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s"}
+	md.header(columns...)
+	for _, s := range steps {
+		e := s.sum.Editors
+		if e == nil {
+			continue
+		}
+		share := 0.0
+		if e.TargetPerS > 0 {
+			share = e.SentPerS / e.TargetPerS
+		}
+		sent := num(100*share, 0) + "%"
+		if share < holdMinSentShare {
+			unknown := "UNKNOWN (editors sent " + sent + " of target)"
+			md.row(s.label(), sent, unknown, unknown, unknown)
+			continue
+		}
+		verdict := func(pass bool, detail string) string {
+			if pass {
+				return "PASS (" + detail + ")"
+			}
+			return "FAIL (" + detail + ")"
+		}
+		own := "UNKNOWN (no parts served)"
+		if r := s.sum.Rooms; r != nil && r.Batches != nil && r.Batches.HoldMs != nil {
+			released := r.Batches.HoldMs["released"]
+			if holdCount(released) == 0 {
+				own = "UNKNOWN (no message held)"
+			} else {
+				p95, p99 := holdQuantile(released, 0.95), holdQuantile(released, 0.99)
+				own = verdict(p95 <= 50 && p99 <= 200, "≤ "+holdBoundText(p95)+" / ≤ "+holdBoundText(p99))
+			}
+		}
+		relative := "UNKNOWN (" + num(float64(e.PairedMarkers), 0) + " paired markers)"
+		if over := e.DeliveryOverStoreMs; e.PairedMarkers >= holdMinPairedMarkers {
+			relative = verdict(over.P95 <= 50 && over.P99 <= 200, num(over.P95, 0)+" / "+num(over.P99, 0)+" ("+num(float64(e.PairedMarkers), 0)+")")
+		}
+		absolute := verdict(e.RelayMs.P95 <= 500 && e.RelayMs.P99 <= 2000 && e.DurableMs.Max < 10000,
+			num(e.RelayMs.P95, 0)+" / "+num(e.RelayMs.P99, 0)+", store max "+num(e.DurableMs.Max, 0))
+		if e.MarkersFound == 0 {
+			absolute = "UNKNOWN (no store wait measured)"
+		}
+		md.row(s.label(), sent, own, relative, absolute)
 	}
 }
 

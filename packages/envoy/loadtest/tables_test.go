@@ -779,3 +779,93 @@ func TestTablesScalePopulationTargetsWithSchedule(t *testing.T) {
 		}
 	}
 }
+
+// A store wait part's cell is p50 / p95 / p99 as the upper bound of the bucket each falls in, with
+// the count; a part past the last bound reads "> 10,000", and a part with nothing reads "-".
+func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
+	t.Parallel()
+	got := holdPartText(map[string]uint64{"1": 0, "50": 50, "200": 45, "1000": 4, "inf": 1})
+	if want := "50 / 200 / 1,000 (100)"; got != want {
+		t.Errorf("holdPartText = %q, want %q", got, want)
+	}
+	if got := holdPartText(map[string]uint64{"10": 0, "inf": 2}); got != "> 10,000 / > 10,000 / > 10,000 (2)" {
+		t.Errorf("holdPartText past the last bound = %q", got)
+	}
+	if got := holdPartText(map[string]uint64{"10": 0}); got != "-" {
+		t.Errorf("holdPartText of nothing = %q, want -", got)
+	}
+}
+
+// The hold check judges each step with editors on c-hold-delay's three judgments: 1, the hold's
+// own part (commit to release) p95 at most 50 ms and p99 at most 200 ms; 2, for each marker edit,
+// its delivery delay minus its own store wait, p95 at most 50 ms and p99 at most 200 ms over at
+// least 1,000 paired markers; 3, delivery p95 at most 500 ms and p99 at most 2 s, with the longest
+// store wait under 10 s. A step whose editors sent under 90% of their target rate is UNKNOWN on
+// every judgment, one whose build serves no parts is UNKNOWN on the first, and one with too few
+// paired markers is UNKNOWN on the second.
+func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
+	t.Parallel()
+	parts := func(released map[string]uint64) *roomsSummary {
+		return &roomsSummary{Batches: &dispatchRooms{HoldMs: map[string]map[string]uint64{"released": released}}}
+	}
+	editors := func(target, sent, p95, p99, storeMax float64, paired int, over stat) *editorsSummary {
+		return &editorsSummary{TargetPerS: target, SentPerS: sent, RelayMs: stat{P95: p95, P99: p99},
+			MarkersFound: 1000, DurableMs: stat{Max: storeMax}, PairedMarkers: paired, DeliveryOverStoreMs: over}
+	}
+	const one, two, three = "1: hold's own part p95 ≤ 50, p99 ≤ 200 ms", "2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms", "3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s"
+	steps := []stepData{
+		{name: "10x-s1", sum: summary{
+			Editors: editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}),
+			Rooms:   parts(map[string]uint64{"5": 900, "20": 40, "50": 45, "200": 15}),
+		}},
+		{name: "10x-s1-late", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 1403, stat{P95: 45, P99: 240}),
+			Rooms:   parts(map[string]uint64{"5": 980, "500": 20}),
+		}},
+		{name: "10x-s1-few", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 999, stat{P95: 10, P99: 20}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-s1", sum: summary{
+			Editors: editors(200, 199.6, 90, 332, 496, 703, stat{P95: 12, P99: 30}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-s1-stuck", sum: summary{
+			Editors: editors(200, 199.6, 90, 332, 12048, 703, stat{P95: 12, P99: 30}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-s1-control", sum: summary{
+			Editors: editors(200, 190, 6000, 7122, 9600, 1200, stat{P95: 100, P99: 900}),
+			Rooms:   parts(map[string]uint64{"5": 10, "100": 90}),
+		}},
+		{name: "10x-starved", sum: summary{
+			Editors: editors(400, 44.9, 162, 324, 534, 165, stat{P95: 8, P99: 12}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "10x-f0", sum: summary{
+			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
+		}},
+	}
+	var md markdown
+	holdCheckTable(&md, steps)
+	text := md.String()
+	for _, c := range []struct{ row, column, want string }{
+		{"10x-s1", one, "PASS (≤ 50 / ≤ 200)"},
+		{"10x-s1", two, "PASS (32 / 61 (1,403))"},
+		{"10x-s1", three, "FAIL (790 / 1,241, store max 1,430)"},
+		{"10x-s1-late", one, "FAIL (≤ 5 / ≤ 500)"},
+		{"10x-s1-late", two, "FAIL (45 / 240 (1,403))"},
+		{"10x-s1-few", two, "UNKNOWN (999 paired markers)"},
+		{"5x-s1", three, "PASS (90 / 332, store max 496)"},
+		{"5x-s1-stuck", three, "FAIL (90 / 332, store max 12,048)"},
+		{"5x-s1-control", one, "FAIL (≤ 100 / ≤ 100)"},
+		{"5x-s1-control", three, "FAIL (6,000 / 7,122, store max 9,600)"},
+		{"10x-starved", "editors sent of target", "11%"},
+		{"10x-starved", three, "UNKNOWN (editors sent 11% of target)"},
+		{"10x-f0", one, "UNKNOWN (no parts served)"},
+	} {
+		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {
+			t.Errorf("%s %q = %q, want %q", c.row, c.column, got, c.want)
+		}
+	}
+}
