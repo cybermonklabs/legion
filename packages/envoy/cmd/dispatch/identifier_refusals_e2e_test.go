@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -173,17 +174,6 @@ func (e identifierInventoryEntry) key() identifierEntryKey {
 	}
 }
 
-type identifierCredentialKind string
-
-const (
-	credPersonCookie    identifierCredentialKind = "person-cookie"
-	credPersonalPerson  identifierCredentialKind = "personal-person"
-	credPersonalRead    identifierCredentialKind = "personal-read"
-	credBrokerPerson    identifierCredentialKind = "broker-person"
-	credSharedAgent     identifierCredentialKind = "shared-agent"
-	credUnauthenticated identifierCredentialKind = "unauthenticated"
-)
-
 type identifierBuiltRequest struct {
 	Method                 string
 	Path                   string
@@ -202,7 +192,6 @@ type identifierBuiltRequest struct {
 	TimestampPaths         map[string]identifierTimestampBinding
 	HeadVolatileTimestamps []string
 	R4Permissions          []identifierR4Permission
-	WToHCompatRules        []identifierCompatibilityRule
 	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
 	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
@@ -454,6 +443,7 @@ func init() {
 		{"upload-clients", allModes},
 		{"keyed", allModes},
 		{"keyed/legacy-refusal-replay", allModes},
+		{"keyed/w-created-replays", completeOnly},
 		{"structured-member", allModes},
 		{"stored-identifier", allModes},
 		{"client", allModes},
@@ -5633,8 +5623,11 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 
 // sentRequest is req as s sent it (sendBuiltWitnessed), for the inventory entry whose route pattern
 // is pattern: the target's path and query as they went on the wire, the Content-Type the request
-// went with (doHTTPRequestWithTE sends a body that names none as application/json), and the body.
-// A request_keys row's request_digest is taken over these on the side that stored the row.
+// went with (doHTTPRequestWithTE sends a body that names none as application/json), the body, the
+// Idempotency-Key it went with (req.IdempotencyKey over a key its headers carry), whether its one
+// Prefer line is exactly the recipients preference, and the credential it was sent with.
+// A request_keys row's request_digest is taken over all but the last three on the side that stored
+// the row.
 func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
 	target, err := url.Parse(s.Process.url(req.Path))
 	if err != nil {
@@ -5647,6 +5640,9 @@ func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern st
 	return &identifierSentRequest{
 		Method: req.Method, Pattern: pattern, Path: target.EscapedPath(), RawQuery: target.RawQuery,
 		ContentType: contentType, Body: []byte(req.Body),
+		IdempotencyKey: cmp.Or(req.IdempotencyKey, req.Headers.Get("Idempotency-Key")),
+		Prefer:         slices.Equal(req.Headers.Values("Prefer"), []string{wbRecipientPreference}),
+		Credential:     req.Credential,
 	}
 }
 
@@ -6093,9 +6089,9 @@ func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 
 // compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
 // answer B (compareWToB) or the head role (compareWToH) gave req, the same form's request on that
-// side, under compatibility list v1's rules for the case and, W-to-H, the builder's own W-to-H
-// rules and the case's R4 permissions: H incorporates B's main, so W may differ from either only as
-// the list and R4 allow, and production mode compares W with P by the same rules
+// side, under the compatibility list's entries for the case (identifierWToBRulesFor) and, W-to-H,
+// the case's R4 permissions: H incorporates B's main, so W may differ from either only as the list
+// and R4 allow, and production mode compares W with P by the same rules
 // (identifierRefusalBuildComparesWToHead).
 // Outside collect mode each difference fails the case, and so does a form warning-build
 // stored no W answer for; in collect mode, which gathers the differences the list does not yet
@@ -6188,29 +6184,172 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	res := identifierWarningComparison(mode, wObs, right, req, built, binder, stored, h.effectConfig(t, req))
+	res := identifierWarningComparison(mode, id+"/"+form, wObs, right, req, built, identifierRequestLoneCRValues(req, h.ByID), identifierInboxCountsFixture(t, right, rightStack), binder, stored, h.effectConfig(t, req))
 	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
 		t.Errorf("%s (%s) %s", id, form, failure)
 	}
 }
 
-// identifierWarningComparison is the comparison compareWarningAnswer makes once the case's binder
-// has run: W's stored answer with right, req's answer on the other side, under list v1's rules for
-// the case and, W-to-H, req's own W-to-H rules and R4 permissions. built holds req's paths with
-// those the binder declared.
-func identifierWarningComparison(mode identifierComparisonMode, wObs, right identifierObservedAnswer, req, built identifierBuiltRequest, binder *identifierIDBinder, stored identifierWToBSourceCheck, effects identifierEffectConfig) identifierComparisonResult {
+// identifierWarningComparison is the comparison compareWarningAnswer makes of case caseID once the
+// case's binder has run: W's stored answer with right, req's answer on the other side, under the
+// compatibility list's entries for the case, which the comparison asks the registry for
+// (identifierWToBRulesFor), and, W-to-H, req's R4 permissions. built holds req's paths with those
+// the binder declared; loneCR is each identifier value of req that holds a lone CR
+// (identifierRequestLoneCRValues), which no entry permits H or P to differ by; fixture is what the
+// case's stored rows give its new read routes (identifierInboxCountsFixture).
+func identifierWarningComparison(mode identifierComparisonMode, caseID string, wObs, right identifierObservedAnswer, req, built identifierBuiltRequest, loneCR []string, fixture identifierWToBFixture, binder *identifierIDBinder, stored identifierWToBSourceCheck, effects identifierEffectConfig) identifierComparisonResult {
 	in := identifierRefusalBuildWToB{
 		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag, Stored: stored,
-		Rules: identifierRefusalBuildWToBRules(identifierWToBCase{
-			Method: req.Method, Path: req.Path, Keyed: req.IdempotencyKey != "", Prefer: req.Headers.Get("Prefer") == wbRecipientPreference,
-			W: wObs, B: right, BEffects: req.inventoryEffects,
-		}),
+		WToB:    &identifierWToBCase{CaseID: caseID, Request: identifierRefusalBuildWToBRequest(req, right.Sent, loneCR), Fixture: fixture},
 		Effects: effects,
 	}
 	if mode == compareWToH {
-		in.CompatRules, in.R4Permissions = req.WToHCompatRules, req.R4Permissions
+		in.R4Permissions = req.R4Permissions
 	}
 	return compareIdentifierAnswers(wObs, right, identifierRefusalBuildWToBConfig(wObs, right, in))
+}
+
+// identifierRefusalBuildWToBRequest is req as the compatibility list's entries read it: what the
+// side sent for it (sent, identifierRoleStack.sentRequest), the session its credential proves, and
+// loneCR, its identifier values that hold a lone CR. Refusal-build sends each form once on each
+// build, each build on a database of its own, so a keyed form's key is fresh on both sides.
+func identifierRefusalBuildWToBRequest(req identifierBuiltRequest, sent *identifierSentRequest, loneCR []string) identifierWToBRequest {
+	out := identifierWToBRequest{Method: req.Method, Credential: req.Credential}
+	if sent != nil {
+		out = identifierWToBRequestOf(sent)
+	}
+	out.ProvedSession, out.LoneCRValues = r4CredentialSession(out.Credential), loneCR
+	if out.IdempotencyKey != "" {
+		out.Replay, out.KeyOrigin = wtobReplayFresh, wtobReplayFresh
+	}
+	return out
+}
+
+// identifierRequestLoneCRValues is each value req sends in an identifier slot of its route that
+// holds a lone CR, a CR no LF follows: a slot is a field entries, the identifier inventory, names
+// for the route, read from the request's own path, query and body as the server decodes them
+// (identifierSlotValues). Free text is in no slot.
+func identifierRequestLoneCRValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) []string {
+	var out []string
+	for value := range identifierSlotValues(req, entries) {
+		if r4StringHoldsLoneCR(value) {
+			out = append(out, value)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// identifierInboxRow is one ask as GET /api/v1/inbox lists it: the members the count routes'
+// rules read (api/inbox_counts.go, whose inboxCountRow takes the Inbox's JSON names) and its id.
+type identifierInboxRow struct {
+	ID     string `json:"id"`
+	Author struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"author"`
+	IssueKey     *string    `json:"issue_key"`
+	WaitingOn    string     `json:"waiting_on"`
+	SnoozedUntil *time.Time `json:"snoozed_until"`
+}
+
+// identifierInboxCounts is what the count routes answer from the asks the Inbox lists: all, every
+// listed ask, and mine, the ones that wait on the caller's person (the ?assignee=me listing). An ask
+// waits on the caller where it is the caller's, its turn is the human's and the caller's snooze, if
+// any, is not past now. bySession has one entry per session that wrote a listed ask, sorted by
+// session_id, with its asks waiting on the caller, its asks whose turn is the agent's and the
+// distinct keys of their issues, ascending; waiting is the caller's asks waiting on the caller.
+func identifierInboxCounts(all, mine []identifierInboxRow, now time.Time) (bySession []map[string]any, waiting int64) {
+	waitsOnCaller := map[string]bool{}
+	for _, ask := range mine {
+		if ask.WaitingOn == "human" && (ask.SnoozedUntil == nil || !ask.SnoozedUntil.After(now)) {
+			waitsOnCaller[ask.ID] = true
+			waiting++
+		}
+	}
+	type tally struct {
+		onYou, onAgent int
+		issues         []string
+	}
+	sessions := map[string]*tally{}
+	for _, ask := range all {
+		if ask.Author.Kind != "session" {
+			continue
+		}
+		entry := sessions[ask.Author.ID]
+		if entry == nil {
+			entry = &tally{issues: []string{}}
+			sessions[ask.Author.ID] = entry
+		}
+		if waitsOnCaller[ask.ID] {
+			entry.onYou++
+		}
+		if ask.WaitingOn == "agent" {
+			entry.onAgent++
+		}
+		if ask.IssueKey != nil {
+			entry.issues = append(entry.issues, *ask.IssueKey)
+		}
+	}
+	bySession = []map[string]any{}
+	for _, id := range slices.Sorted(maps.Keys(sessions)) {
+		entry := sessions[id]
+		slices.Sort(entry.issues)
+		bySession = append(bySession, map[string]any{
+			"session_id": id, "waiting_on_you": entry.onYou, "waiting_on_agent": entry.onAgent, "issue_keys": slices.Compact(entry.issues),
+		})
+	}
+	return bySession, waiting
+}
+
+// identifierInboxCountsFixture is the fixture of a refusal-build read of a count route s answered
+// 200 (or a HEAD whose paired GET it answered 200): me/asks/by-session's sessions, or a waiting
+// count, as the asks and snoozes stored in s's database give them through the Inbox's filters.
+// Those are s's own Inbox listing as the same person, read right after the answer, every listed ask
+// and the person's own, within the path's project for a project's count, counted by the rules the
+// count routes share with the Inbox (identifierInboxCounts). A request's window holds no asks it
+// did not change, so no snapshot gives them. Any other read has no such fixture.
+func identifierInboxCountsFixture(t *testing.T, right identifierObservedAnswer, s *identifierRoleStack) identifierWToBFixture {
+	t.Helper()
+	answered := right
+	if right.Method == http.MethodHead && right.PairedGET != nil {
+		answered = *right.PairedGET
+	}
+	if s == nil || right.Sent == nil || answered.Status != http.StatusOK {
+		return identifierWToBFixture{}
+	}
+	query := url.Values{}
+	switch pattern := right.Sent.Pattern; {
+	case strings.HasSuffix(pattern, "/me/asks/by-session"), strings.HasSuffix(pattern, "/me/asks/waiting-count"):
+	case strings.HasSuffix(pattern, "/projects/{key}/asks/waiting-count"):
+		parts := strings.Split(right.Sent.Path, "/")
+		project, err := url.PathUnescape(parts[len(parts)-3])
+		if err != nil {
+			t.Errorf("%s read the project key of %s: %v", s.Role, right.Sent.Path, err)
+			return identifierWToBFixture{}
+		}
+		query.Set("project", project)
+	default:
+		return identifierWToBFixture{}
+	}
+	list := func(assignee string) []identifierInboxRow {
+		listing := maps.Clone(query)
+		if assignee != "" {
+			listing.Set("assignee", assignee)
+		}
+		path := "/api/v1/inbox?" + listing.Encode()
+		ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url(path), idRefCanonicalHost, s.credentialHeaders(t, credPersonalPerson, http.MethodGet, path), "")
+		var rows []identifierInboxRow
+		if ans.status != http.StatusOK || json.Unmarshal(ans.body, &rows) != nil {
+			t.Errorf("%s Inbox listing %s: status=%d", s.Role, path, ans.status)
+		}
+		return rows
+	}
+	bySession, waiting := identifierInboxCounts(list(""), list("me"), time.Now())
+	if strings.HasSuffix(right.Sent.Pattern, "/by-session") {
+		return identifierWToBFixture{AsksBySession: bySession}
+	}
+	return identifierWToBFixture{WaitingCount: &waiting}
 }
 
 // identifierRefusalBuildComparesWToHead reports whether refusal-build compares W's stored answer to
@@ -6230,8 +6369,8 @@ func identifierRefusalBuildComparesWToHead(mode string, class identifierFormClas
 
 // TestIdentifierProductionComparesWWithP holds production mode's refusal-build to a W-to-P
 // comparison of every form P does not refuse, and that comparison to failing on a difference no
-// list v1 entry, W-to-H rule or R4 permission names, while the same difference passes where the
-// case's R4 permission names it.
+// list entry or R4 permission names, while the same difference passes where the case's R4
+// permission names it.
 func TestIdentifierProductionComparesWWithP(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -6258,12 +6397,12 @@ func TestIdentifierProductionComparesWWithP(t *testing.T) {
 	}
 	w, p := answer(0, `{"title":"a\rb"}`+"\n"), answer(time.Minute, `{"title":"a\nb"}`+"\n")
 	failure := func(req identifierBuiltRequest) string {
-		res := identifierWarningComparison(compareWToH, w, p, req, req, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+		res := identifierWarningComparison(compareWToH, "control", w, p, req, req, nil, identifierWToBFixture{}, newIdentifierIDBinder(), nil, identifierEffectConfig{})
 		return identifierWarningComparisonFailure(res, false)
 	}
 	req := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/issues/K-1"}
 	if failure(req) == "" {
-		t.Fatal("a W-to-P difference no list v1 entry, W-to-H rule or R4 permission names must fail")
+		t.Fatal("a W-to-P difference no list entry or R4 permission names must fail")
 	}
 	req.R4Permissions = []identifierR4Permission{{RuleID: "R4/lone-cr-as-lf", Path: "$.title", Check: func(l, r any) error {
 		if ls, _ := l.(string); r4StringLoneCRToLF(ls) == r {
@@ -6273,6 +6412,119 @@ func TestIdentifierProductionComparesWWithP(t *testing.T) {
 	}}}
 	if got := failure(req); got != "" {
 		t.Fatalf("the same difference the case's R4 permission names must pass: %s", got)
+	}
+}
+
+// TestIdentifierInboxCountsFollowTheInboxRules holds the asks-count fixture to the count routes'
+// rules over the Inbox's listed asks: an ask waits on the caller only where the caller's own
+// listing holds it, its turn is the human's and its snooze is not past now (a snooze ending now
+// counts); every session that wrote a listed ask has an entry, sorted by session id, even with
+// nothing to count; a person's ask counts toward the waiting count but has no session entry; and
+// a session's issue keys are distinct and ascending, an ask on no issue naming none.
+func TestIdentifierInboxCountsFollowTheInboxRules(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	ask := func(id, kind, author, turn string, issue string, snoozed *time.Time) identifierInboxRow {
+		row := identifierInboxRow{ID: id, WaitingOn: turn, SnoozedUntil: snoozed}
+		row.Author.Kind, row.Author.ID = kind, author
+		if issue != "" {
+			row.IssueKey = &issue
+		}
+		return row
+	}
+	later, endsNow := now.Add(time.Hour), now
+	all := []identifierInboxRow{
+		ask("a1", "session", "s-b", "human", "K-2", nil),
+		ask("a2", "session", "s-b", "human", "K-1", &later),
+		ask("a3", "session", "s-b", "agent", "K-2", nil),
+		ask("a4", "session", "s-a", "human", "", &endsNow),
+		ask("a5", "session", "s-c", "human", "K-3", nil),
+		ask("a6", "person", "ada", "human", "K-4", nil),
+	}
+	mine := []identifierInboxRow{all[0], all[1], all[3], all[5]}
+	bySession, waiting := identifierInboxCounts(all, mine, now)
+	want := []map[string]any{
+		{"session_id": "s-a", "waiting_on_you": 1, "waiting_on_agent": 0, "issue_keys": []string{}},
+		{"session_id": "s-b", "waiting_on_you": 1, "waiting_on_agent": 1, "issue_keys": []string{"K-1", "K-2"}},
+		{"session_id": "s-c", "waiting_on_you": 0, "waiting_on_agent": 0, "issue_keys": []string{"K-3"}},
+	}
+	if !reflect.DeepEqual(bySession, want) {
+		t.Errorf("sessions = %v, want %v", bySession, want)
+	}
+	if waiting != 3 {
+		t.Errorf("waiting count = %d, want 3: the caller's unsnoozed human-turn asks, the person's own among them", waiting)
+	}
+}
+
+// TestIdentifierRefusalBuildListRequest holds the request refusal-build gives the compatibility
+// list's entries to what the side sent: its key, whether its one Prefer line is exactly the
+// recipients preference, its credential and the session that proves, the key's origin, and each
+// identifier value it carries that holds a lone CR, decoded, while free text and a CRLF are none.
+func TestIdentifierRefusalBuildListRequest(t *testing.T) {
+	t.Parallel()
+	stack := &identifierRoleStack{Process: &dispatchProcess{port: 1}}
+	headers := func(kv ...string) http.Header {
+		h := http.Header{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			h.Add(kv[i], kv[i+1])
+		}
+		return h
+	}
+	for _, c := range []struct {
+		name       string
+		req        identifierBuiltRequest
+		key        string
+		prefer     bool
+		replay     identifierWToBReplay
+		credential identifierCredentialKind
+		proved     string
+	}{
+		{name: "unkeyed", req: identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues?x=1", Credential: credPersonalPerson},
+			replay: wtobReplayNone, credential: credPersonalPerson},
+		{name: "keyed-preferred", req: identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", IdempotencyKey: "k-1",
+			Credential: credSharedAgent, Headers: headers("Prefer", wbRecipientPreference)},
+			key: "k-1", prefer: true, replay: wtobReplayFresh, credential: credSharedAgent, proved: idRefSharedAgentSess},
+		{name: "header-key", req: identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Headers: headers("Idempotency-Key", "k-2")},
+			key: "k-2", replay: wtobReplayFresh},
+		{name: "field-key-over-header", req: identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", IdempotencyKey: "k-3",
+			Headers: headers("Idempotency-Key", "k-other"), Credential: credBrokerPerson},
+			key: "k-3", replay: wtobReplayFresh, credential: credBrokerPerson, proved: idRefBrokerSession},
+		{name: "other-preference", req: identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Headers: headers("Prefer", "return=minimal")},
+			replay: wtobReplayNone},
+		{name: "two-prefer-lines", req: identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues",
+			Headers: headers("Prefer", wbRecipientPreference, "Prefer", "return=minimal")},
+			replay: wtobReplayNone},
+	} {
+		sent := stack.sentRequest(c.req, "/api/v1/issues")
+		if sent.IdempotencyKey != c.key || sent.Prefer != c.prefer || sent.Credential != c.credential {
+			t.Errorf("%s: sent key=%q prefer=%t credential=%q, want %q %t %q", c.name, sent.IdempotencyKey, sent.Prefer, sent.Credential, c.key, c.prefer, c.credential)
+		}
+		got := identifierRefusalBuildWToBRequest(c.req, sent, []string{"lone\r"})
+		if got.IdempotencyKey != c.key || got.Prefer != c.prefer || got.Credential != c.credential || got.ProvedSession != c.proved ||
+			got.Replay != c.replay || got.KeyOrigin != c.replay || got.Pattern != "/api/v1/issues" || got.Path != "/api/v1/issues" ||
+			!slices.Equal(got.LoneCRValues, []string{"lone\r"}) {
+			t.Errorf("%s: the list's request is %+v", c.name, got)
+		}
+	}
+	if got := identifierRefusalBuildWToBRequest(identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues?x=1", Body: "{}"},
+		stack.sentRequest(identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues?x=1", Body: "{}"}, "/api/v1/issues"), nil); got.RawQuery != "x=1" || string(got.Body) != "{}" || got.Method != http.MethodPost {
+		t.Errorf("the list's request does not carry the sent query and body: %+v", got)
+	}
+
+	entries := map[string]identifierInventoryEntry{
+		"query":  {ID: "query", Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/things", Field: "?session"},
+		"path":   {ID: "path", Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/things", Field: "path:session_id"},
+		"actor":  {ID: "actor", Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/things", Field: "actor.id"},
+		"labels": {ID: "labels", Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/things", Field: "labels[]"},
+	}
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/agents/s%0Dt/things?session=a%0Db",
+		Body: `{"actor":{"kind":"session","id":"x\ry"},"labels":["crlf\r\n","lone\r"],"title":"free\rtext"}`}
+	if got, want := identifierRequestLoneCRValues(req, entries), []string{"a\rb", "lone\r", "s\rt", "x\ry"}; !slices.Equal(got, want) {
+		t.Errorf("lone-CR identifier values = %q, want %q", got, want)
+	}
+	clean := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/agents/s/things?session=a%0D%0Ab", Body: `{"title":"free\rtext"}`}
+	if got := identifierRequestLoneCRValues(clean, entries); len(got) != 0 {
+		t.Errorf("a request whose only lone CR is free text and whose identifiers hold a CRLF holds no lone-CR identifier, got %q", got)
 	}
 }
 

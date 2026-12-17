@@ -533,16 +533,17 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 
 	var wObs, bObs *r4Observation
 	if roles.Warning != nil {
-		wObs = r4PreparedRosterObserve(t, h, *roles.Warning, *roles.Warning, name, sessions)
+		wObs, _ = r4PreparedRosterObserve(t, h, *roles.Warning, *roles.Warning, name, sessions)
 	}
+	var bFixture identifierWToBFixture
 	if roles.Base != nil {
-		bObs = r4PreparedRosterObserve(t, h, *roles.Base, *roles.Base, name, sessions)
+		bObs, bFixture = r4PreparedRosterObserve(t, h, *roles.Base, *roles.Base, name, sessions)
 	}
 	writer := roles.Head
 	if name == "pre-H-row" && roles.Base != nil {
 		writer = *roles.Base
 	}
-	hObs := r4PreparedRosterObserve(t, h, roles.Head, writer, name, sessions)
+	hObs, hFixture := r4PreparedRosterObserve(t, h, roles.Head, writer, name, sessions)
 
 	r4PreparedRosterCheckModels(t, name, wObs, bObs, hObs)
 	for _, obs := range []*r4Observation{wObs, bObs, hObs} {
@@ -574,7 +575,16 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	machineOf := func(writerRole string) string {
 		return "idref-" + strings.ToLower(writerRole+"-roster-"+name)
 	}
-	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted}
+	// The list holds B's new agents routes to the roster B's listener stand-in answered and to its
+	// Retry-After; production mode compares W with the head, so there the head's stand-in's.
+	rightFixture := bFixture
+	if bObs == nil {
+		rightFixture = hFixture
+	}
+	wToB := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
+		c.Fixture.Roster, c.Fixture.RetryAfter = rightFixture.Roster, rightFixture.RetryAfter
+	})
+	bToH := r4ComparisonConfig{Permitted: permitted}
 	for _, pair := range []struct {
 		cfg                       *r4ComparisonConfig
 		left, right               *r4Observation
@@ -822,9 +832,18 @@ func r4PreparedRosterBindGenerated(cfg *r4ComparisonConfig, left, right *r4Obser
 	return nil
 }
 
-func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, writer r4PreparedRole, name string, sessions []r4PreparedRosterSession) *r4Observation {
+// r4PreparedRosterRetryAfter is the Retry-After the refill case's listener stand-in sends with its
+// refusal of the session list.
+const r4PreparedRosterRetryAfter = "7"
+
+// r4PreparedRosterObserve is role's observation of roster case name, with writer storing the
+// roster where it differs, and the fixture values the compatibility list reads from the case's
+// listener stand-in: every session row the listener holds at the case's end, as its own GET
+// /v1/sessions answers them, and the Retry-After its refusal sends ("" where it sends none).
+func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, writer r4PreparedRole, name string, sessions []r4PreparedRosterSession) (*r4Observation, identifierWToBFixture) {
 	t.Helper()
 	obs := r4PreparedNewObservation(role.Name)
+	var fixture identifierWToBFixture
 	env := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROUTE_ROSTER_TTL": "1h"}
 	switch name {
 	case "uncached":
@@ -988,7 +1007,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 				return false
 			}
 			if name == "refill" {
-				w.Header().Set("Retry-After", "7")
+				w.Header().Set("Retry-After", r4PreparedRosterRetryAfter)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"error":"the session list is refilling","code":"refilling"}`))
@@ -1053,7 +1072,20 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		r4PreparedObserveLines(t, obs, s, 0, lines)
 	}
 	r4PreparedObserveSources(t, obs, a)
-	return obs
+	if name == "refill" {
+		fixture.RetryAfter = r4PreparedRosterRetryAfter
+	}
+	roster := r4PreparedListenerRead(t, a, "/v1/sessions?include=unresponsive")
+	rows, err := decodeStrictJSON(roster.body)
+	list, isList := rows.([]any)
+	if roster.status != http.StatusOK || err != nil || !isList {
+		t.Fatalf("roster/%s: %s's listener session list status=%d err=%v", name, role.Name, roster.status, err)
+	}
+	for _, row := range list {
+		session, _ := row.(map[string]any)
+		fixture.Roster = append(fixture.Roster, session)
+	}
+	return obs, fixture
 }
 
 // r4PreparedRosterLines are the lines Dispatch logs as it reads and stores the route roster

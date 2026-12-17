@@ -73,12 +73,12 @@ type identifierTableFingerprint struct {
 }
 
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
-// defaultSnapshotTables and of extraTables, the case's compared set, the render stamp witness of
-// each artifact_versions row it reads (RenderStamps), the last_seq of each owner its events rows
-// name whose table it reads no rows of (identifierReadOwnerSeqs), the fingerprint of every other
-// table of schema public, which identifierTableGuard holds unchanged between two snapshots, the rows
-// a document compaction writes (readIdentifierDocRows), by which it names one, and, after those,
-// each project's meaning vector partition (readProjectPartitions).
+// defaultSnapshotTables and of extraTables, the case's compared set, with its xmin (XMin), the
+// render stamp witness of each artifact_versions row it reads (RenderStamps), the last_seq of each
+// owner its events rows name whose table it reads no rows of (identifierReadOwnerSeqs), the
+// fingerprint of every other table of schema public, which identifierTableGuard holds unchanged
+// between two snapshots, the rows a document compaction writes (readIdentifierDocRows), by which it
+// names one, and, after those, each project's meaning vector partition (readProjectPartitions).
 func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
@@ -144,7 +144,10 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 			pkCols = nil
 		}
 
-		query := fmt.Sprintf(`SELECT row_to_json(r)::text, NULL::text FROM %s r ORDER BY 1`, tbl)
+		// Each row's xmin, the transaction that last wrote it, is read in the row's own statement and
+		// kept apart from its JSON (identifierSnapshotTable.XMin): the row's bytes and the table's
+		// digest hold its columns alone.
+		query := fmt.Sprintf(`SELECT row_to_json(r)::text, NULL::text, r.xmin::text FROM %s r ORDER BY 1`, tbl)
 		if tbl == "artifact_versions" {
 			// A version's doc_update_row is the xmin of the doc_updates row standing at its
 			// head_version (docs' RenderStampValues), a system column no row the snapshot reads
@@ -156,7 +159,8 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 			}
 			if stamped {
 				query = `SELECT row_to_json(r)::text,
-					(SELECT u.xmin::text FROM doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)
+					(SELECT u.xmin::text FROM doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version),
+					r.xmin::text
 					FROM artifact_versions r ORDER BY 1`
 			}
 		}
@@ -167,10 +171,11 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		h := sha256.New()
 		count := 0
 		rowMap := map[string]map[string]json.RawMessage{}
+		xmins := map[string]string{}
 		for rows.Next() {
-			var line string
+			var line, xmin string
 			var stamp *string
-			if err := rows.Scan(&line, &stamp); err != nil {
+			if err := rows.Scan(&line, &stamp, &xmin); err != nil {
 				rows.Close()
 				return identifierEffectSnapshot{}, fmt.Errorf("scan snapshot row of %s: %w", tbl, err)
 			}
@@ -188,6 +193,7 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 				return identifierEffectSnapshot{}, fmt.Errorf("key snapshot row of %s: %w", tbl, err)
 			}
 			rowMap[rowKey] = cols
+			xmins[rowKey] = xmin
 			if stamp != nil {
 				if snap.RenderStamps == nil {
 					snap.RenderStamps = map[string]string{}
@@ -201,7 +207,7 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		}
 		snap.Tables[tbl] = hex.EncodeToString(h.Sum(nil))
 		snap.Counts[tbl] = count
-		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap}
+		snap.Rows[tbl] = identifierSnapshotTable{PrimaryKey: pkCols, Rows: rowMap, XMin: xmins}
 	}
 	if _, read := snap.Rows["search_text_versions_spec"]; read {
 		if snap.FillToken, err = identifierReadFillToken(ctx, pool); err != nil {
