@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -212,6 +213,64 @@ func TestARerunCountsOnlyTheStepsOwnRunsOfThisGeneration(t *testing.T) {
 		starts := roleStartsOf(t, pool, root.Key, "critic")
 		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, want) {
 			t.Fatalf("the critic's starts after its fail = %+v, want the last one's task to hold %q", starts, want)
+		}
+	}
+}
+
+// A return into a step from a later step starts the step's count again, as a move back from another
+// phase does: a run of the step counts as a rerun only where the task's run before it is a run of
+// the same step (record.Store.StepReruns), and a later step that sends the work back runs as the
+// same phase. In `critic implementer checker` (critic and checker roles of the deployment, so both
+// run as step), the critic passes, the implementer builds, and the checker fails naming step 1: the
+// critic runs again at step 1, a move back from step that is no rerun, and its first fail after
+// that return is told run 2. The engine's clock moves before each fact, as a clock does in
+// production, since the task's runs are ordered by their starts.
+//
+// The fault it catches is a return from a later step of the same phase counted as a rerun (its
+// control: every run of the step moved back from its phase counted as a rerun, under which that
+// fail is told run 3, and the agent tells the owner after one fail).
+func TestAReturnFromALaterStepStartsTheRerunCountAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	clock := &checkClock{now: stepClock}
+	engine.cfg.Clock = clock.Now
+	later := func() { clock.now = clock.now.Add(time.Minute) }
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "critic", "implementer", "checker")
+	for role, typ := range map[string]string{"critic": "review", "checker": "testing"} {
+		if _, err := pool.Exec(t.Context(), "update plan_steps set type = $3 where issue = $1 and task = 'a' and role = $2", root.Key, role, typ); err != nil {
+			t.Fatalf("store the type of the %s: %v", role, err)
+		}
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	later()
+	stepVerdict(t, pool, engine, root.Key, "critic", "pass", "The design holds.")
+	later()
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+	later()
+	fail := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: wakeTokenOf(t, root.Key, "checker"),
+		Summary: "The critique missed the rollback.", Commit: stepHead, Verdict: "fail", HandoffVersion: 1, ReturnTo: 1}
+	if result := applyFacts(t, pool, engine)("checker-fail-return-to-1", fail); result.Refusal != nil {
+		t.Fatalf("the checker's fail naming step 1 was refused: %+v", result.Refusal)
+	}
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	if starts := roleStartsOf(t, pool, root.Key, "critic"); len(starts) == 0 || strings.Contains(starts[len(starts)-1].Task, "runs again itself") {
+		t.Fatalf("the critic's starts after the checker's return = %+v, want the last one a return, not a rerun", starts)
+	}
+
+	later()
+	stepVerdict(t, pool, engine, root.Key, "critic", "fail", "The design misses the rollback.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	starts := roleStartsOf(t, pool, root.Key, "critic")
+	if len(starts) == 0 {
+		t.Fatal("the critic's fail queued no start of it")
+	}
+	task := starts[len(starts)-1].Task
+	for _, want := range []string{"failed and runs again itself", "This is run 2 of step 1."} {
+		if !strings.Contains(task, want) {
+			t.Fatalf("the task of the critic's first rerun after the checker's return = %q, want it to hold %q", task, want)
 		}
 	}
 }

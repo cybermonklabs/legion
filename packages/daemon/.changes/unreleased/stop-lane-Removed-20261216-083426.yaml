@@ -14,7 +14,8 @@ body: |-
   - A failed step whose report names no step goes back to the first step of the type
     implementation before it, and runs again itself where none stands before it. The rerun counts
     the task's pass, which keys each attempt's completion, and no round, move pair, hook or notice.
-    The task each rerun is given names its run of the step and tells its agent that from run 3 on
+    The task each rerun is given names its run of the step, counted from the run that brought the
+    task to the step, a return from a later step among them, and tells its agent that from run 3 on
     it reports no fail but tells the task's owner on Envoy what blocks the step.
   - A step that attests the tasks its task needs, whose run attests none of them, records its fail
     as a defect of the issue, which the issue's next change carries, and counts as passed.
