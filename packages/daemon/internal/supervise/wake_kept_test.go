@@ -322,7 +322,7 @@ func TestAFreshSessionsSuspensionKeepsTheWaitingLaunchsPosition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			pacer := h.deps.WakePace.Pacer
-			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
+			pacer.Join(wakepace.Second) // Spend the burst.
 			h.must(RequestSpawn{Claim: h.token})
 			waiting := waitingPlace(t, h.m)
 
@@ -337,7 +337,7 @@ func TestAFreshSessionsSuspensionKeepsTheWaitingLaunchsPosition(t *testing.T) {
 					kept, waiting.Estimate(), tc.keeps)
 			}
 
-			later := pacer.Join(wakepace.Second, wakepace.Rank{})
+			later := pacer.Join(wakepace.Second)
 			h.must(RequestResume{Claim: h.token, By: AskedByController})
 			next := waitingPlace(t, h.m)
 			if next.Before(later) != tc.keeps {

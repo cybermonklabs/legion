@@ -2536,13 +2536,6 @@ type Machine struct {
 	// gate's grant fires TimerPodStart (askPod, wake.park, podStartDue), and a restart finds it as
 	// it finds a process-less wake.
 	wake *wake
-	// queueTold is whether the daemon was last told that this claim's launch waits in the
-	// pacing's queue (Deps.WakeQueued) and has not been told since that the wait ended
-	// (Deps.WakeLetOut). It is what lets the end of every decision tell the daemon of a wait that
-	// began or ended in it, once (tellWakeQueue). Memory only: a restart loses every wait, and the
-	// daemon starts the stuck clocks the previous one left stopped before it places a launch
-	// (internal/daemon's run).
-	queueTold bool
 	// parkedWake is the record of the last join of this claim's launch that wrote its line: the
 	// wake it was logged for, with the kind, the queue, the due time and the moment of that join
 	// (wakeQueued). It stands until that wake runs (wakeRan) or its drop line is written, once:

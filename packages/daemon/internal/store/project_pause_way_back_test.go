@@ -49,7 +49,7 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	// A rollback runs the ways back newest first: this release's migrations' go first, and that of
 	// 20261214120300 among them makes again the pause's pod holds and the resume columns this asks
 	// after.
-	runTheWaysBack(t, openWayBackConn(t, store), heldCatchUpsDroppedVersion-1, 0, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, projectPauseVersion, projectPauseRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

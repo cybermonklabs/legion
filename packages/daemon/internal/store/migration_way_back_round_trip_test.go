@@ -161,18 +161,17 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 
 // A rollback from this release runs the ways back of the p-agents slice's migrations newest first
 // (testrollback.Run), as an operator does, and leaves the database of the release before them, a
-// database migrated to just below 20261214120100, but for the recorded version of 20261214120600,
-// whose header carries no way back. Migrate then gives back this release's database, and its
-// second run of 20261215144843 deletes the backstop's wake the release before queued meanwhile.
-// The control is the release before's own database, which differs from this release's in more
-// than the versions recorded: the comparison sees the slice's tables, columns and constraints.
+// database migrated to just below 20261214120300. Migrate then gives back this release's database,
+// and its second run of 20261215144843 deletes the backstop's wake the release before queued
+// meanwhile. The control is the release before's own database, which differs from this release's
+// in more than the versions recorded: the comparison sees the slice's tables, columns and
+// constraints.
 func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	releaseBefore := emptyStore(t)
-	migrateThrough(t, releaseBefore, heldCatchUpsDroppedVersion-1)
-	want := append(databaseState(t, releaseBefore), "version "+strconv.Itoa(stoppedTaskHoldsNothingVersion))
-	slices.Sort(want)
+	migrateThrough(t, releaseBefore, idleReleaseRemovedVersion-1)
+	want := databaseState(t, releaseBefore)
 
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
@@ -184,7 +183,7 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	}) {
 		t.Fatalf("this release's database differs from the release before's in its versions alone (%q, %q): the comparison cannot see the slice's schema", extra, missing)
 	}
-	runTheWaysBack(t, openWayBackConn(t, store), heldCatchUpsDroppedVersion-1, 0, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	if extra, missing := shapeDiff(databaseState(t, store), want); len(extra)+len(missing) != 0 {
 		t.Fatalf("after the slice's ways back the database holds %q the release before's does not, and lacks %q", extra, missing)
 	}

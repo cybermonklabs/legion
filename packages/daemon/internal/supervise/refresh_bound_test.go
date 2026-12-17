@@ -1504,9 +1504,9 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		}
 
 		r.advance(0)
-		if c := u.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByReleased {
+		if c := u.View().Claim; c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon {
 			t.Fatalf("setup: G5 claim after pauseStopDue = %s by %q, want %s by %q",
-				c.State, c.SuspendedBy, StateSuspended, SuspendedByReleased)
+				c.State, c.SuspendedBy, StateSuspended, SuspendedByDaemon)
 		}
 		if ws := readWake(u); ws.held {
 			t.Fatalf("setup: G5 wake = %+v still held after pause stop, want none", ws)

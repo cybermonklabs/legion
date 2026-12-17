@@ -444,11 +444,8 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 //     the write: the section ends by building the machine again over the claim's row, which holds
 //     no wake. The section decides no event, and the cause is its name, EntryGiven.
 //
-// The negative control is the drop line written only where the daemon was told the launch waits
-// (Machine.queueTold): the turn tells the daemon the wait ended before the pause's
-// gate holds the launch, and a refused park ends its decision before the daemon is told of the
-// wait, so neither writes a drop line. A record of the join that the second join overwrites
-// writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names
+// The negative controls: a record of the join that the second join overwrites writes no drop line
+// for the first, and a cause named by the Go type of the event in flight (fmt's %T) names
 // supervise.Timer for the pause's stop, and <nil> for the two drops outside Handle.
 func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	const (

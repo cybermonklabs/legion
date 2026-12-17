@@ -25,17 +25,6 @@ const (
 	ownerStepsRelease   = "the release whose owner's plan picks the steps"
 )
 
-// holdForTheStop is the hold those releases put on the issue ($1) of a task its owner stopped:
-const holdForTheStop = `update issues set phase = 'held', held_from = $2, hold_reason = 'task-stopped' where key = $1`
-
-// (holdForTheStop).
-func seedHeldForTheStop(t *testing.T, st *Store, issue record.Issue, from phase.Phase) {
-	t.Helper()
-	if _, err := st.Pool().Exec(context.Background(), holdForTheStop, issue.Key, string(from)); err != nil {
-		t.Fatalf("hold %s from %s for its stopped task, as the release before held it: %v", issue.Key, from, err)
-	}
-}
-
 // ownerStepsProjectPredicate is how each queue delete of the way back names the project whose daemon
 // rolls back: the project of a row is the part of its issue column before the first hyphen, since a
 // project key holds none.
@@ -297,13 +286,8 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			for _, h := range holds {
 				hold := h.reason
 				project := strings.SplitN(h.key, "-", 2)[0]
-				issue := record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Generation: 1, Status: "testing", Rank: "U"}
-				if hold.Reason == stoppedThen {
-					seedHeldForTheStop(t, store, issue, hold.From)
-					continue
-				}
-				issue.Phase, issue.Hold = phase.Held, &hold
-				putRunIssue(t, store, issue)
+				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
+					Generation: 1, Status: "testing", Rank: "U"})
 			}
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)

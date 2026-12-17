@@ -3277,10 +3277,9 @@ func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
 // each claim it posts (refreshStalePlugins, waitingWakes).
 //
 // pauses is the project's pause (projectPause, nil without a workflow): the machines read its flag
-// (Deps.Paused, the service's one atomic load), write a pause's stop through its stop transaction
-// (Deps.PauseStopped), stamp each paced launch's let-out moment through it (Deps.WakeLetOut) and
-// tell it each paced launch that begins to wait (Deps.WakeQueued); it reads the machines this
-// supervisor holds for its catch-up and its resume.
+// (Deps.Paused, the service's one atomic load) and write a pause's stop through its stop
+// transaction (Deps.PauseStopped); it reads the machines this supervisor holds for its catch-up
+// and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	// The boot builds a machine for every claim of the project, retired ones too, so an operator's

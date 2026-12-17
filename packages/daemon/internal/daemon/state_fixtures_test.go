@@ -344,7 +344,7 @@ func (s *seeding) served(c composition) []byte {
 func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
 	t.Helper()
 	deps := supervise.Deps{
-		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(), PluginFloor: api.PluginFloor(),
+		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
 		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
 		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},

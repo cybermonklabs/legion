@@ -366,6 +366,7 @@ var rebuildFields = map[string]string{
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
+	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":       "kept: goes with previous",
@@ -398,7 +399,6 @@ var rebuildFields = map[string]string{
 	"reviewRaisedFor":       built,
 	"reviewRefused":         built,
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
-	"staleTaskRaising":      built,
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
 	"answeredBusy":          built,
@@ -843,41 +843,18 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 }
 
 // The rebuild gives back what the refused decision held of the gates the daemon's machines share:
-// a start parked at the issue pod's gate leaves the gate, and a refresh credit, the wake wait the
-// daemon was told of and the paced wake's place in the pacing all go back, so the refusal leaks
-// none of them.
+// a start parked at the issue pod's gate leaves the gate, and a refresh credit and the paced
+// wake's place in the pacing both go back, so the refusal leaks none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
-	t.Run("a refresh credit, a told wake wait and a paced wake", func(t *testing.T) {
+	t.Run("a refresh credit and a paced wake", func(t *testing.T) {
 		h, gate := gatedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
-		var mu sync.Mutex
-		queued, letOut := 0, 0
 		h.deps.Store = s
-		h.deps.WakeQueued = func(token claim.Token, _ string, _ claim.Role) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == h.token {
-				queued++
-			}
-		}
-		h.deps.WakeLetOut = func(token claim.Token, _ string, _ claim.Role, _ time.Time) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == h.token {
-				letOut++
-			}
-		}
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
 		h.mustRefreshPass(gate, "sweep")
 		waiting := h.wantWaitingWake(WakePluginRefresh)
-		mu.Lock()
-		told, endedBefore := queued, letOut
-		mu.Unlock()
-		if told != 1 {
-			t.Fatalf("the daemon was told the wake waits %d times, want once", told)
-		}
 
 		s.refuseCalls("PutClaim")
 		err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 429})
@@ -886,12 +863,6 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 
 		gate.wantAsks(t, "the refused decision", refreshAsks{asked: 1, granted: 1, released: 1})
-		mu.Lock()
-		ended := letOut - endedBefore
-		mu.Unlock()
-		if ended != 1 {
-			t.Fatalf("the daemon was told the wake's wait ended %d times, want once", ended)
-		}
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}

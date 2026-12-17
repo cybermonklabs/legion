@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -62,7 +61,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
 		{"suspendedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
 		{"capAgents prompts the second claim of a role once across its task's steps", capPromptReachesSecondClaim},
-		{"wakeOnSettlement wakes the second claim of a role that works its own task's step", settlementWakeReachesSecondClaim},
 		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
@@ -718,56 +716,6 @@ func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, 
 		record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true)
 	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
-}
-
-// settlementWakeReachesSecondClaim seeds the wake rig's root on a plan of two tasks, a and b,
-// each running at its implementer's step: a's agent the role's own name, whose open run is the
-// role's own claim, and b's the numbered agent implementer-2, whose open run is that agent's claim,
-// each claim left `released` by the pod's release and serving the issue's run. A CI settlement of
-// the issue's pull request, whose branch no one task holds, wakes the worker of each step that
-// takes work (wakeOnSettlement, settlementWakeRoles): the implementer's step of each task, whose
-// worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
-// claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
-// worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
-// implementer-2's claim released with its step's settlement untold.
-func settlementWakeReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-		seedTasks(t, pool, key, wakeIssueGeneration,
-			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent(claim.RoleImplementer)}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
-	})
-	own, second := wakeToken(t, claim.RoleImplementer), agentClaim(t, key, agent)
-	for _, run := range []struct {
-		task  string
-		token claim.Token
-	}{{"a", own}, {"b", second}} {
-		seedRunAt(t, rig.pool, key, wakeIssueGeneration, record.StepPlace{Task: run.task, Kind: record.PlaceStep, Place: 1}, run.token,
-			record.RunEntry{Entry: 1}, stepClock, true)
-	}
-	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'implementer', 1, 'session-implementer-2', '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
-		string(second), wakeProjectToken(t), key, wakeIssueGeneration); err != nil {
-		t.Fatalf("seed the released claim %s: %v", second, err)
-	}
-	var woke []claim.Token
-	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
-		return err
-	}); err != nil {
-		t.Fatalf("wake on the settlement of %s's pull request: %v", key, err)
-	}
-	if len(woke) != 2 || !slices.Contains(woke, own) || !slices.Contains(woke, second) {
-		t.Fatalf("the settlement woke %v, want the role's own claim %s (task a's worker) and the second claim %s (task b's worker), each once",
-			woke, own, second)
-	}
-	if !rowNamesClaim(t, rig.pool, key, "start", second) {
-		t.Fatalf("no start row of %s names the second claim %s: the settlement's wake must start the claim that works task b's step", key, second)
-	}
 }
 
 // claimTargetsFallbackReachesSecondClaim seeds an issue in implementing whose implementer's step

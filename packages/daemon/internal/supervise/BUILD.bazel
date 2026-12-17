@@ -94,6 +94,7 @@ go_test(
         "failurecause_test.go",
         "false_death_phase_completion_test.go",
         "freshrun_test.go",
+        "gate_test.go",
         "givenentry_test.go",
         "handoff_admission_test.go",
         "handshake_test.go",

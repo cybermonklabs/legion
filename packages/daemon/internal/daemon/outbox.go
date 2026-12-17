@@ -4777,6 +4777,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (workflow.QueueCatchUp). Its catch-up names what nobody claims, which this row's task
 		// may name too, so the decisions the task carries are settled first (settleKept) and the
 		// catch-up is composed without them; the settle after the row then finds nothing left to
+		// do. A retry of the row queues the task no second time and applies the fact once.
+		//
+		// That catch-up stands in place of a launch, so it is a wake of the architect and takes a
+		// turn in the daemon's pacing like the launch it replaces: the fact says so (Paced), the
+		// engine takes the turn inside the fact's transaction and writes the row due at it
+		// (workflow's claimReady), and this runner writes the line that wake writes when the row
+		// runs (wakeRan). A start that launches instead took its turn at the machine's gate above
+		// (supervise's reserveWake), so one start row is one wake either way. This holds for every
+		// architect, a root's or a child's own. A start queued for news alone
 		// (record.SuperviseRequest.News) is no re-admission of either, and tells the architect its
 		// news and nothing else; nor is the wake of a closed tree's root architect for a finding of
 		// a retro after a close (RetroWake), whose tree runs no work to catch up on and whose task
@@ -4792,6 +4801,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		return nil
+	case "suspend", "step_stop":
+		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
+		// stopTask): the same fence, the same source (the daemon), so the session stays and the
+		// step's pending task retires with it (supervise's RetiresPhaseTask). It is an op of its
+		// own only so the open-issue invariant can tell it from the stop of an issue the workflow
+		// takes out.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}

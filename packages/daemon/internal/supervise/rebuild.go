@@ -203,8 +203,7 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
 // lands (awaitRead). What the refused decision held is given back all the same, and that
-// decision's end gives back the rest (unlock's endPodPark, endRefreshLane and tellWakeQueue); it
-// decision's end gives back the rest (unlock's dropPluginIntent and endPodPark); it
+// decision's end gives back the rest (unlock's endPodPark and endRefreshLane); it
 // publishes nothing, so every reader reads the claim as it was published before that decision.
 func (m *Machine) reread(ctx context.Context, store string) {
 	reading, cancel := m.bounded(ctx)
