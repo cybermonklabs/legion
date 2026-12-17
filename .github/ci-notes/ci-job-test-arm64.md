@@ -26,6 +26,13 @@ A `lookup-only` step extracts nothing and is not subject to that ordering.
 The arm64 go-daemon and go-envoy-test restores precede setup-bazel and every module download; the frozen rc passes their fixed cache path to the tests.
 A step between them makes the module cache writable, since go-daemon's modules are read-only and the go-envoy-test restore would otherwise read as a miss.
 
+## The images pulled in the background
+
+`Pull the test container images` starts the pulls of the images the tests start (`.github/actions/pull-test-images`, mode `start`) in the background just before `validate`, and `Wait for the test container images` (mode `wait`), after the service step and before the group-held check that must come right before the ordinary run, waits for them to end, prints their output and fails where they failed.
+In the 15 merge groups after batch 3 (2026-12-17 03:22Z to 05:19Z) the pull step took a median of 11 s of every non-empty host leg, test-arm64 and test-x86_64 alike.
+A pull extracts its layers onto the runner's disk, and a step beside it that reads or writes much of the disk waits for it. Started before setup-go, the pulls slowed setup-go from 7 s to 15 s on the x86_64 legs of run 49996798505; started right after setup-bazel, they slowed `pg-connection-ceiling.sh`'s `go run` from 2 s to 21 s on the arm64 legs of run 50002769027. Validate and prepare, which run beside them now, are mostly Bazel's analysis, and took 2 s more there.
+No step before the ordinary run reads an image the pulls fetch.
+
 ## Declared runtime inputs and the frozen rc
 
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
