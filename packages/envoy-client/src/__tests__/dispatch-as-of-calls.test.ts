@@ -559,7 +559,7 @@ const TABLE: readonly TableRow[] = [
     kind: "answers",
     calledBy: ["open-asks: this session's asks", "open-asks: --project"],
   },
-  { routes: ["GET /api/v1/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
+  { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   // Without `--as-of`: the graph sections of every read and each block read.
   { routes: ["GET /api/v1/references"], kind: "no history" },
@@ -568,9 +568,8 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   // Session liveness: an issue read where a session holds the claim or the route.
   { routes: ["GET /api/v1/agents"], kind: "no history" },
-  // Without `--as-of`: the Inbox, the next one too.
+  // Without `--as-of`: the Inbox.
   { routes: ["GET /api/v1/credential-requests"], kind: "no history" },
-  { routes: ["GET /api/v1/me/replies"], kind: "no history" },
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
@@ -898,8 +897,12 @@ function answerFor(
       return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
     case "GET /api/v1/asks/open":
       return Response.json(OPEN_ASKS);
-    case "GET /api/v1/inbox":
-      return Response.json([]);
+    case "GET /api/v2/me/inbox":
+      return Response.json({
+        items: [],
+        counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
+        total: 0,
+      });
     case "GET /api/v1/references":
       return Response.json({
         node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
@@ -913,8 +916,6 @@ function answerFor(
       return Response.json([HOLDER_AGENT]);
     case "GET /api/v1/credential-requests":
       return Response.json({ pending: [] });
-    case "GET /api/v1/me/replies":
-      return Response.json({ rows: [], total: 0, limit: 0, offset: 0, as_of: AT });
   }
   return Response.json({ error: `the stand-in serves no answer on ${route}` }, { status: 500 });
 }
