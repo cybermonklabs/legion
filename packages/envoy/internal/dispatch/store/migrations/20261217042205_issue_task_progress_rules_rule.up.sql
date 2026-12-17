@@ -13,5 +13,6 @@
 -- writes until it ends, where a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary
 -- read or write waits on. A failed build leaves an INVALID index of this name, which the runner
 -- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot. The release
--- before reads the table by its key alone, so the index changes none of its plans.
+-- before depends on no plan of this index: it reads and writes the table as it did, and may or may
+-- not choose the index for its drift predicate.
 create index concurrently if not exists issue_task_progress_rules_rule on issue_task_progress_rules (rule, issue_key);
