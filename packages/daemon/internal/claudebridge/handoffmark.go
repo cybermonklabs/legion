@@ -46,7 +46,7 @@ func (b *bridge) askHandoff() {
 	}
 	a := JournalAttempt{ID: b.queue[0].id, UUID: b.queue[0].uuid}
 	if w := b.handingOff; w == nil || w.attempt != a {
-		b.handingOff = &handoffWait{attempt: a, sent: make(map[*receiptsWatch]bool), asked: time.Now()}
+		b.handingOff = &handoffWait{attempt: a, sent: make(map[*receiptsWatch]bool), asked: b.cfg.clock().Now()}
 		b.log.Printf("Envoy delivery %s goes to Claude Code once its client records its handoff in Dispatch", a.ID)
 	}
 	b.announceHandoff()
@@ -83,7 +83,7 @@ func (b *bridge) handoffAcked(a receiptAck) {
 	b.recordedHandoffs[attempt] = struct{}{}
 	if w := b.handingOff; w != nil && w.attempt == attempt {
 		b.handingOff = nil
-		b.log.Printf("the handoff of Envoy delivery %s is recorded in Dispatch %v after the bridge asked: it goes to Claude Code in its order", a.ID, time.Since(w.asked))
+		b.log.Printf("the handoff of Envoy delivery %s is recorded in Dispatch %v after the bridge asked: it goes to Claude Code in its order", a.ID, b.cfg.clock().Now().Sub(w.asked))
 	}
 	b.startQueued()
 }

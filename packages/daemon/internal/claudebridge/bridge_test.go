@@ -67,6 +67,13 @@ type stopTimer struct {
 	fires            chan time.Time
 }
 
+// Now is the clock's start plus how far it has been raised.
+func (c *stopClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(0, 0).Add(c.now)
+}
+
 func (c *stopClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

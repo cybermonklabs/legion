@@ -258,15 +258,19 @@ type Config struct {
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
-// passed on the clock.
+// passed on the clock. Now is the clock's time, which the bridge reads only to log how long a wait
+// took.
 type Clock interface {
 	After(d time.Duration) <-chan time.Time
+	Now() time.Time
 }
 
 // wallClock is the Clock of a bridge whose Config names none.
 type wallClock struct{}
 
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (wallClock) Now() time.Time { return time.Now() }
 
 // clock is cfg's Clock, the wall clock where it names none.
 func (cfg Config) clock() Clock {

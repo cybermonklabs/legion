@@ -506,8 +506,10 @@ type bridge struct {
 	rowUUIDs    map[JournalAttempt]string
 	rehanding   *rehandWait
 	// takenReports is what this start's recovery found of each take whose turn it found
-	// incomplete (reportIncomplete), which the take's cannot-tell answer and line carry (takenOf).
+	// incomplete (reportIncomplete), and takeEvidence the evidence of each unsettled take the
+	// journal holds (indexTakes), which the take's cannot-tell answer and line carry (takenOf).
 	takenReports map[JournalAttempt]takenReport
+	takeEvidence map[JournalAttempt]string
 	// handingOff is the request for the handoff record of the line at the queue's head, nil where
 	// none waits, and recordedHandoffs each attempt whose handoff a client recorded in this
 	// process (handoffmark.go).

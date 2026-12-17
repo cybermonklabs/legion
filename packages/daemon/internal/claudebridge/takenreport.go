@@ -53,24 +53,32 @@ func (b *bridge) reportIncomplete(a JournalAttempt, r takenReport) {
 
 // takenOf is what a's cannot-tell answer or line tells its client of its take: the report this
 // start's recovery made of it (reportIncomplete), else row_unsaved where the newest take record of
-// a rests on an echo or a result, and nil where only its row would prove it.
+// a rests on an echo or a result (indexTakes), and nil where only its row would prove it.
 func (b *bridge) takenOf(a JournalAttempt) *takenReport {
 	if r, ok := b.takenReports[a]; ok {
 		return &r
 	}
-	if b.journal == nil {
-		return nil
-	}
-	records := b.journal.Records()
-	for i := len(records) - 1; i >= 0; i-- {
-		r := records[i]
-		if r.Kind != JournalTake || r.ID != a.ID || r.UUID != a.UUID {
-			continue
-		}
-		if r.Evidence == JournalEvidenceEcho || r.Evidence == JournalEvidenceResult {
-			return &takenReport{Reason: takenRowUnsaved}
-		}
-		return nil
+	if e := b.takeEvidence[a]; e == JournalEvidenceEcho || e == JournalEvidenceResult {
+		return &takenReport{Reason: takenRowUnsaved}
 	}
 	return nil
+}
+
+// indexTakes keeps, of the durable records given, the evidence of each attempt's newest take
+// (takenOf), and forgets an attempt once its settled line is acknowledged: its take is then
+// written, and the journal's rewrite drops its records.
+func (b *bridge) indexTakes(records []JournalRecord) {
+	for _, r := range records {
+		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
+		switch {
+		case r.Kind == JournalTake:
+			if b.takeEvidence == nil {
+				b.takeEvidence = make(map[JournalAttempt]string)
+			}
+			b.takeEvidence[a] = r.Evidence
+		case r.Kind == JournalAck && r.Of == JournalAckSettled:
+			delete(b.takeEvidence, a)
+			delete(b.takenReports, a)
+		}
+	}
 }

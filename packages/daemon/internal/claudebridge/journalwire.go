@@ -861,6 +861,7 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
 	b.indexJournal(records)
+	b.indexTakes(records)
 	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()
 	if b.reading == nil && b.native != nil && !b.restoredLoaded {
@@ -1036,6 +1037,7 @@ func (b *bridge) journalDurable(ops []*journalOp) {
 // still give the Send back, and an intent or a release made durable after its stop placed or
 // dropped that intent would undo what the stop holds now: another stop's intent, or its release.
 func (b *bridge) indexDurable(records []JournalRecord) {
+	b.indexTakes(records)
 	for i := range records {
 		if r := &records[i]; r.Kind == JournalStopTarget || r.Kind == JournalReleased || r.Kind == JournalWithdrawn && r.Provisional {
 			continue

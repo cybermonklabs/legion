@@ -224,6 +224,8 @@ type heldClock struct {
 	asked  chan time.Duration
 }
 
+func (heldClock) Now() time.Time { return time.Unix(0, 0) }
+
 func (c heldClock) After(d time.Duration) <-chan time.Time {
 	if c.asked != nil {
 		c.asked <- d
@@ -243,6 +245,8 @@ type heldTimer struct {
 // heldTimers is a reporter's clock that hands the row each timer the reporter asks for, with its
 // length, and fires none of them itself.
 type heldTimers chan heldTimer
+
+func (heldTimers) Now() time.Time { return time.Unix(0, 0) }
 
 func (c heldTimers) After(d time.Duration) <-chan time.Time {
 	fires := make(chan time.Time, 1)
