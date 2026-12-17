@@ -5,6 +5,7 @@ Run from `packages/envoy`:
 ```sh
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
+go run ./cmd/merge-bot-check queue-settings --from <the cutover's time, RFC 3339>
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
@@ -57,7 +58,27 @@ Both help forms accept `-h` and exit successfully without reading an API.
   text whose git blob hash is not its `sha`. A live read whose text and `sha`
   differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
   document, a repeated or merge (`<<`) key, no `on:` key, or an event that is
-  not a non-empty string or is a block scalar.
+  not a non-empty string or is a block scalar. It reads the history of ruleset
+  12331919 (`GET /repos/{repo}/rulesets/12331919/history` and each version, back
+  to the latest that made `merge-bot` required) and fails when that write, the
+  cutover's, changed `max_entries_to_build` or `max_entries_to_merge`, or leaves
+  them other than 5 and 10. GitHub serves the history only with admin read; a
+  refused history gives UNKNOWN.
+- `queue-settings` reads the same history from `--from` on, each version's
+  state, `main`'s commits up to the first queue-setting change, and the
+  documents of INFRA-6469 in Dispatch whose first line names a window as R1's
+  reading (`ci-reading.py`) prints it. The cutover's write, the first since
+  `--from` that made `merge-bot` required, must leave 5 entries to build and 10
+  to merge. A later write must raise `max_entries_to_build` to 50 alone, after
+  `main`'s first commit since `--from`, the first watched group; a later one
+  must raise `max_entries_to_merge` to 50 alone; a write that changes both fails.
+  Each raise needs a reading whose window ends before it and one whose window
+  starts after it and ends before the next queue-setting write. An after reading
+  is worse when merges per hour fall, or the median of last enqueue to merge
+  rises, by more than 10%; the build-slot wait is printed and does not decide. A
+  setting whose after reading was worse must stand back at its earlier value. A
+  reading of fewer than 100 merges or without those numbers, a refused history
+  and a history with no write since `--from` give UNKNOWN.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset's bypass list must pass the same rule as in
