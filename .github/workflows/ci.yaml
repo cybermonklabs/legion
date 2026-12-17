@@ -779,8 +779,7 @@ jobs:
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files
         if: steps.restores.outputs.empty != 'true'
-        timeout-minutes: 2
-        run: .github/scripts/fetch-main-history.sh
+        run: .github/scripts/release-push.sh history --main-tip legion-envoy-v
       - name: Resolve the earlier Dispatch builds
         if: steps.restores.outputs.dispatch-build-cache == 'true'
         id: builds

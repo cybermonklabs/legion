@@ -437,6 +437,38 @@ run_check "$root"
 check "the test with a shell of its own, bash too: exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "$main_named")"
 
+echo "case: the history fetch alone may come before the version step"
+# release.yaml's legion_build fetches the run's history and its tags with release-push.sh's
+# `history` before its version step. The check admits that step while its run:, stripped, is the
+# command through the checkout's copy with tag prefixes alone as its words, and while
+# release-push.sh names neither $GITHUB_ENV nor $GITHUB_PATH.
+# shellcheck disable=SC2016 # the step's text, which bash expands in the step and not here
+history_fetch='"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history legion-v pi-envoy-v pi-legion-v'
+root=$(fixture history-fetch)
+version_job=$(main_job "$history_fetch") release "$root" "$covering"
+run_check "$root"
+check "the history fetch alone: exits 0" "$(is "$status" 0)"
+root=$(fixture history-fetch-and-command)
+version_job=$(main_job "$history_fetch; echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\"") release "$root" "$covering"
+run_check "$root"
+check "the history fetch and a command on its line: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture history-fetch-next-line)
+version_job=$(main_job "$history_fetch" "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\"") release "$root" "$covering"
+run_check "$root"
+check "the history fetch and a command on the next line: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+root=$(fixture history-fetch-env-writing-script)
+version_job=$(main_job "$history_fetch") release "$root" "$covering"
+# A release-push.sh that names the step environment: the real one with one comment line more, a
+# line no command runs, so legion-targets still answers and only the admission can refuse.
+rm "$root/.github/scripts/release-push.sh"
+{ cat "$script_dir/release-push.sh"; echo '# : >> "$GITHUB_ENV"'; } > "$root/.github/scripts/release-push.sh"
+chmod +x "$root/.github/scripts/release-push.sh"
+run_check "$root"
+check "the history fetch while release-push.sh names \$GITHUB_ENV: exits 1" "$(is "$status" 1)"
+check "names the step" "$(contains "$out" "$main_named")"
+
 root=$(fixture step-two)
 version_job="$version_job  legion_again:
     runs-on: ubuntu-latest

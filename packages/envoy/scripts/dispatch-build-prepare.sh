@@ -40,8 +40,8 @@
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
 # for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario), with main's history
-# and the release tags fetched (.github/scripts/fetch-main-history.sh), which the leg does before
-# its tests, since that script can end every git process of the machine.
+# and the release tags fetched (`.github/scripts/release-push.sh history --main-tip legion-envoy-v`),
+# which the leg does before its tests, since that command can end every git process of the machine.
 set -euo pipefail
 
 usage() {

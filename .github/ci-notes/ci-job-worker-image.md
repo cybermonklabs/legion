@@ -297,6 +297,13 @@ step's lines stay as they are: check-image-trigger-paths.sh pins them in BUILD_P
 worker-image-contract-order.test.sh runs them, its first case being that branch, so a change that
 removes the branch changes both.
 The pinning check reads the script as an input computed into the image build.
+Its fetch stays a raw `git fetch` rather than `release-push.sh history`, which the release jobs and
+the jobs that build earlier Dispatch releases run: the step runs scripts from the checkout of
+`BUILT_SHA`, which for such a caller is older than the revision it called and can hold no
+`history` command, while the raw `git fetch` works for every commit. It also has no retry, and
+needs none so far: in the build jobs of the last 30 dispatches of worker-image.yaml and of
+release.yaml's 44 runs of 2026-12-16, read on 2026-12-17, the step ran 53 times (29 and 24) and
+never failed.
 
 ## Why the build derives the image repository
 

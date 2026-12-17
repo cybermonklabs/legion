@@ -135,7 +135,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   job                    browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard                  1,599 s                31 min     34   2,832 s, 47 min 12 s        56, 528 s left for 2 unread steps
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
-  multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
+  multiprocess             431 s                9 min     10   1,784 s, 29 min 44 s        33, 196 s left
   multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
   visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
@@ -150,7 +150,7 @@ The multiprocess job's browser step runs the two-builds rows, the dashboard rows
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
 The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
-The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
+The multiprocess job's sum counts the retention and the install steps at their budgets (3 + 4 min) and the steps without a budget, the fetch among them, at 284 s, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
 Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
@@ -1255,9 +1255,9 @@ of this tree took 47 s, beside 73 s for the dashboard step, 13 s for the sign-in
 the install and 13 s for the pull.
 
 The job also fetches main's history, resolves, restores and builds the previous release, and
-runs the retention tool and the two-builds rows. In the measured runs the fetch
-took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s and the restore
-at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
+runs the retention tool and the two-builds rows. In the measured runs the fetch took at most 5 s,
+which counts among the steps without a budget (the command bounds itself), the resolve at most 1 s
+and the restore at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
 two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
 release (legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, which is above both misses and
 above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-dispatch-builds).
@@ -1267,14 +1267,14 @@ stays while no run measures a miss above it.
 The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod figures too, which
 their own sections give.
 
-So the steps without a budget count at 135 + 1 + 3 + 140 = 279 s: every other step, the
-resolve, the restore and a missed build. The 135 s is the most every other step took together
-when the table above was read, which no reading splits by step, so it stays whole. The step that
-finds this tree's web dist ([what the legs take from Bazel](#what-the-legs-take-from-bazel)) has
-no reading yet and is in no sum. The job is 2 + 3 + 4 + 5 + 4 + 2 min - the fetch, the
-retention, the install, the two-builds, the dashboard and the sign-in steps - plus 279 s and
-120 s, 26 min 39 s, under its 33 minutes; [the Bazel budgets](#bazel-budgets) count the three
-browser steps as the one target's 10 minutes, beside the three steps before it, and leave 81 s of the
+So the steps without a budget count at 5 + 135 + 1 + 3 + 140 = 284 s: the fetch, every other
+step, the resolve, the restore and a missed build. The 135 s is the most every other step took
+together when the table above was read, which no reading splits by step, so it stays whole. The
+step that finds this tree's web dist ([what the legs take from Bazel](#what-the-legs-take-from-bazel))
+has no reading yet and is in no sum. The job is 3 + 4 + 5 + 4 + 2 min - the retention, the
+install, the two-builds, the dashboard and the sign-in steps - plus 284 s and 120 s, 24 min
+44 s, under its 33 minutes; [the Bazel budgets](#bazel-budgets) count the three browser steps as
+the one target's 10 minutes, beside the three steps before it, and leave 196 s of the
 33 minutes. The pod figures - the missed build, the retention walk and the two-builds rows -
 are measurements of another machine, two CPUs against the runner's four. Each is above every CI
 reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
@@ -1288,15 +1288,19 @@ the budget stays at 4 minutes.
 
 ## Why the two-process job fetches main's history and the release tags
 
-The two-process job runs .github/scripts/fetch-main-history.sh before packages/envoy/scripts/build-dispatch-build.sh.
-That build reads origin/main, the legion-envoy-v* tags and the history that joins them to HEAD, while the checkout takes this
-commit alone. The step fetches main and the release tags with their history but no file contents
-(--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches a
-release's files only when a build reads them, which a restored build does not. The repository is
-public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s and
-the step 2 minutes, and between attempts it ends every git process and deletes the locks a killed
-git can leave. e2e/tools/retention-pair.ts reads the same history and tags
-(`git merge-base HEAD origin/main`).
+The two-process job runs `.github/scripts/release-push.sh history --main-tip legion-envoy-v`
+before packages/envoy/scripts/build-dispatch-build.sh, as ci.yaml's test-x86_64 legs,
+ci-caches.yaml's dispatch-builds job and dispatch-grant-backfill.yaml's render do for the same
+reads. That build reads origin/main, the legion-envoy-v* tags and the history that joins them to
+HEAD, while the checkout takes this commit alone. The step fetches HEAD's history, main and the
+release tags with their history but no file contents (--filter=blob:none, and --unshallow on the
+one-commit checkout), and git archive fetches a release's files only when a build reads them,
+which a restored build does not. The repository is public, so the fetch needs no token and the
+checkout keeps none. Each of three attempts carries 30 s and each wait for the processes it kills
+30 s more, so the command ends within about 4 minutes and the step needs no budget of its own;
+after an attempt that runs out it ends every git process and deletes the locks a killed git can
+leave (release-push.sh's header, `history`). e2e/tools/retention-pair.ts reads the same history
+and tags (`git merge-base HEAD origin/main`).
 
 ## Multiprocess cache
 
@@ -1501,7 +1505,7 @@ and leave the job green.
 The verified GitHub specs (`packages/dispatch/e2e/configurations.ts#verifiedGithubSpecNames`):
 UI (e2e/github-line-snippets.e2e.ts), ACCOUNT (e2e/github-account-link.multiprocess.e2e.ts) and
 CACHE (e2e/github-snippet-cache.multiprocess.e2e.ts), in a job of their own beside the two-process
-job. They are not a step of that job: its 33 minutes leave 81 s
+job. They are not a step of that job: its 33 minutes leave 196 s
 ([the Bazel budgets](#bazel-budgets)), less than the verified rows take, and no change raises a ceiling.
 
 The job's target, //packages/dispatch:e2e_verified_github, makes two Playwright runs, each

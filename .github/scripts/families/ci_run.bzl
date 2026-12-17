@@ -173,18 +173,6 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the fetch of main's history and the release tags that ci.yaml's test-x86_64
-    # job and the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep
-    # stand-ins).
-    harness_test(
-        name = "fetch_main_history_test",
-        src = "fetch-main-history.test.sh",
-        data = [
-            "fetch-main-history.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the Bun on PATH
     # over test files of its own.
     harness_test(

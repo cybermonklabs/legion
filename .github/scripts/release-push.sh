@@ -7,7 +7,8 @@
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
 # `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
-# `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
+# `legion-assets` the publish job's; `tag`, `tagged`, `handed` and `history`
+# serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
 # version:   the one version step every build job calls: print the release
@@ -101,6 +102,30 @@
 #            ::error:: on stderr naming it. A tag listing git fails to make is
 #            an ::error:: too, never nothing, which `version` would read as no
 #            earlier attempt.
+# history:   fetch what a job reads of git into the checkout it runs in,
+#            after actions/checkout fetched its one commit: the whole history
+#            of HEAD, without the file versions of older commits
+#            (`--filter=blob:none`, which makes the clone a partial one that
+#            fetches an old file when git reads it), each <tag-prefix> tag,
+#            and refs/remotes/origin/main: on HEAD (where actions/checkout of a
+#            run on main leaves it; a checkout of `ref: <sha>` leaves none), or
+#            with --main-tip on main's tip and its history, for a job that
+#            reads main as it is now (the two-build wrappers'
+#            `git merge-base HEAD origin/main`). No other branch or tag is
+#            fetched (.github/ci-notes/release.md, "Why each release job
+#            fetches only the run's history and its own tags"). Each of three
+#            attempts gets 30 s and a 5 s kill grace; one that runs out leaves
+#            its git and remote helper running and a lock file in .git, so
+#            before the next attempt every git and git-remote-http process of
+#            the runner is killed, waited for at most 30 s, and each lock file
+#            under .git deleted, and a fetch that fails is tried again 5 s
+#            later; the command so ends within about 4 minutes and needs no
+#            step limit. It prints the count of commits in HEAD's history and
+#            of each prefix's tags on the first attempt that completes, and is
+#            an ::error:: naming the fetch when all three fail. Before anything
+#            is fetched, a word after the optional --main-tip that starts with
+#            '-', or a prefix of more than letters, digits, '.', '_' and '-',
+#            is an ::error:: naming it.
 # pair-version: print the version npm carries for a package in this run:
 #            <released version> when the caller gives one, else the version of
 #            the newest <tag-prefix> tag when that tag's name is
@@ -429,7 +454,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh history [--main-tip] [<tag-prefix>]... | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1234,6 +1259,57 @@ case "$command" in
     else
       git tag "$tag" "$sha"
     fi
+    ;;
+  history)
+    # The header's `history` paragraph.
+    shift
+    head=$(git rev-parse HEAD) || fail_error "reading HEAD failed"
+    git_dir=$(git rev-parse --absolute-git-dir) || fail_error "reading the clone's git directory failed"
+    if [ "${1-}" = --main-tip ]; then
+      shift
+      refspecs=("$head" '+refs/heads/main:refs/remotes/origin/main')
+    else
+      refspecs=("+$head:refs/remotes/origin/main")
+    fi
+    for prefix in "$@"; do
+      [[ $prefix != -* ]] ||
+        fail_error "$(quote_all "$prefix") is no tag prefix: --main-tip, the one option, comes first; usage: release-push.sh history [--main-tip] [<tag-prefix>]..."
+      [[ $prefix =~ $tag_prefix_re ]] ||
+        fail_error "tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it"
+      refspecs+=("refs/tags/$prefix*:refs/tags/$prefix*")
+    done
+    what="HEAD's history"
+    [ $# -eq 0 ] || what+=" and the $(printf '%s* ' "$@")tags"
+    for attempt in 1 2 3; do
+      args=(--no-tags --filter=blob:none)
+      [ "$(git rev-parse --is-shallow-repository)" = false ] || args+=(--unshallow)
+      status=0
+      timeout -k 5 30 git fetch "${args[@]}" origin "${refspecs[@]}" >&2 || status=$?
+      if [ "$status" -eq 0 ]; then
+        counts="$(git rev-list --count HEAD) commits in the history of HEAD"
+        for prefix in "$@"; do
+          counts+=", $(git tag --list "$prefix*" | wc -l) $prefix* tags"
+        done
+        echo "attempt $attempt: $counts"
+        exit 0
+      fi
+      if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+        echo "attempt $attempt: fetching $what did not complete within 30 s" >&2
+        pkill -KILL -x git || true
+        pkill -KILL -f git-remote-http || true
+        waited=0
+        while pgrep -x git >/dev/null || pgrep -f git-remote-http >/dev/null; do
+          [ "$((waited += 1))" -le 30 ] ||
+            fail_error "git or its remote helper still ran 30 s after it was killed, so no fetch is tried again"
+          sleep 1
+        done
+        find "$git_dir" -name '*.lock' -delete
+      else
+        echo "attempt $attempt: fetching $what failed (exit $status)" >&2
+        [ "$attempt" -eq 3 ] || sleep 5
+      fi
+    done
+    fail_error "three attempts at fetching $what failed or ran past 30 s each"
     ;;
   tagged)
     pushed_tag "${2:?tag prefix}"

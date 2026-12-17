@@ -85,7 +85,6 @@ exports_files(
         "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
-        "fetch-main-history.sh",
         "gh-read.sh",
         # ci-leg.sh prepare runs its real Runner.Worker case on a test leg's shell.
         "gh-read.test.sh",
