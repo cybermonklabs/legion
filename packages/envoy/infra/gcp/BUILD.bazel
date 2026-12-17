@@ -105,10 +105,12 @@ go_test(
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
         "dispatch_conversation_frame_origins_test.go",
+        "dispatch_database_names_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",
         "dispatch_existing_cluster_test.go",
         "dispatch_existing_database_test.go",
+        "dispatch_existing_network_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_issue_create_scope_test.go",
         "dispatch_merge_bot_sizes_test.go",
@@ -178,6 +180,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -208,14 +211,19 @@ go_test(
 )
 
 # The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs).
+# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
+# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
+# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool). helm is the declared tool
+# (bazel/tools/defs.bzl), first on PATH, which the tests run where it answers their pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:fetch_ci_tool",
         "//packages/envoy:listener_go_srcs",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
+        "//tools:pinned_nats_server_config_reloader",
     ],
     deadline = 1500,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
@@ -224,6 +232,7 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["helm"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

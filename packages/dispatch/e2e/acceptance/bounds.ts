@@ -26,6 +26,19 @@ const bounds = Object.freeze({
    *  most 86.3 s; under `short`, rows of these runs were killed at 60 s in four whole-file runs.
    *  Three times 175.0 s, rounded up to the minute, is 540 s. */
   edgeRun: 540_000,
+  /** Against 169.3 s: the slowest of 432 runs of `outside-agent-tailnet.sh` against the stand-ins
+   *  of `outside-agent-tailnet-stand-ins.ts`, in three measurements of 36 runs each of the
+   *  owner-rows row of `outside-agent-acceptance.test.ts`, twelve rows at once, each in a pid
+   *  namespace of its own and pinned to two CPUs of a dev box of 288 beside 64 busy loops pinned to
+   *  those two, on 2026-12-16. Their median was 71.8 s and their 90th 113.1 s; the three
+   *  measurements' largest readings were 110.0 s, 115.7 s and 169.3 s, the last taken while a
+   *  second such measurement ran on the two CPUs beside it. Unloaded, the whole file's 74 leg runs
+   *  read 26.3 s at most. A leg is no `short` child, which starts nothing: an unloaded run starts
+   *  about 380 processes one after another (147 execs and 233 `$(...)` subshells, counted with
+   *  `strace -f -e trace=process`), and a run under load starts more, since each pass of a wait
+   *  loop of `outside-agent-lib.sh` starts about four (`jobs -rp`, `now`'s `date`, `sleep`). Three
+   *  times 169.3 s, rounded up to the minute, is 540 s. */
+  tailnetLeg: 540_000,
   /** No stuck child's bound: the row "a leg that its bound stops" of
    *  `outside-agent-acceptance.test.ts` stops `peer_start` on purpose, 5 s into its wait for the
    *  pane, to hold that the stop reaches the detached tmux session. No reading stands behind it. */

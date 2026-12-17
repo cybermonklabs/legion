@@ -16,7 +16,6 @@ import { rowGuard, runBounded } from "./bounds";
 import {
   acceptance,
   blankFreeScratch,
-  type LegRun,
   legDirectories,
   rowsOf,
   script,
@@ -27,12 +26,14 @@ import {
   fullLogin,
   holderSelf,
   inviteUrl,
+  legBound,
   linkToken,
   liveStandInDispatches,
   type PreparedStandIn,
   passingControls,
   prepareStandIn,
   proxyRepository,
+  runPreparedLeg,
   type StandInRun,
   type StandIns,
   serviceEnrollment,
@@ -61,45 +62,21 @@ const peerBoundDirectory = temporaryDirectories(peerBoundPrefix, {
   ),
 });
 
-async function runLeg(
-  leg: string,
-  args: readonly string[],
-  env: Record<string, string>
-): Promise<LegRun> {
-  const { code, stdout, stderr } = await runBounded({
-    argv: ["bash", leg, ...args],
-    bound: "short",
-    cwd: scratch("cwd"),
-    env,
-    from: import.meta.url,
-  });
-  return { code, stdout, stderr };
-}
-
-/** The prepared leg's one run; its stand-in Dispatch stops when it ends. */
-async function runStandIn(prepared: PreparedStandIn): Promise<StandInRun> {
-  try {
-    const run = await runLeg(prepared.leg, ["EXAMPLE"], prepared.env);
-    return {
-      ...run,
-      seen: prepared.dispatch.seen(),
-      state: prepared.state,
-      repo: prepared.repo,
-    };
-  } finally {
-    prepared.dispatch.stop();
-  }
-}
-
-/** Prepares each run one at a time, then runs at most two legs at once. Every result keeps the
- *  input order, and a preparation that throws stops every stand-in Dispatch already prepared. */
+/** Prepares each run one at a time, then runs at most two legs at once (`runPreparedLeg`, each
+ *  stopping its stand-in Dispatch when it ends). Every result keeps the input order, and a
+ *  preparation that throws stops every stand-in Dispatch already prepared. */
 async function runStandIns(...standIns: StandIns[]): Promise<StandInRun[]> {
   const prepared: PreparedStandIn[] = [];
   try {
     for (const each of standIns) prepared.push(await prepareStandIn(scratch, blankFree, each));
     const runs: StandInRun[] = [];
     for (let index = 0; index < prepared.length; index += 2) {
-      runs.push(...(await Promise.all(prepared.slice(index, index + 2).map(runStandIn))));
+      const pair = prepared.slice(index, index + 2);
+      runs.push(
+        ...(await Promise.all(
+          pair.map((each) => runPreparedLeg(each, scratch("cwd"), import.meta.url))
+        ))
+      );
     }
     return runs;
   } finally {
@@ -727,9 +704,9 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(refused.stdout).get("T1")?.got).toContain("only the public leg approves");
       },
       rowGuard(
-        { atOnce: ["short", "short"] },
-        { atOnce: ["short", "short"] },
-        { atOnce: ["short", "short"] }
+        { atOnce: [legBound, legBound] },
+        { atOnce: [legBound, legBound] },
+        { atOnce: [legBound, legBound] }
       )
     );
 
@@ -751,8 +728,8 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         ).rejects.toThrow("a step after the stand-in Dispatch started failed");
         expect(liveStandInDispatches()).toBe(before);
       },
-      // The one run, a bounded child under the short bound; the failed preparation runs no leg.
-      rowGuard("short")
+      // The one run, a bounded child under the leg's bound; the failed preparation runs no leg.
+      rowGuard(legBound)
     );
 
     test(
@@ -814,10 +791,11 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         const [run] = await runStandIns(browserRun({}));
         if (run === undefined) throw new Error("one run, want one");
         const prepared = await prepareStandIn(scratch, blankFree, browserRun({}));
-        const control = await runStandIn({
-          ...prepared,
-          env: { ...prepared.env, OUTSIDE_GATE: "all" },
-        });
+        const control = await runPreparedLeg(
+          { ...prepared, env: { ...prepared.env, OUTSIDE_GATE: "all" } },
+          scratch("cwd"),
+          import.meta.url
+        );
         const rows = rowsOf(run.stdout);
         // Every row PASS, in the gate's order, and the gate's exit 0.
         expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
@@ -873,8 +851,8 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(control.stdout).get("pins")?.got).toContain("edge-listener");
       },
       // Two preparations, then the control run and the browser run one after another, each a
-      // bounded child under the short bound.
-      rowGuard("short", "short")
+      // bounded child under the leg's bound.
+      rowGuard(legBound, legBound)
     );
 
     test(
@@ -937,7 +915,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(local.stdout).get("public")?.got).toContain("OUTSIDE_PUBLIC_COMMAND");
         expect(existsSync(join(local.state, "workflow-args"))).toBe(false);
       },
-      rowGuard({ atOnce: ["short", "short"] }, { atOnce: ["short", "short"] })
+      rowGuard({ atOnce: [legBound, legBound] }, { atOnce: [legBound, legBound] })
     );
 
     test.each([
@@ -971,7 +949,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           );
         }
       },
-      rowGuard("short")
+      rowGuard(legBound)
     );
 
     const unsafeHolderReads = [
@@ -1029,7 +1007,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           );
         }
       },
-      rowGuard({ atOnce: ["short", "short"] })
+      rowGuard({ atOnce: [legBound, legBound] })
     );
 
     test.each([
@@ -1075,7 +1053,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(probeOf(run)).toBe(serviceGrant);
         expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
       },
-      rowGuard("short")
+      rowGuard(legBound)
     );
 
     test(
@@ -1137,7 +1115,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(existsSync(join(neither.state, "workflow-args"))).toBe(false);
       },
-      rowGuard({ atOnce: ["short", "short"] }, "short")
+      rowGuard({ atOnce: [legBound, legBound] }, legBound)
     );
   }
 );

@@ -100,10 +100,12 @@ _DISPATCH_ACCEPTANCE_PRODUCTION_DATA = _DISPATCH_ACCEPTANCE_DATA + [
 bun_script_test(
     name = "dispatch_acceptance_outside_agent_acceptance_test",
     timeout = "long",
+    # 720 s holds one leg hung to its 540 s tailnetLeg bound (e2e/acceptance/bounds.ts) beside the
+    # file's other runs, as the edge check's 720 s does for its 540 s edgeRun bound.
     command = [
         "bash",
         "-c",
-        "'exec timeout --signal=KILL 360s bun test --randomize --timeout 60000 ./outside-agent-acceptance.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
+        "'exec timeout --signal=KILL 720s bun test --randomize --timeout 60000 ./outside-agent-acceptance.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     # The tailnet stand-ins quote each path they write into a script with
     # @legion/envoy-client/shell-quote. Its label stands in a list of its own, so the sorted list of
