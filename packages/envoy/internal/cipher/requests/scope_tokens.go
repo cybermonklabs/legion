@@ -140,8 +140,9 @@ func live(minted secrets.Minted, now time.Time) bool {
 // release minted that is held for key or that a release waited for. A token neither held nor
 // waited for (a reread dropped its mint, or less than MintAgainBefore of it was left) is this
 // release's alone, to give back as any value it minted. A release whose context ends while it
-// waits for another's mint answers that context's error inside secrets.ErrMintUpstream, the class
-// of a mint of its own that its bound cut short, and one whose awaited mint failed answers that
+// waits for another's mint still in flight answers that context's error inside
+// secrets.ErrMintUpstream, the class of a mint of its own that its bound cut short, and takes the
+// token of a mint that settled first; one whose awaited mint failed answers that
 // mint's error: the mint of the same stored value for the same scope, so what its own mint would
 // have answered. A mint runs to the deadline of the release that started it whatever that
 // release's caller does (withoutCaller), since other releases may be waiting for it, and a token

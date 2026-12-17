@@ -1450,8 +1450,8 @@ The broker evaluates every name
   left; the release that finds less mints the next one. So the proxy's calls of every grant of one
   scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
   validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
-  never revokes such a token, and its proxy refuses `DELETE /installation/token` with one
-  (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. While it lives, a release is served it
+  never revokes such a token, and its proxy refuses any call with one to `/installation/token`,
+  GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. While it lives, a release is served it
   even after GitHub suspends or removes the installation, and GitHub refuses its calls.
   A `github-installations` value holds installation tokens that a minter outside the broker
   minted before any request and stores again every few minutes, so the broker holds no App key

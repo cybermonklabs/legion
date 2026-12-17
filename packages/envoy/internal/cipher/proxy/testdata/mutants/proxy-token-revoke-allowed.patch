@@ -1,4 +1,4 @@
-# proxy-token-revoke-allowed: the proxy carries DELETE /installation/token with a GitHub installation token's placeholder, so one
+# proxy-token-revoke-allowed: the proxy carries a call to /installation/token with a GitHub installation token's placeholder, so one
 # grant revokes the token every other grant of its scope spends.
 # Applied with patch -p1 from a copy.
 # must fail: TestAGrantCannotRevokeItsScopesTokenThroughTheProxy
@@ -8,9 +8,9 @@
 @@ -553,7 +553,7 @@
  		}
  	}
- 	if holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
--		request.Method == http.MethodDelete && (request.Path == "/installation/token" || strings.HasPrefix(request.Path, "/installation/token/")) {
-+		request.Method == http.MethodDelete && (request.Path == "/installation/token" || strings.HasPrefix(request.Path, "/installation/token/")) && false { // MUTANT: a revoke is carried.
+ 	if revokePath := strings.ToLower(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
+-		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) {
++		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) && false { // MUTANT: a revoke is carried.
  		// A value-token profile's token is its scope's, which the broker serves every grant of
  		// that scope (requests' scope tokens), and a github-installations token is the stored
  		// value every release of it hands out: a revoke a grant sent through here would end the

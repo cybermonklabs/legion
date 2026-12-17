@@ -99,8 +99,8 @@ const (
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
 	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
 	codeAppTokenRefused = "APP_TOKEN_REFUSED"
-	// serveBound: a request that would revoke the GitHub installation token a placeholder stands
-	// for (DELETE /installation/token), which other grants may spend too.
+	// serveBound: a request to /installation/token, GitHub's revoke of the installation token a
+	// placeholder stands for, which other grants may spend too.
 	codeTokenRevokeRefused = "TOKEN_REVOKE_REFUSED"
 )
 
