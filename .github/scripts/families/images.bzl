@@ -19,6 +19,7 @@ _PYYAML = ["pyyaml"]
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
+    "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/ompsessions:searchpath_test.go",
     "//packages/dispatch:e2e/visual-run.sh",
@@ -49,7 +50,6 @@ _CI_IMAGES_REACH = [
 # and every file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
     "ci_images.py",
-    "workflow_paths.py",
     "//.github/actions:tree",
     "//:.bun-version",
     "//:.github/ci-images.yaml",

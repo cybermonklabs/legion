@@ -98,9 +98,10 @@
 #      binary.
 #      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote,
 #      nats-server (each version's rows), natscli, prometheus-nats-exporter, shfmt, shellcheck,
-#      actionlint, squawk and docker-compose-2.12.2 rows are their own pins. The lean rows answer
-#      to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which bazel/ci_tools.bzl's
-#      ci_tools_archive, their one reader, holds them to when it fetches them, not this gate.
+#      actionlint, squawk, jq and docker-compose-2.12.2 rows are their own pins. The lean rows
+#      answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which
+#      bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it fetches them,
+#      not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      The pyyaml row is its own pin too.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that

@@ -359,8 +359,8 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 // The scored pane needs it both to author commits and to validate the role identities it reads on push.
 type rigAppTokens struct{ *workflowTokenRecorder }
 
-func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
+func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
 	if err != nil {
 		return lease, err
 	}
