@@ -103,11 +103,11 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 		return nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
+		return m.end(ctx, email, membership, auth.EndForget, "the address's sign-in recorded no Google account to confirm")
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		return m.end(ctx, email, membership.Subject, err.Error())
+		return m.end(ctx, email, membership, auth.EndForget, err.Error())
 	}
 	if err != nil {
 		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "email", email, "error", err)
@@ -115,21 +115,22 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 	}
 	person, err := m.Rule.Person(session.Claims)
 	if err != nil {
-		return m.end(ctx, email, membership.Subject, err.Error())
+		return m.end(ctx, email, membership, auth.EndForget, err.Error())
 	}
 	if person != email {
-		return m.end(ctx, email, membership.Subject, "the refreshed sign-in names "+person)
+		return m.end(ctx, email, membership, auth.EndForget, "the refreshed sign-in names "+person)
 	}
 	subject, err := m.Rule.ConfirmSubject(session.Claims, membership.Subject)
 	if err != nil {
-		return m.end(ctx, email, membership.Subject, err.Error())
+		return m.end(ctx, email, membership, auth.EndForget, err.Error())
 	}
-	return m.Rule.WriteConfirm(ctx, m.People, email, subject, session.RefreshToken)
+	return m.Rule.WriteConfirm(ctx, m.People, email, subject, membership.TokenRead, session.RefreshToken, session.Claims.HostedDomain)
 }
 
-// end ends email's sign-in under m.Rule's end policy (SignInRule.End).
-func (m *Membership) end(ctx context.Context, email, subject, reason string) error {
-	return m.Rule.End(ctx, m.People, m.Sessions, email, subject, reason)
+// end ends email's sign-in under m.Rule's end policy (SignInRule.End), guarded by the subject and
+// the stored token the refresh read in membership, writing what mode says.
+func (m *Membership) end(ctx context.Context, email string, membership auth.PersonMembership, mode auth.EndMode, reason string) error {
+	return m.Rule.End(ctx, m.People, m.Sessions, email, membership.Subject, membership.TokenRead, mode, reason)
 }
 
 // fresh reports whether membership's confirmation stands: it exists and the store measures it

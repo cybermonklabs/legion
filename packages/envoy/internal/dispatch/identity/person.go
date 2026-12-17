@@ -55,20 +55,27 @@ type SignInRule interface {
 	// claims, and whose membership's stored subject, are given.
 	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
 	// End ends email's sign-in under this rule, returning ErrNoIdentity once it no longer stands.
-	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error
+	// subject and tokenRead are what the refresh read (auth.PersonMembership's Subject and
+	// TokenRead), and mode what the end writes besides ending the sessions (auth.EndMode); a rule
+	// that holds nobody always forgets.
+	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error
 	// WriteSignIn records a sign-in under this rule (auth.PeopleStore.SignIn or .SignInSubject),
-	// given the subject this rule's own Subject method already resolved; the store dates it by
-	// the database's clock.
-	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error
+	// given the subject this rule's own Subject method already resolved and the ID token's
+	// hostedDomain; the store dates it by the database's clock. outlives is the question a
+	// sign-in of another account asks first (auth.OutlivingAsk); a rule that holds nobody never
+	// asks it.
+	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) error
 	// WriteVerifiedSignIn records a sign-in under this rule as WriteSignIn does and, in the same
 	// transaction, binds principal, the account the issuer's verified ID token names, to email's
 	// browsers (auth.PrincipalStore.SignInPrincipal or .SignInSubjectPrincipal), answering the
 	// binding's run for the browser's principal cookie.
-	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error)
+	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal auth.Principal) (string, error)
 	// WriteConfirm records a refresh that confirmed email's membership under this rule
 	// (auth.PeopleStore.Confirm or .ConfirmSubject), given the subject this rule's own
-	// ConfirmSubject method already resolved; the store dates it by the database's clock.
-	WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
+	// ConfirmSubject method already resolved, the stored token the refresh read
+	// (auth.PersonMembership.TokenRead) and the refreshed ID token's hostedDomain; the store dates
+	// it by the database's clock.
+	WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, tokenRead, refreshToken, hostedDomain string) error
 	// ConfirmCookie confirms, after a sign-in has read the session generation it will put in a
 	// cookie, that email's row still names subject as the account that just signed in
 	// (auth.PeopleStore.Membership): a sign-in by another account that committed since has

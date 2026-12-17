@@ -8,19 +8,61 @@ import (
 // PersonMembership is what Dispatch holds to confirm that a person signed in through the sign-in
 // issuer may still use it: the issuer's refresh token for them and how long ago their membership
 // was last confirmed. A person recorded any other way (the local/test identity header, the local
-// dev sign-in, the people migration), whose sign-in has ended, or whose stored refresh token does
-// not open (store.PgPeopleStore keeps it sealed under the signing key), holds neither: an empty
-// RefreshToken and Confirmed false. ConfirmedAge is the confirmation's age as the store's clock
-// measures it (the database's now() minus the time it recorded), never a server process's clock,
-// so every process judges a confirmation's age alike; it is zero when Confirmed is false. Subject
-// is the Google account (`sub`) that last signed in to the address with Google for a Workspace
-// domain; empty for an address no such sign-in recorded. Ending a sign-in keeps it.
+// dev sign-in, the people migration), or whose sign-in has ended, holds neither: an empty
+// RefreshToken and Confirmed false. A stored refresh token that does not open (store.PgPeopleStore
+// keeps it sealed under the signing key) is no RefreshToken either, and Confirmed is false, but
+// Unopenable tells it from no token and TokenRead holds it. ConfirmedAge is the confirmation's age
+// as the store's clock measures it (the database's now() minus the time it recorded), never a
+// server process's clock, so every process judges a confirmation's age alike; it is zero when the
+// row records no confirmation, and is the row's own for a token that does not open, from which the
+// 24-hour rule measures. Subject is the Google account (`sub`) that last signed in to the address
+// with Google for a Workspace domain; empty for an address no such sign-in recorded. Ending a
+// sign-in keeps it.
 type PersonMembership struct {
 	RefreshToken string
 	Confirmed    bool
 	ConfirmedAge time.Duration
 	Subject      string
+	// TokenRead is the refresh_token column exactly as the read found it, sealed, "" for none: the
+	// value ConfirmSubject and EndSubject compare, so a write after a refresh applies only while the
+	// row still holds the token that refresh read.
+	TokenRead  string
+	Unopenable bool
+	// Held is a recorded hold: held_since later than signed_in_at. HeldEarlierSub is the Google
+	// account whose access another account's sign-in holds the address for, "" for every other
+	// hold.
+	Held           bool
+	HeldEarlierSub string
+	// SignedOut is a sign-out that kept the refresh token for membership checks alone:
+	// signed_out_at later than signed_in_at.
+	SignedOut    bool
+	SignedInAt   time.Time
+	HostedDomain string
+	// ReadAt is the database's now() of the read every other field rests on.
+	ReadAt time.Time
 }
+
+// EndMode is what EndSubject does besides ending the address's browser sessions.
+type EndMode int
+
+const (
+	// EndForget forgets the refresh token and the confirmation.
+	EndForget EndMode = iota
+	// EndHold does what EndForget does and records a hold, held_since at the database's
+	// clock_timestamp(), so the person's personal tokens and broker credentials are refused until
+	// they sign in again.
+	EndHold
+	// EndKeep keeps the refresh token for membership checks and dates the confirmation and the
+	// sign-out at the database's clock_timestamp(): Google answered for the account, so the 24-hour
+	// rule measures from that answer.
+	EndKeep
+)
+
+// OutlivingAsk answers whether email has access that outlives the browser: an unrevoked personal
+// token, a live broker credential, an exchange entry or a pod account mapping naming it. An error
+// means it cannot be asked, which every caller treats as such access. A nil OutlivingAsk asks
+// nothing, and its answer is no.
+type OutlivingAsk func(ctx context.Context, email string) (bool, error)
 
 // PeopleStore persists the people who have signed in to Dispatch, keyed by lowercase email: the
 // assignee picker's options, and each sign-in's membership. Every sign-in and confirmation is
@@ -33,28 +75,40 @@ type PeopleStore interface {
 	// retired first.
 	SignIn(ctx context.Context, email, refreshToken, name string) error
 	// SignInSubject records a sign-in for a Workspace domain, confirmed now: subject is the Google
-	// account's `sub`. When email already holds another subject, the sign-in ends every session
-	// of email (SessionStore.RevokeSessions) before it records subject, so a revoke that fails
-	// leaves the old subject for the next sign-in to revoke again. When email already holds a
-	// refresh token stored in plain text, the sign-in retires it first. It stores the verified name,
-	// keeps the stored name when the subject is unchanged and no name is supplied, and otherwise clears it.
-	SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error
+	// account's `sub`, and hostedDomain the ID token's `hd`, "" for none. When email already holds
+	// another subject, the sign-in ends every session of email (SessionStore.RevokeSessions) before
+	// it records subject, so a revoke that fails leaves the old subject for the next sign-in to
+	// revoke again. When email already holds a refresh token stored in plain text, the sign-in
+	// retires it first. It stores the verified name, keeps the stored name when the subject is
+	// unchanged and no name is supplied, and otherwise clears it. It ends a recorded hold and a
+	// sign-out, except where another Google account takes the address (or the row holds the hold
+	// such a sign-in recorded): it then asks outlives while it holds email's row, and when the answer
+	// is yes or the question fails it records a hold for the earlier account in the same
+	// transaction, answering held true.
+	SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives OutlivingAsk) (held bool, err error)
 	// Membership reads email's membership; found is false for a person who never signed in.
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
 	// Confirm records a refresh that confirmed email's Cognito-pool membership now, with the
 	// refresh token to use next.
 	Confirm(ctx context.Context, email, refreshToken string) error
-	// ConfirmSubject records a refresh that confirmed email's domain-mode membership now: the
-	// write happens only while the row still records subject, the Google account the refresh
-	// read, so a refresh that began before another account signed in to the address cannot
-	// overwrite the new holder's token.
-	ConfirmSubject(ctx context.Context, email, subject, refreshToken string) error
+	// ConfirmSubject records a refresh that confirmed email's domain-mode membership now, with the
+	// refreshed ID token's hostedDomain: the write happens only while the row still records
+	// subject and tokenRead (PersonMembership.TokenRead), the Google account and the token the
+	// refresh read, so a refresh that began before a later sign-in to the address, of another
+	// account or of the same one, cannot overwrite that sign-in's token. wrote reports that it did.
+	ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (wrote bool, err error)
 	// EndSubject ends email's domain-mode sign-in only while its row still records subject (an
-	// empty subject: records none). In one transaction it advances email's session generation and
-	// forgets the refresh token and confirmation, and ended reports that it did; a row another
-	// Google account has signed in to since is left as it is, so a failed refresh of the old
-	// account never ends the new account's sessions.
-	EndSubject(ctx context.Context, email, subject string) (ended bool, err error)
+	// empty subject: records none) and tokenRead (PersonMembership.TokenRead). In one transaction
+	// it advances email's session generation and writes what mode says, and ended reports that it
+	// did; a row signed in to since is left as it is, so a failed refresh of the old token never
+	// ends or holds a later sign-in.
+	EndSubject(ctx context.Context, email, subject, tokenRead string, mode EndMode) (ended bool, err error)
+	// KeepAfterSignOut marks email signed out at the database's clock, keeping the refresh token
+	// and the confirmation for membership checks, and ForgetAfterSignOut forgets both: each writes
+	// only while the row's signed_in_at is still signedInAt, the sign-in the sign-out read, so a
+	// sign-in that commits meanwhile keeps its token. wrote reports that it did.
+	KeepAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (wrote bool, err error)
+	ForgetAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (wrote bool, err error)
 	// End forgets email's refresh token and confirmation, keeping the person and their subject.
 	End(ctx context.Context, email string) error
 }

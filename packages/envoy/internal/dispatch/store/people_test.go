@@ -477,7 +477,7 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 	}
 	logs := captureLogs(t)
 
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", "", "", nil); err != nil {
 		t.Fatalf("first sign-in: %v", err)
 	}
 	if got := membership(); got.Subject != "subject-1" || got.RefreshToken != "refresh-1" {
@@ -491,7 +491,7 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 		t.Fatal(err)
 	}
 
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-2", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-2", "", "", nil); err != nil {
 		t.Fatalf("sign-in under the same subject: %v", err)
 	}
 	if got, _ := sessionGeneration(t, sessions, email); got != generation {
@@ -501,7 +501,7 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 		t.Fatalf("a sign-in under the same subject logged a revoke:\n%s", logs.String())
 	}
 
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-3", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-2", "refresh-3", "", "", nil); err != nil {
 		t.Fatalf("sign-in under another subject: %v", err)
 	}
 	if got, _ := sessionGeneration(t, sessions, email); got != generation+1 {
@@ -536,7 +536,7 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 	if err := people.Record(ctx, "recorded@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := people.SignInSubject(ctx, "recorded@example.com", "subject-3", "refresh-5", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, "recorded@example.com", "subject-3", "refresh-5", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if generation, found := sessionGeneration(t, sessions, "recorded@example.com"); !found || generation != 1 {
@@ -545,7 +545,7 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 
 	// A sign-in whose own insert creates the row has no earlier session to end, however its
 	// subject reads: it is not a reassignment.
-	if err := people.SignInSubject(ctx, "brand-new@example.com", "subject-4", "refresh-6", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, "brand-new@example.com", "subject-4", "refresh-6", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, found := sessionGeneration(t, sessions, "brand-new@example.com"); found {
@@ -562,7 +562,7 @@ func TestPgPeopleStoreRecordsNoSubjectWhoseRevokeFailed(t *testing.T) {
 	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	generation, err := sessions.EnsureSession(ctx, email)
@@ -575,7 +575,7 @@ func TestPgPeopleStoreRecordsNoSubjectWhoseRevokeFailed(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err == nil || !strings.Contains(err.Error(), "the test refuses every revoke") {
+	if _, err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", "", "", nil); err == nil || !strings.Contains(err.Error(), "the test refuses every revoke") {
 		t.Fatalf("a sign-in whose revoke fails: err = %v, want the revoke's error", err)
 	}
 	if membership, _, err := people.Membership(ctx, email); err != nil || membership.Subject != "subject-1" || membership.RefreshToken != "refresh-1" {
@@ -584,7 +584,7 @@ func TestPgPeopleStoreRecordsNoSubjectWhoseRevokeFailed(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_session_revoke on user_sessions`); err != nil {
 		t.Fatal(err)
 	}
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", "", "", nil); err != nil {
 		t.Fatalf("the retry: %v", err)
 	}
 	if got, _ := sessionGeneration(t, sessions, email); got != generation+1 {
@@ -611,7 +611,10 @@ func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := make(chan error, 1)
-	go func() { second <- people.SignInSubject(ctx, email, "subject-2", "refresh-2", "") }()
+	go func() {
+		_, err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", "", "", nil)
+		second <- err
+	}()
 	testwait.Until(t, "the second sign-in to wait on the first (a backend of the test's database blocked by another)", func() (int, bool) {
 		var waiting int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`).Scan(&waiting); err != nil {
@@ -650,10 +653,10 @@ func TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount(t *testing.T) {
 	database := openMigratedTestStore(t, latestVersion)
 	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	const email = "a.person@example.com"
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-1", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '90 minutes' where email = $1`, email); err != nil {
@@ -667,14 +670,14 @@ func TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount(t *testing.T) {
 		}
 		return membership
 	}
-	if err := people.ConfirmSubject(ctx, email, "subject-1", "refresh-stale"); err != nil {
+	if _, err := people.ConfirmSubject(ctx, email, "subject-1", membership().TokenRead, "refresh-stale", ""); err != nil {
 		t.Fatalf("a stale confirmation: %v", err)
 	}
 	if got := membership(); got.RefreshToken != "refresh-2" || got.Subject != "subject-2" || got.ConfirmedAge < 90*time.Minute {
 		t.Fatalf("after subject-1's stale confirmation: %#v, want subject-2's refresh-2 confirmed ninety minutes ago", got)
 	}
 	before := databaseNow(t, database.Pool)
-	if err := people.ConfirmSubject(ctx, email, "subject-2", "refresh-3"); err != nil {
+	if _, err := people.ConfirmSubject(ctx, email, "subject-2", membership().TokenRead, "refresh-3", ""); err != nil {
 		t.Fatal(err)
 	}
 	got := membership()
@@ -700,14 +703,18 @@ func TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames(t *testing.T) {
 	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	sessions := NewPgSessionStore(database.Pool)
 	const email = "a.person@example.com"
-	if err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-2", "refresh-2", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	generation, err := sessions.EnsureSession(ctx, email)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ended, err := people.EndSubject(ctx, email, "subject-1"); err != nil || ended {
+	read, _, err := people.Membership(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := people.EndSubject(ctx, email, "subject-1", read.TokenRead, auth.EndForget); err != nil || ended {
 		t.Fatalf("EndSubject under another account: ended %t, %v; want false", ended, err)
 	}
 	if membership, _, _ := people.Membership(ctx, email); membership.RefreshToken != "refresh-2" {
@@ -716,7 +723,7 @@ func TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames(t *testing.T) {
 	if got, _ := sessionGeneration(t, sessions, email); got != generation {
 		t.Fatalf("EndSubject under another account moved the generation to %d", got)
 	}
-	if ended, err := people.EndSubject(ctx, email, "subject-2"); err != nil || !ended {
+	if ended, err := people.EndSubject(ctx, email, "subject-2", read.TokenRead, auth.EndForget); err != nil || !ended {
 		t.Fatalf("EndSubject under the row's account: ended %t, %v; want true", ended, err)
 	}
 	if membership, _, _ := people.Membership(ctx, email); membership.RefreshToken != "" || membership.Subject != "subject-2" {
@@ -728,13 +735,13 @@ func TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames(t *testing.T) {
 	if err := people.Record(ctx, "recorded@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if ended, err := people.EndSubject(ctx, "recorded@example.com", "subject-1"); err != nil || ended {
+	if ended, err := people.EndSubject(ctx, "recorded@example.com", "subject-1", "", auth.EndForget); err != nil || ended {
 		t.Fatalf("EndSubject of a row with no subject under an account: ended %t, %v; want false", ended, err)
 	}
-	if ended, err := people.EndSubject(ctx, "recorded@example.com", ""); err != nil || !ended {
+	if ended, err := people.EndSubject(ctx, "recorded@example.com", "", "", auth.EndForget); err != nil || !ended {
 		t.Fatalf("EndSubject of a row with no subject under none: ended %t, %v; want true", ended, err)
 	}
-	if ended, err := people.EndSubject(ctx, "nobody@example.com", ""); err != nil || ended {
+	if ended, err := people.EndSubject(ctx, "nobody@example.com", "", "", auth.EndForget); err != nil || ended {
 		t.Fatalf("EndSubject of no row: ended %t, %v; want false", ended, err)
 	}
 }

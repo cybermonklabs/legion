@@ -740,17 +740,19 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 }
 
 // writeSignIn records the sign-in session verified under SignInRule for email, with the verified
-// name claim (SignInRule's WriteSignIn), and, where People keeps browser principals, binds the
-// account the verified ID token names (identity.VerifiedPrincipal: its issuer and subject) in the
-// same transaction (SignInRule's WriteVerifiedSignIn), answering the binding's run for the
-// principal cookie. It answers no run where People keeps none, and for a token naming no issuer or
-// subject, so such a sign-in issues a session cookie alone, and the person has no GitHub principal.
+// name claim and the ID token's hosted domain (SignInRule's WriteSignIn), and, where People keeps
+// browser principals, binds the account the verified ID token names (identity.VerifiedPrincipal:
+// its issuer and subject) in the same transaction (SignInRule's WriteVerifiedSignIn), answering
+// the binding's run for the principal cookie. It answers no run where People keeps none, and for a
+// token naming no issuer or subject, so such a sign-in issues a session cookie alone, and the
+// person has no GitHub principal. It asks no question of another account's sign-in, so such a
+// sign-in records no hold.
 func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
 	if r.ctx.principals == nil || !verified {
-		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
+		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil)
 	}
-	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, principal)
+	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil, principal)
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in
