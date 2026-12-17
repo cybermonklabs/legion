@@ -4,12 +4,20 @@ Each patch here is one unit mutant of pull request #8632's R5 (a held stale-plug
 its owner past `worker_background_hours`): the smallest change of production code under
 `packages/daemon/` that gives the defect one Verification v8 control names, marked with a comment
 that opens `// Mutant <id>:`. Each applies alone to the pull request's head
-(`f27333cd9ce7e09fddc9aa3265e04589665aecee`) with `git apply`, and turns its named test red at its
-named assertion. The assertion column gives the first failure each test prints with the patch
-applied; a table-driven test prints the same line in each failing subtest, which the column names.
+(`419f1182b09194b21ab6e05ca092d8a4f1b79b7e`, the merge of `main` `0096ac27`) with `git apply`,
+and turns its named test red at its named assertion. The assertion column gives the first failure
+each test prints with the patch applied; a table-driven test prints the same line in each failing
+subtest, which the column names.
 No row is a GAP.
 
-Where each row was seen red, and why it carries to f27333cd:
+All 36 rows were seen red at `419f1182`, each at every `file:line` its assertion column names,
+after every named test passed unpatched there: remote run `20261217T015808Z-a12279778dbe-037f`,
+of branch `legion/BET-2550.mutant-run` (`a1227977`), whose code is `419f1182`'s with a `mutants/`
+directory added. `l4i-message-refused.patch` is remade for that merge: the patch drops the same
+lines, and only a context line moved, as the merge renamed `finishRefused`'s `noReader` to
+`follow`. The earlier runs below are where each row was first seen red.
+
+Where each row was first seen red, and why it carried to f27333cd:
 - The 14 rows marked **e2a5aba2** were run at `e2a5aba2c4b19dfd13c522b7187e0ab650900816`.
   `git diff e2a5aba2 f27333cd` changes no production file. Of their tests' files it changes only
   comments in `refresh_hold_rig_test.go`, and those comments move no line of the test files the
