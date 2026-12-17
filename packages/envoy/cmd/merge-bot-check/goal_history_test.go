@@ -59,6 +59,15 @@ func TestGoalHistoryHoldsTheMergedSearches(t *testing.T) {
 			r := b.record()
 			return older(r, goalCommitAt(90, goalAt(-3*24*h)))
 		}, []string{"UNKNOWN: #90 is on main's first-parent history"}, nil},
+		{"both searches empty, a commit in the window", func() *goalRecord {
+			return older(newGoalBuild().record(), goalCommitAt(9, goalAt(3*h)))
+		}, []string{"1 pull requests committed in the week before or the window, 0 judged against the merged searches"}, []string{"UNKNOWN: #9 is on main's"}},
+		{"a search that misses a merge half an hour before the window's end", func() *goalRecord {
+			r := newGoalBuild().pr(8, 8, goalAt(-2*24*h), goalAt(7*24*h-30*time.Minute)).record()
+			r.Merged = []int{}
+			r.MainHistory.Commits = []goalCommit{goalCommitAt(8, goalAt(-24*h))}
+			return r
+		}, []string{"UNKNOWN: #8 is on main's first-parent history"}, nil},
 		{"a genuinely empty week before", func() *goalRecord { return merged().record() },
 			[]string{"the week before's: 0.00", "which cannot fail after a week before with no merges",
 				"main's first-parent history at origin/main: 1 pull requests committed in the week before or the window, 1 judged against the merged searches, 0 reached by main after the newest merge they list"},

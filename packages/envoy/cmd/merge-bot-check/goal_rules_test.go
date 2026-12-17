@@ -266,6 +266,9 @@ func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
 		{"windows that are not goal's", func(r *goalRecord) {
 			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Windows[1].From = d.Windows[1].From.Add(time.Hour) })
 		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file has no window from 2026-12-09T05:00:00Z to 2026-12-16T05:00:00Z)", "runner job-minutes, the week before: 600 over 20 runs"}, nil},
+		{"a window with goal's start and another end", func(r *goalRecord) {
+			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Windows[1].To = d.Windows[1].To.Add(time.Hour) })
+		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file has no window from 2026-12-09T05:00:00Z to 2026-12-16T05:00:00Z)"}, []string{"over 30 runs"}},
 		{"another repository's file", func(r *goalRecord) {
 			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Repo = "acme/other" })
 		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file is for acme/other, not acme/widgets)"}, []string{"over 30 runs"}},
