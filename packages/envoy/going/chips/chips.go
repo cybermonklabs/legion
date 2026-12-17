@@ -1,15 +1,13 @@
-// Package chips is how the command bar draws the links of an answer. The bar draws an answer with
-// chips (the web's MarkdownBody with chips, ItemChip and RefLink): the first link to each issue
+// Package chips is how the command bar draws the links of an answer: the first link to each issue
 // shows the issue's chip, read from Dispatch, in place of the words the model gave the link; a
 // later link to that issue, and a link to another item with words of its own, shows those words;
 // and a link to another item whose words are its address shows the item, read from Dispatch.
 // RewriteLinks finds the links of an answer's markdown, ParseTarget reads the item a link names,
-// and Target.Words is what the bar draws for it; RenderAnswer writes an answer as the eval's judge
-// reads it with them. LinkBareKeys writes an answer so that each issue key it names bare, which a
-// read of its run returned, is a link the bar draws as the issue's chip, KeepLinkWords so that the
-// words of a link that say more than its chip draws stand beside the link, and DropCodeBlocks
-// takes out the code blocks that hold a block the bar draws itself; the server does each to each
-// answer of a run as it stores it (internal/dispatch/api's going_link_words.go).
+// and Target.Words is what the bar draws for it; RenderAnswer writes an answer as a reader of the
+// bar reads it with them. LinkBareKeys writes an answer so that each issue key it names bare, which
+// a read of its run returned, is a link the bar draws as the issue's chip, KeepLinkWords so that
+// the words of a link that say more than its chip draws stand beside the link, and DropCodeBlocks
+// takes out the code blocks that hold a block the bar draws itself.
 package chips
 
 import (
@@ -27,8 +25,7 @@ import (
 // Items is what the bar reads of Dispatch to draw a link to an item: an issue's status and title
 // by its key, the name of a document or a file by its owner (an issue's key or a project's key)
 // and its slug, and the text of an ask, a comment or a message by the id Dispatch stores it under,
-// a message on its issue. going/eval's Store answers it for a try's store after its run, its Seed
-// for the seed, and the server for its store as the run's person reads it.
+// a message on its issue. A caller answers it from the store the answer was written from.
 type Items interface {
 	IssueChip(key string) (status, title string, found bool)
 	DocumentName(owner, slug string) (string, bool)

@@ -8,10 +8,10 @@ import (
 )
 
 // partialEveryDelta is how long a Final reply's text may grow while each of its deltas is
-// parsed for a snapshot: 16 KiB, about the 4,096 output tokens the command bar's answer is
-// bounded to, so every reply a model writes within that bound reaches OnPartial at each delta,
-// as it streams. Past it a snapshot is parsed only once the text has grown by half since the
-// last one, so the parses past it add up to at most three times the reply's length.
+// parsed for a snapshot: 16 KiB, about 4,096 output tokens, so every reply a model writes within
+// that size reaches OnPartial at each delta, as it streams. Past it a snapshot is parsed only once
+// the text has grown by half since the last one, so the parses past it add up to at most three
+// times the reply's length.
 const partialEveryDelta = 16 << 10
 
 // finalPartials is a Final object's output with its partial parse kept linear in the reply, and
@@ -39,6 +39,12 @@ const partialEveryDelta = 16 << 10
 // snapshots of two calls is the order OnPartial is given them in.
 type finalPartials struct {
 	aisdk.Output
+	// limit is Request.ReplyLimit, zero for none, and over ends the run once a reply's text
+	// passes it: the SDK hands drain a structured reply's text only as its snapshot changes,
+	// and none of a reply that is no JSON until its end, so the text is measured here, on
+	// every delta, whether or not it is parsed.
+	limit int
+	over  func()
 	// call is the model call whose reply is read, counted from the run's first call as
 	// Result.Steps counts them.
 	call int
@@ -52,11 +58,15 @@ type finalPartials struct {
 }
 
 func (p *finalPartials) begin(call int) {
-	*p = finalPartials{Output: p.Output, call: call}
+	*p = finalPartials{Output: p.Output, limit: p.limit, over: p.over, call: call}
 }
 
 // The object's own parse answers a snapshot as its JSON text.
 func (p *finalPartials) ParsePartial(text string) (any, bool) {
+	if p.limit > 0 && len(text) > p.limit {
+		p.over()
+		return nil, false
+	}
 	if !p.decided {
 		for p.blank < len(text) && isJSONSpace(text[p.blank]) {
 			p.blank++

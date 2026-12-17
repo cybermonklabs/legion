@@ -4,7 +4,9 @@
 // Prints `same` when every file that differs between the two revisions keeps its mode and holds
 // the same code once comments are taken out, and otherwise the first difference: the file, and on
 // each side the line number and text of the first token that differs. Exit 0 for same, 1 for a
-// difference. A comment a tool reads (a directive, cgo's preamble, a shebang) is code, and so is
+// difference. A comment a tool reads is code: Go's //go:, //line, //export, //extern, // +build and
+// //nolint, cgo's preamble, TypeScript's @ts- and triple-slash directives and lint suppressions,
+// Gazelle's # keep and # gazelle:, # shellcheck, Python's coding declaration and a shebang. So is
 // text that only looks like a comment inside a heredoc or a string. A port's comments commit is
 // checked with it: that commit may delete comments and nothing else.
 
@@ -78,9 +80,9 @@ const goKeywordsThatDoNot: Record<string, true> = {
   var: true,
 };
 
-// A // comment the Go toolchain reads: a //go: or //line directive, cgo's //export and //extern,
-// and an old // +build constraint.
-const goDirective = /^\/\/(?:go:|line |export |extern |\s*\+build\s)/;
+// A // comment the Go toolchain or its linters read: a //go: or //line directive, cgo's //export
+// and //extern, an old // +build constraint, and golangci-lint's //nolint.
+const goDirective = /^\/\/(?:go:|line |export |extern |nolint\b|\s*\+build\s)/;
 
 // Go's tokens, comments left out, with the semicolons Go inserts at a newline (and at a comment
 // that holds one) written as tokens, so that a comment that ended a statement still ends it. A
@@ -236,9 +238,15 @@ interface LineState {
   block?: number;
 }
 
-// A line's code with a # comment taken off: a # that starts a word, outside quotes. A """ or '''
-// string that opens and does not close on the line leaves the rest of the line, and the state,
-// in it.
+// A # comment a tool reads: Gazelle's # keep and # gazelle: directives and ShellCheck's
+// # shellcheck directive.
+const hashDirective = /^#\s*(?:keep\b|gazelle:|shellcheck\s)/;
+// Python's encoding declaration, which it reads on a file's first or second line (PEP 263).
+const codingCookie = /^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+/;
+
+// A line's code with a # comment taken off: a # that starts a word, outside quotes, unless the
+// comment is a directive a tool reads (hashDirective). A """ or ''' string that opens and does not
+// close on the line leaves the rest of the line, and the state, in it.
 function withoutHashComment(line: string, state: LineState, triple: boolean): string {
   let quote = "";
   for (let i = 0; i < line.length; i++) {
@@ -256,7 +264,7 @@ function withoutHashComment(line: string, state: LineState, triple: boolean): st
     } else if (c === '"' || c === "'") {
       quote = c;
     } else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
-      return line.slice(0, i);
+      return hashDirective.test(line.slice(i)) ? line : line.slice(0, i);
     }
   }
   return line;
@@ -264,13 +272,15 @@ function withoutHashComment(line: string, state: LineState, triple: boolean): st
 
 // The file's lines as tokens, each with a # comment taken off for the languages that write
 // one, trailing blanks cut, and blank lines left out. What only looks like a comment stays: a
-// shebang, and every line of a heredoc, of a """ or ''' string and of a YAML block scalar, which
+// shebang, a directive a tool reads (hashDirective), Python's coding declaration on a file's first
+// two lines, and every line of a heredoc, of a """ or ''' string and of a YAML block scalar, which
 // are kept whole, blank ones included.
 function lineTokens(path: string, text: string): Token[] {
   const strip = hashCommented.test(path);
   const triple = tripleQuoted.test(path);
   const heredocs = withHeredocs.test(path);
   const blocks = yaml.test(path);
+  const python = path.endsWith(".py");
   const state: LineState = {};
   const tokens: Token[] = [];
   text.split("\n").forEach((raw, index) => {
@@ -298,8 +308,13 @@ function lineTokens(path: string, text: string): Token[] {
       }
       state.block = undefined;
     }
-    const shebang = index === 0 && raw.startsWith("#!");
-    const kept = (strip && !shebang ? withoutHashComment(raw, state, triple) : raw).trimEnd();
+    const kept = (
+      strip &&
+      !(index === 0 && raw.startsWith("#!")) &&
+      !(python && index < 2 && codingCookie.test(raw))
+        ? withoutHashComment(raw, state, triple)
+        : raw
+    ).trimEnd();
     if (kept.trim() !== "") tokens.push({ text: kept, line });
     const opened = heredocs ? heredocStart.exec(kept) : null;
     if (opened !== null) state.heredoc = { word: opened[3], tabs: opened[1] === "-" };

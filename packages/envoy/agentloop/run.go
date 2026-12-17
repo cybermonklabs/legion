@@ -79,6 +79,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	r := &run{
 		req: req, kind: kind, history: len(history), bound: req.Bounds.Calls,
 		indexes: make(map[string]int, len(req.Tools)), next: req.FirstToolIndex + 1,
+		unforced: refusesForcedToolUse(kind, req.Model.ID),
 	}
 	// The transport tells OnWait of a wait on a 429 on a goroutine of the SDK's own, under the
 	// recover every callback is called under.
@@ -108,6 +109,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
+		final.limit, final.over = req.ReplyLimit, r.pastReplyLimit
 		opts = append(opts, aisdk.WithOutput(final))
 		r.final = final
 	}
@@ -128,13 +130,19 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		// Every return below hands back the steps the run finished, a fault's among them, so
 		// each is given its call's own output items before the run decides whether to return.
 		r.native(&result)
-		switch failure := r.failure(); {
+		failure := r.failure()
+		switch {
 		case transport.overLimit():
 			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's response passed its limit of %d bytes", req.StreamLimit)
 		case r.replyOverLimit.Load():
 			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's reply passed its limit of %d bytes", req.ReplyLimit)
+		}
+		// A callback that failed ended the run whatever else did, so Run returns its error, a
+		// size fault that tripped in the same run kept on the result beside it.
+		switch {
 		case failure != nil:
 			return result, failure
+		case result.Fault == FaultTooLarge:
 		case ctx.Err() != nil:
 			return result, fmt.Errorf("agentloop: %w", ctx.Err())
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
@@ -242,7 +250,7 @@ func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
 	r.before = len(r.steps)
-	r.required = nil
+	r.required, r.oneOf = nil, ""
 	r.mu.Unlock()
 }
 
@@ -375,9 +383,14 @@ type run struct {
 	// change only between two asks, before the stream that reads them starts.
 	before, asked, cut, bound int
 	// required is the tools the first call of the ask that answers a CallOneOf refusal must
-	// call one of, of those the request offers: set by refusal between two asks, like the counts
-	// above, cleared by dropped, whose next ask answers no refusal, and read by prepareStep.
+	// call one of, of those the request offers, and oneOf that refusal's sentence: set by
+	// refusal between two asks, like the counts above, cleared by dropped, whose next ask
+	// answers no refusal, and read by prepareStep. unforced is whether the model answers a
+	// forced tool choice with a 400 (refusesForcedToolUse), so that call offers those tools
+	// with an auto choice and the run asks again where its reply calls none of them.
 	required []string
+	oneOf    string
+	unforced bool
 	// final is the Final object's output, nil where the request asks for none: prepareStep tells
 	// it each model call the SDK makes (finalPartials.begin), on the goroutine the SDK parses
 	// the reply on.
@@ -472,7 +485,15 @@ func (r *run) drain(stream *aisdk.StreamTextResult) {
 // pass Request.ReplyLimit.
 func (r *run) reply(bytes int) {
 	r.replied += bytes
-	if r.req.ReplyLimit > 0 && r.replied > r.req.ReplyLimit && !r.replyOverLimit.Swap(true) {
+	if r.req.ReplyLimit > 0 && r.replied > r.req.ReplyLimit {
+		r.pastReplyLimit()
+	}
+}
+
+// pastReplyLimit ends the run because a call's reply passed Request.ReplyLimit, once, whichever
+// of drain, a Final reply's own measure (finalPartials) or stepFinished learned it first.
+func (r *run) pastReplyLimit() {
+	if !r.replyOverLimit.Swap(true) {
 		r.cancel()
 	}
 }
@@ -580,8 +601,10 @@ func (r *run) failure() error {
 // The first call of the ask that answers a CallOneOf refusal (refusal), where it is not the run's
 // last, requires one of the tools that refusal named: one tool by its name, with every tool still
 // offered, so the call's prompt begins as the call before it did and the provider's cache serves
-// it; several by offering those tools alone and requiring a call of any. No other call is changed
-// by it, a later call of the same ask included.
+// it; several by offering those tools alone and requiring a call of any. A model that answers a
+// forced choice with a 400 (run.unforced) is offered those tools alone with an auto choice, and
+// refusal holds it to the rule: a reply of that call that calls none of them is asked again with
+// the same sentence. No other call is changed by it, a later call of the same ask included.
 //
 // It also starts the Final object's read of the call's reply (finalPartials.begin), so each
 // snapshot of that reply carries the call's number, counted from the run's first call as
@@ -597,6 +620,9 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 	switch {
 	case last:
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceNone}
+	case answering && r.unforced:
+		result.ActiveTools = r.required
+		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceAuto}
 	case answering && len(r.required) == 1:
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: r.required[0]}
 	case answering && len(r.required) > 1:
@@ -654,8 +680,7 @@ func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 	r.text, r.reason = state.Text, state.FinishReason
 	r.mu.Unlock()
 	if r.req.ReplyLimit > 0 && replyBytes(step.Blocks) > r.req.ReplyLimit {
-		r.replyOverLimit.Store(true)
-		r.cancel()
+		r.pastReplyLimit()
 		return
 	}
 	if r.req.OnStep == nil || r.failure() != nil {

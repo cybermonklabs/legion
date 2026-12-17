@@ -9,12 +9,10 @@ import (
 	"testing"
 )
 
-// TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt: the eval's judge reads an answer
-// through RenderAnswer, while the person reads the same answer through the web's MarkdownBody with
-// chips. packages/contracts/fixtures/rendered-answers.json holds answers with the issues and
-// project documents they link and the rendered text each produces, and
-// MarkdownBody.rendered-answers.test.tsx holds the web's rendered DOM to the same fixture, so a
-// change to either side fails a test until the fixture and the other side agree.
+// TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt:
+// packages/contracts/fixtures/rendered-answers.json holds answers with the issues and project
+// documents they link and the rendered text each produces, and RenderAnswer writes each as the
+// fixture says, so a change to it fails this test until the fixture agrees.
 func TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt(t *testing.T) {
 	raw, err := os.ReadFile("../../../contracts/fixtures/rendered-answers.json")
 	if err != nil {

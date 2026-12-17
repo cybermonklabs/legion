@@ -7,18 +7,16 @@ import (
 	"time"
 )
 
-// render.go writes an answer as the person reads it in the command bar (RenderAnswer). The bar's
-// conversation draws an answer with chips (the web's MarkdownBody with chips, ItemChip and
-// RefLink): the first link to each issue shows the issue's chip, read from Dispatch, in place of
-// the words the model gave the link; a later link to that issue, and a link to another item with
-// words of its own, shows those words; and a link to another item whose words are its address
-// shows the item, read from Dispatch. The eval's judge reads the answer so (going/eval), and a
-// fact the person reads in a chip is stated, and words the chip replaced are not. A time the model
-// wrote as a link ([5 days ago](dispatch-time:2026-11-18T11:35:00Z), the web's
-// dispatch-time.tsx) shows its words and its full date on hover, so the judge reads both; a time
-// link whose words are an issue's key shows the issue's chip in place of its words (the web's
-// timeLinkIssue) where it is the first link to that issue, so the judge reads the chip and the
-// date.
+// render.go writes an answer as the person reads it in the command bar (RenderAnswer): the first
+// link to each issue shows the issue's chip, read from Dispatch, in place of the words the model
+// gave the link; a later link to that issue, and a link to another item with words of its own,
+// shows those words; and a link to another item whose words are its address shows the item, read
+// from Dispatch. A reader of the rendered answer, such as a judge of it, reads a fact the person
+// reads in a chip stated, and not words the chip replaced. A time the model wrote as a link
+// ([5 days ago](dispatch-time:2026-11-18T11:35:00Z)) shows its words and its full date on hover,
+// so the rendered answer holds both; a time link whose words are an issue's key shows the issue's
+// chip in place of its words where it is the first link to that issue, so it holds the chip and
+// the date.
 
 // RenderAnswer is answer, an answer's markdown, as the person reads it in the bar: each link as
 // the bar draws it, and each time link with the date its hover shows.
@@ -71,14 +69,14 @@ type drawnLinks struct {
 }
 
 // ownWords reports whether the bar draws the next link of the answer, whose words are words and
-// whose address is href, as those words, as the web's MarkdownBody with chips draws it. The bar
-// draws the first link to each issue as the issue's chip (takeIssueLinks): a link to the issue
-// itself, by its reference or its dashboard path, and a time link whose words are its key
-// (timeLinkKey); a later link to the same issue it draws as the words it was written with. A link
-// to another item - an issue's spec, a tab of its page, a document, an ask, a comment, a message,
-// a block - it draws as its own words where they are not its address (RefLink, which reads such
-// words as the author's by @legion/contracts' referenceReading), and as the item's name where
-// they are. Every other link, a time's words included, is no item's link and is drawn as it is.
+// whose address is href, as those words. The bar draws the first link to each issue as the issue's
+// chip (takeIssueLinks): a link to the issue itself, by its reference or its dashboard path, and a
+// time link whose words are its key (timeLinkKey); a later link to the same issue it draws as the
+// words it was written with. A link to another item - an issue's spec, a tab of its page, a
+// document, an ask, a comment, a message, a block - it draws as its own words where they are not
+// its address (RefLink, which reads such words as the author's by @legion/contracts'
+// referenceReading), and as the item's name where they are. Every other link, a time's words
+// included, is no item's link and is drawn as it is.
 func (d *drawnLinks) ownWords(words, href string) bool {
 	var key string
 	if isTimeAddress(href) {
@@ -111,7 +109,7 @@ const timeScheme = "dispatch-time:"
 var timeInstant = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$`)
 
 // timeLinkKey is an issue's key as Dispatch writes one (issueKey): the words of a time link that
-// the bar draws as the issue's chip, which are the key and nothing else (the web's timeLinkIssue).
+// the bar draws as the issue's chip, which are the key and nothing else.
 var timeLinkKey = regexp.MustCompile("^(?:" + issueKey.String() + ")$")
 
 // shownWords is a link's words as the page reads them for its chip, the text it draws

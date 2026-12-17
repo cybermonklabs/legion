@@ -84,9 +84,9 @@ func TestAFinalReplysSnapshotsAddUpToAFewTimesItsLength(t *testing.T) {
 }
 
 // A reply whose first byte that is not white space can start no JSON value is parsed at no delta,
-// however long it streams: the command bar's 4 MiB of words is never scanned. A reply that starts
-// as JSON after white space is parsed, and so is the reply of the next model call, which starts
-// the count again (begin).
+// however long it streams: 4 MiB of words is never scanned. A reply that starts as JSON after
+// white space is parsed, and so is the reply of the next model call, which starts the count again
+// (begin).
 func TestAReplyThatCannotBeJSONIsNeverParsed(t *testing.T) {
 	t.Parallel()
 	out, counting := countedFinal(t)

@@ -1361,6 +1361,83 @@ func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testin
 	}
 }
 
+// A model that answers a forced tool choice with a 400 (Claude Opus 5.5 among them) is not sent
+// one: the call answering a CallOneOf offers the named tool alone with tool_choice auto, a reply
+// of it that calls no such tool is asked again with the same sentence before the check reads it,
+// and the run goes on to the call that calls it and the answer after. The control is a model
+// that takes a forced choice, sent one by the same stand-in, which answers it with the 400.
+func TestACallOneOfOnAModelThatRefusesForcedToolUseIsAskedWithAnAutoChoice(t *testing.T) {
+	t.Parallel()
+	answer := func(text string) reply {
+		return anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(text))
+	}
+	for _, c := range []struct {
+		model  string
+		forced bool
+	}{
+		{model: "claude-opus-5-5"},
+		{model: "claude-opus-4-8", forced: true},
+	} {
+		t.Run(c.model, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t,
+				answer(refusedAnswer),
+				answer(refusedAnswer),
+				anthropicStream("tool_use", anthropicUsage{Input: 1, Output: 1}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+				answer(finalAnswer),
+			).refusingForcedToolUse()
+			f := newFixture(t, s, AnthropicMessages, 5)
+			f.req.Model.ID = c.model
+			f.req.Tools = append(f.req.Tools, Tool{
+				Name: "write", Description: "Write a file.",
+				Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+				Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
+			})
+			checked := 0
+			f.req.Final, f.req.AskAgain = json.RawMessage(finalSchema), 3
+			f.req.Check = func(value json.RawMessage) error {
+				checked++
+				if string(value) == refusedAnswer {
+					return CallOneOf{Sentence: askAgainSentence, Tools: []string{toolName}}
+				}
+				return nil
+			}
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := s.requests()
+			if c.forced {
+				if result.Fault != FaultProviderError || result.Status != http.StatusBadRequest || len(got) != 2 {
+					t.Fatalf("result %+v after %d calls, want the stand-in's 400 to the forced choice on the second call", result, len(got))
+				}
+				return
+			}
+			if result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != 4 {
+				t.Fatalf("result %+v, want the answer of the fourth call: %s", result, result.Detail)
+			}
+			if result.Steps[0].AskedAgain != askAgainSentence || result.Steps[1].AskedAgain != askAgainSentence {
+				t.Errorf("asked again %q and %q, want the CallOneOf's sentence after each of the first two replies", result.Steps[0].AskedAgain, result.Steps[1].AskedAgain)
+			}
+			if checked != 2 {
+				t.Errorf("the check read %d replies, want 2: the first and the answer, not the reply that called no tool", checked)
+			}
+			for i, r := range got {
+				body := r.decoded(t)
+				choice, _ := body["tool_choice"].(map[string]any)
+				tools, _ := body["tools"].([]any)
+				want, offered := "auto", 2
+				if i == 1 || i == 2 {
+					offered = 1
+				}
+				if choice["type"] != want || len(tools) != offered {
+					t.Errorf("call %d's tool_choice %v with %d tools, want %s with %d", i+1, choice, len(tools), want, offered)
+				}
+			}
+		})
+	}
+}
+
 // The last allowed model call still calling a tool is past the run's call bound, with the call it
 // made reported.
 func TestTheLastAllowedCallStillCallingAToolIsPastTheCallBound(t *testing.T) {
@@ -2579,5 +2656,73 @@ func TestAStreamPastItsLimitFails(t *testing.T) {
 				t.Errorf("OnStep was given %d steps of the reply past its limit, want none", n)
 			}
 		})
+	}
+}
+
+// A Final reply is held to ReplyLimit as it streams, not only once its step finished: one past
+// the limit gives OnPartial no snapshot longer than the limit, past 16 KiB where snapshots are
+// parsed only once the text has grown by half, and OnText none of a reply that is no JSON, whose
+// text the SDK hands on only at its end; either run ends with FaultTooLarge.
+func TestAFinalReplyPastItsReplyLimitIsCutAsItStreams(t *testing.T) {
+	t.Parallel()
+	const limit = 20 << 10
+	words := strings.Repeat("plum ", 8<<10)
+	for _, c := range []struct {
+		name   string
+		pieces []string
+	}{
+		{name: "an object", pieces: append(append([]string{`{"answer":"`}, chunks(words, 512)...), `"}`)},
+		{name: "no JSON", pieces: chunks(words, 512)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, c.pieces...))
+			f := newFixture(t, s, OpenAIChat, 1)
+			f.req.Tools = nil
+			f.req.Final, f.req.ReplyLimit = json.RawMessage(finalSchema), limit
+			var longest, texted atomic.Int64
+			f.req.OnPartial = func(_ int, snapshot json.RawMessage) error {
+				if n := int64(len(snapshot)); n > longest.Load() {
+					longest.Store(n)
+				}
+				return nil
+			}
+			f.req.OnText = func(text string) error { texted.Add(int64(len(text))); return nil }
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != FaultTooLarge {
+				t.Fatalf("fault %q (%s), want %q", result.Fault, result.Detail, FaultTooLarge)
+			}
+			if longest.Load() > limit || texted.Load() > limit {
+				t.Errorf("OnPartial's longest snapshot %d bytes and OnText %d bytes, want neither past the %d-byte limit", longest.Load(), texted.Load(), limit)
+			}
+		})
+	}
+}
+
+// chunks is text in pieces of size bytes, the last one shorter.
+func chunks(text string, size int) []string {
+	var pieces []string
+	for len(text) > size {
+		pieces, text = append(pieces, text[:size]), text[size:]
+	}
+	return append(pieces, text)
+}
+
+// A callback that fails in a run a size limit also ended is still the error Run returns, the
+// limit's fault kept on the result beside it.
+func TestACallbacksErrorIsReturnedWhenASizeLimitAlsoTripped(t *testing.T) {
+	t.Parallel()
+	stopped := errors.New("the caller stopped the run")
+	s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, strings.Repeat("plum ", 100)))
+	f := newFixture(t, s, OpenAIChat, 1)
+	f.req.Tools = nil
+	f.req.ReplyLimit = 10
+	f.req.OnText = func(string) error { return stopped }
+	result, err := Run(context.Background(), f.req)
+	if !errors.Is(err, stopped) || result.Fault != FaultTooLarge {
+		t.Fatalf("Run returned %v with fault %q, want the callback's error and %q", err, result.Fault, FaultTooLarge)
 	}
 }

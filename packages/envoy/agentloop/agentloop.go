@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -36,6 +37,22 @@ const (
 // family is added here.
 func anthropicKind(kind Kind) bool {
 	return kind == AnthropicMessages || kind == AzureAnthropic
+}
+
+// refusesForcedToolUse is whether a model answers a forced tool choice (Anthropic's "any" or one
+// named tool) with a 400: Claude Opus 5.5, Sonnet 5.5, Fable 5 and Mythos 5, as Anthropic's tool
+// docs list them (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools).
+// The Anthropic provider switches such a choice to auto for Sonnet 5.5 alone.
+func refusesForcedToolUse(kind Kind, modelID string) bool {
+	if !anthropicKind(kind) {
+		return false
+	}
+	for _, family := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5", "claude-mythos-5"} {
+		if strings.Contains(modelID, family) {
+			return true
+		}
+	}
+	return false
 }
 
 // Endpoint is where a model is called and how that call is authorized. Every part of it comes
@@ -297,8 +314,11 @@ type Request struct {
 	// must call one of: that ask's first call sends a tool choice that requires one of them,
 	// naming the one where there is one, with every tool still offered, and offering those of
 	// several alone, of the ones Tools offers; unless it is the run's last call, which offers
-	// none. Every later call is sent as without it. A refusal that names no tool Tools offers is
-	// sent as any other refusal is.
+	// none. A model that answers a forced tool choice with a 400 (Claude Opus 5.5, Sonnet 5.5,
+	// Fable 5 and Mythos 5) is offered those tools alone with an auto choice instead, and a reply
+	// of that call that calls none of them is asked again with the same sentence, counted
+	// against AskAgain. Every later call is sent as without it. A refusal that names no tool
+	// Tools offers is sent as any other refusal is.
 	Check    func(value json.RawMessage) error
 	AskAgain int
 	// LastCall is the caller's sentence for the run's last call, the one that offers no

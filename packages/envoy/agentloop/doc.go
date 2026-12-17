@@ -1,12 +1,10 @@
 // Package agentloop runs a model and the tools it calls, and it and its packages are the only
-// import of Grafana's AI SDK for Go in this repository. Dispatch's server (cmd/dispatch) runs the
-// command bar's answer and decision calls through it, cmd/going-bakeoff the decision-model
-// bake-off, and the secrets broker its judge (internal/cipher/judge). The Legion daemon's module
-// compiles it in one test alone (packages/daemon/internal/sharedloop), which is why it sits
-// outside internal/. It is the engine and nothing more. It keeps no conversation store, carries no
-// tools of its own and routes nothing: a caller hands it an endpoint, a model, the messages, the
-// tools the model may call and the bounds of the run, and reads back the reply, every step and
-// what the run cost.
+// import of Grafana's AI SDK for Go in this repository. Dispatch's server (cmd/dispatch) runs
+// Rewrite and Define's model calls through it, and the secrets broker its judge
+// (internal/cipher/judge). It is the engine and nothing more. It keeps no conversation store,
+// carries no tools of its own and routes nothing: a caller hands it an endpoint, a model, the
+// messages, the tools the model may call and the bounds of the run, and reads back the reply,
+// every step and what the run cost.
 //
 // The package itself links neither Anthropic's SDK nor OpenAI's. anthropic-messages and
 // azure-anthropic run on Anthropic's, through agentloop/anthropicsdk (an AnthropicSDK), and
@@ -88,10 +86,9 @@
 // first. Each 429 is logged at WARN as the transport reads it, "agentloop: the model service
 // answered 429, its rate limit", once for each attempt, with the deployment the request names,
 // the attempt, the wait before the retry and whether the call is made again, so every caller's
-// 429, the command bar agent's and the server's short answers' alike, is logged in this one
-// place. A 429 the run waits out itself is told to Request.OnWait twice: with the moment the wait
-// ends as it begins, and with the zero time once it ended, before the retry, so a caller can say
-// that the call waits for the model service, and until when.
+// 429 is logged in this one place. A 429 the run waits out itself is told to Request.OnWait twice:
+// with the moment the wait ends as it begins, and with the zero time once it ended, before the
+// retry, so a caller can say that the call waits for the model service, and until when.
 //
 // # The provider's own chunks
 //

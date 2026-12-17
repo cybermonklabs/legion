@@ -179,6 +179,26 @@ const readByTheToolchain: [string, string, string, string][] = [
     "steps:\n  - run: |\n      # kept in the script\n      echo hi\n",
     "steps:\n  - run: |\n      echo hi\n",
   ],
+  [
+    "a Go //nolint removed",
+    "c.go",
+    "package a\n\nfunc F() {} //nolint:unused\n",
+    "package a\n\nfunc F() {}\n",
+  ],
+  [
+    "a Gazelle # keep removed",
+    "BUILD.bazel",
+    'go_library(\n    deps = [\n        "//a",  # keep\n    ],\n)\n',
+    'go_library(\n    deps = [\n        "//a",\n    ],\n)\n',
+  ],
+  ["a Gazelle # gazelle: directive removed", "BUILD.bazel", "# gazelle:exclude testdata\n", ""],
+  [
+    "a # shellcheck directive removed",
+    "s.sh",
+    "# shellcheck disable=SC2086\necho $x\n",
+    "echo $x\n",
+  ],
+  ["a Python coding declaration removed", "p.py", "# -*- coding: latin-1 -*-\nx = 1\n", "x = 1\n"],
 ];
 
 for (const [name, path, before, after] of readByTheToolchain) {
@@ -224,6 +244,24 @@ const onlyComments: [string, string, string, string][] = [
     "ci.yaml",
     "a: |\n  x\n# done\nb: 1\n",
     "a: |\n  x\nb: 1\n",
+  ],
+  [
+    "a Go comment that names nolint in its words",
+    "c.go",
+    "package a\n\n// F is never nolint.\nfunc F() {}\n",
+    "package a\n\nfunc F() {}\n",
+  ],
+  [
+    "a Bazel comment that says keep in its words",
+    "BUILD.bazel",
+    'go_library(\n    deps = [\n        "//a",  # we keep this one\n    ],\n)\n',
+    'go_library(\n    deps = [\n        "//a",\n    ],\n)\n',
+  ],
+  [
+    "a Python comment naming coding past the second line",
+    "p.py",
+    "x = 1\ny = 2\n# coding: latin-1\n",
+    "x = 1\ny = 2\n",
   ],
 ];
 
