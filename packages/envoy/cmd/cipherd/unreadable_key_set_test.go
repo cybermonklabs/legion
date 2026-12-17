@@ -92,7 +92,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 				ciphertest.RequireValidFor(t, answer, sent, time.Now())
 				want := oauthwire.Introspection{
 					Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person,
-					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, IssuedAt: answer.IssuedAt,
 				}
 				if !reflect.DeepEqual(answer, want) || answer.ExpiresAt <= time.Now().Unix() {
 					t.Fatalf("the introspection answered %+v, want %+v with an expiry in the future: the run's token, live, read back whole", answer, want)

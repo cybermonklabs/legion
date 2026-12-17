@@ -387,7 +387,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	want := oauthwire.Introspection{
 		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
-		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, IssuedAt: answer.IssuedAt,
 	}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -397,10 +397,12 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	}
 }
 
-// introspected is what the provider answers for token, failing the test on an error and on an
-// answer whose valid_for is not the one the moments around the call allow
-// (ciphertest.RequireValidFor), so a caller that compares the answer whole copies that member in
-// as it copies exp.
+// introspected is what the provider answers for token, failing the test on an error, on an answer
+// whose valid_for is not the one the moments around the call allow (ciphertest.RequireValidFor),
+// and on an iat that is not the instant this call's exchange minted the token: it must name a
+// moment no later than the answer's arrival, and no earlier than a minute before the call, since
+// every token a test here mints is minted in that test. A caller that compares the answer whole
+// copies iat in as it copies exp and valid_for.
 func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
 	sent := time.Now()
@@ -410,6 +412,9 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	ciphertest.RequireValidFor(t, answer, sent, received)
+	if earliest, latest := float64(sent.Add(-time.Minute).UnixMilli())/1000, float64(received.UnixMilli())/1000; answer.IssuedAt < earliest || answer.IssuedAt > latest {
+		t.Errorf("Introspect answered iat %f, want the instant this token was minted, between %f and %f", answer.IssuedAt, earliest, latest)
+	}
 	return answer
 }
 
@@ -433,7 +438,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
-	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, IssuedAt: answer.IssuedAt}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -563,7 +568,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
-			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
+			c.want.ExpiresAt, c.want.ValidFor, c.want.IssuedAt = answer.ExpiresAt, answer.ValidFor, answer.IssuedAt
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -2251,7 +2256,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			answer := f.introspected(t, f.exchanged(t, c.form, key))
 			want := oauthwire.Introspection{
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
-				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, IssuedAt: answer.IssuedAt,
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)

@@ -78,8 +78,11 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 		t.Fatalf("seed a limited and a full member: %v", err)
 	}
 	caller := newBrokerCaller(t)
-
-	rig.broker.Says("named-token", liveNamedToken(caller.jkt))
+	// Each token the broker answers for carries the iat it was minted at, which the row orders by.
+	minted := time.Now().Truncate(time.Second)
+	named := liveNamedToken(caller.jkt)
+	named.IssuedAt = brokerIssuedAt(minted)
+	rig.broker.Says("named-token", named)
 	presentWhoami(t, rig, caller, "named-token")
 	row, ok := readSessionRow(t, rig.database, brokerTestSession)
 	if !ok || row.project == nil || *row.project != brokerTestProject {
@@ -102,6 +105,7 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	// A new token with another list writes again, and its list replaces the row's.
 	widened := liveNamedToken(caller.jkt)
 	widened.ProjectScope, widened.Projects = ciphertoken.ProjectScopePerson, []string{brokerTestProject, "SOLO"}
+	widened.IssuedAt = brokerIssuedAt(minted.Add(time.Minute))
 	rig.broker.Says("person-token", widened)
 	presentWhoami(t, rig, caller, "person-token")
 	if row, _ := readSessionRow(t, rig.database, brokerTestSession); !slices.Equal(row.listed, []string{brokerTestProject, "SOLO"}) || row.at == nil || row.at.Equal(setAside) {
@@ -110,7 +114,9 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 
 	// A later token whose list is the one an earlier token wrote still writes: the memory holds
 	// one state per session, the newest, not every state the session ever had.
-	rig.broker.Says("narrowed-token", liveNamedToken(caller.jkt))
+	narrowed := liveNamedToken(caller.jkt)
+	narrowed.IssuedAt = brokerIssuedAt(minted.Add(2 * time.Minute))
+	rig.broker.Says("narrowed-token", narrowed)
 	presentWhoami(t, rig, caller, "narrowed-token")
 	if row, _ := readSessionRow(t, rig.database, brokerTestSession); !slices.Equal(row.listed, []string{brokerTestProject}) {
 		t.Errorf("a token listing one project after one listing two left the session's listed projects %v, want the newest token's list [%s]",
@@ -121,6 +127,7 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	// refusal is not remembered: once the project exists, the next request writes the row.
 	unknown := liveNamedToken(caller.jkt)
 	unknown.Session, unknown.Projects = "ses_late_project", []string{"LATE"}
+	unknown.IssuedAt = brokerIssuedAt(minted.Add(3 * time.Minute))
 	rig.broker.Says("late-token", unknown)
 	presentWhoami(t, rig, caller, "late-token")
 	if _, ok := readSessionRow(t, rig.database, "ses_late_project"); ok {
@@ -197,11 +204,15 @@ func TestASessionKeepsItsFirstProject(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	seedSessionProjects(t, rig.database, brokerTestProject, "OTHER")
 	caller := newBrokerCaller(t)
+	minted := time.Now().Truncate(time.Second)
 
-	rig.broker.Says("first-token", liveNamedToken(caller.jkt))
+	first := liveNamedToken(caller.jkt)
+	first.IssuedAt = brokerIssuedAt(minted)
+	rig.broker.Says("first-token", first)
 	presentWhoami(t, rig, caller, "first-token")
 	moved := liveNamedToken(caller.jkt)
 	moved.Projects = []string{"OTHER"}
+	moved.IssuedAt = brokerIssuedAt(minted.Add(time.Minute))
 	rig.broker.Says("second-token", moved)
 	presentWhoami(t, rig, caller, "second-token")
 
@@ -335,22 +346,34 @@ func TestTheSessionsListIgnoresTheTokensExpiry(t *testing.T) {
 	presentWhoami(t, rig, caller, token("short-lived", base.Add(time.Minute), time.Minute, brokerTestProject))
 	listed("a newer token that lives a minute after an older one that lives an hour", brokerTestProject)
 
-	// Two tokens with the same iat: the digest decides, the same way on both servers.
-	forget()
+	// Two tokens with the same iat: the digest decides, the same way on both servers. Each
+	// ordering takes its own pair of tokens, since a server writes a session's row once per token
+	// and would pass over a token it had already served.
 	tie := base.Add(2 * time.Minute)
-	lower, higher := "tie-aaa", "tie-zzz"
-	if tokenDigest(lower) > tokenDigest(higher) {
-		lower, higher = higher, lower
+	for _, order := range []struct {
+		name          string
+		lower, higher string
+		first         *brokerTokenRig
+	}{
+		{"the greater digest second", "tie-a-aaa", "tie-a-zzz", rig},
+		{"the greater digest first", "tie-b-aaa", "tie-b-zzz", second},
+	} {
+		forget()
+		lower, higher := order.lower, order.higher
+		if tokenDigest(lower) > tokenDigest(higher) {
+			lower, higher = higher, lower
+		}
+		token(lower, tie, time.Hour, brokerTestProject, "SOLO")
+		token(higher, tie, time.Hour, brokerTestProject)
+		if order.first == rig {
+			presentWhoami(t, rig, caller, lower)
+			presentWhoami(t, second, caller, higher)
+		} else {
+			presentWhoami(t, second, caller, higher)
+			presentWhoami(t, rig, caller, lower)
+		}
+		listed("an exact tie, "+order.name, brokerTestProject)
 	}
-	token(lower, tie, time.Hour, brokerTestProject, "SOLO")
-	token(higher, tie, time.Hour, brokerTestProject)
-	presentWhoami(t, rig, caller, lower)
-	presentWhoami(t, second, caller, higher)
-	listed("an exact tie, the greater digest second", brokerTestProject)
-	forget()
-	presentWhoami(t, second, caller, higher)
-	presentWhoami(t, rig, caller, lower)
-	listed("the same tie, the greater digest first", brokerTestProject)
 
 	// A token whose answer carries no iat fills an empty row and replaces no list.
 	forget()
