@@ -4,9 +4,10 @@
 //
 // Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
-// staging, required-set, writer and goal only read. github-groups creates pull
-// requests and check runs, and enters the queue, only in an explicitly named
-// scratch repository. It refuses cybermonklabs/legion.
+// staging, required-set, writer and goal only read. github-groups and github-stack
+// create pull requests and check runs, and enter the queue, only in an explicitly
+// named scratch repository; github-stack also makes stacks and pushes to a layer's
+// branch. Both refuse cybermonklabs/legion.
 package main
 
 import (
@@ -31,8 +32,8 @@ var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head string
 	run, self                                                     int64
-	entries, days                                                 int
-	lastGroupDiffers, staging                                     bool
+	entries, days, layers                                         int
+	lastGroupDiffers, staging, noWait                             bool
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -66,7 +67,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|github-stack|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
@@ -76,6 +77,8 @@ var subcommands = []subcommand{
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),
+	newSubcommand("github-stack", "Checks that a GitHub stack entered by one merge-async call at its top layer's tested head, and a plain pull request entered only after a queue read shows every layer queued in stack order, merge together as one tested group: the layers as squash commits in stack order, within 5 minutes of the last entry, after merge-bot failed each earlier merge group. A second stack whose layer 2 gets a commit after its tests must merge no layer.\nEvidence: scratch queue settings, each layer's stack object, the merge-async answers and results, every queue read in order, merge-group trees and checks, timeline entry times, merge times and the squash commits' parents.\nWrites to the scratch repository.",
+		collectGithubStack, checkGithubStack),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
 	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
@@ -134,6 +137,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "github-groups":
 		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
 		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
+	case "github-stack":
+		fs.IntVar(&o.layers, "layers", 3, "number of stack layers, 3 through 49")
+		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree (c-github-stack's negative control)")
+		fs.BoolVar(&o.noWait, "no-wait", false, "enter the plain pull request right after the stack's merge-async answer (c-github-stack's negative control)")
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
@@ -164,6 +171,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "--entries must be from 1 through 50")
 		return 2
 	}
+	if command.name == "github-stack" && (o.layers < 3 || o.layers > 49) {
+		_, _ = fmt.Fprintln(stderr, "--layers must be from 3 through 49: the pushed case moves layer 2 below the top, and the plain pull request takes the 50th entry")
+		return 2
+	}
 	if command.name == "goal" && o.days < 1 {
 		_, _ = fmt.Fprintln(stderr, "--days must be positive")
 		return 2
@@ -188,8 +199,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
 			return 2
 		}
-		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
-			_, _ = fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")
+		if (command.name == "github-groups" || command.name == "github-stack") && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
+			_, _ = fmt.Fprintf(stderr, "%s requires --repo naming a scratch repository, not cybermonklabs/legion\n", command.name)
 			return 2
 		}
 	}
