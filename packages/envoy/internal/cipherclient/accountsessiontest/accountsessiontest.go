@@ -80,8 +80,9 @@ type Read struct {
 // the audience it was minted for, which the broker stand reads back as that account's.
 type Rig struct {
 	// BrokerURL, ProxyURL and IAMURL are the stands' addresses; CAFile is the airlock authority's
-	// certificate, which the proxy's certificate for every host chains to.
-	BrokerURL, ProxyURL, IAMURL, CAFile string
+	// certificate, which the proxy's certificate for every host chains to. MetadataHost is the
+	// metadata stand's host and port, a client's GCE_METADATA_HOST.
+	BrokerURL, ProxyURL, IAMURL, CAFile, MetadataHost string
 
 	t        testing.TB
 	ca       *x509.Certificate
@@ -120,6 +121,15 @@ type grant struct {
 // broker maps account to WriterService.
 func NewRig(t testing.TB, account string) *Rig {
 	t.Helper()
+	r := NewProcessRig(t, account)
+	t.Setenv(metadataHostVar, r.MetadataHost)
+	return r
+}
+
+// NewProcessRig is NewRig for a client that runs in a process of its own, which is handed
+// GCE_METADATA_HOST=MetadataHost: it sets no variable of the test's, so a parallel test may call it.
+func NewProcessRig(t testing.TB, account string) *Rig {
+	t.Helper()
 	r := &Rig{
 		t:           t,
 		upstream:    map[string]http.Handler{},
@@ -135,7 +145,6 @@ func NewRig(t testing.TB, account string) *Rig {
 	r.makeAuthority()
 	metadata := httptest.NewServer(http.HandlerFunc(r.serveMetadata))
 	testcleanup.Add(t, metadata.Close)
-	t.Setenv(metadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
 	iam := httptest.NewServer(http.HandlerFunc(r.serveIAM))
 	testcleanup.Add(t, iam.Close)
 	broker := httptest.NewServer(http.HandlerFunc(r.serveBroker))
@@ -143,10 +152,12 @@ func NewRig(t testing.TB, account string) *Rig {
 	proxy := httptest.NewServer(http.HandlerFunc(r.serveProxy))
 	testcleanup.Add(t, proxy.Close)
 	r.IAMURL, r.BrokerURL, r.ProxyURL = iam.URL, broker.URL, proxy.URL
+	r.MetadataHost = strings.TrimPrefix(metadata.URL, "http://")
 	return r
 }
 
-// Upstream makes the proxy carry each request for host to handler, after its swap.
+// Upstream makes the proxy carry each request for host to handler, after its swap: host is the
+// name a CONNECT opens a tunnel to, or the host and port of a plain-HTTP origin.
 func (r *Rig) Upstream(host string, handler http.Handler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -513,13 +524,19 @@ func (r *Rig) serveRelease(w http.ResponseWriter, req *http.Request) {
 // serveProxy is the airlock proxy: a CONNECT whose Proxy-Authorization password is a live
 // placeholder, answered with the authority's certificate for the host it names, and each request
 // inside it carried to that host's upstream with the placeholder in its Authorization swapped for
-// the grant's token. A request that carries no placeholder, or another grant's, is refused.
+// the grant's token. A plain-HTTP request in absolute form, which a client sends a proxy for an
+// http origin, is carried to that origin's upstream the same way (servePlain). A request that
+// carries no placeholder, or another grant's, is refused.
 func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	password := proxyPassword(req.Header.Get("Proxy-Authorization"))
 	tunnel := r.placeholderGrant(password)
+	if tunnel != nil && req.Method != http.MethodConnect && req.URL.IsAbs() {
+		r.servePlain(w, req, tunnel)
+		return
+	}
 	if req.Method != http.MethodConnect || tunnel == nil {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="airlock"`)
-		http.Error(w, "this port takes a CONNECT with a placeholder of a live grant", http.StatusProxyAuthRequired)
+		http.Error(w, "this port takes a CONNECT, or an absolute-form request, with a placeholder of a live grant", http.StatusProxyAuthRequired)
 		return
 	}
 	host, _, err := net.SplitHostPort(req.Host)
@@ -571,6 +588,29 @@ func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+}
+
+// servePlain carries one plain-HTTP request through the proxy to the upstream of its URL's host
+// and port, with g's placeholder in its Authorization swapped for g's token.
+func (r *Rig) servePlain(w http.ResponseWriter, req *http.Request, g *grant) {
+	r.mu.Lock()
+	upstream := r.upstream[req.URL.Host]
+	r.mu.Unlock()
+	if upstream == nil {
+		http.Error(w, "this proxy carries no request for "+req.URL.Host, http.StatusForbidden)
+		return
+	}
+	inner := req.Clone(req.Context())
+	inner.Header.Del("Proxy-Authorization")
+	inner.RequestURI = req.URL.RequestURI()
+	if !r.swap(inner, g) {
+		http.Error(w, "the request carries no placeholder of the grant it is admitted with", http.StatusForbidden)
+		return
+	}
+	r.mu.Lock()
+	r.seen = append(r.seen, Seen{Method: inner.Method, Host: req.URL.Host, Path: inner.URL.Path, Profile: g.profile})
+	r.mu.Unlock()
+	upstream.ServeHTTP(w, inner)
 }
 
 // swap puts g's token where its placeholder is in req's Authorization: a bearer or token scheme,

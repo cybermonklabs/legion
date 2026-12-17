@@ -13,10 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,7 +39,7 @@ var (
 )
 
 // brokerBoot is a boot whose merge bot runs brokerBotRepo in mode and takes its profiles from rig.
-func brokerBoot(rig *brokertokenstest.Rig, mode string) bootConfig {
+func brokerBoot(rig *accountsessiontest.Rig, mode string) bootConfig {
 	return bootConfig{
 		GitHubAPIBase:      "https://" + brokerGitHubHost,
 		MergeBotModes:      mergebot.Modes{brokerBotRepo: mode},
@@ -60,7 +60,7 @@ func brokerApp(t *testing.T) *auth.AppConfig {
 // the token the proxy swapped in for the grant's placeholder, which names the profile it was
 // issued for (Rig.TokenProfile).
 type brokerGitHub struct {
-	rig   *brokertokenstest.Rig
+	rig   *accountsessiontest.Rig
 	mu    sync.Mutex
 	calls []brokerCall
 }
@@ -69,7 +69,7 @@ type brokerGitHub struct {
 // profile of the token it carried, "" for a token the broker did not issue.
 type brokerCall struct{ what, profile string }
 
-func newBrokerGitHub(rig *brokertokenstest.Rig) *brokerGitHub {
+func newBrokerGitHub(rig *accountsessiontest.Rig) *brokerGitHub {
 	g := &brokerGitHub{rig: rig}
 	rig.Upstream(brokerGitHubHost, g)
 	return g
@@ -135,7 +135,7 @@ func (g *brokerGitHub) last() brokerCall {
 // the one session of the service dispatch-writer. The control: a bot built with no broker writes
 // nothing and refuses every access.
 func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
-	rig := brokertokenstest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	github := newBrokerGitHub(rig)
 	boot := brokerBoot(rig, mergebot.ModeLand)
 	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
@@ -202,8 +202,8 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	requests := rig.Requests()
 	asked := map[string]bool{}
 	for _, request := range requests {
-		if len(request.Profiles) != 1 || request.Service != brokertokenstest.WriterService || request.Enrollment != requests[0].Enrollment {
-			t.Fatalf("request %+v; want one profile from the one session of %s", request, brokertokenstest.WriterService)
+		if len(request.Profiles) != 1 || request.Service != accountsessiontest.WriterService || request.Enrollment != requests[0].Enrollment {
+			t.Fatalf("request %+v; want one profile from the one session of %s", request, accountsessiontest.WriterService)
 		}
 		asked[request.Profiles[0]] = true
 	}
@@ -236,7 +236,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 		}
 		for _, refused := range mergeBotEveryProfile {
 			t.Run(mode+"/"+refused, func(t *testing.T) {
-				rig := brokertokenstest.NewRig(t, brokertokens.Account)
+				rig := accountsessiontest.NewRig(t, brokertokens.Account)
 				rig.GitHub(brokerGitHubHost)
 				rig.Refuse(refused, "requester-not-listed")
 				var logged logtest.Buffer
@@ -271,7 +271,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	})
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode+" asks nothing", func(t *testing.T) {
-			rig := brokertokenstest.NewRig(t, brokertokens.Account)
+			rig := accountsessiontest.NewRig(t, brokertokens.Account)
 			writer, err := openMergeBotWriter(t.Context(), brokerBoot(rig, mode), brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
 				t.Fatalf("%s mode opened %+v, %v after %d trades; want no writer and no trade", mode, writer, err, rig.Trades())
