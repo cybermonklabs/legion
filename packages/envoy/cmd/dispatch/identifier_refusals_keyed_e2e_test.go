@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -736,22 +735,20 @@ func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierR
 // graph_nodes and graph_tuples rows that the refused request did not write. Every process ticks
 // each docs.BlockIndexReconcileInterval, so a set still owed after two ticks is a backfill that
 // fails, not one that is slow. While one build serves the database, the step stops reading what
-// it owes once a read finds nothing, so nothing would write and nothing is waited for.
+// it owes once a read finds nothing, so nothing would write and nothing is waited for. Builds are
+// counted as each server counts them (identifierLiveBuildsSQL), not through this binary's
+// processes.Live.
 func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *identifierRoleStack) {
 	t.Helper()
 	ctx := context.Background()
 	began := time.Now()
 	testwait.Until(t, label+": the decisions step to owe no node on "+target.Role+"'s database", func() (string, bool) {
-		live, err := processes.Live(ctx, target.Pool)
-		if err != nil {
-			t.Fatalf("%s: read the live processes on %s's database: %v", label, target.Role, err)
+		var builds int
+		if err := target.Pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
+			t.Fatalf("%s: read the builds live on %s's database: %v", label, target.Role, err)
 		}
-		builds := map[string]bool{}
-		for _, process := range live {
-			builds[process.Commit] = true
-		}
-		if len(builds) < 2 {
-			return fmt.Sprintf("%d build(s) live", len(builds)), true
+		if builds < 2 {
+			return fmt.Sprintf("%d build(s) live", builds), true
 		}
 		owed, err := graphcensus.AsksOwed(ctx, s.storeOf(t, target))
 		if err != nil {
@@ -763,8 +760,56 @@ func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *
 		if waited := time.Since(began); waited > 2*docs.BlockIndexReconcileInterval+15*time.Second {
 			t.Fatalf("%s: the decisions step still owes nodes on %s's database after %s, two of its ticks", label, target.Role, waited.Round(time.Second))
 		}
-		return fmt.Sprintf("%d builds live, nodes owed", len(builds)), false
+		return fmt.Sprintf("%d builds live, nodes owed", builds), false
 	})
+}
+
+// identifierServerLiveWindow is the live window of each server process a stack starts: three of
+// its heartbeats (processes.LiveWindow = 3 * boot.ProcessHeartbeat, startup_preflight.go:42-44 at
+// W 6cece6d2, B b8d58194 and H), its heartbeat being identifierProcessHeartbeat under the quiet
+// schedule (identifierQuietBackground). A test binary's processes.LiveWindow keeps its 15 s default,
+// inside which a server heartbeating every 5 minutes is seldom listed.
+const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
+
+// identifierLiveBuildsSQL counts the builds whose server processes heartbeated within the window
+// $1 (in seconds), each commit one build and every empty commit together one, as each server's
+// decisions step reads another build live through processes.Live's selectLive
+// (processes.go:181-189) and anotherBuildLive (docs/decision_step.go:668-680 at H).
+const identifierLiveBuildsSQL = `select count(distinct coalesce(commit, '')) from server_processes where heartbeat_at > now() - make_interval(secs => $1)`
+
+// TestIdentifierLiveBuildsCountsTheServersOwnWindow holds awaitNodeBackfill's count of the builds
+// live (identifierLiveBuildsSQL) to the window each server reads another build live in
+// (identifierServerLiveWindow): two builds whose processes last heartbeated four minutes ago, inside
+// one heartbeat of the quiet schedule, count as two, as the servers' decisions steps count them; a
+// process past three heartbeats counts as none, and every empty commit counts as one build.
+func TestIdentifierLiveBuildsCountsTheServersOwnWindow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the settle's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	for _, c := range []struct {
+		name  string
+		rows  string
+		count int
+	}{
+		{"two builds four minutes after their last beat", `('commit-h', now() - interval '4 minutes'), ('commit-b', now() - interval '4 minutes')`, 2},
+		{"one of them past three beats", `('commit-h', now() - interval '4 minutes'), ('commit-b', now() - interval '16 minutes')`, 1},
+		{"two unstamped processes", `('', now() - interval '1 minute'), (null, now() - interval '1 minute')`, 1},
+	} {
+		if _, err := pool.Exec(ctx, `drop table if exists server_processes; create table server_processes (commit text, heartbeat_at timestamptz); insert into server_processes values `+c.rows); err != nil {
+			t.Fatalf("%s: seed the process registry: %v", c.name, err)
+		}
+		var builds int
+		if err := pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if builds != c.count {
+			t.Errorf("%s: counted %d builds, want %d", c.name, builds, c.count)
+		}
+	}
 }
 
 func (s *famKeyedSettler) storeOf(t *testing.T, stack *identifierRoleStack) *store.Store {
