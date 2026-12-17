@@ -208,14 +208,15 @@ const (
 	JournalStopTarget JournalKind = "stop_target"
 	// JournalHeld is a line the bridge holds behind an input Claude Code has not decided, whose
 	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID,
-	// DispatchMessageID, Line, its exact frame, and ReceiptRequired, its take_receipts mark. A
-	// marked line, an agent's with no DispatchMessageID among them, is saved with its undecided
-	// mark before it is answered undecided; the line of claude-envoy 7.3.0 to 10.0.6 of a person's
-	// Send, which has no undecided handling of its own, is saved before it is refused. The next
-	// bridge hands Line over once, in record order, where no handover of its attempt and no
-	// withdrawn record of its message follows. A rewrite drops it with its settled attempt, and
-	// once a withdrawn record names its message, unless its attempt still waits on a receipt line
-	// (receiptsOwed).
+	// DispatchMessageID, Line, its exact frame, ReceiptRequired, its take_receipts mark, and
+	// HandoffRecord, its handoff_record mark. A marked line, an agent's with no DispatchMessageID
+	// among them, is saved with its undecided mark before it is answered undecided; the line of
+	// claude-envoy 7.3.0 to 10.0.6 of a person's Send, which has no undecided handling of its own,
+	// is saved before it is refused. The next bridge hands Line over once, in record order, where no
+	// handover of its attempt and no withdrawn record of its message follows, and asks first for the
+	// handoff record of a line marked handoff_record, as this bridge would have. A rewrite drops it
+	// with its settled attempt, and once a withdrawn record names its message, unless its attempt
+	// still waits on a receipt line (receiptsOwed).
 	JournalHeld JournalKind = "held"
 	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of a directory
 	// above it (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
@@ -320,6 +321,7 @@ type JournalRecord struct {
 	DispatchMessageID string           `json:"message,omitempty"`
 	Line              []byte           `json:"line,omitempty"`
 	ReceiptRequired   bool             `json:"receipt_required,omitempty"`
+	HandoffRecord     bool             `json:"handoff_record,omitempty"`
 	ClaudePID         int              `json:"claude_pid,omitempty"`
 	ClaudeStart       string           `json:"claude_start,omitempty"`
 	ClaudeVersion     string           `json:"claude_version,omitempty"`
