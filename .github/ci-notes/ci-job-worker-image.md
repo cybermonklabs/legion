@@ -399,7 +399,8 @@ A run on main of any trigger runs main's own copy of its workflow file, and main
 This repository's workflows have no `repository_dispatch`, `delete`, `registry_package` or `page_build` trigger, and every `cache-mode` they declare is `none`, so private-names.yaml (`pull_request_target`), image-candidate.yaml and quality-report-post.yaml (`workflow_run`) write nothing there.
 A branch's run saves into its own branch's scope, which no other ref restores.
 
-The leg whose part holds the target restores the key `worker-image-cache-digest` with the restore key `worker-image-cache-digest-`, so it takes the newest entry of the family.
+Every `test-x86_64` leg that runs a test restores the key `worker-image-cache-digest` with the restore key `worker-image-cache-digest-`, so it takes the newest entry of the family.
+The entry is one line, so a leg restores it with no gate on its part, which ci-leg.sh and its tests would have to carry.
 A restore looks in the run's own ref first and then in main's.
 A merge group's ref, the merge bot's staging ref and main hold only entries their own runs saved, from the tree the run tests, and no workflow saves this family off main, so a merge group reads main's.
 The leg's next step passes the file on as WORKER_IMAGE_CACHE_DIGEST only if it is one sha256 digest, and the target inherits it.

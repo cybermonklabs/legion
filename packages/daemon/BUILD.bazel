@@ -45,7 +45,7 @@ rig_binaries(
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
 # data hold only files the build reads. The build's one cache source is the registry cache that
 # worker-image.yaml's build writes on main, read at the digest that build saved under main's
-# Actions cache scope and never by a tag: the leg that holds this target restores that digest into
+# Actions cache scope and never by a tag: a test-x86_64 leg restores that digest into
 # WORKER_IMAGE_CACHE_DIGEST, which the target inherits and the wrapper names as
 # `--cache-from type=registry,ref=ghcr.io/cybermonklabs/legion/worker-image-cache@<digest>`, a
 # public package it pulls with no login; with no digest, every step builds. merge-group-placement:

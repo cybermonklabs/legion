@@ -3,8 +3,7 @@
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
 #     install and setup steps skip on, and empty=false otherwise; uv and docker-plugin true only
 #     where the entry's env_inherit holds that tool's variable whole, and no output for Claude Code
-#     or Codex, which no leg installs; worker-image-cache true only for a part that holds
-#     //packages/daemon:worker_image; the
+#     or Codex, which no leg installs; the
 #     leg numbers the manifest gives accepted and one it does not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
@@ -1601,7 +1600,6 @@ check "writes empty=true, which every restore, install and setup step of ci.yaml
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
-check "writes worker-image-cache=false" "$(has "$(cat "$temp/output")" "worker-image-cache=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
 
@@ -1622,18 +1620,6 @@ check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
 check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
-
-new_case "restores names worker-image-cache for a part that holds the worker image target"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/daemon:worker_image"]'
-GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
-check "exits 0" "$(is "$status" 0)"
-check "writes worker-image-cache=true" "$(has "$(cat "$temp/output")" "worker-image-cache=true")"
-check "says so" "$(contains "$out" "worker-image-cache=true")"
-check "runs no Bazel command" "$(is "$calls" "")"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/daemon:worker_image_build", "//packages/envoy:worker_image", "//packages/daemon:worker_image_extra"]'
-GITHUB_OUTPUT="$temp/output-near" leg restores test-x86_64 1
-check "writes worker-image-cache=false for near names" "$(has "$(cat "$temp/output-near")" "worker-image-cache=false")"
-check "writes no worker-image-cache=true for them" "$(is "$(has "$(cat "$temp/output-near")" "worker-image-cache=true")" false)"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses
