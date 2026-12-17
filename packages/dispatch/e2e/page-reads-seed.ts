@@ -203,7 +203,7 @@ function creatorOf(number: number): Actor {
       host: `dev-box-${wordsOf(12, number)}-${number % 17}`,
       machine: `machine-${wordsOf(16, number + 1)}-${number % 23}`,
       pane: `%${number % 97}`,
-      session_title: wordsOf(200, number + 3),
+      session_title: wordsOf(260, number + 3),
       tmux: `load-${wordsOf(12, number + 2)}-${number % 31}`,
     },
     proven: true,
