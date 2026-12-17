@@ -65,7 +65,9 @@
       "Cores.Workflow.StartRunOnce",
       "Cores.Workflow.Faults.HandOffOpensRun",
       "Cores.Workflow.SettleRerun",
-      "Cores.Workflow.Faults.RerunWithdrawsOwe"
+      "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "Cores.Workflow.MergedNeverBackStep",
+      "Cores.Workflow.Faults.MergedSentBack"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5356,6 +5358,46 @@
       "name": "Workflow.Faults.MergedRejection.copy_keeps",
       "module": "Cores.Workflow.Faults.MergedRejection",
       "test": "TestLean_Faults_MergedRejection_copy_keeps"
+    },
+    {
+      "name": "Workflow.step_merged_never_back",
+      "module": "Cores.Workflow.MergedNeverBackStep",
+      "test": "TestLean_step_merged_never_back"
+    },
+    {
+      "name": "Workflow.run_merged_never_back",
+      "module": "Cores.Workflow.MergedNeverBackStep",
+      "test": "TestLean_run_merged_never_back"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.returns_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_returns_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.copy_keeps_own",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_copy_keeps_own"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.rejoins_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_rejoins_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.copy_keeps_stale",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_copy_keeps_stale"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.drops_fires",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_drops_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergedSentBack.copy_refuses_main",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "test": "TestLean_Faults_MergedSentBack_copy_refuses_main"
     }
   ],
   "faults": [
@@ -7035,6 +7077,36 @@
       "test": "TestLean_Faults_MergedStands_refutes_pull_request",
       "valid": "Workflow.Faults.MergedStands.controls",
       "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "returns-merged",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBack.returns_refuted",
+      "test": "TestLean_Faults_MergedSentBack_returns_refuted",
+      "valid": "Workflow.Faults.MergedSentBack.control",
+      "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "rejoins-merged",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBack.rejoins_refuted",
+      "test": "TestLean_Faults_MergedSentBack_rejoins_refuted",
+      "valid": "Workflow.Faults.MergedSentBack.control",
+      "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "drops-main-failure",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedSentBack",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedSentBack.drops_refuted",
+      "test": "TestLean_Faults_MergedSentBack_drops_refuted",
+      "valid": "Workflow.Faults.MergedSentBack.control",
+      "valid_test": "TestLean_Faults_MergedSentBack_control"
     }
   ]
 }
