@@ -40,7 +40,7 @@ func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T)
 	omp := writeAnswerExecutable(t, t.TempDir(), "omp", "echo started > "+shellprefix.Literal(marker)+"\nexit 23\n")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.environ = append(answersEnvironment(t), "PATH="+filepath.Dir(probe), "LEGION_OMP_PATH="+omp, kubernetesServiceHost+"=fixture", leakguard.TagVariable+"="+leakCheckTag)
+	o.environ = append(answersEnvironment(t, cfg.StateDir), "PATH="+filepath.Dir(probe), "LEGION_OMP_PATH="+omp, kubernetesServiceHost+"=fixture", leakguard.TagVariable+"="+leakCheckTag)
 	o.probe = func(context.Context, runtime.Runtime) (bootprobe.ImageReport, error) {
 		return bootprobe.ImageReport{OmpVersion: fixtureOMPVersion}, nil
 	}

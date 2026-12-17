@@ -126,14 +126,16 @@ func bootHeartbeat(t *testing.T, writes *registryWrites, cfg config.Config) (ans
 
 // answersEnvironment is a daemon environment for `answers`: a gh of the test's own, a shared public
 // leak check of the test's own, which a tmux daemon's boot resolves for the answer loop's gh tool,
-// and a home of the test's own, so the boot's backfill reads no session of the host's.
-func answersEnvironment(t *testing.T) []string {
+// and a home of the test's own, so the boot's backfill reads no session of the host's. Its PATH
+// leads with the launcher directory under stateDir, as a tmux boot requires
+// (tmux.CheckLauncherFirst, launcherPath).
+func answersEnvironment(t *testing.T, stateDir string) []string {
 	t.Helper()
 	gh := binary(t, t.TempDir(), "gh")
 	check := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
 	probe, _ := fakeAnswerSystemdRun(t, "echo max; exit")
-	path := filepath.Dir(probe) + string(os.PathListSeparator) + os.Getenv("PATH")
-	return []string{"PATH=" + path, "HOME=" + t.TempDir(), "LEGION_GH_PATH=" + gh, leakguard.CheckVar + "=" + check, "LEGION_OMP_PATH=" + answerOMPFixture(t)}
+	return []string{launcherPath(t, stateDir, filepath.Dir(probe), os.Getenv("PATH")), "HOME=" + t.TempDir(), "LEGION_GH_PATH=" + gh,
+		leakguard.CheckVar + "=" + check, "LEGION_OMP_PATH=" + answerOMPFixture(t)}
 }
 
 // A daemon with `answers` writes each registration to its own Envoy listener's agent registry with
@@ -148,7 +150,7 @@ func TestADaemonWithAnswersWritesItsRegistrationsToTheRegistry(t *testing.T) {
 	rt := fake.NewRuntime()
 	var record built
 	o := fakeRuntime(rt, &record)
-	o.environ = answersEnvironment(t)
+	o.environ = answersEnvironment(t, cfg.StateDir)
 	d := startDaemon(t, cfg, o)
 
 	if bootHeartbeat(t, writes, cfg) {
@@ -324,7 +326,7 @@ func TestADaemonWhoseAnswerLoopRunsSaysItAnswers(t *testing.T) {
 	cfg.Answers.RoutesFile = answerRoutesFile(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.environ = answersEnvironment(t)
+	o.environ = answersEnvironment(t, cfg.StateDir)
 	startDaemon(t, cfg, o)
 
 	if !bootHeartbeat(t, writes, cfg) {

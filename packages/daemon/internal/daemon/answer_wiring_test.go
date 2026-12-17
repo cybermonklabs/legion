@@ -264,7 +264,7 @@ func TestADaemonWhoseOhMyPiIsNotTheAgentsReleaseOffersNoAnswerLoop(t *testing.T)
 	writes := registryListener(t, &cfg)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.environ = append(answersEnvironment(t), leakguard.TagVariable+"="+leakCheckTag)
+	o.environ = append(answersEnvironment(t, cfg.StateDir), leakguard.TagVariable+"="+leakCheckTag)
 	const agents = "99.8.7-image"
 	o.probe = func(context.Context, runtime.Runtime) (bootprobe.ImageReport, error) {
 		return bootprobe.ImageReport{OmpVersion: agents}, nil

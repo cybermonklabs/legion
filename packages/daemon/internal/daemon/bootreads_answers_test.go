@@ -15,9 +15,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
+
+// launcherPath is PATH=, the launcher directory under stateDir first, as a tmux boot refuses any
+// other (tmux.CheckLauncherFirst), then dirs, then a directory of the test's own that holds only a
+// tmux: a boot resolves its tools, tmux among them, on the entries past the launcher directory.
+func launcherPath(t *testing.T, stateDir string, dirs ...string) string {
+	t.Helper()
+	tmuxDir := t.TempDir()
+	executable(t, tmuxDir, "tmux")
+	entries := append(append([]string{workerbin.LauncherDir(stateDir)}, dirs...), tmuxDir)
+	return "PATH=" + strings.Join(entries, string(filepath.ListSeparator))
+}
 
 // conversationsDSN is the conversation store's URL a test's answers.conversation_store.dsn_file
 // holds, with no password: the push's leak check refuses a URL that carries one.
@@ -96,13 +108,13 @@ func TestATmuxDaemonWithAnswersResolvesGHWithOrWithoutARepository(t *testing.T) 
 	cfg := testConfig(t)
 	cfg.Answers = answersConfig(marker, "")
 	empty := t.TempDir()
-	if _, err := readBoot(cfg, []string{"PATH=" + empty}, os.Getenv, false, thisHost(), quietLogger()); err == nil || !strings.HasPrefix(err.Error(), "answers needs gh on the daemon's host") {
+	if _, err := readBoot(cfg, []string{launcherPath(t, cfg.StateDir, empty)}, os.Getenv, false, thisHost(), quietLogger()); err == nil || !strings.HasPrefix(err.Error(), "answers needs gh on the daemon's host") {
 		t.Fatalf("readBoot with answers and no gh = %v, want the refusal naming gh", err)
 	}
 	onPath := t.TempDir()
 	gh := binary(t, onPath, "gh")
 	leakguardtest.Write(t, onPath, leakguardtest.Passes)
-	reads, err := readBoot(cfg, []string{"PATH=" + onPath}, os.Getenv, false, thisHost(), quietLogger())
+	reads, err := readBoot(cfg, []string{launcherPath(t, cfg.StateDir, onPath)}, os.Getenv, false, thisHost(), quietLogger())
 	if err != nil {
 		t.Fatalf("readBoot with answers and gh on PATH: %v", err)
 	}
@@ -113,7 +125,7 @@ func TestATmuxDaemonWithAnswersResolvesGHWithOrWithoutARepository(t *testing.T) 
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	executable(t, onPath, "git")
 	fakeJJ(t, onPath, currentJJ)
-	if reads, err = readBoot(cfg, []string{"PATH=" + onPath}, os.Getenv, false, thisHost(), quietLogger()); err != nil {
+	if reads, err = readBoot(cfg, []string{launcherPath(t, cfg.StateDir, onPath)}, os.Getenv, false, thisHost(), quietLogger()); err != nil {
 		t.Fatalf("readBoot with answers and a repository: %v", err)
 	}
 	if reads.answers.gh != reads.tmux.tools["gh"] || reads.answers.gh != gh {
@@ -177,10 +189,10 @@ func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
 	onPath := t.TempDir()
 	binary(t, onPath, "gh")
 	leakguardtest.Write(t, onPath, leakguardtest.Passes)
-	environ := []string{"PATH=" + onPath}
 	file := dsnFileOf(t, conversationsDSN+"\n")
 	cfg := testConfig(t)
 	cfg.Runtime.Tmux = &config.Tmux{SessionDSNFile: file}
+	environ := []string{launcherPath(t, cfg.StateDir, onPath)}
 
 	reads, err := readBoot(cfg, environ, os.Getenv, false, thisHost(), quietLogger())
 	if err != nil {
@@ -226,7 +238,8 @@ func TestPostgresAndFilesAnswerLoopsGetNoLookupURLAndKeepTheEngineDSNFile(t *tes
 		t.Parallel()
 		cfg := testConfig(t)
 		cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
-		reads, err := readBoot(cfg, environ, os.Getenv, false, thisHost(), quietLogger())
+		reads, err := readBoot(cfg, []string{launcherPath(t, cfg.StateDir, onPath), "LEGION_GH_PATH=" + gh, leakguard.TagVariable + "=" + leakCheckTag},
+			os.Getenv, false, thisHost(), quietLogger())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,7 +309,7 @@ func TestTheTmuxBootGateChecksTheSessionDatabase(t *testing.T) {
 // naming the key and the file in pgdsn.Refusal's words; no refusal carries what the file holds.
 func TestBootRefusesATmuxSessionDSNFileWithNoURL(t *testing.T) {
 	t.Parallel()
-	environ := []string{"PATH=" + t.TempDir()}
+	empty := t.TempDir()
 	missing := filepath.Join(t.TempDir(), "absent")
 	notAURL := dsnFileOf(t, "host=sessions.internal.example password=fixture-keyword-password\n")
 	blank := dsnFileOf(t, "\n")
@@ -311,7 +324,7 @@ func TestBootRefusesATmuxSessionDSNFileWithNoURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.Runtime.Tmux = &config.Tmux{SessionDSNFile: tc.file}
-			_, err := readBoot(cfg, environ, os.Getenv, false, thisHost(), quietLogger())
+			_, err := readBoot(cfg, []string{launcherPath(t, cfg.StateDir, empty)}, os.Getenv, false, thisHost(), quietLogger())
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || carriesWhatTheFileHolds(err) {
 				t.Fatalf("readBoot = %v, want a refusal starting %q that carries nothing the file holds", err, tc.want)
 			}
@@ -330,7 +343,7 @@ func TestATmuxDaemonWithAnswersRefusesToStartWithoutALeakCheck(t *testing.T) {
 	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
 	onPath, home := t.TempDir(), t.TempDir()
 	binary(t, onPath, "gh")
-	noCheck := []string{"PATH=" + onPath, "HOME=" + home}
+	noCheck := []string{launcherPath(t, cfg.StateDir, onPath), "HOME=" + home}
 	pointer := filepath.Join(home, ".config", "public-leak-check", "path")
 	want := "answers needs the shared public leak check on the daemon's host, which the answer loop's gh tool runs before every call, and none was found: " +
 		"PUBLIC_LEAK_CHECK names none, public-leak-check.sh is on no PATH entry, and the pointer file " + pointer + " could not be read: " +
@@ -355,7 +368,7 @@ func TestATmuxDaemonWithAnswersRefusesToStartWithoutALeakCheck(t *testing.T) {
 		want string
 	}{
 		{"PUBLIC_LEAK_CHECK", append(slices.Clone(noCheck), leakguard.CheckVar+"="+named), named},
-		{"public-leak-check.sh on PATH", []string{"PATH=" + onPath + string(filepath.ListSeparator) + checkDir, "HOME=" + home}, onCheckPath},
+		{"public-leak-check.sh on PATH", []string{launcherPath(t, cfg.StateDir, onPath, checkDir), "HOME=" + home}, onCheckPath},
 		{"the pointer file", noCheck, pointed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
