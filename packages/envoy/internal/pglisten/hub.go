@@ -244,7 +244,7 @@ func (h *Hub) dialing(interrupt func()) []string {
 	defer h.mu.Unlock()
 	h.interrupt = interrupt
 	h.dialed = hubMarks{channels: len(h.channels), wakes: len(h.wakes), connected: len(h.connected)}
-	return h.channels[:len(h.channels):len(h.channels)]
+	return slices.Clip(h.channels)
 }
 
 // channelNames is every channel registered so far, for the listener's log line.
@@ -260,8 +260,8 @@ func (h *Hub) channelNames() []string {
 func (h *Hub) onConnected() {
 	h.established = true
 	h.mu.Lock()
-	connected := h.connected[:h.dialed.connected:h.dialed.connected]
-	wakes := h.wakes[:h.dialed.wakes:h.dialed.wakes]
+	connected := slices.Clip(h.connected[:h.dialed.connected])
+	wakes := slices.Clip(h.wakes[:h.dialed.wakes])
 	h.mu.Unlock()
 	h.listened, h.signalled, h.ran = h.dialed.channels, h.dialed.wakes, h.dialed.connected
 	for _, callback := range connected {
@@ -280,9 +280,9 @@ func (h *Hub) onConnected() {
 func (h *Hub) catchUp(interrupt func(), listen func(channels []string) error) error {
 	h.mu.Lock()
 	h.interrupt = interrupt
-	channels := h.channels[h.listened:len(h.channels):len(h.channels)]
-	wakes := h.wakes[h.signalled:len(h.wakes):len(h.wakes)]
-	connected := h.connected[h.ran:len(h.connected):len(h.connected)]
+	channels := slices.Clip(h.channels[h.listened:])
+	wakes := slices.Clip(h.wakes[h.signalled:])
+	connected := slices.Clip(h.connected[h.ran:])
 	h.mu.Unlock()
 	if len(channels) > 0 {
 		if err := listen(channels); err != nil {
@@ -326,7 +326,7 @@ func (h *Hub) lost() {
 	}
 	h.established = false
 	h.mu.Lock()
-	disconnected := h.disconnected[:len(h.disconnected):len(h.disconnected)]
+	disconnected := slices.Clip(h.disconnected)
 	h.mu.Unlock()
 	for _, callback := range disconnected {
 		callback()
