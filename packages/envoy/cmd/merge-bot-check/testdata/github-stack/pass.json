@@ -1,0 +1,125 @@
+{
+  "repo": "acme/spike",
+  "layers": 3,
+  "last_group_differs": false,
+  "no_wait": false,
+  "ruleset": {
+    "id": 12331919,
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {"context": "pr-title", "integration_id": 15368},
+            {"context": "merge-bot", "integration_id": 5341240}
+          ]
+        }
+      },
+      {
+        "type": "merge_queue",
+        "parameters": {
+          "max_entries_to_build": 50,
+          "max_entries_to_merge": 50,
+          "grouping_strategy": "HEADGREEN",
+          "merge_method": "SQUASH",
+          "min_entries_to_merge": 1,
+          "min_entries_to_merge_wait_minutes": 0,
+          "check_response_timeout_minutes": 180
+        }
+      }
+    ]
+  },
+  "base_sha": "base",
+  "tested_tree": "tested-tree",
+  "stack": [
+    {
+      "number": 1, "node_id": "PR_1", "head": "head-1", "created_at": "2026-12-17T10:00:00Z",
+      "merged_at": "2026-12-17T10:01:40Z", "merge_commit_sha": "squash-1",
+      "enqueue_check": {"id": 101, "name": "merge-bot", "head_sha": "head-1", "conclusion": "success", "completed_at": "2026-12-17T10:00:05Z", "app": {"id": 5341240}},
+      "stack": {"number": 9, "position": 1, "size": 3, "base": {"ref": "main"}}
+    },
+    {
+      "number": 2, "node_id": "PR_2", "head": "head-2", "created_at": "2026-12-17T10:00:01Z",
+      "merged_at": "2026-12-17T10:01:41Z", "merge_commit_sha": "squash-2",
+      "enqueue_check": {"id": 102, "name": "merge-bot", "head_sha": "head-2", "conclusion": "success", "completed_at": "2026-12-17T10:00:05Z", "app": {"id": 5341240}},
+      "stack": {"number": 9, "position": 2, "size": 3, "base": {"ref": "main"}}
+    },
+    {
+      "number": 3, "node_id": "PR_3", "head": "head-3", "created_at": "2026-12-17T10:00:02Z",
+      "merged_at": "2026-12-17T10:01:42Z", "merge_commit_sha": "squash-3",
+      "enqueue_check": {"id": 103, "name": "merge-bot", "head_sha": "head-3", "conclusion": "success", "completed_at": "2026-12-17T10:00:05Z", "app": {"id": 5341240}},
+      "stack": {"number": 9, "position": 3, "size": 3, "base": {"ref": "main"}}
+    }
+  ],
+  "plain": {
+    "number": 4, "node_id": "PR_4", "head": "head-4", "created_at": "2026-12-17T10:00:03Z",
+    "merged_at": "2026-12-17T10:01:43Z", "merge_commit_sha": "squash-4",
+    "enqueue_check": {"id": 104, "name": "merge-bot", "head_sha": "head-4", "conclusion": "success", "completed_at": "2026-12-17T10:00:05Z", "app": {"id": 5341240}}
+  },
+  "merge_async": {
+    "number": 3, "sha": "head-3", "merge_action": "merge_queue",
+    "called_at": "2026-12-17T10:01:00Z", "answered_at": "2026-12-17T10:01:00.400Z",
+    "http_status": 202, "status": "pending", "uuid": "0b6c3f8e-stack", "result": "enqueued"
+  },
+  "queue_reads": [
+    {"at": "2026-12-17T10:01:03Z", "entries": []},
+    {"at": "2026-12-17T10:01:08Z", "entries": [1, 2, 3]},
+    {"at": "2026-12-17T10:01:14Z", "entries": [1, 2, 3, 4]}
+  ],
+  "plain_entered_at": "2026-12-17T10:01:09Z",
+  "groups": [
+    {"head_sha": "group-1", "tree": "part-1", "members": [1], "check_conclusion": "failure", "check_at": "2026-12-17T10:01:20Z"},
+    {"head_sha": "group-2", "tree": "part-2", "members": [1, 2], "check_conclusion": "failure", "check_at": "2026-12-17T10:01:21Z"},
+    {"head_sha": "group-3", "tree": "part-3", "members": [1, 2, 3], "check_conclusion": "failure", "check_at": "2026-12-17T10:01:22Z"},
+    {"head_sha": "group-4", "tree": "tested-tree", "members": [1, 2, 3, 4], "check_conclusion": "success", "check_at": "2026-12-17T10:01:23Z"}
+  ],
+  "final_queue": [],
+  "timeline": [
+    {"number": 1, "head": "head-1", "action": "add", "reason": "", "at": "2026-12-17T10:01:02Z"},
+    {"number": 2, "head": "head-2", "action": "add", "reason": "", "at": "2026-12-17T10:01:02Z"},
+    {"number": 3, "head": "head-3", "action": "add", "reason": "", "at": "2026-12-17T10:01:02Z"},
+    {"number": 4, "head": "head-4", "action": "add", "reason": "", "at": "2026-12-17T10:01:10Z"}
+  ],
+  "merge_commits": [
+    {"sha": "squash-1", "parents": ["base"]},
+    {"sha": "squash-2", "parents": ["squash-1"]},
+    {"sha": "squash-3", "parents": ["squash-2"]},
+    {"sha": "squash-4", "parents": ["squash-3"]}
+  ],
+  "pushed": {
+    "stack": [
+      {
+        "number": 5, "node_id": "PR_5", "head": "head-5", "created_at": "2026-12-17T10:03:00Z", "merged_at": null,
+        "enqueue_check": {"id": 105, "name": "merge-bot", "head_sha": "head-5", "conclusion": "success", "completed_at": "2026-12-17T10:03:05Z", "app": {"id": 5341240}},
+        "stack": {"number": 10, "position": 1, "size": 3, "base": {"ref": "main"}}
+      },
+      {
+        "number": 6, "node_id": "PR_6", "head": "head-6", "created_at": "2026-12-17T10:03:01Z", "merged_at": null,
+        "enqueue_check": {"id": 106, "name": "merge-bot", "head_sha": "head-6", "conclusion": "success", "completed_at": "2026-12-17T10:03:05Z", "app": {"id": 5341240}},
+        "stack": {"number": 10, "position": 2, "size": 3, "base": {"ref": "main"}}
+      },
+      {
+        "number": 7, "node_id": "PR_7", "head": "head-7", "created_at": "2026-12-17T10:03:02Z", "merged_at": null,
+        "enqueue_check": {"id": 107, "name": "merge-bot", "head_sha": "head-7", "conclusion": "success", "completed_at": "2026-12-17T10:03:05Z", "app": {"id": 5341240}},
+        "stack": {"number": 10, "position": 3, "size": 3, "base": {"ref": "main"}}
+      }
+    ],
+    "tested_tree": "pushed-tested-tree",
+    "pushed_head": "head-6-pushed",
+    "pushed_at": "2026-12-17T10:04:00Z",
+    "merge_async": {
+      "number": 7, "sha": "head-7", "merge_action": "merge_queue",
+      "called_at": "2026-12-17T10:04:10Z", "answered_at": "2026-12-17T10:04:10.300Z",
+      "http_status": 202, "status": "pending", "uuid": "7d2e91aa-pushed", "result": "failed",
+      "result_message": "The stack does not have a linear history."
+    },
+    "groups": [],
+    "final_queue": [],
+    "final": [
+      {"number": 5, "node_id": "PR_5", "head": "head-5", "created_at": "2026-12-17T10:03:00Z", "merged_at": null},
+      {"number": 6, "node_id": "PR_6", "head": "head-6-pushed", "created_at": "2026-12-17T10:03:01Z", "merged_at": null},
+      {"number": 7, "node_id": "PR_7", "head": "head-7", "created_at": "2026-12-17T10:03:02Z", "merged_at": null}
+    ]
+  }
+}
