@@ -2537,9 +2537,6 @@ var identifierDeliveryChangeKinds = map[string]func(identifierChangedRow) bool{
 	"session_group": func(row identifierChangedRow) bool {
 		return (row.table == "delivery_session_groups" || row.table == "delivery_session_group_members") && identifierChangeMoves(row, "updated_at")
 	},
-	"settings": func(row identifierChangedRow) bool {
-		return row.table == "delivery_settings" && identifierChangeMoves(row, "last_event_at", "last_reconcile_at", "last_error", "updated_at")
-	},
 }
 
 // identifierChangeMoves reports whether row was inserted or deleted, or moved a column other than
