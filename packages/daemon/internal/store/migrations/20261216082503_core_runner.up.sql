@@ -20,10 +20,10 @@
 -- back takes them off every queued start as well.
 --
 -- core_subjects holds the minted id each open obligation's episode names (migration
--- 20261216082504, core_obligation_tables and core_obligation_points). Dropping core_subjects
+-- 20261216082504's core_obligation_tables, and the outbox's core_point rows). Dropping core_subjects
 -- restarts minted at 0, so this way back must run only once that migration's way back has dropped
--- those tables: never drop core_subjects while an open obligation remains, or a new effect would
--- mint an id the obligation still names.
+-- those tables and deleted those rows: never drop core_subjects while an open obligation remains,
+-- or a new effect would mint an id the obligation still names.
 --
 -- begin;
 -- drop table if exists core_effects;

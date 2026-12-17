@@ -34,7 +34,7 @@ func TestApplyReturnsTheActualComposedEffects(t *testing.T) {
 	if owed != 1 || points != 3 {
 		t.Fatalf("composed output has %d owed tasks and %d table points, want 1 and 3", owed, points)
 	}
-	if n := r.count(`select count(*) from core_obligation_points where core = 'workflow' and project = 'LEGION'`); n != 3 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'core' = 'workflow'`); n != 3 {
 		t.Fatalf("the committed project has %d scheduled points, want 3", n)
 	}
 	if n := r.count(`select count(*) from core_live_obligations where core = 'workflow' and project = 'LEGION'

@@ -23,32 +23,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owed task's obligation deadline is a persisted point, not an in-memory timer: a sweep
-// delivers its work point once, at the delivery bound and not before, and finds it again after a
-// runner restart. This is the composed runner's project-wide point store; the old per-issue
-// deadline left no row for a restarted sweep to find, so the work point never fired.
+// An owed task's obligation deadline is a persisted point, not an in-memory timer: its work point
+// is a core_point row of the outbox, which the lane runs once, at the delivery bound and not
+// before, and which a runner built again finds as it stood. The old per-issue deadline left no
+// row for a restarted runner to find, so the work point never fired.
 func TestTheOwedTasksWorkPointSurvivesRunnerRestart(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	r.apply(report.Key, workflow.NewReport(0, report))
 
-	if n := r.count(`select count(*) from core_obligation_points where core = 'workflow' and project = 'LEGION' and point = 'work'`); n != 1 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'work'`); n != 1 {
 		t.Fatalf("persisted work points after the report = %d, want the owed task's one", n)
 	}
 
 	// The deliver bound is 120s (daemon.DefaultLimits.WorkDeliver); the report applied at the epoch.
 	r.clock.Advance(119 * time.Second)
-	if n, err := r.runner().Sweep(t.Context()); err != nil || n != 0 {
+	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
 		t.Fatalf("before the delivery bound, Sweep = %d, %v; want 0, nil", n, err)
 	}
 	r.clock.Advance(time.Second)
-	if n, err := r.runner().Sweep(t.Context()); err != nil || n != 1 {
+	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 1 {
 		t.Fatalf("at the delivery bound, after a restart, Sweep = %d, %v; want 1, nil", n, err)
 	}
-	if n, err := r.runner().Sweep(t.Context()); err != nil || n != 0 {
+	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
 		t.Fatalf("after the work point was delivered, Sweep = %d, %v; want 0, nil", n, err)
 	}
-	if n := r.count(`select count(*) from core_obligation_points where core = 'workflow' and project = 'LEGION' and point = 'work'`); n != 0 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'work'`); n != 0 {
 		t.Fatalf("persisted work points after delivery = %d, want none", n)
 	}
 }
@@ -68,15 +68,15 @@ func TestDeliveryBeforeTheWorkPointCancelsEveryPoint(t *testing.T) {
 	if owed == 0 {
 		t.Fatal("the report did not owe a task")
 	}
-	if n := r.count(`select count(*) from core_obligation_points where core = $1 and issue = $2`, "workflow", issueKey); n != 3 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and payload->>'core' = $1 and issue = $2`, "workflow", issueKey); n != 3 {
 		t.Fatalf("the owed task has %d persisted points before delivery, want 3", n)
 	}
 	r.apply("delivered", workflow.NewDelivered(0, owed))
-	if n := r.count(`select count(*) from core_obligation_points where core = $1 and issue = $2`, "workflow", issueKey); n != 0 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and payload->>'core' = $1 and issue = $2`, "workflow", issueKey); n != 0 {
 		t.Fatalf("the delivered task has %d persisted points, want none", n)
 	}
 	r.clock.Advance(2 * time.Hour)
-	if n, err := r.runner().Sweep(t.Context()); err != nil || n != 0 {
+	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
 		t.Fatalf("after delivery and restart, Sweep = %d, %v; want 0, nil", n, err)
 	}
 }
@@ -171,9 +171,11 @@ type runnerFault struct {
 	// lose is the write of a runner that loses what the real one keeps, run where the case's runner
 	// would lose it: once the store refused a commit, or as the daemon starts again.
 	lose func(*rig)
-	// resume is the clock the runner started again reads, nil for the rig's.
+	// resume is the clock the daemon started again reads, its runner's and its outbox's, nil for
+	// the rig's.
 	resume func(*rig) corerun.Clock
-	// project is the project whose issues the runner started again owns, "" for the rig's.
+	// project is the project whose issues the daemon started again restarts and whose core_point
+	// rows its outbox runs, "" for the rig's.
 	project string
 	// change, if set, changes the production adapter of each runner the case builds (built), from
 	// its first on.
@@ -181,15 +183,35 @@ type runnerFault struct {
 	// resultLate: the runner holds a result that came back until r after the obligation's
 	// controller point, and applies it then.
 	resultLate bool
-	// sweepClock, if set, is the clock the boot's sweep reads in place of the runner's.
+	// sweepClock, if set, is the clock the boot's outbox and runner read in place of the rig's.
 	sweepClock func(*rig) corerun.Clock
 }
 
-// owning is runner owning the issues of project, as the daemon's runner owns its own project's
-// (internal/daemon/workflow.go, coreRunner and ownsCoreSubject): every project's daemon shares the
-// runner's tables, and each restarts and sweeps only its own issues.
-func owning(runner *workflowRunner, project string) *workflowRunner {
-	return runner.Owning(func(subject string) bool { return claim.KeyOfProject(project, subject) })
+// rigDaemon is a daemon of the rig's database as a case starts it: the runner it builds, the
+// project whose issues it restarts and whose core_point rows its outbox runs, as the daemon's own
+// does (internal/daemon's workflowRuntime.restartCore and ownsCoreSubject, record.Store.DueRows'
+// project scope), and the one clock its runner and its outbox read (workflowRuntime.newOutbox).
+type rigDaemon struct {
+	*workflowRunner
+	r       *rig
+	project string
+	clock   corerun.Clock
+}
+
+// Sweep is the daemon's outbox running the core_point rows of its project due at its clock's now,
+// as the core-point lanes run them (outboxPoints): it answers how many points it applied.
+func (d *rigDaemon) Sweep(context.Context) (int, error) {
+	return d.r.outboxPoints(d.workflowRunner, d.project, d.clock.Now())
+}
+
+// daemonOf is the daemon of project that runs runner on clock.
+func (r *rig) daemonOf(runner *workflowRunner, project string, clock corerun.Clock) *rigDaemon {
+	return &rigDaemon{workflowRunner: runner.WithClock(clock), r: r, project: project, clock: clock}
+}
+
+// daemon is the daemon of the rig's project on a new runner (rig.runner) and the rig's clock.
+func (r *rig) daemon() *rigDaemon {
+	return r.daemonOf(r.runner(), rigProject, r.clock)
 }
 
 type runnerControl struct {
@@ -219,12 +241,12 @@ type runnerControl struct {
 //     the restart's runner time.
 //
 // Each case is a check that answers an error; each control is a runner changed to lose what the
-// real one keeps, which the same check must catch for the reason it names. Each runner owns the
-// rig project's issues, as the daemon's runner owns its own project's (Owning), and the test calls
-// Runner.Sweep at each boot and after each point, as the daemon's sweep does
-// (internal/daemon/workflow.go, sweepCore). It runs no daemon and starts no session, so it shows no
-// turn n after its send, and a repeated start reaches the composed core's apply of its result, not
-// the outbox's start or the supervisor (internal/daemon).
+// real one keeps, which the same check must catch for the reason it names. Each daemon restarts
+// the rig project's issues and runs that project's core_point rows, as the daemon's own does
+// (rigDaemon), and the test runs its outbox's due points (rigDaemon.Sweep, as the outbox's lanes
+// run them) at each boot, the outbox's first sweep, and after each point. It runs no daemon and
+// starts no session, so it shows no turn n after its send, and a repeated start reaches the
+// composed core's apply of its result, not the outbox's start or the supervisor (internal/daemon).
 func TestRunnerKeepsObligations(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -234,7 +256,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 	}{
 		{"a refused commit keeps the obligation", refusedCommitKeeps, []runnerControl{
 			{"the point is taken outside the refused commit",
-				runnerFault{lose: losing(`delete from core_obligation_points where core = 'workflow' and point = 'work'`)}, errObligationMoved},
+				runnerFault{lose: losing(`delete from outbox where kind = 'core_point' and payload->>'point' = 'work'`)}, errObligationMoved},
 		}},
 		{"a restart between an effect and its result keeps the obligation", restartKeepsUnknownEffect, []runnerControl{
 			{"the restart drops the kept effect whose result is unknown",
@@ -243,9 +265,9 @@ func TestRunnerKeepsObligations(t *testing.T) {
 				runnerFault{lose: losing(`delete from outbox where kind = 'supervise' and payload->>'owedEffect' is not null`)}, errStartDropped},
 		}},
 		{"downtime across a point keeps the obligation", downtimeKeeps, []runnerControl{
-			{"the restart loses the points", runnerFault{lose: losing(`delete from core_obligation_points where core = 'workflow'`)}, errPointMissed},
+			{"the restart loses the points", runnerFault{lose: losing(`delete from outbox where kind = 'core_point'`)}, errPointMissed},
 			{"the restart does not count the downtime", runnerFault{resume: resumeAtLastApply}, errPointMissed},
-			{"the restarted runner owns another project's issues", runnerFault{project: "OTHER"}, errNotOwned},
+			{"the restarted daemon is another project's", runnerFault{project: "OTHER"}, errNotOwned},
 		}},
 		{"a start at the end of its stage keeps the obligation", startAtTheEndOfItsStage, []runnerControl{
 			{"the runner drops the start's result", runnerFault{change: dropsResults}, errNotOnce},
@@ -305,11 +327,13 @@ func TestRunnerKeepsObligations(t *testing.T) {
 
 // refusedCommitKeeps is the refused commit: the work point's event, r after the work point, whose
 // commit the store refuses once the whole apply ran. The refused commit changes nothing of the
-// obligation, and the runner's next sweep, its retry, applies the event once: the core's step, then
-// the owner told. f.lose runs once the store refused the commit.
+// obligation, and the lane's retry of the point's row, due on the outbox's own backoff after the
+// failed run (fault.Backoff, decision D8 of INFRA-3570's plan for the runner's due times), applies
+// the event once, at its own runner time: the core's step, then the owner told. f.lose runs once
+// the store refused the commit.
 func refusedCommitKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
-	runner := owning(r.runner(), rigProject)
+	runner := r.daemon()
 	before := r.holding(id)
 	work := before.point(r.t, composed.PointWork)
 	at := work.Due + limits.Runner
@@ -332,13 +356,15 @@ func refusedCommitKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		return fmt.Errorf("%w: after the refused commit the point's key is spent %d times and the acts queued are %+v; want none",
 			errNotOnce, spent, queued)
 	}
+	retry := at + core.Time(fault.Backoff(0).Milliseconds())
+	r.clock.Set(wall(retry))
 	if n, err := runner.Sweep(r.t.Context()); n != 1 || err != nil {
 		return fmt.Errorf("%w: the retry delivered %d, %v; want the work point", errNotOnce, n, err)
 	}
 	if err := r.holding(id).acted(before, composed.PointWork); err != nil {
 		return fmt.Errorf("after the retry: %w", err)
 	}
-	if err := r.pointApplied(work, at, composed.OwnerNotice); err != nil {
+	if err := r.pointApplied(work, retry, composed.OwnerNotice); err != nil {
 		return fmt.Errorf("%w: %w", errNotOnce, err)
 	}
 	if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
@@ -435,7 +461,7 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		points[2].Due != was.entry.OutagePoint {
 		r.t.Fatalf("the obligation %+v has the points %+v; want its work, controller and outage points", was.entry, points)
 	}
-	runner := owning(r.runner(), rigProject)
+	runner := r.daemon()
 	var want acts
 	for i, p := range points {
 		r.clock.Set(wall(p.Due - limits.Runner))
@@ -494,11 +520,11 @@ var pointActs = map[string]composed.TableEffectKind{
 // apply.
 func opened(r *rig, report workflow.Report) (composed.ID, core.Time) {
 	r.t.Helper()
-	return openedBy(r, r.runner(), report)
+	return openedBy(r, r.daemon(), report)
 }
 
 // openedBy is opened, the report applied by runner.
-func openedBy(r *rig, runner *workflowRunner, report workflow.Report) (composed.ID, core.Time) {
+func openedBy(r *rig, runner *rigDaemon, report workflow.Report) (composed.ID, core.Time) {
 	r.t.Helper()
 	result, err := runner.Apply(r.t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
 	if err != nil {
@@ -519,9 +545,9 @@ func openedBy(r *rig, runner *workflowRunner, report workflow.Report) (composed.
 }
 
 // started is the daemon started again at the rig clock's now: a new store, engine and adapter
-// (rig.adapter) and a new runner of them (built), owning the rig project's issues. f, if set, is a
-// runner that loses at its restart what the real one keeps.
-func (r *rig) started(f *runnerFault) *workflowRunner {
+// (rig.adapter) and a new runner of them (built), of the rig's project. f, if set, is a daemon that
+// loses at its restart what the real one keeps.
+func (r *rig) started(f *runnerFault) *rigDaemon {
 	r.t.Helper()
 	var clock corerun.Clock = r.clock
 	project := rigProject
@@ -537,11 +563,20 @@ func (r *rig) started(f *runnerFault) *workflowRunner {
 	return r.built(f, clock, project)
 }
 
-// boot is the boot of a daemon started again: the core's restart applied to each subject the runner
-// holds, under the boot's key (internal/daemon/workflow.go, restartCore and bootFact), then the
-// boot's sweep (corerun/doc.go, guarantee 3). It answers how many events the sweep delivered.
-func (r *rig) boot(runner *workflowRunner, n int) (int, error) {
-	subjects, err := runner.Subjects(r.t.Context())
+// subjects is each subject of d's runner that is an issue of d's project, the subjects d's boot
+// restarts (internal/daemon's workflowRuntime.restartCore and ownsCoreSubject).
+func (d *rigDaemon) subjects(ctx context.Context) ([]string, error) {
+	subjects, err := d.Subjects(ctx)
+	return slices.DeleteFunc(subjects, func(subject string) bool { return !claim.KeyOfProject(d.project, subject) }), err
+}
+
+// boot is the boot of a daemon started again: the core's restart applied to each subject of its
+// project the runner holds, under the boot's key (internal/daemon/workflow.go, restartCore and
+// bootFact), then its outbox's first sweep, which runs every core_point row of its project that
+// came due while it was down (corerun/doc.go, guarantee 3). It answers how many points that
+// sweep applied.
+func (r *rig) boot(d *rigDaemon, n int) (int, error) {
+	subjects, err := d.subjects(r.t.Context())
 	if err != nil {
 		return 0, err
 	}
@@ -550,11 +585,11 @@ func (r *rig) boot(runner *workflowRunner, n int) (int, error) {
 	}
 	key := fmt.Sprintf("boot:LEGION:%d", n)
 	for _, subject := range subjects {
-		if _, err := runner.Apply(r.t.Context(), subject, key, workflowcore.Event(subject, workflow.NewRestart(0))); err != nil {
+		if _, err := d.Apply(r.t.Context(), subject, key, workflowcore.Event(subject, workflow.NewRestart(0))); err != nil {
 			return 0, fmt.Errorf("apply the restart to %s: %w", subject, err)
 		}
 	}
-	return runner.Sweep(r.t.Context())
+	return d.Sweep(r.t.Context())
 }
 
 // claim is the outbox lane's claim of row id at now, the send of what it holds (record.Store.ClaimRow,
@@ -727,7 +762,7 @@ type obligationPoint struct {
 	Point string
 }
 
-// key is the key the runner's sweep applies p's event under (corerun's deliverPoint).
+// key is the key the runner applies p's event under (corerun.Runner.DeliverPoint).
 func (p obligationPoint) key() string { return fmt.Sprintf("point:LEGION:%d", p.ID) }
 
 type liveObligation struct {
@@ -746,8 +781,8 @@ type queuedStart struct {
 	Payload string
 }
 
-// holding is what the store holds of one obligation: its table entry, its points and live row, and
-// beside them the issue's kept effects and queued starts.
+// holding is what the store holds of one obligation: its table entry, its points (the core_point
+// rows of the outbox) and live row, and beside them the issue's kept effects and queued starts.
 type holding struct {
 	entry  composed.Entry
 	open   bool
@@ -760,9 +795,10 @@ type holding struct {
 func (r *rig) holding(id composed.ID) holding {
 	r.t.Helper()
 	h := holding{
-		points: collect[obligationPoint](r, `select id, due, point from core_obligation_points
-			where core = $1 and project = 'LEGION' and kind = $2 and subject = $3 and episode = $4 order by due, id`,
-			workflowcore.Name, id.Kind, id.Subject, id.Episode),
+		points: collect[obligationPoint](r, `select (payload->>'id')::bigint, (payload->>'due')::bigint, payload->>'point' from outbox
+			where kind = 'core_point' and project = 'LEGION' and payload @> jsonb_build_object('core', $1::text,
+				'obligation', jsonb_build_object('kind', $2::text, 'subject', $3::text, 'episode', $4::bigint))
+			order by 2, 1`, workflowcore.Name, id.Kind, id.Subject, id.Episode),
 		live: collect[liveObligation](r, `select issue, generation from core_live_obligations
 			where core = $1 and project = 'LEGION' and kind = $2 and subject = $3 and episode = $4`,
 			workflowcore.Name, id.Kind, id.Subject, id.Episode),

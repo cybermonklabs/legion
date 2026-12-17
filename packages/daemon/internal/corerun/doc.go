@@ -46,13 +46,14 @@
 //     and its result comes back as an event naming that id (Core.Names), whose apply deletes the kept
 //     row; so does the apply of an effect that settles it (Effect.Ends), such as the close of a wait
 //     the kept effect opened.
-//  3. Obligation points delivered after downtime. A composed core that is a PointSource has its due
-//     obligation points (core_obligation_points, which its adapter keeps) delivered by Sweep, each
-//     under the key point:<project>:<id>. A runner Owning a set of subjects sweeps only what is due
-//     of them, since every project's daemon on a database shares these tables. The daemon's runner
-//     owns its own project's issues, and the daemon sweeps it at boot, after the restart, and every
-//     minute after (internal/daemon's workflowRuntime.sweepCore). So a point that fell due while the
-//     daemon was down is delivered once, at the boot's sweep, with the time it was due.
+//  3. Obligation points delivered after downtime. A composed core that is a PointSource has each
+//     point of an obligation it opens queued, in the apply that asks it, as an outbox row due at the
+//     point's runner time (record.CorePoint, which its adapter writes). The outbox's core-point lane
+//     hands the row to DeliverPoint at that time, which applies the point's event under the key
+//     point:<project>:<id>: the row's lease keeps two daemons from running it at once, and the key
+//     keeps a second run, after a lease that lapsed mid-apply, from applying it twice. The outbox's
+//     first sweep after a boot runs every row that came due while the daemon was down, so such a
+//     point is delivered once, at that run's runner time, carrying the time it was due.
 //  4. One transaction. Apply locks the subject, reads the key, loads the state, runs the step, writes
 //     the next state, carries each carried effect into its durable queue, keeps each kept one, stores
 //     the subject's time and last minted id and the spent key, and commits. A Core that is a Settler

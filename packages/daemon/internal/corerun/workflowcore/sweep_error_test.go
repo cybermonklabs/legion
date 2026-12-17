@@ -24,7 +24,8 @@ func (failingStartFailureStore) StartFailure(context.Context, pgx.Tx, string, st
 }
 
 // If an outage carrier fails, earlier work/controller point transactions have
-// already committed. Sweep reports them, and leaves the failed point unspent.
+// already committed. The lanes report them, and leave the failed point's row
+// in the outbox, unspent, for its retry.
 func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -32,14 +33,14 @@ func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	r.clock.Advance(3880 * time.Second)
 	records := record.NewStore()
 	flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler))
-	runner := workflowcore.Runner(r.pool, workflowcore.New(failingStartFailureStore{Store: records}, flow)).WithClock(r.clock)
+	runner := r.daemonOf(workflowcore.Runner(r.pool, workflowcore.New(failingStartFailureStore{Store: records}, flow)), rigProject, r.clock)
 	if n, err := runner.Sweep(t.Context()); n != 2 || !errors.Is(err, errStartFailureRead) {
 		t.Fatalf("Sweep = %d, %v; want two committed points and the outage reader failure", n, err)
 	}
-	if n := r.count(`select count(*) from core_obligation_points where core = 'workflow' and project = 'LEGION' and point = 'outage'`); n != 1 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'outage'`); n != 1 {
 		t.Fatalf("unspent outage points = %d, want 1", n)
 	}
-	if n := r.count(`select count(*) from core_obligation_points where core = 'workflow' and project = 'LEGION' and point in ('work', 'controller')`); n != 0 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' in ('work', 'controller')`); n != 0 {
 		t.Fatalf("already-delivered work/controller points = %d, want 0", n)
 	}
 }

@@ -197,11 +197,11 @@ func sourceTimeKept(r *rig, report workflow.Report, f *runnerFault) error {
 }
 
 // refusedForATime is a store that refuses commits for a time (R9's input; R8's commit): the work
-// point's event, tried at the point and again r after each refusal, as the daemon's timer retries a
-// sweep that failed (internal/daemon/workflow.go, coreTimerRetry), is refused at commit refusedTries
-// times in a row. Each refusal changes nothing; once the store accepts, the next try applies the
-// event once, at its own runner time: the core's step, then the owner told. f.change is the
-// runner's.
+// point's event, tried at the point and again r after each refusal, each try inside the outbox's
+// backoff of the row's failed run before it (fault.Backoff: 1, 2 and 4 s), is refused at commit
+// refusedTries times in a row. Each refusal changes nothing; once the store accepts, the next try
+// applies the event once, at its own runner time: the core's step, then the owner told. f.change is
+// the runner's.
 func refusedForATime(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
 	runner := r.built(f, r.clock, rigProject)
@@ -458,11 +458,11 @@ func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) er
 // stored time (R8's recovery and downtime). The runner, up r before the work point, is down across
 // it and started again r after it; the store refuses the commit of the boot's restart apply to the
 // issue, which the daemon logs and sweeps on past (internal/daemon/workflow.go, restartCore), so the
-// project's stored time stays at the open, before the downtime. The boot's sweep still delivers the
-// work point's event, at the restart's runner time. downtimeKeeps cannot show this: there the
-// restart's apply moves the stored time to the restart before the sweep, so a sweep that reads only
-// the stored time (RF4 of the acceptance review, corerun/apply.go:207) passes it. f.sweepClock is
-// the clock the boot's sweep reads.
+// project's stored time stays at the open, before the downtime. The outbox's first sweep still
+// delivers the work point's event, at the restart's runner time. downtimeKeeps cannot show this:
+// there the restart's apply moves the stored time to the restart before the sweep, so a sweep that
+// reads only the stored time (RF4 of the acceptance review) passes it. f.sweepClock is the clock
+// the boot's outbox and runner read.
 func downtimeCountsWhenTheRestartIsRefused(r *rig, report workflow.Report, f *runnerFault) error {
 	id, openedAt := opened(r, report)
 	was := r.holding(id)
@@ -475,7 +475,7 @@ func downtimeCountsWhenTheRestartIsRefused(r *rig, report workflow.Report, f *ru
 	restart := work.Due + limits.Runner
 	r.clock.Set(wall(restart))
 	runner = r.started(f)
-	subjects, err := runner.Subjects(r.t.Context())
+	subjects, err := runner.subjects(r.t.Context())
 	if err != nil || !slices.Contains(subjects, issueKey) {
 		return fmt.Errorf("%w: it holds the subjects %v, %v; want %s", errNotOwned, subjects, err, issueKey)
 	}
@@ -509,16 +509,16 @@ func downtimeCountsWhenTheRestartIsRefused(r *rig, report workflow.Report, f *ru
 	return nil
 }
 
-// built is the daemon's runner on clock, owning project's issues: the production one
-// (workflowcore.Runner over a new adapter), or, where f changes it, the production adapter with f's
-// change (changedCore), each built afresh as a daemon started again builds it.
-func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *workflowRunner {
+// built is the daemon of project on clock: the production runner (workflowcore.Runner over a new
+// adapter), or, where f changes it, the production adapter with f's change (changedCore), each
+// built afresh as a daemon started again builds it.
+func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *rigDaemon {
 	if f == nil || f.change == nil {
-		return owning(workflowcore.Runner(r.pool, r.adapter()).WithClock(clock), project)
+		return r.daemonOf(workflowcore.Runner(r.pool, r.adapter()), project, clock)
 	}
 	c := &changedCore{ComposedCore: workflowcore.Composed(r.adapter())}
 	f.change(r, c)
-	return owning(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.pool, c, c).WithClock(clock), project)
+	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.pool, c, c), project, clock)
 }
 
 // changedCore is the production runner's adapter (workflowcore.Composed) with what a control
@@ -601,10 +601,10 @@ func asksPointsAtRunnerTime(_ *rig, c *changedCore) {
 	}
 }
 
-// takesPointsOutside is a runner that takes a point out of the store in a transaction of its own
-// once the point's event has applied, after its last carrier (whose outage join reads the point),
-// outside the commit that the store may refuse. It keeps the point through its first kept tries,
-// so takesPointsOutside(1) loses it at its first retry.
+// takesPointsOutside is a runner that takes a point's core_point row out of the outbox in a
+// transaction of its own once the point's event has applied, after its last carrier, outside the
+// commit that the store may refuse. It keeps the point through its first kept tries, so
+// takesPointsOutside(1) loses it at its first retry.
 func takesPointsOutside(kept int) func(*rig, *changedCore) {
 	return func(r *rig, c *changedCore) {
 		tries := 0
@@ -614,8 +614,8 @@ func takesPointsOutside(kept int) func(*rig, *changedCore) {
 			if err == nil && due {
 				if tries++; tries > kept {
 					take = func() error {
-						_, err := r.pool.Exec(r.t.Context(), `delete from core_obligation_points where core = $1 and project = $2 and id = $3`,
-							workflowcore.Name, p.Project, p.ID)
+						_, err := r.pool.Exec(r.t.Context(), `delete from outbox where kind = 'core_point' and project = $1 and (payload->>'id')::bigint = $2`,
+							p.Project, p.ID)
 						return err
 					}
 				}
@@ -688,8 +688,8 @@ func deliversOnlyTheFirstPoint(_ *rig, c *changedCore) {
 	}
 }
 
-// swept is a try of the runner's sweep, which answers its error alone.
-func swept(r *rig, runner *workflowRunner) func() error {
+// swept is a try of the daemon's outbox running its due points, which answers its error alone.
+func swept(r *rig, runner *rigDaemon) func() error {
 	return func() error {
 		_, err := runner.Sweep(r.t.Context())
 		return err

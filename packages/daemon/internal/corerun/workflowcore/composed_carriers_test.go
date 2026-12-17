@@ -15,7 +15,7 @@ import (
 func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	runner := workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
+	runner := r.daemon()
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 func TestControllerPointQueuesTheControllerNotice(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	runner := workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
+	runner := r.daemon()
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestControllerPointQueuesTheControllerNotice(t *testing.T) {
 func TestNoRecordedStartFailureStillJoinsTheOutage(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	runner := workflowcore.Runner(r.pool, r.adapter()).WithClock(r.clock)
+	runner := r.daemon()
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}

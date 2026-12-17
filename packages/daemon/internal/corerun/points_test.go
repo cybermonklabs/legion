@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -149,92 +148,5 @@ func TestAFailedPointLeavesAnEarlierCommittedPointDone(t *testing.T) {
 	}
 	if got, done, undone := total(t, pool, "s"), spent(t, pool, first), spent(t, pool, failing); got != 1 || done != 1 || undone != 0 {
 		t.Fatalf("the total is %d and the keys of the first and the failing point are spent %d and %d times; want 1, 1 and 0", got, done, undone)
-	}
-}
-
-func seedPoint(t *testing.T, pool *pgxpool.Pool, issue string, id int64) {
-	t.Helper()
-	openObligation(t, pool, tallyPoint(issue, core.EffectID(id)))
-	if _, err := pool.Exec(t.Context(), `insert into core_obligation_tables (core, project, state) values ('tally','P','{}') on conflict do nothing`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `insert into core_obligation_points
-		(core,project,issue,generation,id,due,kind,subject,episode,point)
-		values ('tally','P',$1,1,$2,$3,'step',$1 || '/a',1,'work')`, issue, id, epoch.UnixMilli()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestComposedSweepConsumesADuePointOnce(t *testing.T) {
-	t.Parallel()
-	pool := pointPool(t)
-	seedPoint(t, pool, "s", 1)
-	adapter := pointTally{}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter, adapter).WithClock(clocktest.New(epoch))
-	if n, err := runner.Sweep(t.Context()); err != nil || n != 1 {
-		t.Fatalf("first Sweep = %d, %v, want 1, nil", n, err)
-	}
-	if got := total(t, pool, "s"); got != 1 {
-		t.Fatalf("total = %d, want 1", got)
-	}
-	if n, err := runner.Sweep(t.Context()); err != nil || n != 0 {
-		t.Fatalf("second Sweep = %d, %v, want 0, nil", n, err)
-	}
-	if n := count(t, pool, `select count(*) from core_obligation_points`); n != 0 {
-		t.Fatalf("remaining due points = %d, want 0", n)
-	}
-}
-
-func TestComposedSweepReportsCommittedPointsBeforeFailure(t *testing.T) {
-	t.Parallel()
-	pool := pointPool(t)
-	seedPoint(t, pool, "s", 1)
-	seedPoint(t, pool, "s", 2)
-	adapter := pointTally{fail: 2}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter, adapter).WithClock(clocktest.New(epoch))
-	if n, err := runner.Sweep(t.Context()); n != 1 || !errors.Is(err, errPointReader) {
-		t.Fatalf("Sweep = %d, %v, want 1 and the point-reader error", n, err)
-	}
-	if n := count(t, pool, `select count(*) from core_obligation_points`); n != 1 {
-		t.Fatalf("remaining due points = %d, want the failed point", n)
-	}
-	if got := total(t, pool, "s"); got != 1 {
-		t.Fatalf("committed total = %d, want 1", got)
-	}
-}
-
-// A runner Owning some subjects sweeps the obligation points due of them and nothing of the others,
-// and answers only them as its Subjects: every project's daemon on a database shares the runner's
-// tables, and what is due of another project's issue waits for that project's daemon.
-func TestAnOwningRunnerSweepsAndAnswersOnlyItsOwnSubjects(t *testing.T) {
-	t.Parallel()
-	pool := pointPool(t)
-	c := clocktest.New(epoch)
-	adapter := pointTally{}
-	owning := func(own string) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-		return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter, adapter).WithClock(c).
-			Owning(func(subject string) bool { return subject == own })
-	}
-	ofS, ofT := owning("s"), owning("t")
-	apply(t, ofS, "s", "add", tallyEvent{Kind: "add", N: 1})
-	apply(t, ofS, "t", "add", tallyEvent{Kind: "add", N: 1})
-	seedPoint(t, pool, "s", 1)
-	seedPoint(t, pool, "t", 2)
-	c.Advance(time.Minute)
-
-	if subjects, err := ofS.Subjects(t.Context()); err != nil || !reflect.DeepEqual(subjects, []string{"s"}) {
-		t.Fatalf("the subjects of the runner owning s = %q, %v; want [s]", subjects, err)
-	}
-	if n, err := ofS.Sweep(t.Context()); err != nil || n != 1 {
-		t.Fatalf("the sweep of the runner owning s delivered %d, %v; want its point, 1", n, err)
-	}
-	if n := count(t, pool, `select count(*) from core_obligation_points where issue = 't'`); n != 1 {
-		t.Fatalf("points of t after the sweep of s = %d, want t's own, 1", n)
-	}
-	if n, err := ofT.Sweep(t.Context()); err != nil || n != 1 {
-		t.Fatalf("the sweep of the runner owning t delivered %d, %v; want its point, 1", n, err)
-	}
-	if n := count(t, pool, `select count(*) from core_obligation_points`); n != 0 {
-		t.Fatalf("points left after both sweeps = %d, want none", n)
 	}
 }

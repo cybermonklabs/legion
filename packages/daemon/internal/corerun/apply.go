@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -95,19 +93,9 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(release), nil
 }
 
-// Sweep delivers, for a composed core that is a PointSource, every obligation point due at runner
-// time of a subject the runner holds (Owning), each in a transaction of its own, and answers how
-// many it delivered. The daemon sweeps at boot, after the restart, and every minute after
-// (internal/daemon's workflowRuntime.sweepCore).
-func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
-	if _, ok := r.core.(PointSource[E]); !ok || r.composed == nil {
-		return 0, nil
-	}
-	return r.sweepPoints(ctx, r.now())
-}
-
-// Subjects is every subject the runner holds state of for its core and holds (Owning), by subject.
-// The daemon applies its boot's restart to each.
+// Subjects is every subject the runner holds state of for its core, by subject. Every project's
+// daemon on a database shares the runner's tables, so the daemon applies its boot's restart to
+// those of its own project alone (internal/daemon's workflowRuntime.restartCore).
 func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 	subjects, err := store.ReadOnly(ctx, r.pool, "read the subjects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select subject from core_subjects where core = $1 order by subject`, r.core.Name())
@@ -119,75 +107,7 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the %s subjects: %w", r.core.Name(), err)
 	}
-	subjects = slices.DeleteFunc(subjects, func(subject string) bool { return !r.owned(subject) })
 	return subjects, nil
-}
-
-// NextDue is how long from runner time until the earliest obligation point of a subject the runner
-// holds (Owning) is due, for a composed core that is a PointSource, and whether there is one. One
-// already due answers zero or less. The daemon arms its timer for it, so Sweep delivers each at its
-// due time (internal/daemon's workflowRuntime.wakeAtCorePoints).
-func (r *Runner[S, E, F]) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	if _, ok := r.core.(PointSource[E]); !ok || r.composed == nil {
-		return 0, false, nil
-	}
-	now := r.now()
-	due, err := store.ReadOnly(ctx, r.pool, "read the next due time", func(ctx context.Context, tx pgx.Tx) ([]pointDue, error) {
-		rows, err := tx.Query(ctx, `select issue, due from core_obligation_points where core = $1 order by 2`, r.core.Name())
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[pointDue])
-	})
-	if err != nil {
-		return 0, false, fmt.Errorf("read the next due time of %s: %w", r.core.Name(), err)
-	}
-	for _, d := range due {
-		if r.owned(d.Subject) {
-			return time.Duration(d.Due-now) * time.Millisecond, true, nil
-		}
-	}
-	return 0, false, nil
-}
-
-// pointDue is a point's subject and due time (NextDue).
-type pointDue struct {
-	Subject string
-	Due     core.Time
-}
-
-func (r *Runner[S, E, F]) sweepPoints(ctx context.Context, now core.Time) (int, error) {
-	points, err := store.ReadOnly(ctx, r.pool, "read due obligation points", func(ctx context.Context, tx pgx.Tx) ([]Point, error) {
-		rows, err := tx.Query(ctx, `select p.project, p.issue, p.id, p.due, p.kind, p.subject, p.episode, p.point from core_obligation_points p
-			join core_obligation_tables t on t.core = p.core and t.project = p.project
-			where p.core = $1 and p.due <= greatest(t.now, $2)
-			order by p.due, p.project, p.id`, r.core.Name(), now)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[Point])
-	})
-	if err != nil {
-		return 0, fmt.Errorf("read due obligation points: %w", err)
-	}
-	delivered := 0
-	for _, point := range points {
-		if !r.owned(point.Issue) {
-			continue
-		}
-		ok, err := r.deliverPoint(ctx, point, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `delete from core_obligation_points where core = $1 and project = $2 and id = $3`,
-				r.core.Name(), point.Project, point.ID)
-			return err
-		})
-		if err != nil {
-			return delivered, err
-		}
-		if ok {
-			delivered++
-		}
-	}
-	return delivered, nil
 }
 
 // DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
@@ -198,10 +118,6 @@ func (r *Runner[S, E, F]) sweepPoints(ctx context.Context, now core.Time) (int, 
 // refuses a point the runner's time has not reached (ErrPointNotYetDue), and any point of a core
 // that asks for none; the outbox runs such a row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
-	return r.deliverPoint(ctx, p, nil)
-}
-
-func (r *Runner[S, E, F]) deliverPoint(ctx context.Context, p Point, taken func(context.Context, pgx.Tx) error) (bool, error) {
 	source, ok := r.core.(PointSource[E])
 	if !ok || r.composed == nil {
 		return false, fmt.Errorf("deliver %s point %d of %s: the core asks for no points", r.core.Name(), p.ID, p.Issue)
@@ -228,11 +144,6 @@ func (r *Runner[S, E, F]) deliverPoint(ctx context.Context, p Point, taken func(
 		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h)
 		if err != nil {
 			return err
-		}
-		if taken != nil {
-			if err := taken(ctx, tx); err != nil {
-				return err
-			}
 		}
 		delivered = !result.Repeat
 		return nil
@@ -275,9 +186,6 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 // recorded before the effects are carried, so a carrier's apply to the same subject in tx mints
 // after this apply's ids rather than over them.
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held) (Result[F], error) {
-	if r.applied != nil {
-		store.OnCommit(ctx, r.applied)
-	}
 	name := r.core.Name()
 	var at core.Time
 	var stored []byte

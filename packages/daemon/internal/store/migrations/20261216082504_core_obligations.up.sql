@@ -1,6 +1,7 @@
 -- The composed workflow's obligation table is project-wide: every issue's
--- apply locks its project's row before reading or changing the table. Points
--- are persisted separately so a sweep can find overdue work after a restart.
+-- apply locks its project's row before reading or changing the table. The
+-- points of its obligations are no table's: each is a core_point row of the
+-- outbox, due at the point's time (record.CorePoint).
 --
 -- An open obligation's episode is the id of the effect that opened it, minted by the runner's
 -- core_subjects (migration 20261216082503). So this way back must run before that migration's,
@@ -26,7 +27,6 @@
 -- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'core-obligation-controller';
 -- drop table if exists core_live_obligations;
 -- drop table if exists core_outage_origins;
--- drop table if exists core_obligation_points;
 -- drop table if exists core_obligation_tables;
 -- delete from schema_version where version = 20261216082504;
 -- commit;
@@ -54,22 +54,6 @@ create table core_live_obligations (
 
 create index core_live_obligations_start on core_live_obligations (project, issue, generation, episode);
 
-create table core_obligation_points (
-  core text not null,
-  project text not null,
-  generation bigint not null check (generation >= 0),
-  issue text not null,
-  id bigint not null check (id > 0),
-  due bigint not null check (due >= 0),
-  kind text not null,
-  subject text not null,
-  episode bigint not null,
-  point text not null,
-  primary key (core, project, id),
-  foreign key (core, project) references core_obligation_tables (core, project)
-);
-
-
 -- The lane for OutageEnd must stay a real issue even when the final close is
 -- caused by a project-scoped delivery receipt.
 create table core_outage_origins (
@@ -80,6 +64,4 @@ create table core_outage_origins (
   primary key (core, project, item),
   foreign key (core, project) references core_obligation_tables (core, project)
 );
-
-create index core_obligation_points_due on core_obligation_points (core, due);
 

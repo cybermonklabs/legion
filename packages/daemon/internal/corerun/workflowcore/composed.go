@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -191,8 +192,12 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		if _, err := tx.Exec(ctx, `delete from core_obligation_points where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
-			Name, project, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
+		// The ended obligation's points that no lane has claimed go with it. A point a lane is
+		// running is left to that run, which finds the obligation ended (PointEvent) and finishes
+		// its row with nothing done.
+		if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and project = $2 and lease_until is null
+			and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`,
+			string(record.OutboxKindCorePoint), project, Name, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
 			return fmt.Errorf("remove ended obligation points: %w", err)
 		}
 	}
@@ -276,10 +281,14 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if row.Project != project {
 			return fmt.Errorf("point issue %s belongs to %s, not %s", subject, row.Project, project)
 		}
-		_, err = tx.Exec(ctx, `insert into core_obligation_points (core, project, issue, generation, id, due, kind, subject, episode, point)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, Name, project, subject, row.Generation, effect.ID, effect.At,
-			effect.Ref.Kind, effect.Ref.Subject, effect.Ref.Episode, string(effect.Point))
-		return err
+		// The point is queued whole on the outbox, due at its runner time, on the issue it is a
+		// point of: its lane runs it then (record.CorePoint, corerun.Runner.DeliverPoint).
+		queued, err := record.NewOutboxRow(subject, record.CorePoint{Core: Name, Project: project, ID: int64(effect.ID), Due: int64(effect.At),
+			Obligation: *ref, Point: string(effect.Point)}, time.UnixMilli(int64(effect.At)).UTC())
+		if err != nil {
+			return fmt.Errorf("queue point %d of %s: %w", effect.ID, subject, err)
+		}
+		return c.Core.store.Enqueue(ctx, tx, queued)
 	case composed.OwnerNotice:
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
@@ -287,13 +296,16 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice,
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.OutageJoin:
+		// The issue and generation the outage obligation opened on are its live projection's,
+		// written in the apply that opened it and asked this point, and standing while the
+		// point's event applies.
 		var issue string
 		var generation int64
-		err := tx.QueryRow(ctx, `select issue, generation from core_obligation_points
-			where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5 and point = $6`,
-			Name, project, ref.Kind, ref.Subject, ref.Episode, string(composed.PointOutage)).Scan(&issue, &generation)
+		err := tx.QueryRow(ctx, `select issue, generation from core_live_obligations
+			where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
+			Name, project, ref.Kind, ref.Subject, ref.Episode).Scan(&issue, &generation)
 		if err != nil {
-			return fmt.Errorf("read the outage point's original issue and generation: %w", err)
+			return fmt.Errorf("read the outage obligation's issue and generation: %w", err)
 		}
 		lastError := "no start error is recorded"
 		if ref.Kind == workflow.ObligationStep {
