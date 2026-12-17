@@ -44,9 +44,10 @@ var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer to
 // ctx's request under readers and accessAccounts (DISPATCH_PROJECT_REPOSITORY_READERS and
 // DISPATCH_ACCESS_ACCOUNTS): every one where no reader is listed, as before the setting; and,
 // where one is, a listed reader's at projectRepositoriesRoute, and a listed access account's at
-// the access answers it reads (accessAnswerRoutes), alone. The secrets broker's own account is
-// typically both, so it keeps the access answers once it reads the repositories. A request no
-// mount served, a websocket's, is at no route.
+// the access answers it reads (accessAnswerRoutes), alone. In a deployment these are two
+// accounts: the reader is cipherd (system:serviceaccount:cipher:cipherd) and the access account is
+// the secrets broker's, so without the second clause, listing a reader would refuse the broker's
+// token on its own answers. A request no mount served, a websocket's, is at no route.
 func servesServiceToken(ctx context.Context, readers, accessAccounts []string, subject string) bool {
 	if len(readers) == 0 {
 		return true

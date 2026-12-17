@@ -18,8 +18,8 @@ body: |-
   `member_kind`. The secrets broker's answers, `GET /api/v1/projects/{key}/membership` and `GET
   /api/v1/access/person`, answer only the service accounts `DISPATCH_ACCESS_ACCOUNTS` names. While
   `DISPATCH_PROJECT_REPOSITORY_READERS` lists any subject, a subject `DISPATCH_ACCESS_ACCOUNTS`
-  names is accepted on these two answers, at both versions, beside the repositories route, so the
-  broker's account, which is both, keeps reading them.
+  names is still accepted on these two answers, at both versions, so the secrets broker's account
+  keeps reading them once a repository reader is listed.
 time: 2026-12-15T15:10:17Z
 custom:
   Issue: INFRA-7414

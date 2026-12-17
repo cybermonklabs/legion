@@ -88,12 +88,13 @@ func TestAListedReadersTokenIsRefusedOnEveryOtherRoute(t *testing.T) {
 	})
 }
 
-// The secrets broker's own account is, in a deployment, both a project repository reader and an
-// access account. While DISPATCH_PROJECT_REPOSITORY_READERS lists it and DISPATCH_ACCESS_ACCOUNTS
-// does too, its verified service-account token reads the project repositories and both access
-// answers, the membership answer and the person answer at both versions; every other route the
-// table mounts, test hooks and public routes included, and the live socket, answer it 401
-// UNAUTHORIZED before the route reads anything, as a bearer Dispatch does not know.
+// A subject both DISPATCH_PROJECT_REPOSITORY_READERS and DISPATCH_ACCESS_ACCOUNTS list reads what
+// each setting gives it, and nothing more: its verified service-account token reads the project
+// repositories and both access answers, the membership answer and the person answer at both
+// versions; every other route the table mounts, test hooks and public routes included, and the
+// live socket, answer it 401 UNAUTHORIZED before the route reads anything, as a bearer Dispatch
+// does not know. (In a deployment the reader is cipherd and the access account the secrets
+// broker's, two subjects; one subject in both lists holds both clauses of servesServiceToken.)
 // Control: drop the access-account clause from servesServiceToken, and the membership read is 401.
 func TestTheBrokersAccountReadsTheAccessAnswersAndTheRepositories(t *testing.T) {
 	t.Parallel()
