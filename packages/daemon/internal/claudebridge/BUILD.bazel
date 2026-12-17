@@ -73,6 +73,7 @@ go_test(
         "givenup_test.go",
         "guestpowerloss_test.go",
         "handoffmark_test.go",
+        "heldparity_test.go",
         "heldreport_test.go",
         "heldwire_test.go",
         "journal_test.go",
@@ -108,6 +109,7 @@ go_test(
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
         "//packages/contracts:fixtures/comparable-lines.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
