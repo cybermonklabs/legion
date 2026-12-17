@@ -76,7 +76,7 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 
 // A read of ENVOY_CI_EVENTS that the hub refuses ends the start at once, naming the refusal, with
 // no second read: a call the grant denies, and an error answer other than "temporarily
-// unavailable".
+// unavailable" and "no suitable peers".
 func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -104,8 +104,6 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	}
 }
 
-// A hub that never answers a read of ENVOY_CI_EVENTS, or answers each "no suitable peers", ends the
-// start at the start's hang guard, naming the last failure.
 func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -127,9 +125,8 @@ func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 	}
 }
 
-// A start whose first two reads of ENVOY_CI_EVENTS answer "not found", as a lagging member does,
-// while the hub holds the stream at other settings, is not ended by the create the hub refuses as
-// existing: it reads again within its guard and uses the stream the hub holds.
+// A lagging member answers "not found" for a stream the hub holds, both before the create the hub
+// refuses as existing and after it.
 func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
