@@ -1173,7 +1173,9 @@ function expectHeld(room: Room, unitId: string, held: Held): void {
  * carry's reading, the same on every page and the server, no worse than main's against `trace`,
  * the looks the trace gives as `describeLook` writes them: each look read at least as often as
  * both the trace and main read it and at most as often as one of them, and the looks the trace
- * keeps in the trace's order or in main's.
+ * keeps in the trace's order or in main's; and, with marks and authorship stripped, no letter
+ * read less often than both the trace and main, and the letters the carry's reading and main's
+ * both keep in main's order.
  */
 async function expectNoWorseThanMain(
   markdown: string,
@@ -1227,6 +1229,33 @@ async function expectNoWorseThanMain(
   for (const look of trace) if (at < ordered.length && ordered[at] === look) at++;
   if (at < ordered.length && ordered.join(" ") !== traced(main).join(" ")) {
     problems.push(`the trace's looks stand in neither its order nor main's`);
+  }
+  // The text, marks and authorship stripped: a letter lost in looks that each keep within their
+  // own bound is still lost.
+  const letterOf = (look: string) => (look.startsWith("<") ? look : look[0]);
+  const [ourText, mainText] = [head.map(letterOf), main.map(letterOf)];
+  const [ourLetters, mainLetters, tracedLetters] = [ourText, mainText, trace.map(letterOf)].map(
+    counts
+  );
+  let shared = 0;
+  for (const letter of new Set([...ourLetters.keys(), ...mainLetters.keys()])) {
+    const reads = ourLetters.get(letter) ?? 0;
+    const [base, bar] = [mainLetters.get(letter) ?? 0, tracedLetters.get(letter) ?? 0];
+    shared += Math.min(reads, base);
+    if (reads < base && reads < bar) {
+      problems.push(`${letter} reads ${reads} by text, the trace ${bar}, main ${base}`);
+    }
+  }
+  let row = new Array<number>(mainText.length + 1).fill(0);
+  for (const letter of ourText) {
+    const next = [0];
+    for (const [j, each] of mainText.entries()) {
+      next.push(each === letter ? row[j] + 1 : Math.max(row[j + 1], next[j]));
+    }
+    row = next;
+  }
+  if (row[mainText.length] < shared) {
+    problems.push("the letters main keeps stand in another order by text");
   }
   expect(problems, `head ${head.join(", ")}; main ${main.join(", ")}`).toEqual([]);
 }
@@ -2773,7 +2802,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly familyRuns: number;
     /** The letters whose borrowed look the family excused. */
     readonly familyLetters: number;
-    /** Whether a surface's text, marks and authorship stripped, is worse than main's and the bare run's. */
+    /** Whether a surface's text, marks and authorship stripped, misses the same way against main and the bare run. */
     readonly damaged: boolean;
     readonly atMain: readonly string[];
   }[] = [];
@@ -3873,13 +3902,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   };
 
   /**
-   * Whether the head's text, its marks and authorship stripped, is no worse than `other`'s run's
-   * on `surface`: no letter short of both the trace and that run; none read more often than the
-   * sum over its looks of the trace's count or that run's, whichever is more, so a letter that run
-   * gives back beside one of the trace's that it loses is no excess; and the letters both keep in
-   * that run's order.
+   * Where the head's text, its marks and authorship stripped, reads worse than `other`'s run's on
+   * `surface`: `less x` where letter x reads less often than both the trace and that run; `more x`
+   * where it reads more often than the sum over its looks of the trace's count or that run's,
+   * whichever is more, so a letter that run gives back beside one of the trace's that it loses is
+   * no excess; and `order` where the letters both keep stand otherwise than in that run.
    */
-  function textNoWorse(head: Played, other: Played, surface: string): boolean {
+  function textWorse(head: Played, other: Played, surface: string): Set<string> {
+    const worse = new Set<string>();
     const theirLooks = other.reads.get(surface) ?? [];
     const read = (head.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
     const base = theirLooks.map(({ look }) => bareLook(look));
@@ -3899,10 +3929,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const reads = ours.get(letter) ?? 0;
       const atBase = theirs.get(letter) ?? 0;
       shared += Math.min(reads, atBase);
-      if (reads < (least.get(letter) ?? 0) && reads < atBase) return false;
-      if (reads > (most.get(letter) ?? 0)) return false;
+      if (reads < (least.get(letter) ?? 0) && reads < atBase) worse.add(`less ${letter}`);
+      if (reads > (most.get(letter) ?? 0)) worse.add(`more ${letter}`);
     }
-    return commonPairs(read, base).length >= shared;
+    if (commonPairs(read, base).length < shared) worse.add("order");
+    return worse;
   }
 
   /**
@@ -3998,13 +4029,15 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             : `(2) past the run with nothing replaced, two writers: ${describeMiss(miss)}`;
         });
         const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
-        // A surface whose text, marks and authorship stripped, is worse than main's and than the
-        // run with nothing replaced blocks whatever its looks. Looks judged one by one let a lost
-        // letter pass where its count is split among looks that each keep within their own bound,
-        // from the trace for one and from main for another.
-        damaged = [...head.reads.keys()].filter(
-          (surface) => !textNoWorse(head, main, surface) && !textNoWorse(head, bare, surface)
-        );
+        // A surface blocks whatever its looks where its text, marks and authorship stripped,
+        // misses the same way against main and against the run with nothing replaced: the same
+        // letter short of both, or over both, or the letters out of order against both. Looks
+        // judged one by one let a lost letter pass where its count is split among looks that each
+        // keep within their own bound, from the trace for one and from main for another.
+        damaged = [...head.reads.keys()].filter((surface) => {
+          const pastBare = textWorse(head, bare, surface);
+          return [...textWorse(head, main, surface)].some((each) => pastBare.has(each));
+        });
         const textOf = (played: Played, surface: string) =>
           (played.reads.get(surface) ?? []).map(({ look }) => bareLook(look)).join("");
         worse.push(
@@ -4042,9 +4075,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
                   return [look, (counts.get(look) ?? 0) - bound] as const;
                 })
             );
-            const borrowed = textNoWorse(head, main, surface)
-              ? borrowedLooks(head, main, surface, excess)
-              : undefined;
+            const borrowed =
+              textWorse(head, main, surface).size === 0
+                ? borrowedLooks(head, main, surface, excess)
+                : undefined;
             if (borrowed === undefined) {
               letters = undefined;
               break;
