@@ -3675,7 +3675,7 @@ def model_timing(c, words, since):
     return dict(request=request['number'], request_at=request['wall_ns'] / 1e9, response_at=begin and begin['wall_ns'] / 1e9)
 
 
-def judged(c, label, answer, content, held_of=None, redeliver=True, probe_seconds=90):
+def judged(c, label, answer, content, held_of=None, redeliver=True, probe_seconds=90, later=None):
     """Compares the decision answer gives of the current attempt with the next model request, a
     later Send's (probe), as stop_case does: an input answered taken is in it once (held_of counts
     it: its own text block or its fold, by default), with a take record of positive evidence, one
@@ -3688,9 +3688,9 @@ def judged(c, label, answer, content, held_of=None, redeliver=True, probe_second
             return held_blocks(body, content) + held_folds(body, content)
     decision = decision_of(answer) if answer else 'undecided'
     try:
-        request = probe(c, label, probe_seconds)
-    except (socket.timeout, TimeoutError):
-        problems = [f'the later Send was not answered within {probe_seconds} s, so no next model request was compared']
+        request = later() if later else probe(c, label, probe_seconds)
+    except (socket.timeout, TimeoutError, AssertionError) as error:
+        problems = [f'{error or "the later Send was not answered"}; no next model request was compared']
         case = dict(label=label, attempt=c.uuid, marked=bool(c.frame.get('take_receipts')), answer=answer, decision=decision,
                     decided_at=time.time(), next_request=None, held_in_next_request=None, rows=None, folds=None, takes=[],
                     handovers=None, journal=attempt_records(c), problems=problems,
@@ -3843,7 +3843,27 @@ CHECK_ANCHORS = {'dequeue': 'Claude Code took it from its queue', 'hook': "the p
                  'hook-end': "the person's hook ended on it", 'response': 'its model answer began'}
 
 
-def check_case(c, turns, hooks, kind, at, ms, marked=True, probe_seconds=90):
+def passes_bound(c, earlier_at):
+    """A later person's Send sent once the earlier input was answered at earlier_at, its bound: it
+    is handed over within 30 s of that bound, while reads still fail, and answered taken; answers its
+    model request, the next one."""
+    frame = later_frame()
+    before = len(c.requests)
+    wire = c.send(frame)
+    try:
+        handover = wait_for(lambda: journal_handover(c, frame['uuid']), "the later Send's handover", 45)
+    except TimeoutError:
+        raise AssertionError('the later Send was not handed over within 45 s of the earlier input bound, reads failing') from None
+    gap = instant(handover['at']) - earlier_at
+    require(gap <= 30.5, f'the later Send was handed over {gap:.1f} s after the earlier input bound, not within 30 s')
+    answer = c.answer(wire, 60)
+    require(taken(answer), 'the later Send was not answered taken: ' + repr(answer))
+    request = next_request(c, before, frame['content'])
+    wait_for(c.idle, "the later Send's turn ends", 60)
+    return request
+
+
+def check_case(c, turns, hooks, kind, at, ms, marked=True, probe_seconds=90, pass_bound=False):
     """One case of stop-check-window: an input of kind, a person's Send or, unmarked, an agent's
     message, stopped ms after the moment at names (CHECK_ANCHORS), its decision compared with the
     next model request (judged). Its model answer takes 1 s, as a model's does, so a Stop after the
@@ -3881,6 +3901,7 @@ def check_case(c, turns, hooks, kind, at, ms, marked=True, probe_seconds=90):
     answers = []
     threading.Thread(target=lambda: answers.append(stop(c, turn, 4000)), daemon=True).start()
     answer = answer_or_pending(c, wire, 60)
+    answered_at = time.time()
     stop_answer = wait_for(lambda: answers and answers[0], 'the Stop answer', 30)
     wait_for(c.idle, "the input's turn ends", 60)
     c.slow = c.long_tool = None
@@ -3888,7 +3909,8 @@ def check_case(c, turns, hooks, kind, at, ms, marked=True, probe_seconds=90):
         slow.unlink(missing_ok=True)
     timing = model_timing(c, token, sent)
     label = f"{kind} {'Send' if marked else 'agent message'} stopped {ms} ms after {CHECK_ANCHORS[at]}"
-    case = judged(c, label, answer, c.frame['content'], probe_seconds=probe_seconds)
+    case = judged(c, label, answer, c.frame['content'], probe_seconds=probe_seconds,
+                  later=(lambda: passes_bound(c, answered_at)) if pass_bound else None)
     case.update(kind=kind, at=at, stop_ms=ms, stop_after_s=stop_after, stop=stop_answer,
                 anchor_after_handover_s=round(anchor['at'] - instant(handover['at']), 4), anchor=anchor,
                 request_after_anchor_s=timing.get('request_at') and round(timing['request_at'] - anchor['at'], 4),
@@ -3931,15 +3953,16 @@ def stop_check_window(c):
             hooked.append(dict(check_case(c, turns, hooks, kind, at, ms, marked=False), reads='failing'))
     again += delivered_once(c, hooked)
     cases += hooked
-    # A person's Send stopped inside the check, with reads failing, leaves a stop waiting for a read
-    # that succeeds, and later Sends wait behind it; it runs alone in a generation of its own, its
-    # later Send bounded at 45 s, past the 30 s bound, so the cases above still run.
+    # A person's Send stopped inside the check, with reads failing, is answered at its bound while
+    # its stop waits for a read that succeeds; a later Send goes by the ordinary rules, handed over
+    # within 30 s of that bound. It runs alone in a generation of its own, so a bridge that holds the
+    # later Send behind the settling stop fails this case and leaves the cases above standing.
     c.crash()
     c.start()
     receipts, turns = Receipts(c, 'fixture-check-window-send'), Turns(c)
     probe(c, 'the restart')
     place_read_fault(c)
-    cases.append(dict(check_case(c, turns, hooks, 'plain', 'hook', 0, marked=True, probe_seconds=45), reads='failing'))
+    cases.append(dict(check_case(c, turns, hooks, 'plain', 'hook', 0, marked=True, pass_bound=True), reads='failing'))
     reached = {who: sorted({x['decision'] for x in cases if x['marked'] == (who == 'send')}) for who in ('send', 'agent message')}
     c.fact(check_cases=cases, stopped_decisions=reached,
            unrun={who: [d for d in ('taken', 'withdrawn', 'not_taken', 'undecided') if d not in got and not (who != 'send' and d == 'withdrawn')]
