@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 7c5fa2f89e..088a5c9bad 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -701,7 +701,9 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
+ 		found := read.holds(handoverRow(h))
+ 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
+ 	case s.output || forwarded:
+-		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
++		b.log.Printf("the restart takes attempt %s: the journal holds output or a model response of its capture after its handover", a.UUID)
++		s.outcome = recoveredTaken
++		b.recordDecided(s, d, false)
+ 	// The stop's intent names the Send, also of a card of claude-envoy 7.3.0 to 10.0.6, whose
+ 	// handover names none.
+ 	case s.stopIntent() && s.intentWaits():

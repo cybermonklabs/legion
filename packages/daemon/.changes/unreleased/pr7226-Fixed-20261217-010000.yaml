@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge hands over, once, a frame that an earlier bridge decided Claude Code did not take and then saved behind input Claude Code had not decided, when the frame's client offered it again. Such a frame survives a journal rewrite and a restart. Before, a restart left it to an offer its client never sends again, and a rewrite dropped its saved frame, so an agent's message could be lost.

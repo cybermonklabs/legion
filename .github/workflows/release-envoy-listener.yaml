@@ -987,7 +987,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if ! gh workflow run ci-caches.yaml --ref main -f only=dispatch-builds; then
-            echo "::warning::ci-caches.yaml was not dispatched, so dispatch-two-builds builds this release until the next push to main fills it"
+            echo "::warning::ci-caches.yaml was not dispatched, so the release-comparison targets of ci.yaml's test-x86_64 legs build this release until the next push to main fills it"
           fi
       # Provenance for the host binaries, after Tag release, so a refused tag leaves no attestation.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-host-binaries-attestation-proves-and-how-to-verify-it

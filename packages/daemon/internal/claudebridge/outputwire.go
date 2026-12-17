@@ -448,12 +448,12 @@ func (b *bridge) drainOutput() {
 	b.recordSealed(sealed, sealedByExit)
 }
 
-// sealedByExit is the Reason of a sealed record of turns Claude Code's exit sealed.
+// sealedByExit is the Cause of a sealed record of turns Claude Code's exit sealed.
 const sealedByExit = "exit"
 
 func (b *bridge) recordSealed(sealed []JournalAttempt, reason string) {
 	if len(sealed) > 0 {
-		b.record(&journalOp{records: []JournalRecord{{Kind: JournalSealed, Handovers: sealed, Reason: reason}}, durable: func() {}, unwritable: keepTrying})
+		b.record(&journalOp{records: []JournalRecord{{Kind: JournalSealed, Handovers: sealed, Cause: reason}}, durable: func() {}, unwritable: keepTrying})
 	}
 	b.afterSeal()
 }

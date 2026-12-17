@@ -3206,3 +3206,30 @@ func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 		})
 	}
 }
+
+// An agent's message an earlier bridge decided not taken, which its client then offered again
+// while input Claude Code had not decided held the queue, was saved behind that input and answered
+// undecided: its client holds it and writes no line of it again. The restart hands it over once,
+// from its saved frame. A restart that judges the attempt by its earlier handover alone leaves it
+// to an offer that never comes, and the message is lost.
+func TestARestartHandsOverAFrameSavedAfterItsNotTakenDecision(t *testing.T) {
+	line, err := userLine(sendScript, nil, agentUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []JournalRecord{
+		{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion},
+		{Kind: JournalHandover, ID: "a", UUID: agentUUID, Line: line, ReceiptRequired: true, CaptureID: "capture"},
+		{Kind: JournalDecided, ID: "a", UUID: agentUUID, Outcome: JournalOutcomeNotTaken},
+		{Kind: JournalRefused, ID: "a", UUID: agentUUID, Count: 1, Reason: errNotTaken.Error()},
+		{Kind: JournalAck, ID: "a", UUID: agentUUID, Of: JournalAckRefused, Count: 1},
+		{Kind: JournalHeld, ID: "a", UUID: agentUUID, Line: line, ReceiptRequired: true},
+		{Kind: JournalUndecided, ID: "a", UUID: agentUUID},
+	}
+	r := restartRig(t, &journalFiles{}, nil, readAhead, seed, nil, "-p", "--resume", sessionID)
+	within(t, r, "Claude Code to read the agent's message", func() bool { return r.writes(agentUUID) == 1 })
+	twice := testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(agentUUID) > 1 })
+	if n := r.writes(agentUUID); twice || n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+		t.Fatalf("Claude Code read %d frames of the agent's message, want its saved line once:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+	}
+}

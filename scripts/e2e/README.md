@@ -277,6 +277,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ### [Negative controls](docs/guest-power-loss.md#negative-controls)
 
+## [claude-crash-recovery.sh](docs/claude-crash-recovery.md)
+
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)

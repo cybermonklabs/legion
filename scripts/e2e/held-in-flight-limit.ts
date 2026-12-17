@@ -706,39 +706,46 @@ async function live(args: string[]) {
   let offset = 0;
   // The session's held count and reason as Dispatch stores them from the bridge's reports (the
   // agent list's held_count and held_reason), logged as {kind: "held"} each time they change: the
-  // count the session line must show.
+  // count the session line must show. Every read is also logged as {kind: "read"} with the time it
+  // started, so the judge can tell the first read after a reading from a later one. Each change of
+  // the line reads it at once, and each shot reads it just before and just after reading the line.
   let stored = "";
   let storedReadAt = 0;
+  const readStored = async () => {
+    const startedAt = Date.now();
+    storedReadAt = startedAt;
+    try {
+      const answer = await fetch(`${dispatch}/api/v1/agents`, {
+        headers: { "X-Dispatch-User": flag(args, "--user") },
+        signal: AbortSignal.timeout(5_000),
+      });
+      const body: unknown = await answer.json();
+      const listed = Array.isArray(body) ? body : field(body, "agents");
+      const agent = (Array.isArray(listed) ? listed : []).find(
+        (item) => field(item, "session_id") === session
+      );
+      const held = {
+        count: field(agent, "held_count") ?? null,
+        reason: field(agent, "held_reason") ?? null,
+      };
+      write({ kind: "read", startedAt, ...held });
+      if (JSON.stringify(held) !== stored) {
+        stored = JSON.stringify(held);
+        write({ kind: "held", ...held });
+      }
+    } catch {}
+  };
   for (;;) {
+    let changed = false;
     try {
       const text = (await page.evaluate(HELD_LINE)) as string | null;
       if (text !== shown) {
         shown = text;
+        changed = true;
         write({ kind: "line", text });
       }
     } catch {}
-    if (Date.now() - storedReadAt >= 1000) {
-      storedReadAt = Date.now();
-      try {
-        const answer = await fetch(`${dispatch}/api/v1/agents`, {
-          headers: { "X-Dispatch-User": flag(args, "--user") },
-          signal: AbortSignal.timeout(5_000),
-        });
-        const body: unknown = await answer.json();
-        const listed = Array.isArray(body) ? body : field(body, "agents");
-        const agent = (Array.isArray(listed) ? listed : []).find(
-          (item) => field(item, "session_id") === session
-        );
-        const held = {
-          count: field(agent, "held_count") ?? null,
-          reason: field(agent, "held_reason") ?? null,
-        };
-        if (JSON.stringify(held) !== stored) {
-          stored = JSON.stringify(held);
-          write({ kind: "held", ...held });
-        }
-      } catch {}
-    }
+    if (changed || Date.now() - storedReadAt >= 1000) await readStored();
     const commands = existsSync(control) ? readFileSync(control, "utf8") : "";
     const fresh = commands.slice(offset);
     const complete = fresh.slice(0, fresh.lastIndexOf("\n") + 1);
@@ -753,7 +760,9 @@ async function live(args: string[]) {
         await page.screenshot({ path });
         const pageText = (await page.evaluate("document.body.innerText")) as string;
         writeFileSync(join(out, `${name}.txt`), pageText);
+        await readStored();
         const text = (await page.evaluate(HELD_LINE)) as string | null;
+        await readStored();
         const cards = token ? await page.evaluate(cardOf(token)) : null;
         write({ kind: "shot", name, path, text, token: token || null, cards });
       } else if (verb === "reload") {
@@ -856,21 +865,41 @@ async function readReport(args: string[]) {
     count: number | null;
     reason: string | null;
   }[];
+  const reads = live.filter((event) => event.kind === "read") as {
+    startedAt: number;
+    count: number | null;
+    reason: string | null;
+  }[];
   // The page reads the agent list on its own poll (every 15 s), so the line it shows at a moment
   // is the session line of a record Dispatch stored up to one poll before; the records in force
-  // in the 20 s before the reading are the ones it may show.
+  // in the 20 s before the reading are the ones it may show. Dispatch's session_held.updated
+  // event also refreshes the page as soon as Dispatch stores a count, which can be before the
+  // driver's next read logs it. So a line the page drew at drawnAt may also show the count of the
+  // read that the change of the line makes at once, the first read that started after drawnAt,
+  // where it started within changeRead of it; a periodic read later than that may hold a count
+  // stored after the page drew the line, and a failed read logs nothing. A shot needs no later
+  // read: its own read just after reading the line comes before the shot's record.
   const pageLag = 20_000;
-  const recordsBefore = (moment: number) => {
+  const changeRead = 250;
+  const recordsAt = (moment: number, drawnAt?: number) => {
     const inForce = storedHeld.filter((item) => item.at <= moment - pageLag).at(-1);
+    const first =
+      drawnAt === undefined ? undefined : reads.find((read) => read.startedAt > drawnAt);
+    const next =
+      first && drawnAt !== undefined && first.startedAt <= drawnAt + changeRead
+        ? { at: first.startedAt, count: first.count, reason: first.reason }
+        : undefined;
     return [
       ...(inForce ? [inForce] : []),
       ...storedHeld.filter((item) => item.at > moment - pageLag && item.at <= moment),
+      ...(next ? [next] : []),
     ];
   };
-  // judgeLine: the line read at moment is the session line of the bridge's count and reason
-  // Dispatch stored then, with a positive count.
-  const judgeLine = (text: string | null, moment: number) => {
-    const records = recordsBefore(moment);
+  // judgeLine: the line read at moment, drawn at drawnAt where it is a line the page changed to,
+  // is the session line of the bridge's count and reason Dispatch stored then, with a positive
+  // count.
+  const judgeLine = (text: string | null, moment: number, drawnAt?: number) => {
+    const records = recordsAt(moment, drawnAt);
     const matched = records.find(
       (item) =>
         typeof item.count === "number" &&
@@ -886,7 +915,7 @@ async function readReport(args: string[]) {
         records.at(-1)?.count && records.at(-1)?.reason
           ? sessionLine(Number(records.at(-1)?.count), String(records.at(-1)?.reason))
           : null,
-      recordsInTheLast20s: records.map((item) => ({
+      recordsJudged: records.map((item) => ({
         at: new Date(item.at).toISOString(),
         count: item.count,
         reason: item.reason,
@@ -919,7 +948,9 @@ async function readReport(args: string[]) {
     const before = lines.filter((line) => line.at <= waitStart).at(-1);
     const first = before?.text ? before : lines.find((line) => line.at > waitStart && line.text);
     const elapsed = first ? Math.max(0, first.at - waitStart) : undefined;
-    const judged = first ? judgeLine(first.text, Math.max(first.at, waitStart)) : undefined;
+    const judged = first
+      ? judgeLine(first.text, Math.max(first.at, waitStart), first.at)
+      : undefined;
     results.push({
       name: "the session's held line with the bridge's count at its first sight, within 30 s of the wait start",
       verdict: elapsed !== undefined && elapsed <= 30_000 && judged?.ok ? "PASS" : "FAIL",
@@ -955,7 +986,7 @@ async function readReport(args: string[]) {
     });
   } else {
     const shown = lines.find((line) => line.at >= reloaded.at && line.text);
-    const judged = shown ? judgeLine(shown.text, shown.at) : undefined;
+    const judged = shown ? judgeLine(shown.text, shown.at, shown.at) : undefined;
     results.push({
       name: "the session's held line with the bridge's count after a reload",
       verdict: shown && shown.at - reloaded.at <= 30_000 && judged?.ok ? "PASS" : "FAIL",

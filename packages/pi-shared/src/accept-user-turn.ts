@@ -1141,25 +1141,21 @@ async function handledTurn(
 }
 
 /**
- * What Dispatch's `thread` of the Send `delivery` names and the host's record of its words show
- * of its attempt: "turn" where it never reached the host, "cannot-tell" where whether it did
- * cannot be told, and undefined where the frame keeps its card. An attempt whose one answer is the
- * moved-Send reply this session posted never did when that reply went out: a closing relay posts
- * it only for a frame whose handoff never started. A later process of that release may still have
- * shown the frame as a card since, and an attempt with no answer at all may have reached the host
- * before its process died, so for either the host's own record decides
- * (`HandledSendRecovery.words`): no row of the words makes the turn, and a row of them, which
- * nothing ties to the Send, makes it one that cannot be told, as does an attempt Dispatch holds
- * answered with the cannot-tell reason. Any other answer, a withdrawal or a failure settled the
- * attempt with something the person has read, so the Send is not handed over.
+ * What Dispatch's `thread` of the Send `delivery` names shows of its attempt, before the host's
+ * record of its words is read: "turn" where Dispatch's record leaves the attempt one that never
+ * reached the host, "cannot-tell" where Dispatch holds it answered with the cannot-tell reason,
+ * and undefined where the frame keeps its card. An attempt whose one answer is the moved-Send
+ * reply this session posted never reached the host when that reply went out: a closing relay
+ * posts it only for a frame whose handoff never started. Any other answer, a withdrawal or a
+ * failure settled the attempt with something the person has read, so the Send is not handed
+ * over. The Claude Code bridge copies this rule (`unreached`), held to it by
+ * `packages/contracts/fixtures/handled-send-replies.json`.
  */
-async function handledSendOutcome(
+export function handledAttemptOutcome(
   thread: MessageRead,
-  delivery: DispatchDelivery,
-  actorId: string,
-  body: string,
-  recovery: HandledSendRecovery
-): Promise<"turn" | "cannot-tell" | undefined> {
+  delivery: Pick<DispatchDelivery, "id" | "attempt">,
+  actorId: string
+): "turn" | "cannot-tell" | undefined {
   const message =
     thread.message.id === delivery.id
       ? thread.message
@@ -1179,9 +1175,34 @@ async function handledSendOutcome(
     )
       return undefined;
   }
-  const createdAt = Date.parse(message.created_at);
-  if (!Number.isFinite(createdAt)) return undefined;
-  switch (await recovery.words(body, createdAt, delivery.id)) {
+  if (!Number.isFinite(Date.parse(message.created_at))) return undefined;
+  return "turn";
+}
+
+/**
+ * What Dispatch's record of the Send `delivery` (`handledAttemptOutcome`) and the host's record of
+ * its words show of its attempt: "turn" where it never reached the host, "cannot-tell" where
+ * whether it did cannot be told, and undefined where the frame keeps its card. A later process of
+ * that release may still have shown the frame as a card since the moved-Send reply, and an
+ * attempt with no answer at all may have reached the host before its process died, so for either
+ * the host's own record decides (`HandledSendRecovery.words`): no row of the words makes the turn,
+ * and a row of them, which nothing ties to the Send, makes it one that cannot be told.
+ */
+async function handledSendOutcome(
+  thread: MessageRead,
+  delivery: DispatchDelivery,
+  actorId: string,
+  body: string,
+  recovery: HandledSendRecovery
+): Promise<"turn" | "cannot-tell" | undefined> {
+  const outcome = handledAttemptOutcome(thread, delivery, actorId);
+  if (outcome !== "turn") return outcome;
+  const message =
+    thread.message.id === delivery.id
+      ? thread.message
+      : thread.replies?.find((reply) => reply.id === delivery.id);
+  if (message === undefined) return undefined;
+  switch (await recovery.words(body, Date.parse(message.created_at), delivery.id)) {
     case "absent":
       return "turn";
     case "row":

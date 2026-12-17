@@ -127,7 +127,7 @@ const (
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
 	// ToolUseIDs, appended before the line is forwarded.
 	JournalOutput JournalKind = "output"
-	// JournalSealed is a sealed turn: Handovers, and Reason "exit" where Claude Code's drained exit
+	// JournalSealed is a sealed turn: Handovers, and Cause "exit" where Claude Code's drained exit
 	// sealed it rather than a result.
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
@@ -273,7 +273,7 @@ const (
 	// Row, the uuid of the conversation row Claude Code showed before
 	// it, or for its first row the transcript's last row as Claude Code started, "" where it held
 	// none, which is no native parent but the source of the parent a repair gives the row; Line,
-	// the exact line; Reason, what the line shows (observedAssistant, observedToolResult,
+	// the exact line; Shown, what the line shows (observedAssistant, observedToolResult,
 	// observedEcho, observedFold). It is appended before the line is acted on.
 	JournalObservedRow JournalKind = "observed_row"
 	// JournalRepairOwed is the repair a start owes before Claude Code starts: Rows, the RowUUID of
@@ -342,15 +342,19 @@ type JournalRecord struct {
 	Data              []byte           `json:"data,omitempty"`
 	CaptureID         string           `json:"capture_id,omitempty"`
 	Reason            string           `json:"reason,omitempty"`
-	Drop              string           `json:"drop,omitempty"`
-	Dev               uint64           `json:"dev,omitempty"`
-	Ino               uint64           `json:"ino,omitempty"`
-	Size              int64            `json:"size,omitempty"`
-	DirectoryFailed   bool             `json:"directory_failed,omitempty"`
-	Provisional       bool             `json:"provisional,omitempty"`
-	Stop              string           `json:"stop,omitempty"`
-	Rows              []string         `json:"rows,omitempty"`
-	Path              string           `json:"path,omitempty"`
+	// Shown is what an observed_row record's line shows and Cause what sealed a turn: fields of
+	// their own, apart from Reason, which carries the words of refusals and withdrawals.
+	Shown           string   `json:"shown,omitempty"`
+	Cause           string   `json:"cause,omitempty"`
+	Drop            string   `json:"drop,omitempty"`
+	Dev             uint64   `json:"dev,omitempty"`
+	Ino             uint64   `json:"ino,omitempty"`
+	Size            int64    `json:"size,omitempty"`
+	DirectoryFailed bool     `json:"directory_failed,omitempty"`
+	Provisional     bool     `json:"provisional,omitempty"`
+	Stop            string   `json:"stop,omitempty"`
+	Rows            []string `json:"rows,omitempty"`
+	Path            string   `json:"path,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -393,7 +397,7 @@ func checkJournalRecord(r JournalRecord) error {
 		return nil
 	case JournalObservedRow:
 		switch {
-		case len(r.Line) == 0 || r.Reason == "":
+		case len(r.Line) == 0 || r.Shown == "":
 			return errors.New("an observed_row record needs its line and what the line shows")
 		case slices.ContainsFunc(r.Handovers, func(a JournalAttempt) bool { return a.ID == "" || a.UUID == "" }) || len(r.Handovers) == 0:
 			return errors.New("an observed_row record needs each hand-over of its turn, with its delivery id and attempt uuid")
@@ -816,7 +820,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
 // where a read of the transcript found its row, a decided record says taken with row_found, a
-// decided record says not taken after the attempt's newest handover, or a withdrawn record that is
+// decided record says not taken after the attempt's newest handover or saved frame (JournalHeld),
+// or a withdrawn record that is
 // not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
 // withdrawn and released records themselves stay, and so do the refused records of an attempt
 // that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
@@ -860,9 +865,9 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				notTaken[a] = true
 			}
 		case JournalHandover, JournalHeld:
-			if r.Kind == JournalHandover {
-				notTaken[a] = false
-			}
+			// A frame saved behind undecided input after a not-taken decision came again, and
+			// the bridge owns it until a later decision of its own.
+			notTaken[a] = false
 			if r.DispatchMessageID != "" {
 				message[a] = r.DispatchMessageID
 			}
