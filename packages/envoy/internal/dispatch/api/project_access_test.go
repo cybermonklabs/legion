@@ -309,6 +309,90 @@ func TestAnAdminsTokenIsHeldToItsProjects(t *testing.T) {
 		http.StatusOK, apicode.Code{})
 }
 
+// No project-scoped token changes a project's access, and a token that acts for its person changes
+// it only as that person may. The gate leaves a project-scoped token's write of a project's row to
+// the project check (holdToSight), but such a token never reaches the access routes' own check:
+// the access writes need both person and approve (v2SettlesScope), and the broker's token scoped
+// to one project holds neither (brokerTokenActor), so each such token is refused 403
+// OAUTH_SCOPE_REQUIRED whoever it acts for, the owner and an administrator included. A confirmed
+// box sign-in, of the project scope person, holds both and names no one project, so the gate runs
+// for it as for any caller and mayChangeAccess judges it: with a list naming VLX, a full member who
+// neither owns VLX nor administers is refused 403 PROJECT_OWNER_REQUIRED where the owner's token
+// writes; an administrator's token writes VLX and is refused on OTHER, a public project its list
+// does not name, where the administrator's own sign-in writes OTHER.
+// Controls: give a token of the project scope named the person and approve scopes in
+// brokerTokenActor, and the first subtest fails; drop the owner comparison from mayChangeAccess,
+// and the second fails; let adminReaches ignore the credential's list, and the third fails.
+func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{admins: []string{accessAdmin}})
+	f := accessFixture{handler: rig.handler, database: rig.database, deps: rig.deps}
+	for email, kind := range map[string]string{accessOwner: "full", accessAdmin: "full", accessFull: "full"} {
+		seedMember(t, f.database, f.deps, email, kind, "")
+	}
+	f.project(t, "VLX")
+	f.project(t, "OTHER")
+	caller := newBrokerCaller(t)
+	// token is a live broker token of caller's whose list is VLX alone, acting for person in a
+	// session of that person's own: of the project scope named, or a confirmed box sign-in.
+	token := func(person string, named bool) string {
+		kind, answer := "box sign-in", signInApproveAnswer(caller.jkt)
+		if named {
+			kind, answer = "token scoped to VLX", liveNamedToken(caller.jkt)
+		}
+		name := person + "'s " + kind
+		answer.Person, answer.Session, answer.Projects = person, "ses_vlx_"+strings.ReplaceAll(kind, " ", "_")+"_"+strings.SplitN(person, "@", 2)[0], []string{"VLX"}
+		rig.broker.Says(name, answer)
+		return name
+	}
+	public := map[string]any{"visibility": model.ProjectPublic}
+	visibility := func(version, key, token string) *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPut, version+"/projects/"+key+"/access", token, public))
+	}
+	listing := func(version, key, token string) *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPut, version+"/projects/"+key+"/access/persons/"+accessFull, token, nil))
+	}
+	versions := []string{"/api/v1", "/api/v2"}
+
+	t.Run("a token scoped to VLX, whoever it acts for", func(t *testing.T) {
+		for _, person := range []string{accessFull, accessOwner, accessAdmin} {
+			named := token(person, true)
+			for _, version := range versions {
+				for _, key := range []string{"VLX", "OTHER"} {
+					wantAccess(t, version+" "+named+" sets "+key+"'s visibility", visibility(version, key, named),
+						http.StatusForbidden, apicode.OAuthScopeRequired)
+					wantAccess(t, version+" "+named+" lists a person on "+key, listing(version, key, named),
+						http.StatusForbidden, apicode.OAuthScopeRequired)
+				}
+			}
+		}
+	})
+
+	t.Run("a box sign-in of a person who neither owns VLX nor administers", func(t *testing.T) {
+		full, owner := token(accessFull, false), token(accessOwner, false)
+		for _, version := range versions {
+			wantAccess(t, version+" the full member's token sets VLX's visibility", visibility(version, "VLX", full),
+				http.StatusForbidden, apicode.ProjectOwnerRequired)
+			wantAccess(t, version+" the full member's token lists a person on VLX", listing(version, "VLX", full),
+				http.StatusForbidden, apicode.ProjectOwnerRequired)
+			wantAccess(t, version+" the owner's token sets VLX's visibility", visibility(version, "VLX", owner), http.StatusOK, apicode.Code{})
+		}
+	})
+
+	t.Run("an administrator's box sign-in", func(t *testing.T) {
+		admin := token(accessAdmin, false)
+		for _, version := range versions {
+			wantAccess(t, version+" the administrator's token sets VLX's visibility", visibility(version, "VLX", admin), http.StatusOK, apicode.Code{})
+			wantAccess(t, version+" the administrator's token sets OTHER's visibility", visibility(version, "OTHER", admin),
+				http.StatusForbidden, apicode.ProjectOwnerRequired)
+			wantAccess(t, version+" the administrator's token lists a person on OTHER", listing(version, "OTHER", admin),
+				http.StatusForbidden, apicode.ProjectOwnerRequired)
+			wantAccess(t, version+" the administrator's sign-in sets OTHER's visibility", f.send(t, http.MethodPut,
+				version+"/projects/OTHER/access", public, accessAdmin), http.StatusOK, apicode.Code{})
+		}
+	})
+}
+
 // An administrator makes a full member restricted, and back; nobody else may, and a person who
 // owns a project is not made restricted.
 func TestAnAdminMarksAPersonLimited(t *testing.T) {
