@@ -34,10 +34,24 @@ export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-hei
  *  default; at a 20 px one the `md:` classes switch at 960 px while a pixel query still would at
  *  768. */
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
-/** Tailwind's `xl`: from 1280 px the Inbox shows its reading pane beside the list. In `rem`, and
- *  for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which Tailwind declares at
- *  `80rem`, so only a `rem` query switches with them at any default font size. */
+/** Tailwind's `xl` itself, in `rem` for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:`
+ *  classes, which Tailwind declares at `80rem`, so only a `rem` query switches with them at any
+ *  default font size. The Inbox splits at its own width (`INBOX_PHONE_VIEWPORT_QUERY`). */
 export const READING_PANE_QUERY = "(min-width: 80rem)";
+/** Below the Inbox page's split width: under 1024 px of window width the page draws its phone
+ *  layout, and from 1024 px the list and the reading pane stand side by side. One query decides
+ *  both, so the two layouts never both hold and no width falls between them. In pixels, not
+ *  `rem`, so the split stays a window width of at most 1100 px at any default font size; no
+ *  Tailwind class is paired with it, and `styles.css`'s rule for the phone layout's rows names
+ *  the same pixels. */
+export const INBOX_PHONE_VIEWPORT_QUERY = "(max-width: 1023px)";
+/** The Inbox page's middle widths: from its split width to 1279 px, where the shell draws its
+ *  compact top bar and the window is too short for a tall head. There the page's inset above its
+ *  head is 8 px, the head stands 8 px over the columns, and the first band draws no heading, so
+ *  that the opened item's card and the list's first row each start at most 128 px below the
+ *  window's top (spec R2, c-fixes row 27). In pixels, as `INBOX_PHONE_VIEWPORT_QUERY` is, and it
+ *  begins where that one ends. */
+export const INBOX_TIGHT_HEAD_QUERY = "(min-width: 1024px) and (max-width: 1279px)";
 
 /** Whether `element` is a field the reader types text into: one that takes typed text
  *  (`takesText`) - a `<textarea>`, an `<input>` of a text-entry type, an editable element - or one

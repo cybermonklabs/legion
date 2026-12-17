@@ -25,7 +25,7 @@ import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
 import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -352,9 +352,9 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
   try {
     const page = await alice.newPage();
-    // The row markup differs above and below the reading column's width, so the width is the
-    // spec's own rather than whatever the project's device leaves.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    // The row markup differs above and below the split width, so the width is the spec's own
+    // rather than whatever the project's device leaves.
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
 
     // The person mints the token on the Settings page. The form holds both scopes unless the
     // reader clears one, and step 6 below reads those boxes; what proves this token holds both
@@ -579,8 +579,8 @@ test("dispatch inbox lists the reader's unread threads, the page's own thread ro
 
   try {
     const page = await alice.newPage();
-    // The reading column's width, for the reason the row above pins it.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    // The split width, for the reason the row above pins it.
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
 
     // The reader's own token, as the agent acting for her presents it; the row above mints one
     // on the Settings page, which is where a person makes theirs.

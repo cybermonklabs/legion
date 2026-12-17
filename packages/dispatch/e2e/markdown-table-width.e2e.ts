@@ -23,7 +23,7 @@ import {
   visitBlockPlaces,
 } from "./markdown-table-places";
 import { engineTables } from "./read-back";
-import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
+import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
 import { settledValue, standingValue } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
@@ -1019,7 +1019,7 @@ test.describe("a Markdown table takes its frame's width before it scrolls, in ea
     // widths and keep what overflows inside the table's own box.
     test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
-      if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+      if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: SPLIT_WIDTH });
       let specLook: Record<string, string> | undefined;
       await visitBlockPlaces(
         browser,

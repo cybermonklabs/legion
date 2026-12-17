@@ -35,7 +35,7 @@ import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -85,9 +85,9 @@ const changesReason = [
 ].join("\n");
 const approvalRefusal =
   "Dispatch refused this approval, because 1 text breaks the form of The Spec.";
-/** A width under the Inbox's reading column, where the Inbox draws an approval as its own card
+/** A width under the Inbox's split width, where the Inbox draws an approval as its own card
  *  with the two options and Answer (`e2e/inbox-pane.ts`). */
-const CARD_WIDTH = READING_PANE_WIDTH - 180;
+const CARD_WIDTH = PHONE_LAYOUT_WIDTH;
 /** The agent's own writes, as the session the command runs as. */
 const agent = { actor: { id: cliSession, kind: "session" as const }, as: "agent" as const };
 

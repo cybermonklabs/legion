@@ -41,7 +41,7 @@ type AddressReading = "answered" | "listed" | "unlisted";
  *  row. */
 const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
-/** The reading view below 1280 px, marked with the row it shows (`ReadingView`). */
+/** The phone layout's reading view, marked with the row it shows (`PhoneReadingView`). */
 const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
 
 /** Where a hand-off sends the reader: a row, by its `rowId`, or null for the list's empty
@@ -104,9 +104,9 @@ export interface PaneSelectionOptions {
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
   candidates: readonly InboxListRow[];
-  /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
-   *  row is always selected - the first one the reader can see, until they pick another - and
-   *  the address follows the selection. Below it the address is the selection: no `?item=` is
+  /** Whether the reading column stands beside the list, from the split width (`useInboxLayout`).
+   *  There a row is always selected - the first one the reader can see, until they pick another -
+   *  and the address follows the selection. Below it the address is the selection: no `?item=` is
    *  the list with nothing open, and a row the reader opens is a new history entry whose reading
    *  view takes the list's place. */
   columns: boolean;
@@ -170,7 +170,7 @@ export interface PaneSelection {
   id: string | undefined;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
-   *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
+   *  entry, so the browser's Back returns to the list as the view's own Back does. */
   open: (id: string) => void;
   /** Selects a row, or nothing, and writes it to the address in place of the entry it is on.
    *  Below the column's width, nothing selected on an entry `open` pushed goes back through it. */

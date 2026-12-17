@@ -1,9 +1,10 @@
 /**
- * The Inbox page below the reading column's width (INFRA-5200): short rows, and the one row the
- * reader opens read in place of the list (`ReadingView`), with its way back through the Inbox
- * control, the browser's Back and Escape, and what answering, snoozing, assigning, marking and
- * the server's own moves do to it. Each row stays at happy-dom's own 1024 px, or says where it
- * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
+ * The Inbox page below its split width: short rows, and the one row the
+ * reader opens read in place of the list (`PhoneReadingView`), with its way back through the
+ * strip's Back, the browser's Back and Escape, and what answering, snoozing, assigning, marking
+ * and the server's own moves do to it. Each row stays at 1022 px, inside the phone layout
+ * (`inPhoneLayoutByDefault`), or says where it moves the window (`movableReadingPaneWidth`). The
+ * column beside the list is `Inbox.test.tsx`'s.
  */
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
@@ -52,9 +53,11 @@ import {
   headings,
   holdThreadsRead,
   inboxIssue,
+  inPhoneLayoutByDefault,
   mockIssueReads,
   movableReadingPaneWidth,
   narrowIssueOf,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
@@ -69,6 +72,7 @@ beforeAll(async () => {
 });
 
 const mocks = installInboxApiMocks();
+inPhoneLayoutByDefault();
 
 /** An unassigned ask row on an unassigned issue. */
 function orphanAsk(id: string, key: string, question: string): InboxRow {
@@ -149,18 +153,11 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
-    // In place of the list and the header line's search box, which stay mounted, hidden; the
-    // title and the Done control stay drawn.
+    // In place of the list and the phone layout's bar, which stay mounted, hidden: the view's own
+    // strip stands in their place.
     expect(list.closest("[hidden]")).not.toBeNull();
-    expect(
-      screen.getByRole("searchbox", { hidden: true, name: "Search asks" }).closest("[hidden]")
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("heading", { hidden: true, level: 1, name: "Inbox" }).closest("[hidden]")
-    ).toBeNull();
-    expect(
-      screen.getByRole("button", { hidden: true, name: "Done" }).closest("[hidden]")
-    ).toBeNull();
+    expect(document.querySelector("[data-inbox-phone-bar]")?.closest("[hidden]")).not.toBeNull();
+    expect(view.querySelector("[data-inbox-reading-bar]")).not.toBeNull();
     // The row the reader picked went with the list, so the view takes the focus.
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
@@ -493,7 +490,23 @@ async function openSelectionActions(user: UserEvent) {
   return within(screen.getByRole("dialog", { name: "More selection actions" }));
 }
 
-/** The movable reading-column fixture does not match the phone media query. */
+/** Where the selection bar's Snooze and Dismiss are: in its own line beside the column, and in
+ *  its More selection actions over the phone layout's reading view, which this opens. */
+async function barActions(user: UserEvent) {
+  return screen.queryByRole("button", { name: "More selection actions" }) === null
+    ? screen
+    : await openSelectionActions(user);
+}
+
+/** Opens the strip's More of the phone layout's reading view `view`, which holds the view head's
+ *  controls - Snooze, Priority, Assign to me - and hands back where they are drawn. */
+async function viewMore(user: UserEvent, view: HTMLElement) {
+  await user.click(within(view).getByRole("button", { name: "More" }));
+  return screen;
+}
+
+/** happy-dom's own window at a phone's width, where every query a phone meets holds: the movable
+ *  fixture answers only the Inbox's phone layout query. */
 function phoneViewport(): () => void {
   const { happyDOM, innerWidth } = window as unknown as {
     happyDOM: { setViewport: (size: { width: number }) => void };
@@ -506,7 +519,7 @@ function phoneViewport(): () => void {
 /** Opens `ask-b` of `SNOOZED_ROWS`, marks it in its reading view, and picks the bar's Snooze,
  *  whose write `serveHeldSnoozes` holds: the bar stays up, and the row stays drawn in its view,
  *  while the write is out. Answers the view's scroller. */
-async function snoozeOpenRow(user: UserEvent, phone = false): Promise<HTMLElement> {
+async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
   await user.click(shortRow("ask-b"));
   await screen.findByTestId("inbox-reading-view");
@@ -514,7 +527,7 @@ async function snoozeOpenRow(user: UserEvent, phone = false): Promise<HTMLElemen
   await user.click(mark);
   await user.keyboard("x");
   await screen.findByText("1 selected");
-  const actions = phone ? await openSelectionActions(user) : screen;
+  const actions = await barActions(user);
   await pickIn(user, () => actions.getByLabelText("Snooze selected asks"), "Tomorrow");
   await screen.findByText("Snoozing 1…");
   expect(viewRow()).toBe("ask-b");
@@ -637,12 +650,12 @@ test.each([false, true])(
   "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %s)",
   async (phone) => {
     const user = userEvent.setup();
-    const restoreViewport = phone ? phoneViewport() : movableReadingPaneWidth(1024).restore;
+    const restoreViewport = phone ? phoneViewport() : movableReadingPaneWidth(1022).restore;
     const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
     const { unmount } = renderInbox();
     const focus = recordFocus();
     try {
-      await snoozeOpenRow(user, phone);
+      await snoozeOpenRow(user);
       const from = focus.landed.length;
 
       await snoozes.land();
@@ -851,7 +864,9 @@ test.each(["a wheel", "a key"] as const)(
       const apply = Promise.withResolvers<void>();
       const cancel = spyOn(queryClient, "cancelQueries").mockReturnValue(apply.promise);
       try {
-        await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+        await user.click(
+          (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+        );
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
         await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
         if (reader === "a wheel") {
@@ -1018,7 +1033,9 @@ test.each(["no act", "a wheel", "a key"] as const)(
       travel();
       // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
       moving = window.setInterval(travel, 100);
-      await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+      await user.click(
+        (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+      );
       travel();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
       await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
@@ -1119,7 +1136,9 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     // finds it still for the 400 ms that would let it adopt the read it holds back.
     travel();
     moving = window.setInterval(travel, 100);
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await user.click(
+      (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+    );
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
 
     await threads.refuse();
@@ -1224,7 +1243,9 @@ test("below 1280 px Assign to me in the reading view's head PATCHes the viewer's
     ).toBeNull();
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(
+      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+    );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -1259,7 +1280,7 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
 
     // Narrowed, the reader is shown the list, and the address drops the row they never picked.
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1269,7 +1290,7 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
     await user.click(shortRow("ask-b"));
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
   } finally {
@@ -1283,7 +1304,7 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
 
 test("below 1280 px the way back from an opened row stays on the Inbox after a Back and a width change", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableReadingPaneWidth(1022);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -1303,7 +1324,7 @@ test("below 1280 px the way back from an opened row stays on the Inbox after a B
     // Wider, the column picks a row by itself over the list's entry; narrower again, the list.
     act(() => width.setWidth(1440));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(1022));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
 
@@ -1545,7 +1566,7 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
     });
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
 
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1739,7 +1760,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expect(view.querySelector("[data-ask-option]")).toBeNull();
 
-    const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
+    const unsnooze = (await viewMore(user, view)).getByRole("button", { name: /^Un-snooze / });
     act(() => unsnooze.focus());
     served = [open, { ...decision, snoozed_until: null }];
     await act(async () => {
@@ -1783,7 +1804,9 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(
+      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+    );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -1868,12 +1891,15 @@ test("a search typed beside the column keeps the column's own pick, so narrowing
     await waitFor(() => expect(address()).toBe("/?item=ask-a&q=approach"));
 
     // Narrowing drops the column's own pick, which no reading view was ever drawn for: the
-    // reader is still typing, so the focus stays in the box rather than moving to a row.
-    act(() => width.setWidth(1279));
+    // reader is still typing, so the focus stays in a search box rather than moving to a row - the
+    // phone layout's bar's box, which takes the place of the head's.
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/?q=approach"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
-    expect(search).toHaveFocus();
+    const box = screen.getByRole("searchbox", { name: "Search asks" });
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("approach");
   } finally {
     unmount();
     width.restore();
@@ -1885,7 +1911,7 @@ test("a search typed beside the column keeps the column's own pick, so narrowing
 
 test("a search typed over a row opened below 1280 px keeps its way back: the Inbox control goes back through the open's entry", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableReadingPaneWidth(1022);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -1903,7 +1929,7 @@ test("a search typed over a row opened below 1280 px keeps its way back: the Inb
     await screen.findByTestId("inbox-pane");
     await user.type(screen.getByRole("searchbox", { name: "Search asks" }), "approach");
     await waitFor(() => expect(address()).toBe("/?item=ask-a&q=approach"));
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(1022));
     const view = await screen.findByTestId("inbox-reading-view");
 
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
@@ -1937,6 +1963,9 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
     await screen.findByTestId("inbox-reading-view");
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
 
+    // The view keeps its head's Snooze in its strip's More: Escape closes that first, then goes
+    // back to the list, at the row.
+    await user.keyboard("{Escape}");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
@@ -2233,7 +2262,9 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(
+      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+    );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2296,7 +2327,9 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(
+      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+    );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -2334,7 +2367,7 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
 
 test("below 1280 px the line saying the open row left is a live region that is always there, and the reader's next key or a wider window ends it", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableReadingPaneWidth(1022);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -2416,7 +2449,7 @@ test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for
 
 test("beside the column, Back over a row opened below 1280 px goes back past it", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableReadingPaneWidth(1022);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -2436,7 +2469,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
 
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(1022));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "History back" }));
@@ -2493,7 +2526,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
 
 test("below 1280 px clearing the agent filter beside the column keeps a row's way back to one step", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableReadingPaneWidth(1022);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -2518,7 +2551,7 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     expect(params().get("item")).toBe("ask-a");
 
     // Narrowed again, one press of the view's Inbox control is the list.
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(1022));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
@@ -2657,7 +2690,9 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     const cancel = spyOn(queryClient, "cancelQueries").mockReturnValue(apply.promise);
     restores.push(() => cancel.mockRestore());
     const scrolledBefore = moves.scrolled.length;
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await user.click(
+      (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+    );
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
     let released = false;
@@ -2770,7 +2805,9 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     travel();
     const moving = setInterval(travel, 100);
     restores.push(() => clearInterval(moving));
-    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await user.click(
+      (await barActions(user)).getByRole("button", { name: "Dismiss selected threads" })
+    );
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
     act(() => {
       mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
@@ -2795,12 +2832,14 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   test("the open row is a row: Shift+Tab from the view's scroller onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    const dismiss = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
-      name: /^Dismiss/,
-    });
+    const view = screen.getByTestId("inbox-reading-view");
+    // The view head's Dismiss of the open row, which the phone view keeps in its More panel:
+    // the control before the scroller in the order of the view's own controls.
+    const dismiss = view.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c2"]');
+    expect(dismiss).not.toBeNull();
     await user.keyboard("{Shift>}{Tab}{/Shift}");
     await act(afterTask);
-    expect(dismiss).toHaveFocus();
+    expect(document.activeElement).toBe(dismiss);
     const focus = recordFocus();
     restores.push(focus.stop);
     await held.letGo();
@@ -3369,11 +3408,11 @@ async function timesFirstScreenOfLoad(
 }
 
 test.each([
-  { pointer: "fine", row: "an issue's ask", width: 1024 },
-  { pointer: "fine", row: "a document's ask", width: 1024 },
-  { pointer: "coarse", row: "a document's ask", width: 1024 },
-  { pointer: "fine", row: "a Reply thread", width: 1024 },
-  { pointer: "fine", row: "an Agent row", width: 1024 },
+  { pointer: "fine", row: "an issue's ask", width: 1022 },
+  { pointer: "fine", row: "a document's ask", width: 1022 },
+  { pointer: "coarse", row: "a document's ask", width: 1022 },
+  { pointer: "fine", row: "a Reply thread", width: 1022 },
+  { pointer: "fine", row: "an Agent row", width: 1022 },
   { pointer: "coarse", row: "an issue's ask", width: 390 },
   { pointer: "coarse", row: "a document's ask", width: 390 },
   { pointer: "coarse", row: "a Reply thread", width: 390 },
@@ -3392,9 +3431,9 @@ test.each([
           // The element that holds the owner's text: the pane's head from 768 px, the strip at
           // 390 px.
           const text = await waitFor(() => {
-            const owner = view.querySelector<HTMLElement>(
-              width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
-            );
+            // The phone layout's reading view names its owner in its strip at every width below
+            // the split width.
+            const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
             if (owner === null) throw new Error("the view has drawn no owner");
             return within(owner).getByText(OPENED[row].owner);
           });
@@ -3652,7 +3691,7 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
           } else if (content === "an open reading pane") {
             const view = await screen.findByTestId("inbox-reading-view");
             target = await waitFor(() => {
-              const owner = view.querySelector<HTMLElement>("#inbox-pane > header");
+              const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
               if (owner === null) throw new Error("the view has drawn no owner");
               return within(owner).getByText("CORE-1");
             });
@@ -3708,7 +3747,9 @@ test("credential content supplies no target beside a held row", async () => {
         await user.click(shortRow("ask-a"));
         const view = await screen.findByTestId("inbox-reading-view");
         await user.unhover(shortRow("ask-a"));
-        await user.click(within(view).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await user.click(
+          (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-1 to me" })
+        );
         await waitFor(() =>
           expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "alice" }, keyedAttempt)
         );
