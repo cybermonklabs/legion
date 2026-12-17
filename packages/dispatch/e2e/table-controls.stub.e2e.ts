@@ -63,10 +63,10 @@ import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
  *  with a first row and a narrowing that keeps it. */
 const test = stubbed(seedSurfaces);
 
-/** The share of the two columns the Inbox's reading pane takes, which is
- *  `DEFAULT_PANE_WIDTH` in `web/src/features/inbox/PaneDivider.tsx` - a file this change does
- *  not touch, so it is the share the pane has at the commit before it. */
-const PANE_SHARE = 0.6;
+/** The list's width beside the reading pane to begin with, `DEFAULT_LIST_WIDTH` in
+ *  `web/src/features/inbox/useInboxLayout.ts`; the pane takes the rest, at least `PANE_AT_LEAST`. */
+const LIST_WIDTH = 520;
+const PANE_AT_LEAST = 480;
 
 /** One part of a header line as the row reads it: what it is, and its box. */
 interface HeaderLinePart {
@@ -686,18 +686,22 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   // The list is the grid's first column, the divider its second and the pane its third. The
   // list's own box reaches 20 px left of its column into the page's inset, so that its rows'
   // checkboxes are not clipped (`Inbox.tsx`): the list's width is the column's, the grid's own
-  // first track.
-  const share = await pane.evaluate((node) => {
+  // first track. The pane takes the width the list leaves.
+  const widths = await pane.evaluate((node) => {
     const columns = node.closest<HTMLElement>("div.grid");
     const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
-    const paneWidth = node.getBoundingClientRect().width;
-    const listWidth = Number.parseFloat(tracks[0] ?? "0");
-    return { listWidth, paneWidth, share: paneWidth / (paneWidth + listWidth) };
+    return {
+      listWidth: Number.parseFloat(tracks[0] ?? "0"),
+      paneWidth: node.getBoundingClientRect().width,
+    };
   });
   expect(
-    share.share,
-    `the reading pane takes ${share.paneWidth}px beside a ${share.listWidth}px list, a share of ${share.share.toFixed(3)} rather than the ${PANE_SHARE} it has at the commit before this change`
-  ).toBeCloseTo(PANE_SHARE, 2);
+    Math.round(widths.listWidth),
+    `the list stands ${widths.listWidth}px wide beside a ${widths.paneWidth}px pane`
+  ).toBe(LIST_WIDTH);
+  expect(widths.paneWidth, "the pane's width beside the list").toBeGreaterThanOrEqual(
+    PANE_AT_LEAST
+  );
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 
