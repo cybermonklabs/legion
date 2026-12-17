@@ -139,8 +139,14 @@ type StoredOrderReport struct {
 	// recorded after it rendering text the fold lacks, which the version rule reports.
 	UpdatesAwaitingPredecessor int
 	// Refused says why the document's history cannot be checked; a refused document never passes.
-	Refused    string
-	Mismatches []StoredOrderMismatch
+	Refused string
+	// GuardMovesPending lists the rows that hold a guarded part a later row holds unguarded: a
+	// landing stored the part, and its move has not taken the guarded copy out yet
+	// (moveLandedGuards). The fold drops those copies, so the part changes the document at the
+	// landing's row, as that row's class says. It is no fault: the move, or the room's next load,
+	// clears it.
+	GuardMovesPending []int64
+	Mismatches        []StoredOrderMismatch
 }
 
 // Clean reports a document whose stored history replays: something checked, and no row
@@ -240,7 +246,75 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	if err != nil {
 		return err
 	}
+	if report.GuardMovesPending, err = pendingGuardMoves(ctx, tx, artifactID, cuts); err != nil {
+		return err
+	}
 	return foldStoredOrder(ctx, tx, artifactID, since, at, cuts, report)
+}
+
+// pendingGuardMoves sets on cuts (guardedCuts.moving) each guarded part of a row of artifactID that
+// a later row of the snapshot holds unguarded, its ids less that row's own marked parts, and
+// answers the rows those parts stand in. It reads the rows past the first marked one, once, before
+// the fold reads them.
+func pendingGuardMoves(ctx context.Context, tx pgx.Tx, artifactID string, cuts *guardedCuts) ([]int64, error) {
+	if cuts == nil || len(cuts.rows) == 0 {
+		return nil, nil
+	}
+	first := slices.Min(slices.Collect(maps.Keys(cuts.rows)))
+	rows, err := tx.Query(ctx, `
+		select version, update from doc_updates where artifact_id = $1 and version > $2 order by version
+	`, artifactID, first)
+	if err != nil {
+		return nil, fmt.Errorf("read the document's stored updates for pending guarded moves: %w", err)
+	}
+	defer rows.Close()
+	versions := []int64{first}
+	held := []*crdt.IDSet{crdt.NewIDSet()}
+	for rows.Next() {
+		var version int64
+		var update []byte
+		if err := rows.Scan(&version, &update); err != nil {
+			return nil, fmt.Errorf("read the document's stored updates for pending guarded moves: %w", err)
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(update)
+		if err != nil {
+			return nil, fmt.Errorf("read the ids of document update %d: %w", version, err)
+		}
+		versions, held = append(versions, version), append(held, crdt.ExcludeIDSet(ids.Inserts, clockRangeSet(cuts.rows[version])))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the document's stored updates for pending guarded moves: %w", err)
+	}
+	rows.Close()
+	var pending []int64
+	later := crdt.NewIDSet()
+	for index := len(versions) - 1; index >= 0; index-- {
+		version := versions[index]
+		if moving := crdt.IntersectIDSets(clockRangeSet(cuts.rows[version]), later); !moving.IsEmpty() {
+			if cuts.moving == nil {
+				cuts.moving = make(map[int64]map[crdt.ClientID][]crdt.ClockRange)
+			}
+			cuts.moving[version] = make(map[crdt.ClientID][]crdt.ClockRange)
+			for _, span := range guardedRangesOf(moving) {
+				cuts.moving[version][span.client] = append(cuts.moving[version][span.client], crdt.ClockRange{Clock: span.clock, Len: span.length})
+			}
+			pending = append(pending, version)
+		}
+		later = crdt.MergeIDSets(later, held[index])
+	}
+	slices.Sort(pending)
+	return pending, nil
+}
+
+// clockRangeSet is ranges, by client, as an IDSet.
+func clockRangeSet(ranges map[crdt.ClientID][]crdt.ClockRange) *crdt.IDSet {
+	set := crdt.NewIDSet()
+	for client, spans := range ranges {
+		for _, span := range spans {
+			set.Add(client, span.Clock, span.Len)
+		}
+	}
+	return set
 }
 
 // readStoredVersions reads the document's versions in number order, each markdown as Postgres
