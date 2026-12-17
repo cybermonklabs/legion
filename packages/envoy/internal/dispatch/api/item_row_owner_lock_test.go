@@ -84,6 +84,14 @@ type lockedItemWrite struct {
 	// refused reports an HTTP refusal after wrote has checked its exact status and no-write
 	// outcome. Such an invocation is a refusal control, not successful-contention write proof.
 	refused func() bool
+	// writing, where set, is the one table the write witness holds back once the lock is given
+	// back (storetest.HeldWaitLock.Writing): the first write the writer makes under the lock that
+	// waits for a lock rather than tries it. A try (store.TryWrite) the witness's hold of every
+	// table refused would end the writer's transaction and write again in another.
+	writing string
+	// settlesPastTheRun is set by a row whose fixture settles past the run (pastTheRun), whose owed
+	// settlements never run, so holdWriterBehindOwnerLock waits for none of them.
+	settlesPastTheRun bool
 	// server, send and answered are a route row's own request, set by routeWrite alone: send
 	// serves the request the row built on the test's goroutine (keptRequest) on the handler it
 	// is given, answered fails the test unless what it answered is the write the row means, and
@@ -263,6 +271,25 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrite) {
 	t.Helper()
 	ctx := context.Background()
+	// A settlement the fixture's own writes left owed waits for this owner's lock too, on the
+	// document service's pool, and the writer, which waits in tries of store.SessionLockTry,
+	// leaves the lock's queue between two of them: the settlement can then take the lock first
+	// once the holder lets it go, and the witness sees no write of the writer's. It is waited out
+	// first, so the one writer queued behind the holder is the writer under test. A document of a
+	// closed issue owes its settlement until the issue reopens and queues for no lock meanwhile,
+	// and a fixture that settles past the run (settlesPastTheRun) runs none of its settlements.
+	if !write.settlesPastTheRun {
+		testwait.Eventually(t, "the settlements the fixture's writes left owed to commit", func() bool {
+			var owed bool
+			if err := write.database.Pool.QueryRow(ctx, `
+				select exists (select 1 from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
+				               left join issues i on i.key = a.issue_key where i.closed_at is null)
+			`).Scan(&owed); err != nil {
+				t.Fatalf("read the settlements owed: %v", err)
+			}
+			return !owed
+		})
+	}
 	holderConn := connectHeldOwnerTest(t, write.database)
 	witness := storetest.StartWriteWitness(t, write.database, holderConn.PgConn().PID())
 	// The session lock keeps the writer queued after the meanwhile transaction commits.
@@ -320,7 +347,7 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 		seen := witness.SawWaiting(write.pid)
 		return seen, seen
 	})
-	_, identity := storetest.WitnessRelease(t, witness, storetest.HeldOwner(write.owner, ""), write.pid, func() {
+	_, identity := storetest.WitnessRelease(t, witness, storetest.HeldOwner(write.owner, "").Writing(write.writing), write.pid, func() {
 		var unlocked bool
 		if err := holderConn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`,
 			store.OwnerLockNamespace, write.owner.LockKey()).Scan(&unlocked); err != nil {
@@ -1046,10 +1073,11 @@ func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	var report docs.AnchorBlockBackfill
 	var backfillErr error
 	return lockedItemWrite{
-		database: fixture.database,
-		owner:    store.IssueOwner(fixture.issueKey),
-		pid:      pid,
-		writes:   "the comment anchor it pins",
+		database:          fixture.database,
+		owner:             store.IssueOwner(fixture.issueKey),
+		pid:               pid,
+		writes:            "the comment anchor it pins",
+		settlesPastTheRun: true,
 		call: func() string {
 			report, backfillErr = service.BackfillAnchorBlocks(ctx)
 			return fmt.Sprintf("%+v with error %v", report, backfillErr)

@@ -117,12 +117,14 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
 // see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
 // is answered before anything of it is read, as a document no row holds is answered
-// (missingReferencedDocument). It writes a refusal itself and answers false, so each route writes
+// (missingReferencedDocument). caller's projects are read once for the request, and only where it
+// needs them (withRequestViewer). It writes a refusal itself and answers false, so each route writes
 // only what it answers.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
-	hidden, err := s.hiddenDocumentRefs(r.Context(), caller, []text.Ref{ref})
+	r = requestWithViewer(r, caller)
+	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
@@ -133,7 +135,7 @@ func (s *server) readReferences(
 	}
 	who := caller.Recorded()
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -506,8 +508,10 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 
 // wholeReference is ref with its item id, or its block id, written whole where the request
 // wrote it short: the one item of the owner the reference names that carries the prefix, among
-// the items who may see. ok is false once it has written the answer itself, the 409 of a prefix
-// two items or more carry.
+// the items who may see, of the projects of the caller r carries, read once the reference writes a
+// short id (requestViewer, refs.Viewer.Projects), and of the direct messages a person at a browser
+// (human) reads (refs.Viewer.Human). ok is false once it has written the answer itself, the 409 of
+// a prefix two items or more carry.
 //
 // Which owner, and so which set the prefix names one of, is read from the reference by the one
 // rule the index-time resolver reads it by (refs.PrefixScope): an ask's, a comment's or a
@@ -517,13 +521,20 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a comment or a message, whose blocks are numbered (`b2`) and are no id a prefix shortens. A
 // prefix nothing carries is left as written too, and the read answers the 404 it always did for
 // a node it has no edge of.
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, viewer refs.Viewer) (text.Ref, bool) {
+func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
 		return ref, true
 	}
-	// A prefix nothing carries is "" and no error, which this route leaves as written.
+	projects, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return ref, false
+	}
+	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
+	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
+	// only an item of a project the caller does not read carries, which is then answered alike.
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -624,12 +635,15 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			canonicalID = parsed.String()
 		}
 	}
+	// The caller's projects are read once for the request, by the tag check or the read,
+	// whichever needs them first (withRequestViewer).
+	r = requestWithViewer(r, actor)
 	// aad binds a whole-id read's tags, the one it checks and the one it seals: nil for a read by a
 	// prefix, or where the seal has no key.
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
 		aad = s.questionMapAAD(trees, kind, canonicalID, who)
-		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), actor, aad, r.Header.Values("If-None-Match"))
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
 			return
@@ -670,26 +684,34 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // no statement of its own. Only a reader who may see the document is refused: the refusal names
 // it and says who deleted it and when, so a reader who may not see it is answered as for any
 // document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
-// with no question. A document of a project caller does not read now (callerReads) is answered as
+// with no question. A document of a project caller does not read now (viewerReads) is answered as
 // one no row holds too: read by its id, a map with no question and no validator, and read through a
 // source of another kind, the 404 of a source on no document. caller is the request's credential as
-// optionalActor resolves it, whose recorded actor the map is read for. It writes a refusal itself
-// and answers false.
+// optionalActor resolves it, whose recorded actor the map is read for and whose projects are read
+// once for the request (withRequestViewer). It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
-	answer, _, ok := s.readQuestionMapWithTag(w, r, caller, kind, id, human)
+	answer, _, ok := s.readQuestionMapWithTag(w, requestWithViewer(r, caller), caller, kind, id, human)
 	return answer, ok
 }
 
 // readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals (questionMapTag):
-// nil for a read by an id prefix and for a map that carries no tag.
-func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
+// nil for a read by an id prefix and for a map that carries no tag. The projects of the caller r
+// carries (requestViewer) decide the short id and the map's document both.
+func (s *server) readQuestionMapWithTag(
+	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
+) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
 	who := caller.Recorded()
 	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		projects, err := s.requestViewer(ctx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, nil, false
@@ -704,12 +726,12 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 		return referenceQuestions{}, nil, false
 	}
 	if mapMeta.ProjectKey != "" {
-		reads, err := s.callerReads(ctx, caller, mapMeta.ProjectKey)
+		projects, err := s.requestViewer(ctx)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return referenceQuestions{}, nil, false
 		}
-		if !reads {
+		if !viewerReads(projects, mapMeta.ProjectKey) {
 			mapMeta = refs.QuestionMapMeta{}
 			if kind != "artifact" {
 				scope.Document = ""

@@ -911,20 +911,19 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's nine values, each duration and count of
+// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
 // them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		SettleDelay:             11 * time.Second,
-		MarkWait:                12 * time.Second,
-		UnrecordedMarkTTL:       13 * time.Second,
-		EditNoticeQuiet:         14 * time.Second,
-		MaxLiveRooms:            15,
-		MaxDocConnections:       16,
-		TestHooksEnabled:        true,
-		TaskProgressMaintenance: 17 * time.Second,
-		TestBootID:              "boot-7",
+		SettleDelay:       11 * time.Second,
+		MarkWait:          12 * time.Second,
+		UnrecordedMarkTTL: 13 * time.Second,
+		EditNoticeQuiet:   14 * time.Second,
+		MaxLiveRooms:      15,
+		MaxDocConnections: 16,
+		TestHooksEnabled:  true,
+		TestBootID:        "boot-7",
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -938,7 +937,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
-		{"TaskProgressMaintenance", got.TaskProgressMaintenance, boot.TaskProgressMaintenance},
 		{"TestBootID", got.TestBootID, boot.TestBootID},
 	} {
 		if field.got != field.want {

@@ -199,10 +199,9 @@
         "api.applyEditsIn",
         "api.beginAskClosing",
         "api.beginCommentWrite",
-        "api.deleteArtifactAs",
         "api.removeArtifact",
+        "api.removeArtifactOnce",
         "api.repairIssueAsksOf",
-        "api.restoreArtifact",
         "api.sweepClosedIssueAsksPrepared",
         "api.sweepClosedIssueAsksTx",
         "api.writeIssue",
@@ -801,6 +800,24 @@
       "kinds": [],
       "statements": ["\\bupdate\\s+delivery_pull_requests\\s+pr\\s+set\\s+issue_key\\s*=\\s*\\$3::text\\s*,\\s*attribution_inputs_stale\\s*=\\s*true\\b"],
       "frames": ["delivery.upsertPullRequestHeadOnce"]
+    },
+    {
+      "id": "document-removal-row",
+      "role": "moved-wait",
+      "wait": "document-removal-row",
+      "title": "a row of what an untouched document leaves, which its removal deletes (api.removeArtifactOnce): its versions, stored updates, snapshots, checkpoints, search rows, owed compaction and search terms, Inbox threads, embedding rows and reference rows (refs.ForgetDocument), and its artifact row with the cascades and foreign key checks that delete runs. Inside the removal's transaction under a lock_timeout of 5 s at main; at the head each delete is a try (store.TryWrite, lock_timeout 1 ms) whose refusal rolls the removal back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and removes again, within the same 5 s all told",
+      "kinds": [],
+      "statements": ["\\bdelete\\s+from\\s+artifacts\\s+where\\s+id\\s*=\\s*\\$1\\b"],
+      "frames": ["api.removeArtifactOnce"]
+    },
+    {
+      "id": "architecture-source-row",
+      "role": "moved-wait",
+      "wait": "architecture-source-row",
+      "title": "an architecture source's row, which an import's write holds from its start (lockSourceRow, lockProjectSources) and which the mark of a push no import covered clears for the next import (architecture.Importer.readAtNextPass): a statement alone on the pool at main, which waits inside its own transaction; at the head a try (store.TryWrite, lock_timeout 1 ms) in a transaction of its own (markDue) whose refusal rolls it back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+architecture_sources\\s+set\\s+succeeded_at\\s*=\\s*null\\b"],
+      "frames": ["architecture.Importer.markDue"]
     },
     {
       "id": "github-snippet-cache",

@@ -128,16 +128,11 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 
 // --- the steps ----------------------------------------------------------------------------
 
-// orderStep is the step of the written order a lock step takes. roomStep is a document's room
-// lock (docs.LockDocumentRoom, docs/persistence.go), which a writer of the document's room takes
-// after the owner's lock and before it writes the document or its asks; the store's written order
-// (api/inbox_read.go's markInboxReadThreads) names no room, and requireTheWrittenOrderAdmits
-// judges no rule of it.
+// orderStep is the step of the written order a lock step takes.
 type orderStep int
 
 const (
 	ownerStep orderStep = iota
-	roomStep
 	fenceStep
 	nodeStep
 	projectionStep
@@ -195,6 +190,12 @@ type storeStep struct {
 	at string
 	// takes are the table locks the step shows once it has run.
 	takes []tableLock
+	// tried says the step is a try (store.TryWrite, lock_timeout 1 ms): held, the write is refused
+	// it at once, rolls back and waits for it outside its transaction, sending the step's statement
+	// again on its backend in tries of its own (store.Pool.WaitForRefusedTry), so it waits at that
+	// statement holding no lock of a step before it (waitOutside), and once let go it takes every
+	// step again.
+	tried bool
 }
 
 // storeWriter is one write path under test: the steps it takes, in the order it takes them, and
@@ -1587,11 +1588,12 @@ func requireTheWrittenOrderAdmits(t *testing.T, writer storeWriter) {
 
 // requireEachStepIsWaitedAtInTurn runs the path once per step with that step held, and holds the
 // stopped write to the statement that takes the step, to the locks of the steps before it, and
-// to no lock of a later step. A lock several steps show is read for the first of them, the one
-// that takes it: the second node write of a path shows graph_nodes again and says nothing about
-// where the write is, which the statement the write waits at says. A later step is read by its
-// rows (rowsLocked) and by its table locks of every mode but the two a batch's preparation takes
-// (parseTimeMode).
+// to no lock of a later step; a write held at a try (storeStep.tried) waits at the step's statement
+// outside its transaction, so it is held to holding no lock of the steps before it instead
+// (waitOutside). A lock several steps show is read for the first of them, the one that takes it:
+// the second node write of a path shows graph_nodes again and says nothing about where the write
+// is, which the statement the write waits at says. A later step is read by its rows (rowsLocked)
+// and by its table locks of every mode but the two a batch's preparation takes (parseTimeMode).
 func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *storeWriterRig, writer storeWriter) {
 	t.Helper()
 	first := firstTakers(writer.steps)
@@ -1602,7 +1604,18 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		backend := rig.callBackend(t, ctx)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
-		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
+		what := writer.name + " held at " + step.name
+		if step.tried {
+			var earlier []tableLock
+			for lock, position := range first {
+				if position < index {
+					earlier = append(earlier, lock)
+				}
+			}
+			rig.waitOutside(t, ctx, holder, backend, done, earlier, what)
+		} else {
+			rig.waitQueued(t, ctx, holder, backend, done, what)
+		}
 
 		running := rig.runningStatement(t, ctx, backend)
 		held := rig.locksHeld(t, ctx, backend)
@@ -1618,7 +1631,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 					continue
 				}
 				switch {
-				case position < index && !slices.Contains(held, lock):
+				case position < index && !step.tried && !slices.Contains(held, lock):
 					t.Errorf("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
 						writer.name, step.name, lock, other.name, step.name, other.name, held)
 				case position > index:
@@ -1830,6 +1843,36 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s never queued there within %s; it runs %q", what, storeStepWait, r.runningStatement(t, ctx, backend))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// waitOutside is waitQueued for a step that is a try (storeStep.tried): it waits for the write to
+// queue behind holder holding none of earlier, the locks of the steps before it. It reads the
+// locks before the queue, so a write it sees queued holding none queues in its wait outside its
+// transaction and not in the try it was refused. A write that waits at the step inside the
+// transaction that took those locks never comes to hold none, and fails naming the step.
+func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, earlier []tableLock, what string) {
+	t.Helper()
+	deadline := time.Now().Add(storeStepWait)
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("%s finished without waiting there: %v", what, err)
+		default:
+		}
+		held := r.locksHeld(t, ctx, backend)
+		queued, err := storetest.QueuedBehind(ctx, holder, backend)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if queued && !slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s, a try, never queued there outside its transaction within %s: it holds %v and runs %q",
+				what, storeStepWait, held, r.runningStatement(t, ctx, backend))
 		}
 		time.Sleep(2 * time.Millisecond)
 	}

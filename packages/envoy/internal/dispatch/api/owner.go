@@ -119,9 +119,9 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 // for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue, and a file of an
 // agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session. documentOwnerFromRequest asks it
 // of the artifact it loads, and the subscriber lists and removals of the artifact they read
-// (pathDocument). Every one of those routes has held its caller to the artifact's project before
-// its handler runs (withinSeenDocument), so an issue's key reaches no caller there that does not
-// see the issue's project.
+// (pathDocument). Each of those reads answers a document hidden from its caller as one that does not
+// exist (withinSeenDocument), so an issue's key reaches no caller there that does not see the
+// issue's project.
 func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(
@@ -411,8 +411,13 @@ func (s *server) beginMessageDeleteHolding(ctx context.Context, id string) (pgx.
 }
 
 // beginArtifactHolding holds the owner ownerForArtifact names: the issue, or the document itself
-// for a project document.
+// for a project document. A document ctx marks as one its request's caller does not read
+// (hidesDocument) is read nothing of here either: the transaction begins holding nothing, and the
+// handler's own read by id answers it as a document Dispatch does not hold (loadArtifactRowByID).
 func (s *server) beginArtifactHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	if parsed, err := uuid.Parse(id); err == nil && hidesDocument(ctx, parsed.String()) {
+		return s.beginHolding(ctx, owner{}.hold())
+	}
 	return s.beginOwnerReadHolding(ctx, `
 		select issue_key, case when issue_key is null then id::text end from artifacts where id = $1`, id)
 }

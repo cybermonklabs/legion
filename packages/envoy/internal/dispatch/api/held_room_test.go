@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -34,46 +35,6 @@ func holdDocumentRoom(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-// A delete whose document's room another writer keeps past artifactRemovalLockWait waits for the
-// room outside its transaction, holding the issue's owner, for that long and no longer, and then
-// answers as a lock wait inside past artifactRemovalLockTimeout answered: 500 INTERNAL, with the
-// document live.
-func TestADeleteBehindARoomHeldPastItsBoundAnswersAsItsLockTimeoutDid(t *testing.T) {
-	// Not parallel: it holds the delete's wait for the room to its 5 s bound on the wall clock.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "RMVH", "A document whose room stays held", "Spec")
-	document := emptyDocument(t, handler, issue.Key, "Held notes")
-	holdDocumentRoom(t, database, document.ID)
-
-	started := time.Now()
-	response := removeDocument(t, handler, document.ID)
-	waited := time.Since(started)
-	t.Logf("the delete answered %d after %v", response.Code, waited)
-	if refusal := decodeBody[refusedWrite](t, response); response.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
-		t.Fatalf("the delete behind the held room: status=%d body=%s, want 500 %s", response.Code, response.Body.String(), apicode.InternalError.V1Name())
-	}
-	if waited < artifactRemovalLockWait {
-		t.Errorf("the delete answered after %v, want it to have waited its %v for the room", waited, artifactRemovalLockWait)
-	}
-	if waited >= artifactRemovalLockWait+store.SessionLockTry {
-		t.Errorf("the delete answered after %v, want no later than a try past its %v", waited, artifactRemovalLockWait)
-	}
-	if held := readDocument(t, handler, document.ID); held.ID != document.ID || held.DeletedAt != nil {
-		t.Fatalf("the document after the delete that timed out = %#v, want %s live", held, document.ID)
-	}
-}
-
-// documentMarked reads whether the document's row of artifact_deletions marks it deleted.
-func documentMarked(t *testing.T, database *store.Store, artifactID string) bool {
-	t.Helper()
-	var marked bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from artifact_deletions where artifact_id = $1 and deleted_at is not null)`, artifactID).Scan(&marked); err != nil {
-		t.Fatalf("read whether document %s is marked deleted: %v", artifactID, err)
-	}
-	return marked
-}
-
 // requireNoAdvisoryLocks fails the test where backend pid still holds an advisory lock of the
 // test's database once its request has answered.
 func requireNoAdvisoryLocks(t *testing.T, database *store.Store, pid uint32) {
@@ -89,148 +50,248 @@ func requireNoAdvisoryLocks(t *testing.T, database *store.Store, pid uint32) {
 	}
 }
 
-// A delete released before its room-wait deadline writes the document's mark. Its wait and its
-// write of the mark run in different virtualtransactions on the same backend, and no transaction
-// of that backend stays open near the hold's length. The long-holder refusal above remains a
-// separate control.
-func TestADeleteBehindAContendedRoomWritesInAnotherTransaction(t *testing.T) {
+// documentStands reads whether the artifact row of artifactID is still there.
+func documentStands(t *testing.T, database *store.Store, artifactID string) bool {
+	t.Helper()
+	var stands bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from artifacts where id = $1)`, artifactID).Scan(&stands); err != nil {
+		t.Fatalf("read whether document %s stands: %v", artifactID, err)
+	}
+	return stands
+}
+
+// removalApplication names the pool of the server whose removal of a document a test holds a lock
+// against.
+const removalApplication = "artifact-removal"
+
+// removalCase is a database whose server runs on a pool named removalApplication and holds an
+// issue of project key and one untouched document of it, named name: it answers the issue's key
+// and the document.
+func removalCase(t *testing.T, key, name string) (*store.Store, http.Handler, string, model.Artifact) {
+	t.Helper()
+	database := storetest.Open(t)
+	named := storetest.InvocationStore(t, database, removalApplication)
+	handler, _, _ := newTestServer(t, testServerOptions{store: named, settle: time.Hour})
+	issue := createInteractionIssue(t, handler, key, "A document whose removal meets a held lock", "Spec")
+	return database, handler, issue.Key, emptyDocument(t, handler, issue.Key, name)
+}
+
+// requireWaitedInTries fails t unless the witness saw more than one transaction of the call wait
+// for the held lock: a call that waits outside its transactions waits in tries of
+// store.SessionLockTry, each a transaction of its own, where a wait inside one transaction is one.
+func requireWaitedInTries(t *testing.T, held string, invocation storetest.Invocation) {
+	t.Helper()
+	if len(invocation.Waiting) < 2 {
+		t.Errorf("%d transactions of the removal were seen waiting for %s, want more than one: it waited inside one transaction rather than in tries outside it", len(invocation.Waiting), held)
+	}
+}
+
+// A removal whose document's room another writer holds for 6 s, past artifactRemovalLockWait,
+// waits for the room outside its transaction, holding the issue's owner, in tries, for that bound
+// and no longer, and then answers 500 INTERNAL, as legion-envoy-v36.7.0's lock wait inside past its
+// 5 s lock_timeout answers, with the document standing (Verification v30, a moved lock wait's head
+// test): it answered before the holder let go, every transaction of the server's ended within 5 s,
+// more than one was seen waiting, and it committed no delete of the artifact row.
+func TestARemovalBehindARoomHeldPastItsBoundWaitsOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
+	database, handler, _, document := removalCase(t, "RMVH", "Held notes")
+	storetest.RecordInvocationWrites(t, database, "artifacts")
+	started := time.Now()
+	response, invocation := storetest.WitnessInvocation(t, database, removalApplication, storetest.InvocationKey(`hashtext($1)`, document.ID),
+		func(context.Context) *httptest.ResponseRecorder { return removeDocument(t, handler, document.ID) })
+	waited := time.Since(started)
+	t.Logf("the removal answered %d after %v", response.Code, waited)
+	if refusal := decodeBody[refusedWrite](t, response); response.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+		t.Fatalf("the removal behind the held room: status=%d body=%s, want 500 %s", response.Code, response.Body.String(), apicode.InternalError.V1Name())
+	}
+	invocation.RequireNoWait(t)
+	requireWaitedInTries(t, "the held room", invocation)
+	if waited < artifactRemovalLockWait {
+		t.Errorf("the removal answered after %v, want it to have waited its %v for the room", waited, artifactRemovalLockWait)
+	}
+	if !documentStands(t, database, document.ID) {
+		t.Fatal("the document is gone after the removal that gave up on its room")
+	}
+}
+
+// A removal whose document's room another writer releases before artifactRemovalLockWait removes
+// the document. Its wait for the room and its first write under it, the document's node stated
+// gone, run in different virtualtransactions on the same backend, and no transaction of that
+// backend stays open near the hold's length. The node's write is the one witnessed: the deletes
+// before and after it are tries, which the witness's hold of their table would refuse at once.
+func TestARemovalBehindAContendedRoomWritesInAnotherTransaction(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "RMVS", "A document behind a held room", "Spec")
-	document := emptyDocument(t, handler, issue.Key, "Held notes")
-	deleteHandler, pid := oneConnectionHandler(t, deps)
+	issue := createInteractionIssue(t, handler, "RMVS", "A removable document behind a held room", "Spec")
+	document := emptyDocument(t, handler, issue.Key, "Untouched notes")
+	removalHandler, pid := oneConnectionHandler(t, deps)
 	stop := storetest.SampleHeldWait(t, database, pid)
 	response, identity := storetest.ContendedWrite(t, database,
-		storetest.HeldKey(store.RoomKey(document.ID)).Writing("artifact_deletions"),
-		func() *httptest.ResponseRecorder { return removeDocument(t, deleteHandler, document.ID) })
+		storetest.HeldKey(store.RoomKey(document.ID)).Writing("graph_nodes"),
+		func() *httptest.ResponseRecorder { return removeDocument(t, removalHandler, document.ID) })
 	samples := stop()
 	if response.Code != http.StatusNoContent {
-		t.Fatalf("delete the document after its room was released: status=%d body=%s, want 204",
+		t.Fatalf("remove the document after its room was released: status=%d body=%s, want 204",
 			response.Code, response.Body.String())
 	}
 	if identity.PID != pid {
-		t.Fatalf("witnessed backend %d, want the delete's backend %d", identity.PID, pid)
+		t.Fatalf("witnessed backend %d, want the removal's backend %d", identity.PID, pid)
 	}
 	identity.RequireSeparate(t)
-	t.Logf("the delete's longest sampled transaction was %v (%d samples)", samples.Longest, samples.Samples)
+	t.Logf("the removal's longest sampled transaction was %v (%d samples)", samples.Longest, samples.Samples)
 	if samples.Longest >= storetest.HeldWaitTransactionBound {
-		t.Errorf("the delete's transaction was open %v, want under %v", samples.Longest, storetest.HeldWaitTransactionBound)
+		t.Errorf("the removal's transaction was open %v, want under %v", samples.Longest, storetest.HeldWaitTransactionBound)
 	}
-	if !documentMarked(t, database, document.ID) {
-		t.Fatal("the document is not marked deleted after its delete answered 204")
+	if documentStands(t, database, document.ID) {
+		t.Fatal("the document is still there after its removal answered 204")
 	}
 	requireNoAdvisoryLocks(t, database, pid)
 }
 
-// A restore released before its room is let go clears the document's mark. It holds the
-// document's writer slot and room before its transaction begins (docs.LiveWriteReservation), so
-// its wait for the room and its clear of the mark run in different virtualtransactions on the
-// same backend.
-func TestARestoreBehindAContendedRoomWritesInAnotherTransaction(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "RSTS", "A deleted document behind a held room", "Spec")
-	document := emptyDocument(t, handler, issue.Key, "Held notes")
-	removedDocument(t, handler, document.ID)
-	restoreHandler, pid := oneConnectionHandler(t, deps)
-	stop := storetest.SampleHeldWait(t, database, pid)
-	response, identity := storetest.ContendedWrite(t, database,
-		storetest.HeldKey(store.RoomKey(document.ID)).Writing("artifact_deletions"),
-		func() *httptest.ResponseRecorder {
-			return dispatchRequest(t, restoreHandler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/restores", nil, "alice")
-		})
-	samples := stop()
-	if response.Code != http.StatusOK {
-		t.Fatalf("restore the document after its room was released: status=%d body=%s, want 200",
-			response.Code, response.Body.String())
-	}
-	if identity.PID != pid {
-		t.Fatalf("witnessed backend %d, want the restore's backend %d", identity.PID, pid)
-	}
-	identity.RequireSeparate(t)
-	t.Logf("the restore's longest sampled transaction was %v (%d samples)", samples.Longest, samples.Samples)
-	if samples.Longest >= storetest.HeldWaitTransactionBound {
-		t.Errorf("the restore's transaction was open %v, want under %v", samples.Longest, storetest.HeldWaitTransactionBound)
-	}
-	if documentMarked(t, database, document.ID) {
-		t.Fatal("the document is still marked deleted after its restore answered 200")
-	}
-	requireNoAdvisoryLocks(t, database, pid)
-}
-
-// A delete of the issue's primary document is refused, 409 ARTIFACT_NOT_DELETABLE, before it
-// waits for the document's room: the row its hold reads under the owner refuses it, so the hold
-// ends at the owner (heldRowEnds), and the transaction refuses it at once while another writer
-// keeps the room.
-func TestARefusedDeleteIsRefusedBeforeAnyWaitForTheRoom(t *testing.T) {
+// A removal of a closed issue's document is refused, 409 ISSUE_CLOSED, before it waits for the
+// document's room: once the hold holds the issue's owner it reads the issue closed and ends there
+// (removalRoomHold), so the transaction refuses it at once while another writer keeps the room.
+func TestAClosedIssuesRemovalIsRefusedBeforeAnyWaitForTheRoom(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "RMVC", "A spec behind a held room", "Spec")
-	holdDocumentRoom(t, database, issue.PrimaryArtifactID)
+	issue := createInteractionIssue(t, handler, "RMVC", "A closed issue's held document", "Spec")
+	document := emptyDocument(t, handler, issue.Key, "Closed held notes")
+	closeIssue(t, handler, issue.Key)
+	holdDocumentRoom(t, database, document.ID)
 
 	started := time.Now()
-	response := removeDocument(t, handler, issue.PrimaryArtifactID)
+	response := removeDocument(t, handler, document.ID)
 	waited := time.Since(started)
-	if refusal := decodeBody[refusedWrite](t, response); response.Code != http.StatusConflict || refusal.Code != apicode.ArtifactNotDeletable.V1Name() {
-		t.Fatalf("the delete of the spec behind a held room: status=%d body=%s, want 409 %s", response.Code, response.Body.String(), apicode.ArtifactNotDeletable.V1Name())
-	}
+	assertRefusedOnClosedIssue(t, "a removal behind a held room", response)
 	if waited >= store.SessionLockTry {
 		t.Errorf("the refusal came after %v, want it before any wait for the room", waited)
 	}
+	if !documentStands(t, database, document.ID) {
+		t.Fatal("the closed issue's document is gone after the refusal")
+	}
 }
 
-// A delete that read its document deleted before its hold took the owner, and whose document a
-// restore cleared while it waited for the owner, deletes it, and waits for the room another writer
-// keeps outside its transaction as any delete does: its hold decides from the row it reads under
-// the owner (heldRowEnds), not from the row it read before.
-func TestADeleteOfADocumentRestoredWhileItWaitedForTheOwnerWaitsForTheRoomOutsideItsTransaction(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "RMVR", "A document restored behind the owner", "Spec")
-	document := emptyDocument(t, handler, issue.Key, "Restored notes")
-	removedDocument(t, handler, document.ID)
-	ctx := context.Background()
-	hold := func(what string, lock storetest.HeldWaitLock) pgx.Tx {
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the %s's holder: %v", what, err)
-		}
-		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-		if err := lock.Take(ctx, holder); err != nil {
-			t.Fatalf("hold the %s: %v", what, err)
-		}
-		return holder
-	}
-	owner := hold("issue's owner", storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement))
-	deleteHandler, pid := oneConnectionHandler(t, deps)
-	stop := storetest.SampleHeldWait(t, database, pid)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- removeDocument(t, deleteHandler, document.ID) }()
-	waitForLockWait(t, database, "%owner_lock_hold%", answered)
-
-	if _, err := database.Pool.Exec(ctx, clearedMarkStatement, document.ID); err != nil {
-		t.Fatalf("clear the document's mark as a restore does: %v", err)
-	}
-	room := hold("document's room", storetest.HeldKey(store.RoomKey(document.ID)))
-	if err := owner.Rollback(ctx); err != nil {
-		t.Fatalf("let the issue's owner go: %v", err)
-	}
-	waitForLockWait(t, database, "%(hashtext($1))%", answered)
-	time.Sleep(store.SessionLockTry + 500*time.Millisecond)
-	if err := room.Rollback(ctx); err != nil {
-		t.Fatalf("let the document's room go: %v", err)
-	}
-	response := <-answered
-	samples := stop()
+// A removal, beside a writer that holds the issue's owner lock for 6 s, waits for it before its
+// transaction begins (Verification v30, a moved lock wait's head test): from before the wait until
+// the delete commits, every transaction of the server's ends within 5 s, its bounded tries
+// included; no transaction that waited is the one that deletes the artifact row; that one began
+// after the holder let go; and the document is gone.
+func TestARemovalWaitsForTheIssuesOwnerLockOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
+	database, handler, issue, document := removalCase(t, "RMVO", "Owner-held notes")
+	storetest.RecordInvocationWrites(t, database, "artifacts")
+	response, invocation := storetest.WitnessInvocation(t, database, removalApplication, ownerHold(issue),
+		func(context.Context) *httptest.ResponseRecorder { return removeDocument(t, handler, document.ID) })
 	if response.Code != http.StatusNoContent {
-		t.Fatalf("the delete of the restored document: status=%d body=%s, want 204", response.Code, response.Body.String())
+		t.Fatalf("the removal beside the held owner: status=%d body=%s, want 204", response.Code, response.Body.String())
 	}
-	t.Logf("the delete's longest sampled transaction was %v (%d samples)", samples.Longest, samples.Samples)
-	if samples.Longest >= storetest.HeldWaitTransactionBound {
-		t.Errorf("the delete's transaction was open %v, want under %v: it waited for the room inside it", samples.Longest, storetest.HeldWaitTransactionBound)
+	invocation.RequireMovedWait(t)
+	if documentStands(t, database, document.ID) {
+		t.Fatal("the document is still there after its removal answered 204")
 	}
-	if !documentMarked(t, database, document.ID) {
-		t.Fatal("the document is not marked deleted after its delete answered 204")
+}
+
+// heldScopeRow is a transaction shaped as the reference rebuild's delete of the scope rows it owes
+// (refs' rebuild pass), which takes neither the issue's owner lock nor the document's room: it
+// holds the document's row of refs_grammar_owed.
+func heldScopeRow(artifactID string) storetest.InvocationHold {
+	return storetest.InvocationRows(`select 1 from refs_grammar_owed where kind = 'scope' and id = '` + artifactID + `' for update`)
+}
+
+// A removal, beside a transaction that holds for 6 s a row of what the document leaves - its owed
+// scope row of the reference grammar's queue - waits for that row outside its transaction
+// (Verification v30, a moved lock wait's head test): the delete of that queue's rows is a try
+// (store.TryWrite, in refs.ForgetDocument) that rolls the removal back, and the removal waits for
+// the row outside any transaction (store.Pool.WaitForRefusedTry), in tries, for
+// artifactRemovalLockWait all told, past which it answers 500 INTERNAL, as legion-envoy-v36.7.0's
+// wait inside past its 5 s lock_timeout answers. It answered before the holder let go, every
+// transaction of the server's ended within 5 s, more than one was seen waiting, and it committed
+// no delete of the artifact row; sent again once the holder let go, it removes the document and
+// its owed row.
+func TestARemovalWaitsForAHeldRowOfWhatTheDocumentLeavesOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
+	database, handler, _, document := removalCase(t, "RMVR", "Row-held notes")
+	if _, err := database.Pool.Exec(t.Context(), `insert into refs_grammar_owed (kind, id) values ('scope', $1::uuid)
+		on conflict do nothing`, document.ID); err != nil {
+		t.Fatal(err)
+	}
+	storetest.RecordInvocationWrites(t, database, "artifacts")
+	response, invocation := storetest.WitnessInvocation(t, database, removalApplication, heldScopeRow(document.ID),
+		func(context.Context) *httptest.ResponseRecorder { return removeDocument(t, handler, document.ID) })
+	if refusal := decodeBody[refusedWrite](t, response); response.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+		t.Fatalf("the removal beside the held row: status=%d body=%s, want 500 %s", response.Code, response.Body.String(), apicode.InternalError.V1Name())
+	}
+	invocation.RequireNoWait(t)
+	requireWaitedInTries(t, "the held row", invocation)
+	if !documentStands(t, database, document.ID) {
+		t.Fatal("the document is gone after the removal that gave up on the held row")
+	}
+	removedDocument(t, handler, document.ID)
+	var owed bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from refs_grammar_owed where id = $1::uuid)`, document.ID).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if documentStands(t, database, document.ID) || owed {
+		t.Errorf("after the removal sent again the document stands %t and its owed rows stand %t, want neither", documentStands(t, database, document.ID), owed)
+	}
+}
+
+// removalColdPageCharge is a page read cold, the 0.687 ms a page Cloud SQL took in production
+// (comment_list_rows.go), and removalReadBound the most one read of the removal's transaction may
+// cost with every page it touches charged so: half of the 2.5 s past which the transaction recipe
+// slices a whole-table read, as the transaction holds its other reads and its deletes beside it.
+const (
+	removalColdPageCharge = 687 * time.Microsecond
+	removalReadBound      = 1250 * time.Millisecond
+)
+
+// The removal's read of what points at the document (artifactPointsQuery) reads each table through
+// an index alone, with its values and under the generic plan a statement pgx caches can settle on:
+// with sequential scans off, as a small fixture needs, neither plan scans any of comments, asks,
+// artifact_reviews, check_results and user_document_reads whole, so its cost is a few pages of
+// each index whatever the tables hold, and every page it touches, charged as a cold read, stays
+// within removalReadBound. legion-envoy-v36.7.0's read scans comments and asks whole.
+func TestTheRemovalsReadOfWhatPointsAtTheDocumentReadsIndexesAlone(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "RMVP", "A document whose pointers are read", "Spec")
+	document := emptyDocument(t, handler, issue.Key, "Pointed notes")
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `analyze comments, asks, artifact_reviews, check_results, user_document_reads`); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the connection for the generic plan: %v", err)
+	}
+	defer connection.Release()
+	noSeqScan := "set local enable_seqscan = off"
+	arguments := []any{document.ID, document.ID, issue.Key}
+	types, literals := statementLiterals(t, connection, artifactPointsQuery, arguments)
+	plans := []struct {
+		name string
+		plan json.RawMessage
+	}{
+		{"with its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, artifactPointsQuery, []string{noSeqScan}, arguments...)},
+		{"under the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, "artifact_points", artifactPointsQuery, types, literals, noSeqScan)},
+	}
+	for _, read := range plans {
+		for _, table := range []string{"comments", "asks", "artifact_reviews", "check_results", "user_document_reads"} {
+			if explaintest.SeqScansRelation(t, read.plan, table) {
+				t.Errorf("the read of what points at the document %s scans %s whole:\n%s", read.name, table, explaintest.Outline(t, read.plan))
+			}
+		}
+		root := explaintest.Nodes(t, read.plan)[0]
+		pages := root.SharedHitBlocks + root.SharedReadBlocks
+		charge := time.Duration(pages) * removalColdPageCharge
+		t.Logf("the read of what points at the document %s touched %.0f pages, %v charged cold", read.name, pages, charge)
+		if charge > removalReadBound {
+			t.Errorf("the read of what points at the document %s costs %v cold (%.0f pages), want at most %v", read.name, charge, pages, removalReadBound)
+		}
 	}
 }
 
