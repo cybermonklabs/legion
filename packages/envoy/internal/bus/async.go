@@ -189,6 +189,8 @@ type window struct {
 	requestWaitBegins atomic.Pointer[func(replies <-chan *nats.Msg)]
 }
 
+// PublishAsync uses the same message id as a publish of this envelope through the client, so
+// repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item)))
 }
@@ -369,7 +371,8 @@ func (c *Client) windowTime() clock.Clock {
 const ConnLockWait = 100 * time.Millisecond
 
 // current reports whether the window's connection is still in the life the window pinned: nats.go
-// has reported it neither reconnecting, disconnected nor closed since (connLife). It reads no state
+// has reported it neither reconnecting, disconnected nor closed since, a failed reconnect
+// handshake's reconnecting aside (connLife). It reads no state
 // of nats.go's and takes no lock but pinning, so a reconnect's handshake and a write to a slow socket
 // that hold nats.go's connection lock change nothing here: a healthy connection stays current, and
 // one nats.go has reported lost is lost at once. A window pinned after a reconnect landed, and before

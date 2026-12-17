@@ -3,6 +3,7 @@
 The Codex CLI sessions of [`nats-callout-sessions.sh`](../nats-callout-sessions.md#nats-callout-sessionssh) and of [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh) `--serve`, which both source it.
 For `nats-callout-sessions.sh` it keeps the Codex sessions' lifecycle, and the script keeps the checks and the one table of how each session is told its credential and what each control changes (`told`, `withholds`, `manifest_drops`), which it reads.
 `codex_pack` builds and packs the Codex plugin of the checkout as the release does (`codex_build_market`), takes the control's variables out of its manifest's `env_vars`, and in the default mode compiles the stand-in `codex` (`packages/pi-envoy/scripts/role-takeover/codex-client.ts`).
+[`envoy-session-delivery.sh --codex`](../envoy-session-delivery.md#envoy-session-deliverysh) sources this file for `codex_pack` alone, with `root` set to its plugins tree, `hosts` to `plugins` and no `manifest_drops`, and starts its one Codex session itself.
 `codex_start` starts each Codex session and makes its first prompt: under the stand-in in the default mode, and as the pinned Codex CLI in a tmux server of its own with `--real-hosts`.
 `codex_stop` keeps each real Codex's terminal in the evidence and quits it (`codex_interrupt` for every session, then `codex_reap` for every session), and `codex_clean` keeps the stand-in transcripts and removes the real sessions' Codex homes and sockets.
 Sourced, never run: it defines functions and starts nothing of its own.

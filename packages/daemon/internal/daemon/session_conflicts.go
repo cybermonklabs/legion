@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -114,12 +116,12 @@ import (
 // second run answers UPDATE 0 and a token that names none of them moves nothing.
 func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 	return store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project)
+		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
 		if err != nil {
 			return err
 		}
 		if held > 0 {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				s.log.Warn("supervise: held session names claims recorded while a daemon before the hold ran on this database",
 					"names", held)
 			})
@@ -130,7 +132,7 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 
 // suspendSessionConflicts is the boot's second step (holdRecordedSessions).
 func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project)
+	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
 	if err != nil {
 		return err
 	}

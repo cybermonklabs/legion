@@ -6,10 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type attemptKey struct {
@@ -34,11 +32,10 @@ type completedAttempts struct {
 // Incomplete attempts are refreshed. Periodic pruning removes entries unused
 // longer than the recovery reach, so new groups do not retain old attempts forever.
 func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	r.attempts.Lock()
 	defer r.attempts.Unlock()
 	now := r.clock.Now()

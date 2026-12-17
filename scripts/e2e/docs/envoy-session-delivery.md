@@ -69,11 +69,23 @@ A Codex session calls `SESSION_DELIVERY_CODEX_BASE_URL` itself, not through the 
 The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
+The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --resume <session file>` under the same session ID, done at `Oh My Pi restart complete:`.
+Under `--conversation-fixtures`, each restart writes `conversation.json` again, with the restarted session's new logs, the bridge's inbox and each session's launch count, which a driver waits on.
+A Claude Code restart names the new bridge's inbox and never again a socket an earlier bridge left behind; an Oh My Pi restart leaves the bridge running and names its inbox unchanged.
+
+`--codex`, which only `--conversation-fixtures` takes, adds a Codex CLI session with no model.
+The plugins tree's codex-envoy is packed as the release packs it ([`codex_pack`](./lib/codex-host.md#libcodex-hostsh)) and installed where Codex installs it, under this checkout's stand-in `codex` (`packages/pi-envoy/scripts/role-takeover/codex-client.ts`), whose first prompt opens a session under an ID the script chose.
+Its `envoy.json` names listener `shared`, natsd and the run's own Dispatch with its agent token.
+`conversation.json` names the session's ID, its rollout, its Codex home, the installed plugin and the plugin's state directory, and the stand-in's input, output and logs, so a driver can write rollout lines and run the plugin's `PostToolUse` hook as Codex does.
+The stand-in stops with the other sessions.
+
 `--sessions <list>` names the sessions the run starts, from `pi`, `cc` and `codex`, each at most once and separated by commas; the default is `pi,cc`.
 [`lib/select-sessions.sh`](./lib/select-sessions.md#libselect-sessionssh) holds that grammar, which [`relay-too-large-sessions.sh`](relay-too-large-sessions.md#relay-too-large-sessionssh) shares.
 The publishing run judges Oh My Pi and Claude Code together, so without `--serve` any other set is refused (exit 2).
 Under `--serve`, only the named sessions start, are waited for (each registered with listener `shared` and reporting `delivery` `consumer`), and appear in the banner.
 The banner's `restart Claude Code` line and the `USR1` restart exist only when `cc` is named.
+The `restart Oh My Pi` line and the `USR2` restart exist only when `pi` is named.
+`--conversation-fixtures`, and so `--codex`, takes no `--sessions` other than `pi,cc` (exit 2): its fixtures drive those two sessions, and `--codex` adds its stand-in beside them.
 `--log-model-requests` is refused when neither `pi` nor `cc` is named, since only those two use its proxy.
 A run that names no `codex` reads none of the Codex inputs, needs neither `npm` nor `tmux`, and installs, builds and starts nothing of Codex's.
 Every run builds pi-envoy, claude-envoy and the bridge and checks Oh My Pi and Claude Code, whichever sessions it starts.

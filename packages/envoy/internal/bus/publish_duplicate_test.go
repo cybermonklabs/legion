@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // LEGION-271. A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
@@ -66,19 +66,29 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a different dedupe key must not report a duplicate")
 	}
 
-	// An agent-sourced envelope under a key its caller chose carries no MsgId at all, because
-	// that key names no event (contracts.DedupeKeyNamesTheUpstreamEvent), so the stream cannot
-	// recognise a repeat and never reports one.
+	// A caller-chosen key can name distinct events, so their own event ids name the stored
+	// envelopes (StoredMsgID). Different event ids under one key are not duplicates; a second
+	// send of the same envelope is.
 	agent := envelope("fourth")
 	agent.Source = "agent"
 	agent.Topic = "notifications.agent.ses_dup"
-	for range 2 {
-		duplicate, err = client.PublishReportingDuplicate(agent)
+	another := agent
+	another.EventID = "fifth"
+	for _, publish := range []struct {
+		what      string
+		item      contracts.Envelope
+		duplicate bool
+	}{
+		{"an agent-sourced publish", agent, false},
+		{"another envelope under the same key its caller chose", another, false},
+		{"a repeat of the first envelope", agent, true},
+	} {
+		duplicate, err = client.PublishReportingDuplicate(publish.item)
 		if err != nil {
-			t.Fatalf("agent-sourced publish: %v", err)
+			t.Fatalf("%s: %v", publish.what, err)
 		}
-		if duplicate {
-			t.Fatalf("an agent-sourced publish carries no MsgId and cannot be a duplicate")
+		if duplicate != publish.duplicate {
+			t.Fatalf("%s reported duplicate %t, want %t", publish.what, duplicate, publish.duplicate)
 		}
 	}
 }
@@ -93,7 +103,7 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const subject = "notifications.legion.infra.agents.ses_handoff"
 
 	// The duplicate's acknowledgement names the copy the stream already holds, by its sequence.
