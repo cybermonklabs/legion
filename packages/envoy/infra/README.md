@@ -5118,10 +5118,11 @@ envoy-infra topology check --servers nats://hub.internal.example:4222 \
 envoy-infra topology list --json
 ```
 
-`list` prints the table without connecting: one line per store (kind, name, owner), or with
-`--json` one JSON array of the stores, each with the stream configuration nats-server is given,
-its consumers, its owner, the source of its settings and the readings of a byte limit sized from
-them.
+`list --json` prints the table as one JSON object without connecting: `version`, `inputsDigest`,
+`fileStore`, the bytes each hub member's JetStream file store needs for every store's byte limit
+with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`), and `stores`, each
+with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
+Without `--json` it is a usage error.
 
 The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 The broker must know the `topology` kind before it can admit the Job.
@@ -6759,7 +6760,7 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`. Its lists are built from that
 table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
 publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`

@@ -22,16 +22,16 @@ import (
 
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
-       envoy-infra topology list [--json]
+       envoy-infra topology list --json
   apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
     updates toward the declared settings without deleting anything or lowering a limit.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
-  list prints the declared table without connecting: one line per store, its kind, name and
-    owner, or with --json one JSON array of the stores, each with its configuration as
-    nats-server takes it, its consumers, its owner, the source of its settings and, for a byte
-    limit sized from readings, those readings.
+  list prints the declared table as one JSON object without connecting: the table's version, its
+    inputs' digest, fileStore (the bytes each hub member's file store needs for every byte limit
+    with a tenth more for Raft), and each store's name, kind, owner, byte and message limits, age,
+    copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.

@@ -64,15 +64,15 @@ const (
 	// VersionMetadataKey holds Version.
 	VersionMetadataKey = "envoy.topology.version"
 	// InputsMetadataKey holds "sha256:" and the lowercase hex SHA-256 of the canonical JSON of the
-	// inputs the apply took (inputsDigest).
+	// inputs the apply took (InputsDigest).
 	InputsMetadataKey = "envoy.topology.inputs"
 )
 
 // noInputs is the canonical JSON of the inputs an apply of this table takes: none.
 const noInputs = "{}"
 
-// inputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
-func inputsDigest() string {
+// InputsDigest is the value of InputsMetadataKey for an apply that takes no inputs.
+func InputsDigest() string {
 	sum := sha256.Sum256([]byte(noInputs))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -246,7 +246,7 @@ func Declared() []Store {
 				MaxAge:     0,
 				Duplicates: 2 * time.Minute,
 				MaxBytes:   revisionsMaxBytes,
-				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: inputsDigest()},
+				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: InputsDigest()},
 			},
 			Consumers: []Consumer{{
 				Config: nats.ConsumerConfig{
