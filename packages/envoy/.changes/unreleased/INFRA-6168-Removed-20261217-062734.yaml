@@ -3,8 +3,9 @@ body: |-
   Dispatch's database no longer holds `pull_request_texts`, which no release read or wrote.
   Migration `20261217060357_drop_pull_request_texts` drops the table with its indexes, trigger and
   row-security policies, the functions `pull_request_texts_keys()`, `attribution_reading()` and
-  `attribution_keys(…)`, which only that trigger used, and the rule wrappers
-  `dispatch_rule_pull_request_texts` and `dispatch_limited_rule_pull_request_texts`. A deploy that
+  `attribution_keys(…)`, which only that trigger used, the rule wrappers
+  `dispatch_rule_pull_request_texts` and `dispatch_limited_rule_pull_request_texts`, and
+  `attribution_database_refusal()`, the database guard its creating migration ran once. A deploy that
   carries it can roll back to any release, since none reads the table. The migration holds
   `pull_request_texts` and `pull_request_heads` with `ACCESS EXCLUSIVE` for its catalog write alone.
 time: 2026-12-17T06:27:34Z
