@@ -59,3 +59,29 @@ func TestAStartedFrameInAnOpenStepWaitsPastTheEvidenceBound(t *testing.T) {
 		t.Fatalf("answer = %+v (answered %t), want the frame decided by its own result, not undecided; the bridge logged:\n%s", got, answered, r.log)
 	}
 }
+
+// A lapsed started frame whose row the transcript comes to hold only after its step's end, and so
+// after the read that end started, is taken by the read its lapse starts, on that row, not left
+// undecided.
+func TestALapsedStartedFrameWhoseRowTheTranscriptHoldsIsTakenByTheReadItsLapseStarts(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,assistant,result:self:0,gate:late-row,row"))
+	r.stepEnds()
+	r.logged("Envoy delivery send waits for the native transcript")
+	inbox.noAnswer()
+	if take := r.journalHolds(JournalTake, dispatchUUID); take != nil {
+		t.Fatalf("the frame was taken before its row was written: %+v", take)
+	}
+	r.release("late-row")
+	r.waitFor("the transcript to hold the frame's row", func() bool { return ownRows(t, rigTranscript(r), dispatchUUID) == 1 })
+	clock.raise(unreadBound)
+	r.waitFor("the read the lapse starts to take the frame on its row", func() bool {
+		take := r.journalHolds(JournalTake, dispatchUUID)
+		return take != nil && take.Evidence == JournalEvidenceRow
+	})
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+	}
+}
