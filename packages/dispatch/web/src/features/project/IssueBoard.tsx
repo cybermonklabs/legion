@@ -27,7 +27,9 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { firstLoadTrigger } from "../../lib/browser-timings";
 import { copyText } from "../../lib/clipboard";
+import { startFirstLoad } from "../../lib/first-load";
 import {
   cardHoverBorder,
   selectedCardBorder,
@@ -128,7 +130,16 @@ function columnAround(node: Element | null): HTMLElement | null {
  * last group that does not fit to the next line whole. Which cards' labels the reader opened is
  * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
  */
-function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }): ReactNode {
+function IssueCard({
+  firstScreen,
+  issue,
+  unread,
+}: {
+  /** The Board's first card, whose paint is the Board's first screen (`lib/first-load.ts`). */
+  firstScreen: boolean;
+  issue: IssueSummary;
+  unread: boolean;
+}): ReactNode {
   const {
     attributes,
     isDragging,
@@ -180,7 +191,10 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
         to={buildIssuePath({ key: issue.key, kind: "issue" })}
         {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
       >
-        <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
+        <span
+          className="max-w-full self-start font-semibold [overflow-wrap:anywhere]"
+          {...{ elementtiming: firstScreen ? "board-card" : undefined }}
+        >
           {issue.key}
         </span>
         <span
@@ -223,10 +237,12 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
  */
 const BoardColumnView = memo(function BoardColumnView({
   column,
+  firstCard,
   lane,
   userState,
 }: {
   column: BoardColumn;
+  firstCard: string | undefined;
   /** The swimlane this column sits inside, when it does; the flat board omits it. */
   lane?: PriorityLane;
   userState: UserState | undefined;
@@ -274,6 +290,7 @@ const BoardColumnView = memo(function BoardColumnView({
           <div className="mt-3 space-y-3">
             {column.issues.map((issue) => (
               <IssueCard
+                firstScreen={issue.key === firstCard}
                 issue={issue}
                 key={issue.key}
                 unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
@@ -295,11 +312,13 @@ const BoardColumnView = memo(function BoardColumnView({
 const BoardLaneRow = memo(function BoardLaneRow({
   boardLane,
   dragging,
+  firstCard,
   isCollapsed,
   userState,
 }: {
   boardLane: BoardLane;
   dragging: boolean;
+  firstCard: string | undefined;
   isCollapsed: (status: IssueStatus) => boolean;
   userState: UserState | undefined;
 }): ReactNode {
@@ -337,6 +356,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
             ) : (
               <BoardColumnView
                 column={column}
+                firstCard={firstCard}
                 key={column.status}
                 lane={boardLane.lane}
                 userState={userState}
@@ -480,6 +500,7 @@ export function IssueBoard({
   // the page must keep working meanwhile.
   const boardRef = useRef<HTMLElement>(null);
   const clickBelongsToDrop = useRef(false);
+  useEffect(() => startFirstLoad({ kind: "board", lanes, project }, firstLoadTrigger()), []);
   useEffect(() => {
     // `capture: true` on `window` is load-bearing, not decoration: the keymap listens for keys on
     // window's bubble phase (`shell/KeymapProvider.tsx`), and `o` and Enter open the focused card
@@ -557,6 +578,9 @@ export function IssueBoard({
     (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
     [showEdges]
   );
+  const firstCard = (lanes ? boardLanes.flatMap((boardLane) => boardLane.columns) : columns).find(
+    (column) => !isCollapsed(column.status) && column.issues.length > 0
+  )?.issues[0]?.key;
 
   // One `aria-live` sentence per keyboard move; `focusAfterMove` names the card focus follows
   // once the optimistic list has rendered (a status move remounts the article under its new
@@ -977,9 +1001,17 @@ export function IssueBoard({
         // The active query is the label-filtered list, so an empty answer under a label filter
         // means "nothing matches", not "empty project" - the same copy the List shows.
         labels.length === 0 ? (
-          <EmptyState label="Empty project board" message="No issues in this project." />
+          <EmptyState
+            elementTiming="board-empty"
+            label="Empty project board"
+            message="No issues in this project."
+          />
         ) : (
-          <EmptyState label="No matching project issues" message="No issues match these filters." />
+          <EmptyState
+            elementTiming="board-empty"
+            label="No matching project issues"
+            message="No issues match these filters."
+          />
         )
       ) : (
         <DndContext
@@ -1001,6 +1033,7 @@ export function IssueBoard({
                 <BoardLaneRow
                   boardLane={boardLane}
                   dragging={dragging}
+                  firstCard={firstCard}
                   isCollapsed={isCollapsed}
                   key={laneKey(boardLane.lane)}
                   userState={userState.data}
@@ -1026,6 +1059,7 @@ export function IssueBoard({
                   ) : (
                     <BoardColumnView
                       column={column}
+                      firstCard={firstCard}
                       key={column.status}
                       userState={userState.data}
                     />
