@@ -18,7 +18,11 @@ import { clock, holds, idleControls, sendToHandoff } from "./lib/served-rows-dur
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
-import { unrecordedRefused, unrecordedStopped } from "./lib/served-rows-refusals";
+import {
+  unrecordedLocalStop,
+  unrecordedRefused,
+  unrecordedStopped,
+} from "./lib/served-rows-refusals";
 import { RowContext } from "./lib/served-rows-run";
 import { transcriptSyncDisplay } from "./lib/served-rows-seams";
 import {
@@ -142,6 +146,15 @@ const ROWS: Row[] = [
     hooks: "no: what F shows follows the bridge's syncs and its take evidence",
     run: transcriptSyncDisplay,
   },
+  {
+    name: "unrecorded-local-stop",
+    check: "c-unrecorded-refusals",
+    procedure:
+      "rows 5 and 6: the record in the local file alone, a Stop, a restart with the store down",
+    hooks:
+      "no: the Send is refused before any handoff, and the Stop is pressed while the answer is held",
+    run: unrecordedLocalStop,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -162,6 +175,7 @@ const CONTROLS: Record<string, string[]> = {
   "capture-never-holds": ["holds"],
   "capture-holds-later": ["holds"],
   "sync-error-ignored": ["transcript-sync-display"],
+  "stop-names-before-durable": ["unrecorded-local-stop"],
 };
 
 function flag(args: string[], name: string): string | undefined {

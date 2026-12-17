@@ -235,3 +235,93 @@ export async function unrecordedStopped(ctx: RowContext): Promise<void> {
     afterRestart.attempt
   );
 }
+
+/**
+ * Rows 5 and 6: the store goes down after the bridge opened its journal, so the record of the
+ * person's Send S reaches the journal's local file and only the store append fails, and S is
+ * refused unrecorded. A Stop names S only once its withdrawal record is durable, which it cannot
+ * be while the store is down; then the session restarts with the store still down, where S, stopped
+ * before any output, may run (decision 3's Stop case (a)). Then the store returns. A Send the Stop
+ * named never runs, and no Send is shown withdrawn (Dispatch's withdrawn_at, which the view reads)
+ * and then run.
+ */
+export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const p = token("P");
+  ctx.provider.plan(p, { kind: "hold" });
+  session.rpc({
+    type: "prompt",
+    id: `served-rows-${p}`,
+    message: `Local stop row turn: reply with ${p}.`,
+  });
+  await waitFor("the stand-in to hold the turn's answer", () => ctx.provider.holding(p), 90_000);
+  await view.until("the view to offer Stop", () => view.stopOffered(), 30_000);
+  ctx.store.set("down");
+  const s = token("S");
+  const sent = await view.send(`Local stop row S: reply with ${s}.`);
+  await waitFor(
+    "S to be refused unrecorded",
+    () => session.lines(REFUSED, sent.clickedAt).length > 0,
+    90_000,
+    250
+  );
+  const local = session
+    .journalFile()
+    .filter((record) => record.message === sent.id || JSON.stringify(record).includes(s));
+  const withdrawnSeen: number[] = [];
+  const poll = async () => {
+    const attempt = await ctx.dispatch.latest(sent.id);
+    if (attempt?.withdrawn_at) withdrawnSeen.push(Date.now());
+    return attempt;
+  };
+  const stop = await view.stop();
+  const listed = field(stop.body, "withdrawn");
+  const named = Array.isArray(listed) && listed.includes(sent.id);
+  for (let i = 0; i < 10; i++) {
+    await poll();
+    await sleep(500);
+  }
+  await view.shot("local-stop");
+  ctx.provider.release(p);
+  await session.crash();
+  session.launch();
+  await waitFor(
+    "the restarted bridge to say its journal cannot be opened",
+    () => session.lines(/the journal cannot be opened/, Date.now() - 60_000).length > 0,
+    60_000
+  ).catch(() => undefined);
+  await session.registered();
+  await view.reload();
+  for (let i = 0; i < 40; i++) {
+    await poll();
+    await sleep(500);
+  }
+  await view.shot("restarted-store-down");
+  ctx.store.set("pass");
+  for (let i = 0; i < 120; i++) {
+    await poll();
+    await sleep(500);
+  }
+  await view.shot("store-returned");
+  const final = await poll();
+  const ran = session.userRows(s).length > 0 || ctx.provider.reaching(s).length > 0;
+  ctx.facts.local = local.map((record) => ({ kind: record.kind, seq: record.seq }));
+  ctx.facts.stop = stop;
+  ctx.facts.named = named;
+  ctx.facts.withdrawnSeen = withdrawnSeen.length;
+  ctx.facts.ran = ran;
+  ctx.facts.final = final;
+  check(
+    local.length > 0,
+    "S's record reached the journal's local file before the store refused it",
+    {
+      local: ctx.facts.local,
+    }
+  );
+  check(!(named && ran), "a Send the Stop named never runs", { named, ran });
+  check(!(withdrawnSeen.length > 0 && ran), "no Send is shown withdrawn and then run", {
+    withdrawnSeen: withdrawnSeen.length,
+    ran,
+    final,
+  });
+}
