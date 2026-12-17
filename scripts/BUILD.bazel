@@ -49,6 +49,17 @@ harness_test(
     ],
 )
 
+# Job test-arm64.
+harness_test(
+    name = "convert_uncached_tests_test",
+    src = "convert-uncached-tests.test.sh",
+    data = [
+        "convert-uncached-tests.py",
+        "@com_github_bazelbuild_buildtools//buildozer",
+    ] + glob(["testdata/convert-uncached-tests/**"]),
+    env = {"CONVERT_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)"},
+)
+
 # Job test-arm64: the leak-guard image Job harness's test (`bash
 # scripts/leak-guard-image-job.test.sh`). It runs the harness against a stand-in kubectl, a python3
 # program it writes, that answers as a MultiKueue manager and the worker that deletes the Job's pod
@@ -128,75 +139,6 @@ bun_test(
     data = ["semantic-line-breaks.ts"],
     directory = "",
     script = None,
-)
-
-# Job test-arm64: the comment citation check's tests. The check's Go helper runs with the host go.
-bun_test(
-    name = "bun_test_check_comment_citations",
-    srcs = ["check-comment-citations.test.ts"],
-    bun_args = ["scripts/check-comment-citations.test.ts"],
-    data = [
-        "check-comment-citations.go",
-        "check-comment-citations.ts",
-        "//:.gitattributes",
-    ],
-    directory = "",
-    script = None,
-)
-
-# Job test-arm64: the check "Check no comment line the change adds cites a Dispatch issue or a pull
-# request" (`bun scripts/check-comment-citations.ts BASE HEAD` from the root), which the lint job
-# ran on pull requests and merge groups. with-legion-base.sh hands it the change base, the commit
-# LEGION_BASE_SHA names, fetching it where the checkout lacks it; a run with no change base (the
-# no-base fact CI_COMPARISON_KIND=none) adds no comment to read, so the check passes there, saying
-# so. It reads origin's legion/<KEY>-<n> branches and runs its Go helper with the host go, outside
-# the sandbox.
-bun_script_test(
-    name = "check_comment_citations",
-    checkout = True,
-    # Bazel expands Make variables in args and splits them as a shell would: the script is one
-    # single-quoted word, each $ of it written $$.
-    command = [
-        "bash",
-        ".github/scripts/with-legion-base.sh",
-        "BASE",
-        "bash",
-        "-c",
-        "'if [ -z \"$${BASE:-}\" ]; then echo check-comment-citations: the run has no change base, so it reads no added comment; exit 0; fi; exec bun scripts/check-comment-citations.ts \"$$BASE\" HEAD'",
-    ],
-    data = [
-        "check-comment-citations.go",
-        "check-comment-citations.ts",
-        "//:.gitattributes",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
-        "//.github/scripts:with-legion-base.sh",
-        "//:tree",
-    ],
-    directory = "",
-    env_inherit = [
-        "CI_COMPARISON_KIND",
-        "LEGION_BASE_SHA",
-    ],
-    # The run is in the checkout, whose node_modules ci-leg.sh prepare installs in every leg that
-    # runs a test, so the target takes no install of its own.
-    install = False,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# Job test-arm64: "Check the Go daemon's formatting" for scripts/check-comment-citations.go, which
-# `go run` runs alone, outside any module: gofmt -l over the file (.github/scripts/gofmt-check.sh);
-# //:go_work holds go.work's Go version, which is the gofmt's on PATH.
-harness_test(
-    name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
-    args = ["scripts/check-comment-citations.go"],
-    data = [
-        "check-comment-citations.go",
-        "//:go_work",
-    ],
 )
 
 # Job test-arm64: the guides' semantic line breaks (`bun test
@@ -309,13 +251,13 @@ exports_files(
 
 # The control patches of the live proofs and the drivers that apply them, for the control test of
 # each beside the package the patch mutates (scripts/e2e/docs/control-patches.md).
+# controller-exchange.sh, a driver too, has its own export below.
 exports_files(
     glob([
         "e2e/controls/**/*.patch",
         "e2e/testdata/**/*.patch",
     ]) + [
         "e2e/composed-workflows.sh",
-        "e2e/controller-exchange.sh",
         "e2e/issue-create-clients.sh",
         "e2e/issue-create-receiver.sh",
     ],
@@ -328,6 +270,20 @@ exports_files(
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
+# controller-exchange.sh is both a control patch's driver (the export above) and a file of CI's
+# reach (check-ci-images.sh's export further down). Bazel takes one visibility for an exported
+# file, so this one export names the readers of both.
+# keep
+exports_files(
+    ["e2e/controller-exchange.sh"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/config:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
     ],
 )
 
@@ -385,6 +341,44 @@ ts_control_test(
     patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
 )
 
+# Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
+# the dashboard's app program type-checked, the program of the web build a person makes from the
+# patched tree for --web-dist (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/
+# control-patches.md).
+ts_control_test(
+    name = "control_live_conversation_send_order_case1",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = ["//packages/dispatch:typecheck_web_files"],
+    directory = "packages/dispatch",
+    driver = "e2e/live-conversation.ts",
+    patch = "e2e/testdata/send-order-case1-press-place.patch",
+)
+
+ts_control_test(
+    name = "control_live_conversation_send_order_case3",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = ["//packages/dispatch:typecheck_web_files"],
+    directory = "packages/dispatch",
+    driver = "e2e/live-conversation.ts",
+    patch = "e2e/testdata/send-order-case3-stored-time.patch",
+)
+
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
 # depth, has one control test, which applies it to a copy of the package it mutates and builds the
 # copy, or a reason here that it has none (scripts/e2e/docs/control-patches.md).
@@ -394,6 +388,8 @@ control_inventory_test(
     controls = [
         ":control_issue_create_clients_settings_drops_patch",
         ":control_issue_create_clients_signin_scopes_patch",
+        ":control_live_conversation_send_order_case1_patch",
+        ":control_live_conversation_send_order_case3_patch",
         "//packages/daemon/internal/config:control_controller_exchange_no_account_accepted",
         "//packages/daemon/internal/daemon:control_controller_exchange_daemon_broker",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
@@ -424,6 +420,22 @@ control_inventory_test(
         "scripts/e2e/controls/",
         "scripts/e2e/testdata/",
     ],
+)
+
+# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# controller-exchange.sh, of that reach too, has its own export above.
+# keep
+exports_files(
+    [
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/tar-pin.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

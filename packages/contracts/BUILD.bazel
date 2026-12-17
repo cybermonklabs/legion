@@ -140,6 +140,7 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        ":files_fixtures_dispatch_api_all",
         # The web client's captured approval reads and writes, also compiled by its typecheck.
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
@@ -379,6 +380,33 @@ exports_files(
     ],
 )
 
+# The check.state_changed contract: its payload's schema and lists of CI cases, and the golden
+# payload both builds write and read. Each check-state test holds it in its data, so a change to the
+# contract selects every one of them.
+# keep
+filegroup(
+    name = "check_state_contract",
+    srcs = [
+        "fixtures/dispatch-events/check-state-changed.json",
+        "src/dispatch-api-issues.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/cicase:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
+# The cut of a stored body the Dispatch server's model package writes (event_body_test.go) and
+# src/agent-stream.test.ts reads.
+# keep
+exports_files(
+    ["fixtures/dispatch-event-body.json"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -612,6 +640,18 @@ filegroup(
     srcs = glob(["fixtures/decision-blocks/*"]),
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# The answers-read fixtures are shared by the API recorder and the deployed-client
+# compatibility tests in the web app.
+# keep
+filegroup(
+    name = "files_fixtures_dispatch_api_all",
+    srcs = glob(["fixtures/dispatch-api/**"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 
