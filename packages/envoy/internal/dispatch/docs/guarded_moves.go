@@ -167,6 +167,9 @@ func (p *PgVersioned) moveLandedBatch(ctx context.Context, conn *pgxpool.Conn, r
 		client := marker.piece.client
 		cuts[marker.row][client] = append(cuts[marker.row][client], crdt.ClockRange{Clock: marker.piece.clock, Len: marker.piece.length})
 	}
+	for _, marker := range markers[len(batch):] {
+		keyVersions, keyClients, keyClocks = append(keyVersions, marker.version), append(keyClients, marker.client), append(keyClocks, marker.clock)
+	}
 	rewrites, err := cutLandedRows(ctx, conn, room, cuts)
 	if err != nil {
 		return false, err
