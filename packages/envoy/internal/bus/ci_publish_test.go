@@ -23,17 +23,17 @@ var ciTestEnvelope = contracts.Envelope{
 
 // ciCountedClient is countedClient with the CI events stream on the test's server, at one copy,
 // with its publisher's off switch on: each send goes where no stream captures it, so it draws
-// "no response from stream" while CIEventsStream is there and captures the publish's subject, as
+// "no response from stream" while topology.CIEventsStream is there and captures the publish's subject, as
 // a stream whose leader does not serve yet answers.
 func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, counted := countedClient(t)
 	for _, store := range topology.Declared() {
-		if store.Name() == CIEventsStream {
+		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
 			config.Replicas, config.MaxBytes = 1, 1<<20
 			if _, err := client.JS().AddStream(&config); err != nil {
-				t.Fatalf("make %s: %v", CIEventsStream, err)
+				t.Fatalf("make %s: %v", topology.CIEventsStream, err)
 			}
 		}
 	}
@@ -41,7 +41,7 @@ func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 	return client, counted
 }
 
-// A CI publish the server answers "no response from stream" while CIEventsStream is there and
+// A CI publish the server answers "no response from stream" while topology.CIEventsStream is there and
 // captures its subject, as during a leader change of that stream, is sent again and stored: here
 // the first send draws that answer and the publisher then sends to the publish's own subject.
 func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testing.T) {

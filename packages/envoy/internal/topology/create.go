@@ -14,6 +14,12 @@ import (
 // no delete, so a store some operator changed keeps that change. It sends the info request of each,
 // and the create of each it found missing; a request the server refuses, or answers with an error,
 // ends it with that error and the changes it made so far.
+//
+// A "not found" answer is not taken as final: a member that has not applied the store's create
+// gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that
+// exists at other settings with JSStreamNameExistErr or JSConsumerAlreadyExists). A create the
+// server refuses with either is followed by a second read, and the store that read finds is
+// compared as any held store.
 func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Change, []Difference, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
@@ -21,6 +27,19 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	var changes []Change
+	if !found {
+		err := makeStream(ctx, conn, store.Config())
+		switch {
+		case err == nil:
+			changes = append(changes, Change{Stream: name})
+		case isAPIError(err, errCodeStreamNameExists):
+			if held, found, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err); err != nil {
+				return nil, nil, err
+			}
+		default:
+			return nil, nil, err
+		}
+	}
 	var differences []Difference
 	replicas := store.Config().Replicas
 	if found {
@@ -30,25 +49,27 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		}
 		differences = compared.differences(name, "")
 		replicas = compared.deployed.Replicas
-	} else {
-		if err := makeStream(ctx, conn, store.Config()); err != nil {
-			return nil, nil, err
-		}
-		changes = append(changes, Change{Stream: name})
 	}
 	for _, consumer := range store.Consumers {
 		durable := consumer.Config.Durable
-		held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+		subject := consumerInfoSubject(name, durable)
+		held, found, err := readConfig(ctx, conn, subject, errCodeConsumerNotFound)
 		if err != nil {
 			return changes, differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 		}
 		if !found {
 			change, err := makeConsumer(ctx, conn, name, consumer)
-			if err != nil {
+			switch {
+			case err == nil:
+				changes = append(changes, change)
+				continue
+			case isAPIError(err, errCodeConsumerExists):
+				if held, _, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err); err != nil {
+					return changes, differences, err
+				}
+			default:
 				return changes, differences, err
 			}
-			changes = append(changes, change)
-			continue
 		}
 		compared, err := compareConsumer(consumer, held, replicas)
 		if err != nil {
@@ -57,4 +78,17 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		differences = append(differences, compared.differences(name, durable)...)
 	}
 	return changes, differences, nil
+}
+
+// heldAfterCreate reads on subject the store a create refused as existing (refused) and returns
+// its configuration; a store the second read does not find either ends CreateOnly with refused.
+func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, error) {
+	held, found, err := readConfig(ctx, conn, subject, missing)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s again after its create: %w", what, err)
+	}
+	if !found {
+		return nil, false, refused
+	}
+	return held, true, nil
 }

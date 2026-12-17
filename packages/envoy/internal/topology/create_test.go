@@ -1,6 +1,7 @@
 package topology_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -96,5 +97,65 @@ func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) 
 	info, err := js.StreamInfo(held.Name, testnats.MaxWait(t))
 	if err != nil || info.Config.MaxBytes != 2<<20 {
 		t.Fatalf("the stream holds %+v (%v) after CreateOnly, want its byte limit of %d", info, err, 2<<20)
+	}
+}
+
+// laggingMember answers the first info request of each subject in missing with the "not found"
+// error of its kind, as a member that has not applied the store's create does, and passes every
+// other request to the hub.
+type laggingMember struct {
+	reconcile.Requester
+	missing map[string]string
+}
+
+func (l *laggingMember) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if answer, ok := l.missing[subject]; ok {
+		delete(l.missing, subject)
+		return &nats.Msg{Subject: subject, Data: []byte(answer)}, nil
+	}
+	return l.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// A "not found" answer to the first read of a stream and of a consumer that the hub holds at other
+// settings, as a lagging member gives, does not end CreateOnly: the create the hub refuses because
+// the store exists is followed by a second read, and CreateOnly returns each difference of the
+// store the hub holds and makes nothing.
+func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := createOnlyRow()
+	held := row.Config()
+	held.MaxBytes = 2 << 20
+	if _, err := js.AddStream(&held, testnats.MaxWait(t)); err != nil {
+		t.Fatal(err)
+	}
+	consumer := row.Consumers[0].Config
+	consumer.AckWait = 2 * time.Minute
+	if _, err := js.AddConsumer(held.Name, &consumer, testnats.MaxWait(t)); err != nil {
+		t.Fatal(err)
+	}
+	lagging := &laggingMember{Requester: conn, missing: map[string]string{
+		"$JS.API.STREAM.INFO.CREATE_ONLY":                      `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`,
+		"$JS.API.CONSUMER.INFO.CREATE_ONLY.create-only-reader": `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`,
+	}}
+	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), lagging, row)
+	if err != nil || len(changes) != 0 {
+		t.Fatalf("CreateOnly after a lagging member's \"not found\" made %v (%v), want nothing made and no error", changes, err)
+	}
+	if len(lagging.missing) != 0 {
+		t.Fatalf("CreateOnly sent no read of %v", lagging.missing)
+	}
+	fields := map[string]bool{}
+	for _, difference := range differences {
+		fields[difference.Consumer+"/"+difference.Field] = true
+	}
+	if !fields["/max_bytes"] || !fields["create-only-reader/ack_wait"] || len(differences) != 2 {
+		t.Fatalf("CreateOnly found %v, want the held stream's max_bytes and the held consumer's ack_wait", differences)
 	}
 }

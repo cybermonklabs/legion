@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -14,32 +15,61 @@ import (
 
 const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 
-const ciLaneStartWait = 30 * time.Second
+// ciLaneStartPause is the pause between two attempts of ensureCIEventsStream: an error answer
+// comes back at once, and a stream's election takes seconds.
+const ciLaneStartPause = time.Second
 
-// ensureCIEventsStream makes, through client, the CI events stream and each consumer its topology
+// ensureCIEventsStream makes, through conn, the CI events stream and each consumer its topology
 // row declares, where the hub lacks them, exactly as the row declares them, and uses those the hub
 // holds as they are, logging each way one differs from its row: until the provisioning Job applies
 // the topology table, the webhook listener is the program that makes the CI lane's stream, and an
-// update could undo what an operator or that Job set. It returns the error of a read or a create
-// the hub refused, which names it, and the start ends on it.
-func ensureCIEventsStream(ctx context.Context, client *bus.Client, logger *logging.Logger) error {
+// update could undo what an operator or that Job set.
+//
+// A refusal (ciLaneStartRefused) ends it at once with that refusal, so the start ends naming it.
+// Any other failure, a read that drew no answer within its bound, no responders, or "temporarily
+// unavailable", is what the hub gives while the stream has no leader, as during a hub server's
+// restart or the stream's election: it tries again after ciLaneStartPause until guard, the start's
+// hang guard that bounds the bucket opens too, passes, and then returns the last failure.
+func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard time.Duration, logger *logging.Logger) error {
 	var row topology.Store
 	for _, store := range topology.Declared() {
-		if store.Name() == bus.CIEventsStream {
+		if store.Name() == topology.CIEventsStream {
 			row = store
 		}
 	}
 	if row.Stream == nil {
-		return fmt.Errorf("the topology table declares no %s", bus.CIEventsStream)
+		return fmt.Errorf("the topology table declares no %s", topology.CIEventsStream)
 	}
-	ctx, cancel := context.WithTimeout(ctx, ciLaneStartWait)
+	ctx, cancel := context.WithTimeout(ctx, guard)
 	defer cancel()
-	changes, differences, err := reconcile.CreateOnly(ctx, client.APIRequester(), row)
-	for _, change := range changes {
-		logger.Info("github ci lane: "+change.String()+" as its topology row declares it", slog.String("stream", bus.CIEventsStream))
+	stream := slog.String("stream", topology.CIEventsStream)
+	for attempt := 1; ; attempt++ {
+		changes, differences, err := reconcile.CreateOnly(ctx, conn, row)
+		for _, change := range changes {
+			logger.Info("github ci lane: "+change.String()+" as its topology row declares it", stream)
+		}
+		if err == nil || ciLaneStartRefused(err) {
+			for _, difference := range differences {
+				logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
+			}
+			return err
+		}
+		logger.Warn("github ci lane: the read or create of the stream failed; it is tried again until the start's hang guard",
+			stream, slog.Int("attempt", attempt), slog.Duration("hang_guard", guard), slog.String("error", err.Error()))
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w (attempt %d, the start's hang guard of %s passed)", err, attempt, guard)
+		case <-time.After(ciLaneStartPause):
+		}
 	}
-	for _, difference := range differences {
-		logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", slog.String("stream", bus.CIEventsStream))
-	}
-	return err
+}
+
+// ciLaneStartRefused reports whether err, a failure of ensureCIEventsStream's CreateOnly, is a
+// refusal that no later attempt changes: a call the grant denies (bus.ErrPublishDenied, which the
+// client's requester returns at once), or an error answer of the JetStream API other than
+// "temporarily unavailable".
+func ciLaneStartRefused(err error) bool {
+	var answer *reconcile.APIError
+	return errors.Is(err, bus.ErrPublishDenied) ||
+		errors.As(err, &answer) && answer.ErrCode != reconcile.ErrCodeTemporarilyUnavailable
 }

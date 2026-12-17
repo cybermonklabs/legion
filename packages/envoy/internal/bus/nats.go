@@ -4061,7 +4061,7 @@ func unacknowledged(err error, mayHold bool) error {
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
 // sendStored publishes msg, its data under its headers, under options, to the stream its
-// expected-stream header names (nats.ExpectedStreamHdr, as PublishCI names CIEventsStream), or to
+// expected-stream header names (nats.ExpectedStreamHdr, as PublishCI names topology.CIEventsStream), or to
 // the notification stream when it names none, and names a refusal as the ErrPublishDenied,
 // ErrTooLarge, ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored
 // path: its callers (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass

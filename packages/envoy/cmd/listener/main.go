@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // listenerDeps holds the NATS-dependent resources, all open. main builds the /v1 handlers over it
@@ -1892,13 +1893,13 @@ func main() {
 		// The CI lane's stream, before the webhooks open: a start that cannot read or make it ends
 		// here, naming what the hub refused, rather than answering every workflow_job 503.
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client, logger); err != nil {
+			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StartHangGuard(), logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
 				client.Conn.Close()
 				os.Exit(1)
 			}
 			ciLane = client
-			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job delivery is stored on "+bus.CIEventsStream, slog.String("stream", bus.CIEventsStream))
+			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
 		} else {
 			logger.Info(webhook.CILaneEnvVar + " unset: workflow_job is stored nowhere")
 		}
