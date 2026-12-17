@@ -516,9 +516,11 @@ func (s *relayPassedSet) prune(sessionID string, start bus.SessionConsumerStart)
 // this pod's relays may still give back what they held under the term once it ends, and pass on a
 // session's nak or progress, before another pod may act on a session's consumer
 // (lease.UntilHandedOver): the loss deadline while the lease holds the term, and the successor's
-// settle wait after this pod's own release of it; nil for a term no lease bounds. What ends an act
-// on a session's consumer under a term is termContext's rule; what ends a stopped run's hand-back
-// is handOverLeft's.
+// settle wait after this pod's own release of it. The term the standby decision of a pod that
+// received without a lease clears carries one too, that same wait counted from the decision
+// (lease.handOverWait, durableReceiver.joinTerm); any other term no lease bounds has none. What
+// ends an act on a session's consumer under a term is termContext's rule; what ends a stopped
+// run's hand-back is handOverLeft's.
 type relayTerm struct {
 	ctx        context.Context
 	untilLoss  func() time.Duration
@@ -1837,15 +1839,16 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 // successor's relayFormerSettle wait (below) covers its restarts only when that reply is prompt. A
 // graceful stop clears the term before it releases the record (durableReceiver.end, handBack); the
 // standby decision releases no record, and clears the term relayFormerSettle before the durable's
-// subscription goes, whose end is what lets the holder start (durableReceiver.joinTerm). The
-// deadline at the check is 3 to 4 s ahead on a holder whose renewals land, so it can also come
-// before the restart's call budget (relayRestartCallBudget). The session's progress and nak
-// (onReply) and a hand-over's naks (release, bus.SessionPull.Release) follow handOverLeft's bound
-// instead, which the term's end does not end: until another pod may act on the consumer. The
-// session's done, which a stopped relay's settle waits for (settleStoppedFrames), is acked
-// whatever either bound says (onReply). A too-large message's ack (passTooLarge) and the edge's
-// ack or give-back of a withheld event (acknowledgeWithheld, giveBackWithheld), which answer a
-// message the pull handed out under the term, follow no term.
+// subscription goes, whose end is what lets a holder that waits that binding out start, with a
+// hand-over bound that ends before then (durableReceiver.joinTerm). The deadline at the check is 3
+// to 4 s ahead on a holder whose renewals land, so it can also come before the restart's call
+// budget (relayRestartCallBudget). The session's progress and nak (onReply) and a hand-over's naks
+// (release, bus.SessionPull.Release) follow handOverLeft's bound instead, which the term's end does
+// not end: until another pod may act on the consumer. The session's done, which a stopped relay's
+// settle waits for (settleStoppedFrames), is acked whatever either bound says (onReply). A
+// too-large message's ack (passTooLarge) and the edge's ack or give-back of a withheld event
+// (acknowledgeWithheld, giveBackWithheld), which answer a message the pull handed out under the
+// term, follow no term.
 //
 // It answers false, and no context, when no term is current: this task serves none, the term's
 // context or its fence has ended, or the loss deadline has passed. The lease ends a term
@@ -1933,15 +1936,18 @@ func (m *sessionRelays) pullBound() time.Duration {
 // consumer: the hand-over bound of the term the relays serve, or of the one setOwned cleared last
 // (relayTerm.handOverLeft, lease.UntilHandedOver). That is the lease's loss deadline, and after
 // this pod's own release the settle wait the pod that takes the released record keeps before it
-// restarts a session's consumer. A nak past it can reach a consumer the pod that holds the lease
-// next has created again under the same name in the fixed naming mode, which counts its
-// deliveries from 1 again: a nak of the deleted consumer's delivery then names that pod's own
-// delivery of the message (nats-server v2.15.1 server/consumer.go:3254-3261, processNak) and has
-// it sent to the session again, behind later messages. So no nak or progress goes out past it:
-// the frames are left to the pod that relays the session next, whose restart at the ack floor
-// sends each once more. The session's done is acked past it all the same (onReply): the server
-// acks by stream sequence and ignores an ack above the delivery pointer, so such an ack can only
-// drop a redelivery of a message the session took.
+// restarts a session's consumer; after the standby decision of a pod that received without a
+// lease, that wait from the decision, which ends before the pod's subscription goes and so before
+// a holder that waits that binding out restarts a consumer (durableReceiver.joinTerm); and the
+// pod's own context alone for any other term no lease bounds. A nak past it can reach a consumer
+// the pod that holds the lease next has created again under the same name in the fixed naming
+// mode, which counts its deliveries from 1 again: a nak of the deleted consumer's delivery then
+// names that pod's own delivery of the message (nats-server v2.15.1 server/consumer.go:3254-3261,
+// processNak) and has it sent to the session again, behind later messages. So no nak or progress
+// goes out past it: the frames are left to the pod that relays the session next, whose restart at
+// the ack floor sends each once more. The session's done is acked past it all the same (onReply):
+// the server acks by stream sequence and ignores an ack above the delivery pointer, so such an ack
+// can only drop a redelivery of a message the session took.
 func (m *sessionRelays) handOverLeft() time.Duration {
 	m.eventsMu.Lock()
 	term := m.term

@@ -15,6 +15,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -497,6 +499,97 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	}
 	if term.untilLoss == nil || left <= 0 {
 		t.Fatalf("once the join took the lease the relays' term is unbounded or bounded by no term the joined lease holds (left %v), want it bounded by the joined lease's loss deadline before the adopt", left)
+	}
+}
+
+// A pod that delivered without a lease and stands by once its join reads another pod's live record
+// (joinTerm) gives back nothing its relays held, and passes on no nak or progress of a session's,
+// past the hand-over bound the decision gives their cleared term: relayFormerSettle from the
+// decision, shortened by (ttl - margin) / ttl as a release's bound is (lease.handOverWait), which
+// ends before the pod's subscription goes relayFormerSettle after the decision. A holder that waits
+// that binding out (awaitUnbound) receives once it reads it gone, and its relays then restart each
+// session's consumer at its ack floor at once, creating it again under the same name in the fixed
+// naming mode, where a nak of the deleted consumer's delivery names that relay's own delivery of
+// the message (processNak) and has it sent again, behind later ones. The row gives the receiver a
+// relay set whose session leaves four frames unanswered, joins the lease over pod-b's live record,
+// holds the stopped run's hand-back at its first nak (sessionRelays.beforeGiveBack) until the pod's
+// binding of the durable has ended, then lets it go and reads every answer to the session's
+// consumer on the wire. A cleared term bounded by the receive loop's context alone gave all four
+// back once the row let it go.
+func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
+	// Not parallel: its test leases lapse if one renewal is 300 ms late.
+	const machineID = "box-join-standby-hand-back"
+	relaying := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget its frames,
+	// before the decision. It and the hold are set before the first relay starts.
+	relaying.relays.receiptWait = 10 * time.Minute
+	reached, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	relaying.relays.beforeGiveBack = func() {
+		holdOnce.Do(func() {
+			close(reached)
+			<-release
+		})
+	}
+	letGo := sync.OnceFunc(func() { close(release) })
+	// Registered after the relay rig, so it runs before that rig's cleanup stops the relays, a stop
+	// that waits for every run.
+	t.Cleanup(letGo)
+
+	conn := testnats.Connect(t, relaying.url)
+	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket for pod-b: %v", err)
+	}
+	holder := newLease(kv, machineID, "pod-b", testLeaseTiming(), time.Now, logging.NewWithWriter(machineID, io.Discard))
+	holder.Start(context.Background())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = holder.Release(ctx)
+	})
+	waitFor(t, "pod-b to take the absent lease record", holder.Holding)
+
+	rig := startJoiningReceiverRig(t, relaying.url, machineID, func(_ *receiverRig, options *durableReceiverOptions) {
+		options.relays = relaying.relays
+	})
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	testwait.Eventually(t, "the relays to follow the term the receive loop began without a lease", func() bool {
+		term, _ := relaying.relays.currentTerm()
+		return term != nil
+	})
+	sessionID := "ses_standby_hand_back_" + id.New()
+	// A nil answer leaves the stand-in silent: every frame stays outstanding.
+	standIn := startSessionStandIn(t, relaying.url, sessionID, nil)
+	relaying.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	const held = 4
+	agent := contracts.LegacyAgentSubject(sessionID)
+	items := make([]contracts.Envelope, 0, held)
+	for range held {
+		item, _ := relaying.storeEvent(t, agent)
+		items = append(items, item)
+	}
+	requireFrames(t, standIn.receive(t, held), items...)
+	awaitAckState(t, relaying.consumers, sessionID, held, 0)
+	naked := watchConsumerNaks(t, relaying, sessionID)
+
+	joinRigLease(rig)
+	if standby := rig.logRecord(t, leaseJoinedStandbyLine, 5*time.Second); standby["active_instance"] != "pod-b" {
+		t.Fatalf("the join stood by for %v, want pod-b, which renews the record: %v", standby["active_instance"], standby)
+	}
+	testwait.Receive(t, "the stopped run's hand-back to reach its first nak", reached)
+	awaitDurable(t, rig.client, rig.consumer, "pod-a's binding of the durable to end, which lets a holder waiting it out receive and restart each session's consumer", func(info *natsgo.ConsumerInfo) bool {
+		return !info.PushBound
+	})
+	letGo()
+
+	awaitLogLine(t, relaying, "session relay stopped;")
+	record := handOverLineNaming(t, relaying.harness.logs.String(), sessionID)
+	if naks := naked(); len(naks) != 0 {
+		t.Fatalf("the relay of the pod that stood by naked seq %v once its binding of the durable had ended, want nothing: a holder waiting that binding out restarts the session's consumer from then on", naks)
+	}
+	if record["msg"] != relayHandOverPastBoundLine || record["reason"] != relayCancelTermEnded.String() || record["returned"] != float64(0) {
+		t.Fatalf("the hand-over line of session %s is %v; want the line of a hand-over whose bound ran out, for %s, with nothing returned", sessionID, record, relayCancelTermEnded)
 	}
 }
 

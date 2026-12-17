@@ -388,18 +388,31 @@ func (l *lease) UntilHandedOver(term uint64) time.Duration {
 
 // endHoldLocked ends this process's hold for a release it writes next (letGo,
 // releaseReceiveLost). A hold it ends records how long the term's relays may still hand it over
-// (UntilHandedOver): the successor's settle wait from now, shortened for clock rates, and no later
-// than the validity it cuts. Callers must hold l.mu.
+// (UntilHandedOver): the successor's settle wait from now, shortened for clock rates
+// (handOverWait), and no later than the validity it cuts. Callers must hold l.mu.
 func (l *lease) endHoldLocked() {
 	if l.held {
 		now := l.now()
-		ends := now.Add(time.Duration(float64(relayFormerSettle) * float64(l.cfg.ttl-l.cfg.margin) / float64(l.cfg.ttl)))
+		ends := now.Add(l.handOverWait())
 		if l.validUntil.Before(ends) {
 			ends = l.validUntil
 		}
 		l.handOverTerm, l.handOverEnds = l.term, ends
 	}
 	l.held, l.validUntil = false, time.Time{}
+}
+
+// handOverWait is how long, from the moment this pod stops acting for a term, its relays may still
+// give back what they held under it and pass on a session's nak or progress: relayFormerSettle, the
+// wait the pod that takes a released record keeps before it restarts a session's consumer
+// (FormerSettleWait), shortened by (ttl - margin) / ttl, as the validity is against a standby's
+// ttl, for the two pods' clock rates. A release counts it from the clear of its hold
+// (endHoldLocked). The standby decision of a pod that received without a lease counts it from the
+// decision, so it ends before that pod's subscription goes relayFormerSettle later, whose end is
+// what lets a holder waiting that binding out receive and restart each consumer
+// (durableReceiver.joinTerm).
+func (l *lease) handOverWait() time.Duration {
+	return time.Duration(float64(relayFormerSettle) * float64(l.cfg.ttl-l.cfg.margin) / float64(l.cfg.ttl))
 }
 
 // Status reads the lease now.

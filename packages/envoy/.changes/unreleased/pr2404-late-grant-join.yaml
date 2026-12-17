@@ -13,9 +13,11 @@ body: |-
     keeping its durable subscription, its queue and the message in hand as the holder's, so no
     message waits for the switch; `/healthz` drops `lease` and names it `active`. A record another pod holds ends
     its delivering at once: nothing its handler takes from then is forwarded or acknowledged, so
-    the holder delivers it once after the ack wait, the message in hand settles with its ack, its
-    session relays stop and get 1 s to settle the frames they sent, and then its subscription goes,
-    which ends the holder's wait for the binding at its next poll; the pod stands by. Either way
+    the holder delivers it once after the ack wait, the message in hand settles with its ack, and
+    its session relays stop and settle the frames they sent for 750 ms, giving back what that
+    leaves, and passing on a session's NAK or progress, only within 800 ms of that decision. Then, 1 s
+    after the decision, its subscription goes, which ends at its next poll the wait of a holder
+    that waits the binding out; the pod stands by. Either way
     the bucket is kept at the deployment's copies, the role-claim grace counts from the lease's
     `service_since`, and the delivery ledger becomes the machine's shared one, still answering
     from the pod's own records each pair it delivered or attempted before the join for as long as

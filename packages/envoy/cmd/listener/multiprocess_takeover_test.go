@@ -1401,15 +1401,16 @@ func TestTwoPodsLeaseHeldElsewhereOnALateGrantForwardsNothingPastItsDecision(t *
 	granted := row.grant.grant(t)
 	joined := mpJoined(t, row.a, leaseJoinedStandbyLine, granted)
 	// pod-b's restart at the ack floor deletes these consumers and creates them again, so each must
-	// be stored before it (awaitSessionConsumerStored), once pod-a's relay of it has handed its
-	// frames back, its last act on the consumer (relayNATS). The cut of pod-b's receive connection
-	// holds the restart until then. pod-b restarts the consumers as it subscribes
-	// (durableReceiver.begin), after the poll of the durable that reads its binding gone
-	// (awaitUnbound), and that poll is answered on this connection; the cut holds its bytes both
-	// ways, sockets open, until the heal below, while pod-b's lease renews on a connection of its
-	// own. The binding goes with pod-a's subscription, relayFormerSettle after the decision
-	// (joinTerm) and past the settle of pod-a's relays, so a cut made before then holds every
-	// answer that reads it gone.
+	// be stored before it (awaitSessionConsumerStored), once pod-a's relay of it has written its
+	// hand-over line, after its last act on the consumer (relayNATS): the whole or the failed line,
+	// or the line of a hand-over whose bound, 800 ms from the decision (lease.handOverWait), ran out
+	// before it gave everything back. The cut of pod-b's receive connection holds the restart until
+	// then. pod-b restarts the consumers as it subscribes (durableReceiver.begin), after the poll of
+	// the durable that reads its binding gone (awaitUnbound), and that poll is answered on this
+	// connection; the cut holds its bytes both ways, sockets open, until the heal below, while
+	// pod-b's lease renews on a connection of its own. The binding goes with pod-a's subscription,
+	// relayFormerSettle after the decision (joinTerm) and past the settle of pod-a's relays, so a
+	// cut made before then holds every answer that reads it gone.
 	heal := b.lanes.cut(mpReceiveConnection(b.instance))
 	cut := time.Now()
 	t.Cleanup(heal)
@@ -1421,7 +1422,7 @@ func TestTwoPodsLeaseHeldElsewhereOnALateGrantForwardsNothingPastItsDecision(t *
 	for _, sessionID := range row.sessions {
 		mpEventually(t, 10*time.Second, row.a.instance+"'s relay of "+sessionID+" to hand its frames back", func() bool {
 			output := row.a.Output.String()
-			for _, record := range append(mpRecords(output, whole), mpRecords(output, failed)...) {
+			for _, record := range slices.Concat(mpRecords(output, whole), mpRecords(output, failed), mpRecords(output, relayHandOverPastBoundLine)) {
 				if record["session_id"] == sessionID && record["reason"] == relayCancelTermEnded.String() {
 					return true
 				}
