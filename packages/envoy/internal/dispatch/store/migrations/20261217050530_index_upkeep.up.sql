@@ -21,7 +21,10 @@
 -- and the start and instance start of a cleanup vacuum whose end is not decided, with the table's
 -- vacuum_count at that start, from which a later pass finds a cleanup whose process stopped
 -- completed once the count has risen; the backend of its last cleanup, which stays after that
--- cleanup's end as a rebuild's does; and the last progress sample of that cleanup.
+-- cleanup's end as a rebuild's does; the last progress sample of that cleanup; and when the end of
+-- the table's last rebuild or cleanup was decided, from which, as from its own last rebuild, the
+-- restart window of every other table's cycle runs, so time one table's statement held the key
+-- counts for no other cycle's restart.
 --
 -- index_upkeep_wants keeps one row for each transaction that wants a rebuild of a table's HNSW
 -- indexes (store.WantIndexUpkeep): its transaction ID and time, and when a pass first held it behind
@@ -31,11 +34,8 @@
 --
 -- index_upkeep_state keeps one row: the gauge's configuration and its health; the operator's
 -- pause, which `update public.index_upkeep_state set paused = true;` sets and
--- `... set paused = false;` clears; whose turn it is when a want and a cycle's rebuild both
--- wait (cycle_turn, set when a wanted rebuild starts and cleared when a cycle's statement starts);
--- and when the last maintenance statement's end was decided, from which, as from a cycle's last
--- rebuild, the restart window runs, so time another table's statement held the key counts for no
--- cycle's restart.
+-- `... set paused = false;` clears; and whose turn it is when a want and a cycle's rebuild both
+-- wait (cycle_turn, set when a wanted rebuild starts and cleared when a cycle's statement starts).
 --
 -- It only creates tables and inserts their one state row, so it takes no lock on an existing table
 -- and is safe while the release before still serves the same database, which reads none of them.
@@ -80,7 +80,8 @@ create table public.index_upkeep_tables (
   cleanup_vacuum_count bigint,
   cleanup_phase text,
   cleanup_index_scans bigint,
-  cleanup_sampled_at timestamptz
+  cleanup_sampled_at timestamptz,
+  statement_ended_at timestamptz
 );
 create table public.index_upkeep_wants (
   table_name text not null,
@@ -96,7 +97,6 @@ create table public.index_upkeep_state (
   gauge_good_at timestamptz,
   gauge_error text,
   paused boolean not null default false,
-  cycle_turn boolean not null default false,
-  statement_ended_at timestamptz
+  cycle_turn boolean not null default false
 );
 insert into public.index_upkeep_state default values;

@@ -208,7 +208,7 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	default:
 		recordErr = u.clearRebuildStart(ctx, end.index)
 	}
-	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_state set statement_ended_at = now()`); err != nil {
+	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_tables set statement_ended_at = now() where table_name = $1`, end.table); err != nil {
 		recordErr = errors.Join(recordErr, err)
 	}
 	fields := []any{"table", end.table, "index", end.index, "oid_before", end.oid, "oid_after", produced, "outcome", end.outcome,
@@ -430,7 +430,7 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
 	default:
 		recordErr = u.clearCleanupStart(ctx, end.table)
 	}
-	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_state set statement_ended_at = now()`); err != nil {
+	if err := u.exec(ctx, "record the statement's end", `update public.index_upkeep_tables set statement_ended_at = now() where table_name = $1`, end.table); err != nil {
 		recordErr = errors.Join(recordErr, err)
 	}
 	var scans any = "unknown"

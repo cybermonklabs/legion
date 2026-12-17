@@ -10,17 +10,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// stateRow is index_upkeep_state's one row: the gauge's configuration and health, the pause,
-// whether a cycle's rebuild goes before a want at the next start (cycleTurn), and when the last
-// maintenance statement's end was decided (statementEndedAt), from which the restart window runs.
+// stateRow is index_upkeep_state's one row: the gauge's configuration and health, the pause, and
+// whether a cycle's rebuild goes before a want at the next start (cycleTurn).
 type stateRow struct {
-	gauge            string
-	firstPassAt      *time.Time
-	goodAt           *time.Time
-	gaugeError       *string
-	paused           bool
-	cycleTurn        bool
-	statementEndedAt *time.Time
+	gauge       string
+	firstPassAt *time.Time
+	goodAt      *time.Time
+	gaugeError  *string
+	paused      bool
+	cycleTurn   bool
 }
 
 // tableRow is one table's row of index_upkeep_tables.
@@ -41,6 +39,7 @@ type tableRow struct {
 	cleanupPhase         *string
 	cleanupIndexScans    *int64
 	cleanupSampledAt     *time.Time
+	statementEndedAt     *time.Time // when the end of the table's last rebuild or cleanup was decided
 }
 
 // indexRow is one index's row of index_upkeep.
@@ -119,8 +118,8 @@ func xidText(value uint64) *string {
 
 func (u *Upkeep) readState(ctx context.Context) (stateRow, error) {
 	var s stateRow
-	if err := u.store.Pool.QueryRow(ctx, `select gauge, gauge_first_pass_at, gauge_good_at, gauge_error, paused, cycle_turn, statement_ended_at
-		from public.index_upkeep_state`).Scan(&s.gauge, &s.firstPassAt, &s.goodAt, &s.gaugeError, &s.paused, &s.cycleTurn, &s.statementEndedAt); err != nil {
+	if err := u.store.Pool.QueryRow(ctx, `select gauge, gauge_first_pass_at, gauge_good_at, gauge_error, paused, cycle_turn
+		from public.index_upkeep_state`).Scan(&s.gauge, &s.firstPassAt, &s.goodAt, &s.gaugeError, &s.paused, &s.cycleTurn); err != nil {
 		return stateRow{}, fmt.Errorf("read the upkeep's state: %w", err)
 	}
 	return s, nil
@@ -129,7 +128,7 @@ func (u *Upkeep) readState(ctx context.Context) (stateRow, error) {
 func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 	rows, err := u.store.Pool.Query(ctx, `select table_name, option_owned, first_seen_option_off, cycle_due_at, held, rebuilt,
 		last_rebuild_at, cleanup_started_at, cleanup_instance_start, cleanup_backend, cleanup_backend_start, cleanup_readings,
-		cleanup_vacuum_count, cleanup_phase, cleanup_index_scans, cleanup_sampled_at
+		cleanup_vacuum_count, cleanup_phase, cleanup_index_scans, cleanup_sampled_at, statement_ended_at
 		from public.index_upkeep_tables`)
 	if err != nil {
 		return nil, fmt.Errorf("read the upkeep's tables: %w", err)
@@ -138,7 +137,7 @@ func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 		t := &tableRow{}
 		err := row.Scan(&t.name, &t.optionOwned, &t.firstSeenOff, &t.cycleDueAt, &t.held, &t.rebuilt, &t.lastRebuildAt,
 			&t.cleanupStartedAt, &t.cleanupInstanceStart, &t.cleanupBackend, &t.cleanupBackendStart, &t.cleanupReadings,
-			&t.cleanupVacuumCount, &t.cleanupPhase, &t.cleanupIndexScans, &t.cleanupSampledAt)
+			&t.cleanupVacuumCount, &t.cleanupPhase, &t.cleanupIndexScans, &t.cleanupSampledAt, &t.statementEndedAt)
 		return t, err
 	})
 	if err != nil {

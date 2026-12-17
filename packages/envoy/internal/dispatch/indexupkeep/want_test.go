@@ -257,10 +257,11 @@ func TestACancelledRebuildKeepsTheIndexsHorizon(t *testing.T) {
 	}
 }
 
-// TestAFoundRebuildRecordsNoHorizon (cf-want): a rebuild whose sender's context ends while it runs,
-// as a stopping server's does, runs on to its end unrecorded; the successor's pass finds it
-// completed and records the index's new OID with no horizon, since nothing shows that the index the
-// name now names is the one the rebuild produced, so the table has no clean horizon.
+// TestAFoundRebuildRecordsNoHorizon (cf-want): a rebuild whose sender's context ends while it waits
+// for a writer, as a stopping server's does, runs on to its end unrecorded, and no pass sees it
+// build; the successor's pass finds it completed and records the index's new OID with no horizon,
+// since nothing shows that the index the name now names is the one the rebuild produced, so the
+// table has no clean horizon. The found line still names the horizon the start read.
 func TestAFoundRebuildRecordsNoHorizon(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -275,7 +276,8 @@ func TestAFoundRebuildRecordsNoHorizon(t *testing.T) {
 	release()
 	h.keyFree()
 	h.idle(h.upkeep)
-	if started := h.startedHorizons("fhz_a"); len(started) != 1 || started[0] == "" {
+	started := h.startedHorizons("fhz_a")
+	if len(started) != 1 || started[0] == "" {
 		t.Fatalf("the start lines name the horizons %q, want one", started)
 	}
 	h.passOf(h.buildWith(config))
@@ -283,9 +285,9 @@ func TestAFoundRebuildRecordsNoHorizon(t *testing.T) {
 	if len(found) != 1 || h.field(found[0], "outcome") != string(OutcomeCompletedFound) {
 		t.Fatalf("the successor logged %q, want one completed_found line", found)
 	}
-	if got := h.horizon("fhz_a"); got != 0 || h.field(found[0], "horizon") != "unknown" {
-		t.Errorf("after a found completion the record holds the horizon %d and the line names %s, want none and unknown",
-			got, h.field(found[0], "horizon"))
+	if got := h.horizon("fhz_a"); got != 0 || h.field(found[0], "horizon") != started[0] {
+		t.Errorf("after a found completion the record holds the horizon %d and the line names %s, want none recorded and the start's %s named",
+			got, h.field(found[0], "horizon"), started[0])
 	}
 	if horizon, ok := h.cleanHorizon("fhz"); ok {
 		t.Errorf("after a found completion the table's clean horizon is %d, want none", horizon)
@@ -482,6 +484,12 @@ func TestAWantWaitsForAnOlderTransaction(t *testing.T) {
 	defer func() { _ = older.Rollback(context.Background()) }()
 	var olderText string
 	if err := older.QueryRow(h.ctx, `select pg_current_xact_id()::text`).Scan(&olderText); err != nil {
+		t.Fatal(err)
+	}
+	// The ID's read leaves the extended protocol's unnamed portal, and its snapshot, open; a statement
+	// on the simple protocol drops it, so the older transaction holds an ID and no snapshot, which a
+	// REINDEX CONCURRENTLY would wait for.
+	if _, err := older.Exec(h.ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
 	h.noOlderTransaction(xid(t, olderText))
@@ -716,8 +724,9 @@ func TestAFoundRebuildRecordsTheHorizonOfTheIndexAPassSawItBuild(t *testing.T) {
 
 // TestAWantedRebuildRestartsNoCycle (cf-want): a cycle of two graphs whose restart window is 2 s
 // rebuilds its first graph; a wanted rebuild of another table then runs past that window, held by a
-// writer. The next pass logs no restart and rebuilds the cycle's second graph: the window runs from
-// the later of the cycle's last rebuild and the end of the last maintenance statement.
+// writer. A pass while it runs logs no restart, since a start is undecided; the pass after its end
+// logs none either and rebuilds the cycle's second graph: the window runs from the later of the
+// cycle's last rebuild and the end of another table's last statement.
 func TestAWantedRebuildRestartsNoCycle(t *testing.T) {
 	// Not parallel: each want has priority only while no older transaction runs on the server.
 	h := newHarness(t, Config{})
@@ -737,6 +746,10 @@ func TestAWantedRebuildRestartsNoCycle(t *testing.T) {
 	h.pass()
 	h.waiting(store.MaintenanceReindexApplication)
 	testwait.Pause(3 * time.Second)
+	h.pass()
+	if restarted := h.lines(LineCycleRestarted); len(restarted) != 0 {
+		t.Fatalf("the pass during the wanted rebuild logged the restarts %q, want none while a start is undecided", restarted)
+	}
 	release()
 	h.idle(h.upkeep)
 	h.passAndSettle()
@@ -829,5 +842,35 @@ func TestWantsAlternateUntilHalfTheDeadlineThenWait(t *testing.T) {
 	if cleaned, got := h.started(StatementCleanup), h.started(StatementRebuild); !slices.Equal(cleaned, []string{"public.hd_due"}) ||
 		!slices.Equal(got, []string{"public.hd_want_a", "public.hd_due_a", "public.hd_due_b", "public.hd_due_all", "public.hd_want_a"}) {
 		t.Errorf("after the cycle's last rebuild the cleanups are %q and the rebuilds %q, want the cycle's cleanup and then the want's rebuild", cleaned, got)
+	}
+}
+
+// TestACycleWhoseOwnCleanupIsCancelledStartsAgainPastTheWindow (cf-want): a cycle whose restart
+// window is 2 s rebuilds its graph; its cleanup then waits behind a lock past the window, and a
+// cancel ends it. The next pass starts the cycle again and rebuilds the graph again: the cycle's
+// own cancelled statement moves no window, only another table's statements do.
+func TestACycleWhoseOwnCleanupIsCancelledStartsAgainPastTheWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Config{})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.cw"), RestartWindow: 2 * time.Second})
+	h.graphTable("cw", true, "a")
+	h.passAndSettle()
+	release := h.slow("cw")
+	defer release()
+	h.pass()
+	pid := h.waiting(store.MaintenanceCleanupApplication)
+	testwait.Pause(3 * time.Second)
+	h.signal(pid, false)
+	h.idle(h.upkeep)
+	release()
+	if ended := h.lines(LineCleanup); len(ended) != 1 || h.field(ended[0], "outcome") != string(OutcomeCancelled) {
+		t.Fatalf("the cleanup logged %q, want one cancelled line", ended)
+	}
+	h.passAndSettle()
+	if restarted := h.lines(LineCycleRestarted); len(restarted) != 1 {
+		t.Errorf("after the cycle's own cleanup was cancelled past the window the pass logged the restarts %q, want one", restarted)
+	}
+	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.cw_a", "public.cw_a"}) {
+		t.Errorf("the starts are %q, want the cycle's graph rebuilt again", got)
 	}
 }

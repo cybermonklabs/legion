@@ -115,7 +115,7 @@ func (u *Upkeep) pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.recordCycles(ctx, r.now, r.state, catalog, tables, indexes); err != nil {
+	if err := u.recordCycles(ctx, r.now, catalog, tables, indexes); err != nil {
 		return err
 	}
 	u.changeOptions(ctx, catalog, tables, indexes)
@@ -224,11 +224,13 @@ func (u *Upkeep) nearLimit(ctx context.Context, r *passReadings) error {
 // recordCycles records each named table first seen with its graphs and each graph first seen,
 // rebases a zero population, makes a table's cycle due when one of its graphs is, and starts again
 // a stale cycle.
-func (u *Upkeep) recordCycles(ctx context.Context, now time.Time, state stateRow, catalog map[string]*catalogTable, tables map[string]*tableRow, indexes map[string]*indexRow) error {
+func (u *Upkeep) recordCycles(ctx context.Context, now time.Time, catalog map[string]*catalogTable, tables map[string]*tableRow, indexes map[string]*indexRow) error {
 	// The restart window runs from the later of a cycle's last rebuild and the end of the last
-	// maintenance statement of any table, and no cycle starts again while any start is undecided:
-	// time that another table's statement, a want's rebuild or another cycle's cleanup, held the key
-	// is no delay of the cycle's own, and counts for no restart.
+	// rebuild or cleanup of any other table, and no cycle starts again while any start is
+	// undecided: time in which another table's statement, a want's rebuild or another cycle's
+	// cleanup, held the key is no delay of the cycle's own, and counts for no restart. The cycle's
+	// own failed or cancelled statements move nothing, so a cleanup that releases keep cancelling
+	// still starts its cycle again past the window.
 	running := false
 	for name, row := range tables {
 		running = running || undecided(name, row, indexes)
@@ -285,7 +287,7 @@ func (u *Upkeep) recordCycles(ctx context.Context, now time.Time, state stateRow
 			}
 		}
 		if row.lastRebuildAt != nil && !running &&
-			StaleCycle(laterOf(*row.lastRebuildAt, state.statementEndedAt), row.cleanupStartedAt != nil, now, u.restartWindow()) {
+			StaleCycle(laterOf(*row.lastRebuildAt, otherEnded(name, tables)), row.cleanupStartedAt != nil, now, u.restartWindow()) {
 			if err := u.exec(ctx, "start the cycle of "+name+" again", `update public.index_upkeep_tables set rebuilt = '{}', last_rebuild_at = null
 				where table_name = $1`, name); err != nil {
 				return err
@@ -304,6 +306,18 @@ func laterOf(t time.Time, since *time.Time) time.Time {
 		return *since
 	}
 	return t
+}
+
+// otherEnded is the latest end of a rebuild or cleanup of a table of the record other than table,
+// nil where none has ended.
+func otherEnded(table string, tables map[string]*tableRow) *time.Time {
+	var latest *time.Time
+	for name, row := range tables {
+		if name != table && row.statementEndedAt != nil && (latest == nil || row.statementEndedAt.After(*latest)) {
+			latest = row.statementEndedAt
+		}
+	}
+	return latest
 }
 
 // sampleRebuilds records, for each rebuild the record holds undecided whose backend still runs, the
