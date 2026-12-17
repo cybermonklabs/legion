@@ -768,7 +768,7 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(unscrolled)).toEqual(expected);
   await page.evaluate(() => window.scrollTo(540, 0));
   expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+  expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
 // A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
@@ -970,9 +970,9 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
       `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
     );
   });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
+  expect(
+    failureIdentities(judgeReading(place, await page.evaluate(measureLayout, { column: false })))
+  ).toEqual([{ place, type: "too-few-elements" }]);
 
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);
