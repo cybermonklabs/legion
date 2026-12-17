@@ -376,7 +376,7 @@ func (r *idleWakeRig) awaitListenerReady() {
 }
 
 // daemonReadsWakes is whether the daemon's durable consumer of the listener's wake reports
-// (intake.WakeConsumerName) is on the listener's stream, so a report published from now on
+// (intake's wakeConsumerName) is on the listener's stream, so a report published from now on
 // reaches it. A read that fails is logged and answers false, so the caller's wait bound decides.
 func (r *idleWakeRig) daemonReadsWakes() bool {
 	r.t.Helper()
