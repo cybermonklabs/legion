@@ -17,10 +17,11 @@ var indexUpkeepTables = []string{"index_upkeep", "index_upkeep_tables", "index_u
 var indexUpkeepColumns = map[string][]string{
 	"index_upkeep": {"index_name", "table_name", "index_oid", "size_bytes", "population", "tup_upd", "tup_del", "due_now",
 		"baseline_at", "rebuild_started_at", "rebuild_instance_start", "rebuild_backend", "rebuild_backend_start",
-		"rebuild_workers", "rebuild_readings", "rebuild_horizon", "rebuild_filenode"},
+		"rebuild_workers", "rebuild_readings", "rebuild_horizon", "rebuild_filenode", "rebuild_seconds"},
 	"index_upkeep_tables": {"table_name", "option_owned", "first_seen_option_off", "cycle_due_at", "held", "rebuilt",
 		"last_rebuild_at", "cleanup_started_at", "cleanup_instance_start", "cleanup_backend", "cleanup_backend_start",
-		"cleanup_readings", "cleanup_vacuum_count", "cleanup_phase", "cleanup_index_scans", "cleanup_sampled_at", "statement_ended_at"},
+		"cleanup_readings", "cleanup_vacuum_count", "cleanup_phase", "cleanup_index_scans", "cleanup_sampled_at", "statement_ended_at",
+		"cleanup_seconds"},
 	"index_upkeep_wants": {"table_name", "wanted_xid", "wanted_at", "held_at"},
 	"index_upkeep_state": {"singleton", "gauge", "gauge_first_pass_at", "gauge_good_at", "gauge_error", "paused", "cycle_turn"},
 }

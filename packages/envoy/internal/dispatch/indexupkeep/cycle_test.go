@@ -154,6 +154,37 @@ func TestACycleTakesEveryTurnFromHalfItsDeadline(t *testing.T) {
 	}
 }
 
+// TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish: a statement with no recorded duration counts
+// as 0.15 of the deadline, 3 h of the default 20 h, and a recorded one as its seconds; a want fits
+// while the time left to the cycle's deadline covers the cycle's remainder and the want, the two
+// equal included, and not a second less.
+func TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish(t *testing.T) {
+	t.Parallel()
+	if got := Expected(nil, DefaultCycleDeadline); got != 3*time.Hour {
+		t.Errorf("Expected(unrecorded, 20h) = %s, want 3h", got)
+	}
+	seconds := 2043.5
+	if got := Expected(&seconds, DefaultCycleDeadline); got != 2043500*time.Millisecond {
+		t.Errorf("Expected(2043.5 s) = %s, want 34m3.5s", got)
+	}
+	now := cycleDue.Add(4 * time.Hour)
+	for _, row := range []struct {
+		name            string
+		remaining, want time.Duration
+		fits            bool
+	}{
+		{"room to spare", 10 * time.Hour, 3 * time.Hour, true},
+		{"exactly the room", 13 * time.Hour, 3 * time.Hour, true},
+		{"a second short", 13*time.Hour + time.Second, 3 * time.Hour, false},
+		{"the remainder alone fills the room", 16 * time.Hour, 0, true},
+		{"the remainder alone overflows", 17 * time.Hour, 0, false},
+	} {
+		if got := WantLeavesRoom(cycleDue, now, DefaultCycleDeadline, row.remaining, row.want); got != row.fits {
+			t.Errorf("%s: WantLeavesRoom(16 h left, remaining %s, want %s) = %t, want %t", row.name, row.remaining, row.want, got, row.fits)
+		}
+	}
+}
+
 // TestTheCleanHorizonAndTheWantedRebuild: a table's clean horizon is the least horizon of its
 // graphs, none while one graph has none or it has none; a want's next rebuild is its smallest graph
 // whose horizon is not above the want's transaction ID, by name between equal sizes, and none once

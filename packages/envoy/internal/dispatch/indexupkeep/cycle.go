@@ -78,10 +78,31 @@ func StaleCycle(lastRebuild time.Time, cleanupStarted bool, now time.Time, windo
 
 // CycleTakesEveryTurn reports whether a cycle due since dueAt has been due for half the cycle
 // deadline: it then takes every turn, and wants wait until it completes. Before that, a wanted
-// rebuild and the cycle's next rebuild take turns. Half the deadline leaves the cycle the other half
-// for its own rebuilds and cleanup, whatever a want's rebuild costs.
+// rebuild and the cycle's next rebuild take turns. Half the deadline is the upper bound of the cut;
+// WantLeavesRoom can cut earlier.
 func CycleTakesEveryTurn(dueAt, now time.Time, deadline time.Duration) bool {
 	return now.Sub(dueAt) >= deadline/2
+}
+
+// UnrecordedFraction is the share of the cycle deadline that a statement with no recorded duration
+// counts as: one REINDEX INDEX CONCURRENTLY of a 1,707,929-row partition graph took about 35 min
+// on the copy, which is 2.9 h at platform factor 5, 0.146 of R4's 20 h, rounded up.
+const UnrecordedFraction = 0.15
+
+// Expected is a statement's expected duration: its last recorded duration in seconds, or, where
+// none is recorded, UnrecordedFraction of the cycle deadline.
+func Expected(seconds *float64, deadline time.Duration) time.Duration {
+	if seconds == nil {
+		return time.Duration(UnrecordedFraction * float64(deadline))
+	}
+	return time.Duration(*seconds * float64(time.Second))
+}
+
+// WantLeavesRoom reports whether a wanted rebuild expected to take want can start without pushing a
+// cycle due since dueAt past its deadline: dueAt + deadline − now ≥ remaining + want, where
+// remaining is the cycle's expected time left, its rebuilds still to do and its cleanup.
+func WantLeavesRoom(dueAt, now time.Time, deadline, remaining, want time.Duration) bool {
+	return dueAt.Add(deadline).Sub(now) >= remaining+want
 }
 
 // WantedIndex is one valid HNSW index of a wanted table that the retired-index list does not name,

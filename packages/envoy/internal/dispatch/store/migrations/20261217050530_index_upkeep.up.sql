@@ -14,17 +14,19 @@
 -- rebuild read before its REINDEX, with the file node the rebuild produced: the rebuilt index holds
 -- no entry of a row version whose delete committed before that read, and a rewrite that keeps the
 -- OID (a plain REINDEX, VACUUM FULL, CLUSTER) gives the index another file node and so no horizon
--- (store.IndexUpkeepCleanHorizon).
+-- (store.IndexUpkeepCleanHorizon); and the duration of its last rebuild that a process saw end,
+-- from which a pass judges whether a want's rebuild leaves a due cycle time to finish.
 --
 -- index_upkeep_tables keeps, for each named table, whether the server owns its vacuum_index_cleanup
 -- option, when its current cycle became due and what last held it, the indexes the cycle rebuilt,
 -- and the start and instance start of a cleanup vacuum whose end is not decided, with the table's
 -- vacuum_count at that start, from which a later pass finds a cleanup whose process stopped
 -- completed once the count has risen; the backend of its last cleanup, which stays after that
--- cleanup's end as a rebuild's does; the last progress sample of that cleanup; and when the end of
+-- cleanup's end as a rebuild's does; the last progress sample of that cleanup; when the end of
 -- the table's last rebuild or cleanup was decided, from which, as from its own last rebuild, the
 -- restart window of every other table's cycle runs, so time one table's statement held the key
--- counts for no other cycle's restart.
+-- counts for no other cycle's restart; and the duration of its last cleanup that a process saw
+-- end, the other term of a cycle's remaining time.
 --
 -- index_upkeep_wants keeps one row for each transaction that wants a rebuild of a table's HNSW
 -- indexes (store.WantIndexUpkeep): its transaction ID and time, and when a pass first held it behind
@@ -60,7 +62,8 @@ create table public.index_upkeep (
   rebuild_workers integer,
   rebuild_readings jsonb,
   rebuild_horizon xid8,
-  rebuild_filenode oid
+  rebuild_filenode oid,
+  rebuild_seconds double precision
 );
 create table public.index_upkeep_tables (
   table_name text primary key,
@@ -81,7 +84,8 @@ create table public.index_upkeep_tables (
   cleanup_phase text,
   cleanup_index_scans bigint,
   cleanup_sampled_at timestamptz,
-  statement_ended_at timestamptz
+  statement_ended_at timestamptz,
+  cleanup_seconds double precision
 );
 create table public.index_upkeep_wants (
   table_name text not null,

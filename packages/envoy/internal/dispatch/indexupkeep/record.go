@@ -40,6 +40,7 @@ type tableRow struct {
 	cleanupIndexScans    *int64
 	cleanupSampledAt     *time.Time
 	statementEndedAt     *time.Time // when the end of the table's last rebuild or cleanup was decided
+	cleanupSeconds       *float64   // the duration of its last cleanup a process saw end
 }
 
 // indexRow is one index's row of index_upkeep.
@@ -57,8 +58,9 @@ type indexRow struct {
 	rebuildBackendStart  *time.Time
 	rebuildWorkers       *int32
 	rebuildReadings      []byte
-	horizon              *uint64 // the horizon of the last completed rebuild a process saw end, nil where none is known
-	filenode             *uint32 // the file node that rebuild produced, which the horizon holds for
+	horizon              *uint64  // the horizon of the last completed rebuild a process saw end, nil where none is known
+	filenode             *uint32  // the file node that rebuild produced, which the horizon holds for
+	rebuildSeconds       *float64 // the duration of its last rebuild a process saw end
 }
 
 // startReadings is what the record keeps beside a start, which the line of its end repeats when a
@@ -128,7 +130,7 @@ func (u *Upkeep) readState(ctx context.Context) (stateRow, error) {
 func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 	rows, err := u.store.Pool.Query(ctx, `select table_name, option_owned, first_seen_option_off, cycle_due_at, held, rebuilt,
 		last_rebuild_at, cleanup_started_at, cleanup_instance_start, cleanup_backend, cleanup_backend_start, cleanup_readings,
-		cleanup_vacuum_count, cleanup_phase, cleanup_index_scans, cleanup_sampled_at, statement_ended_at
+		cleanup_vacuum_count, cleanup_phase, cleanup_index_scans, cleanup_sampled_at, statement_ended_at, cleanup_seconds
 		from public.index_upkeep_tables`)
 	if err != nil {
 		return nil, fmt.Errorf("read the upkeep's tables: %w", err)
@@ -137,7 +139,7 @@ func (u *Upkeep) readTables(ctx context.Context) (map[string]*tableRow, error) {
 		t := &tableRow{}
 		err := row.Scan(&t.name, &t.optionOwned, &t.firstSeenOff, &t.cycleDueAt, &t.held, &t.rebuilt, &t.lastRebuildAt,
 			&t.cleanupStartedAt, &t.cleanupInstanceStart, &t.cleanupBackend, &t.cleanupBackendStart, &t.cleanupReadings,
-			&t.cleanupVacuumCount, &t.cleanupPhase, &t.cleanupIndexScans, &t.cleanupSampledAt, &t.statementEndedAt)
+			&t.cleanupVacuumCount, &t.cleanupPhase, &t.cleanupIndexScans, &t.cleanupSampledAt, &t.statementEndedAt, &t.cleanupSeconds)
 		return t, err
 	})
 	if err != nil {
@@ -189,7 +191,7 @@ func (u *Upkeep) readWants(ctx context.Context) (map[string]pendingWant, error) 
 func (u *Upkeep) readIndexes(ctx context.Context) (map[string]*indexRow, error) {
 	rows, err := u.store.Pool.Query(ctx, `select index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, due_now,
 		rebuild_started_at, rebuild_instance_start, rebuild_backend, rebuild_backend_start, rebuild_workers, rebuild_readings,
-		rebuild_horizon::text, rebuild_filenode
+		rebuild_horizon::text, rebuild_filenode, rebuild_seconds
 		from public.index_upkeep`)
 	if err != nil {
 		return nil, fmt.Errorf("read the upkeep's indexes: %w", err)
@@ -199,7 +201,7 @@ func (u *Upkeep) readIndexes(ctx context.Context) (map[string]*indexRow, error) 
 		var horizon *string
 		err := row.Scan(&i.name, &i.table, &i.oid, &i.size, &i.population, &i.upd, &i.del, &i.dueNow,
 			&i.rebuildStartedAt, &i.rebuildInstanceStart, &i.rebuildBackend, &i.rebuildBackendStart, &i.rebuildWorkers, &i.rebuildReadings,
-			&horizon, &i.filenode)
+			&horizon, &i.filenode, &i.rebuildSeconds)
 		if err == nil {
 			i.horizon, err = parseXID(horizon)
 		}

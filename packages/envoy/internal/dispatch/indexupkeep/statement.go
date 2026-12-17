@@ -199,6 +199,10 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
 		recordErr = u.recordCompletion(ctx, end, oidAfter, sizeAfter)
+		if end.took != nil && recordErr == nil {
+			recordErr = u.exec(ctx, "record the duration of "+end.index, `update public.index_upkeep set rebuild_seconds = $2 where index_name = $1`,
+				end.index, end.took.Seconds())
+		}
 	case OutcomeFailure:
 		recordErr = errors.Join(u.clearRebuildStart(ctx, end.index),
 			u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementRebuild, end.index, end.err)))
@@ -421,6 +425,10 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
 		recordErr = u.completeCycle(ctx, end.table)
+		if end.took != nil && recordErr == nil {
+			recordErr = u.exec(ctx, "record the duration of "+end.table+"'s cleanup", `update public.index_upkeep_tables set cleanup_seconds = $2
+				where table_name = $1`, end.table, end.took.Seconds())
+		}
 	case OutcomeFailure:
 		recordErr = errors.Join(u.clearCleanupStart(ctx, end.table),
 			u.hold(ctx, end.table, "failure", time.Now(), nil, failureFields(StatementCleanup, end.table, end.err)))

@@ -522,8 +522,10 @@ type candidate struct {
 // that each due cycle owes, the cycle due longest first, since a delay past the restart window
 // throws away that cycle's rebuilds; then the rebuild a want calls for (wantedStep) and the next
 // rebuild of the cycle due longest that has one (dueSteps), the want's first unless the last start
-// was a wanted rebuild (the state's cycle_turn), so a stream of wants cannot starve a due cycle. A
-// refusal records the guard and its reading as what held the table and logs them, and the pass
+// was a wanted rebuild (the state's cycle_turn), so a stream of wants cannot starve a due cycle, or
+// unless the cycle takes every turn (wantCut): it has been due for half the deadline, or the want
+// would leave it too little time to finish by its deadline; the pass then logs the want held once.
+// A refusal records the guard and its reading as what held the table and logs them, and the pass
 // tries the next candidate; the pause refuses each, so it ends the pass. A wanted rebuild that
 // starts records the want as what held the cycle due longest only where that cycle's own rebuild
 // was not refused in this pass, so the refusal stays the reason the record keeps. With no gauge,
@@ -544,12 +546,16 @@ func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[str
 			cycle = c
 		}
 	}
-	var want candidate
-	if want.table, want.step, err = u.wantedStep(ctx, catalog); err != nil {
+	indexes, err := u.readIndexes(ctx)
+	if err != nil {
 		return err
 	}
-	everyTurn := cycle.table != "" && CycleTakesEveryTurn(cycle.dueAt, r.now, u.cycleDeadline())
-	if r.state.cycleTurn || everyTurn {
+	var want candidate
+	if want.table, want.step, err = u.wantedStep(ctx, catalog, indexes); err != nil {
+		return err
+	}
+	cut := u.wantCut(r.now, catalog, tables, indexes, cycle, want)
+	if r.state.cycleTurn || cut.applies {
 		candidates = append(candidates, cycle, want)
 	} else {
 		candidates = append(candidates, want, cycle)
@@ -564,8 +570,8 @@ func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[str
 			return err
 		}
 		if stop {
-			if everyTurn && !r.state.paused && c.table == cycle.table && c.step == cycle.step && want.step.Statement != "" {
-				return u.holdWant(ctx, want, cycle)
+			if cut.applies && !r.state.paused && c.table == cycle.table && c.step == cycle.step && want.step.Statement != "" {
+				return u.holdWant(ctx, want, cycle, cut)
 			}
 			return nil
 		}
@@ -576,9 +582,54 @@ func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[str
 	return nil
 }
 
-// holdWant logs, once for each want, that want waits behind cycle, a cycle due past half the cycle
-// deadline, which takes every turn until it completes.
-func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate) error {
+// wantCut is the decision that the due cycle takes every turn over a want: the cycle has been due
+// for half the cycle deadline (half_deadline), or the want's rebuild, at its expected duration,
+// would leave the cycle less time than its expected remainder before its deadline
+// (deadline_room). The cycle's remainder is the expected duration of each of its graphs not yet
+// rebuilt and of its cleanup (Expected: a duration the record holds, or UnrecordedFraction of the
+// deadline).
+type wantCut struct {
+	applies          bool
+	reason           string
+	remaining, taken time.Duration
+	room             time.Duration
+}
+
+func (u *Upkeep) wantCut(now time.Time, catalog map[string]*catalogTable, tables map[string]*tableRow, indexes map[string]*indexRow, cycle, want candidate) wantCut {
+	if cycle.table == "" || want.step.Statement == "" {
+		return wantCut{}
+	}
+	deadline := u.cycleDeadline()
+	var remaining time.Duration
+	row := tables[cycle.table]
+	for _, graph := range catalog[cycle.table].graphs {
+		if slices.Contains(row.rebuilt, graph.qualified()) {
+			continue
+		}
+		var seconds *float64
+		if index, ok := indexes[graph.qualified()]; ok {
+			seconds = index.rebuildSeconds
+		}
+		remaining += Expected(seconds, deadline)
+	}
+	remaining += Expected(row.cleanupSeconds, deadline)
+	var seconds *float64
+	if index, ok := indexes[want.step.Target]; ok {
+		seconds = index.rebuildSeconds
+	}
+	cut := wantCut{remaining: remaining, taken: Expected(seconds, deadline), room: cycle.dueAt.Add(deadline).Sub(now)}
+	switch {
+	case CycleTakesEveryTurn(cycle.dueAt, now, deadline):
+		cut.applies, cut.reason = true, "half_deadline"
+	case !WantLeavesRoom(cycle.dueAt, now, deadline, cut.remaining, cut.taken):
+		cut.applies, cut.reason = true, "deadline_room"
+	}
+	return cut
+}
+
+// holdWant logs, once for each want, that want waits behind cycle, a cycle that takes every turn
+// until it completes, with the cut's reason and readings.
+func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate, cut wantCut) error {
 	tag, err := u.store.Pool.Exec(ctx, `update public.index_upkeep_wants set held_at = now()
 		where table_name = $1 and wanted_xid = $2::text::xid8 and held_at is null`, want.table, xidText(want.step.WantedXID))
 	if err != nil {
@@ -586,7 +637,8 @@ func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate) error {
 	}
 	if tag.RowsAffected() > 0 {
 		u.log().Info(LineWantHeld, "table", want.table, "wanted_xid", want.step.WantedXID, "cycle", cycle.table,
-			"cycle_due_at", cycle.dueAt.UTC().Format(time.RFC3339Nano), "half_deadline", u.cycleDeadline()/2)
+			"cycle_due_at", cycle.dueAt.UTC().Format(time.RFC3339Nano), "cut", cut.reason, "half_deadline", u.cycleDeadline()/2,
+			"room", cut.room, "remaining", cut.remaining, "want_took", cut.taken)
 	}
 	return nil
 }
@@ -692,7 +744,7 @@ func (u *Upkeep) dueSteps(catalog map[string]*catalogTable, tables map[string]*t
 // least as old is still open, so a rebuild started now would read a horizon at or below the want's
 // ID and serve nothing, and each pass would start it again. It answers no table where no want calls
 // for a rebuild now.
-func (u *Upkeep) wantedStep(ctx context.Context, catalog map[string]*catalogTable) (string, CycleStep, error) {
+func (u *Upkeep) wantedStep(ctx context.Context, catalog map[string]*catalogTable, indexes map[string]*indexRow) (string, CycleStep, error) {
 	wants, err := u.readWants(ctx)
 	if err != nil || len(wants) == 0 {
 		return "", CycleStep{}, err
@@ -704,10 +756,6 @@ func (u *Upkeep) wantedStep(ctx context.Context, catalog map[string]*catalogTabl
 	xmin, err := strconv.ParseUint(xminText, 10, 64)
 	if err != nil {
 		return "", CycleStep{}, fmt.Errorf("read the pass's snapshot xmin %q: %w", xminText, err)
-	}
-	indexes, err := u.readIndexes(ctx)
-	if err != nil {
-		return "", CycleStep{}, err
 	}
 	pending := make([]pendingWant, 0, len(wants))
 	for _, w := range wants {
