@@ -202,3 +202,5 @@ case "$mode" in
       > "$output/verdict.json"
     ;;
 esac
+checkpoint "$output/verdict.json" verdict.json
+run_end
