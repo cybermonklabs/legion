@@ -714,11 +714,7 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	client := m.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
-	answer, err := client.Do(request)
+	answer, err := cmp.Or(m.HTTP, http.DefaultClient).Do(request)
 	if err != nil {
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
@@ -733,8 +729,6 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 
-// githubRequest is a call to GitHub's API with bearer as its credential (the App's JWT, or an
-// installation token revoking itself), carrying body as JSON when it is not nil.
 func githubRequest(ctx context.Context, method, target, bearer string, body []byte) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {

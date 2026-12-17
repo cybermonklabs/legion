@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// scopeAllow is the profile's own allow in these rows: every GET under /repos/.
 const scopeAllow = `[{"method": "GET", "pathPrefix": "/repos/"}]`
 
 // airlockReleases is how many grant.used rows the proxy's releases of grantID wrote
@@ -37,8 +36,6 @@ func (pr *profileRig) airlockReleases(t *testing.T, grantID string) int {
 	return rows
 }
 
-// carriedToken is the token the one request seen carried in its Authorization header, failing t
-// unless it carried a bearer.
 func carriedToken(t *testing.T, seen seenRequest) string {
 	t.Helper()
 	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")

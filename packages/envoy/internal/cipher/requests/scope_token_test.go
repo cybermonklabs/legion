@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/scope_token_test.go
-// A release of an airlock name of a GitHub value-token profile, served from the one installation
-// token the broker keeps for its scope: the App, the value version, the account, the repositories
-// and the permissions. Driven through the broker's real github-app minter against the airlock's
-// GitHub stand-in, which mints a token of its own for every token request, so a token two
-// releases share is one the stand-in minted once.
 package requests_test
 
 import (
@@ -49,7 +43,6 @@ const (
 	scopeTarget = "https://github.com/" + standInOwner
 )
 
-// scopeProfiles is the profiles file of the fixture.
 var scopeProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_READ", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
 	`{"name": "GITHUB_PR", "source": "SCOPE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read", "pull_requests": "read"}, "value": "token"}}`,
@@ -144,7 +137,6 @@ type scopeFixture struct {
 	gate, confirmGate chan struct{}
 }
 
-// newScopeFixture builds one, its store unversioned or not.
 func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 	t.Helper()
 	st := storetest.Open(t)
@@ -251,7 +243,6 @@ func (f *scopeFixture) mints() int {
 	return minted
 }
 
-// revoked is every token given back to the stand-in, in order.
 func (f *scopeFixture) revoked() []string {
 	var given []string
 	for _, seen := range f.service.Requests() {
@@ -288,7 +279,6 @@ func (f *scopeFixture) holdTokens() chan struct{} {
 	return gate
 }
 
-// countingReader counts the store reads of the releases that read through it.
 type countingReader struct {
 	secretstore.Reader
 	reads atomic.Int64
