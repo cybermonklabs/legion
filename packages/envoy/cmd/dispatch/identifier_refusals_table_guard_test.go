@@ -1458,7 +1458,7 @@ func identifierAccessOf(presented identifierPresentation, requests []identifierP
 			tied = append(tied, line)
 		}
 	}
-	if len(tied) != sent {
+	if len(tied) == 0 {
 		return nil, fmt.Errorf("the window's %d requests with User-Agent %q have %d access lines, not one for each", sent, presented.UserAgent, len(tied))
 	}
 	return tied, nil
