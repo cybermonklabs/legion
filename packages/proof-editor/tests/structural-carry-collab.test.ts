@@ -2870,10 +2870,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * Seeds a stated case was written from, which run whatever `SEEDS` holds: 96 for a break beside
    * a run of equal letters, 332 and 911 for the thirteenth case's letter Carol deleted over Bob's
-   * rewrite, 174 for the eighth case's letter Alice typed before her edit, and 1105 and 1261, where
-   * the carry leaves out a letter Bob typed again and a letter of his Alice pasted.
+   * rewrite, 174 for the eighth case's letter Alice typed before her edit, 1105 and 1261, where
+   * the carry leaves out a letter Bob typed again and a letter of his Alice pasted, and 66 and 649
+   * for a letter Bob deleted beside the look y-prosemirror's diff wrote on its item.
    */
-  const STATED = [96, 174, 332, 911, 1105, 1261];
+  const STATED = [66, 96, 174, 332, 649, 911, 1105, 1261];
   /** Who has Carol's edit before Alice's writes reach Bob; undefined where Carol makes none. */
   const CAROL = [undefined, "Alice", "Bob", "neither"] as const;
   const CAROL_EDITS = ["types over", "pastes over", "retypes"] as const;
@@ -3123,8 +3124,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       if (mode === "main") for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
       const { alice, bob, carol } = room;
       const unitId = textblockId(bob.view.state.doc, unitText);
+      // Where, in the seed every page has, a letter typed before the race stands that
+      // y-prosemirror's diff wrote away from its caret, by place.
+      const movedAt: number[] = [];
+      const typesEarlier = (page: Page, at: number, letter: string, actor: string): void => {
+        const was = liveTokens(page.doc, unitId);
+        typesAs(page.view, unitId, at, letter, actor);
+        for (const [k, each] of movedAt.entries()) if (each >= at) movedAt[k] = each + 1;
+        if (diffMoved(was, liveTokens(page.doc, unitId), at, 0, 1)) movedAt.push(at);
+      };
       for (const { at, letter } of pretyped) {
-        typesAs(alice.view, unitId, at, letter, "human:alice");
+        typesEarlier(alice, at, letter, "human:alice");
         steps.push(`Alice types ${letter} at ${at}, and every page has it`);
       }
       if (pretyped.length > 0) {
@@ -3132,7 +3142,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         await room.settle();
       }
       if (bobLetter !== undefined) {
-        typesAs(bob.view, unitId, bobLetter.at, bobLetter.letter, "human:bob");
+        typesEarlier(bob, bobLetter.at, bobLetter.letter, "human:bob");
         // His later edits, his Undo among them, are steps of their own.
         bob.view.dispatch(closeHistory(bob.view.state.tr));
         steps.push(`Bob types ${bobLetter.letter} at ${bobLetter.at}, and every page has it`);
@@ -3158,7 +3168,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       steps.push(`Bob ${edits.map(describeEdit).join(", ")}`);
       // The letters Alice or Carol typed by an edit that y-prosemirror's diff wrote away from its
       // caret, read from the typing page's own update (`diffMoved`).
-      const movedLetters = new Set<string>();
+      const movedLetters = new Set(movedAt.map((at) => seedView[at]));
+      // The look each item held right after the last update of Alice's that y-prosemirror's
+      // diff wrote away from its caret, by id: the diff sets marks by place, so it can write
+      // another look on an item than the one its place shows.
+      const writtenLooks = new Map<string, string>();
+      const writesLooks = (tokens: readonly Token[]): void => {
+        for (const { id, look } of tokens) writtenLooks.set(id, look);
+      };
       // Bob's text right after his edits, his inserted hard breaks among it.
       let bobsText = liveTokens(bob.doc, unitId);
       // Bob's view, edit by edit, and each letter he took, with the tokens beside it then.
@@ -3365,7 +3382,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const source = `a${aliceTyped++}`;
         aliceModel.splice(offset, 0, source);
         const tokens = liveTokens(alice.doc, unitId);
-        if (diffMoved(was, tokens, offset, 0, 1)) movedLetters.add(source);
+        if (diffMoved(was, tokens, offset, 0, 1)) {
+          movedLetters.add(source);
+          writesLooks(tokens);
+        }
         expect(tokens.length).toBe(aliceModel.length);
         letters.set(source, letter);
         looks.set(source, tokens[offset].look);
@@ -3395,7 +3415,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const source = `a${aliceTyped++}`;
         aliceModel.splice(offset, 0, source);
         const tokens = liveTokens(alice.doc, unitId);
-        if (diffMoved(was, tokens, offset, 0, 1)) movedLetters.add(source);
+        if (diffMoved(was, tokens, offset, 0, 1)) {
+          movedLetters.add(source);
+          writesLooks(tokens);
+        }
         expect(tokens.length).toBe(aliceModel.length);
         letters.set(source, letterOf(aliceModel[bobs < offset ? bobs : bobs + 1]));
         looks.set(source, tokens[offset].look);
@@ -3534,11 +3557,30 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             (looks.get(each) ?? "").includes('"by":"human:alice"'));
         const at = aliceModel.indexOf(source);
         const look = looks.get(source);
+        // The run of letters equal to it in content around its place in Alice's copy: where it
+        // holds a letter y-prosemirror's diff wrote away from its caret, the item Bob deleted can
+        // hold another look than its place, the one Alice's update wrote on it, and the carry
+        // compares the item's.
+        const equal = (k: number) => letterOf(aliceModel[k] ?? "") === letterOf(source);
+        let first = at;
+        let last = at;
+        while (equal(first - 1)) first--;
+        while (equal(last + 1)) last++;
+        // The look of the item his document deleted for it: the one Alice's last such update
+        // wrote on it, else the one its place had in the seed.
+        const item = bobItems.get(source);
+        const written =
+          item !== undefined &&
+          aliceModel.slice(first, last + 1).some((each) => movedLetters.has(each))
+            ? (writtenLooks.get(item.id) ?? looks.get(item.source))
+            : undefined;
         for (const step of [-1, 1]) {
           for (let k = at + step; at >= 0 && k >= 0 && k < aliceModel.length; k += step) {
             const each = aliceModel[k];
             if (!reached(each)) continue;
             if (looks.get(each) === look) return true;
+            if (written !== undefined && k >= first && k <= last && looks.get(each) === written)
+              return true;
             if (keptByBob.has(each) && letters.has(each)) break;
           }
         }
@@ -3658,9 +3700,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             // Its place as his log holds it, between the nearest tokens of the seed he kept, read
             // in Alice's copy by the nearest tokens it holds.
             const stood = seedView.indexOf(deleted);
+            expect(stood).toBeGreaterThanOrEqual(0);
             const after = seedView.slice(stood + 1).find((each) => keptByBob.has(each));
             const before = seedView
-              .slice(0, Math.max(stood, 0))
+              .slice(0, stood)
               .reverse()
               .find((each) => keptByBob.has(each));
             const at =
