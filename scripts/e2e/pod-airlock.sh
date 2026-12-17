@@ -250,6 +250,10 @@ echo "pod-airlock: the stack is up (API $AGENT_SECRETS_URL, proxy $AIRLOCK_PROXY
 wait "$build_pid" || { tail -n 40 "$work/build.log" >&2; unknown "legion or the projection driver (TestPodAirlockProjection) did not build"; }
 build_pid=""
 cp "$work/build.log" "$evidence/build.log"
+# The image's gh beside legion (packages/daemon/docker/gh): a role's PATH starts at legion's
+# directory, and `legion gh` runs only below that wrapper.
+printf "#!/bin/sh\nexec '%s' gh \"\$@\"\n" "$bin/legion" >"$bin/gh"
+chmod 0755 "$bin/gh"
 
 # --- GitHub's names, for the whole machine, and the stands' authority in its store. ---
 sudo cp /etc/hosts "$work/hosts.orig" || unknown "/etc/hosts could not be saved, so it was left as it is"
@@ -1056,7 +1060,7 @@ p8_tick "after acme's targets changed"
 p8_used=$(df -k --output=used "$p8_keys" | tail -n 1 | tr -d ' ')
 p8_self=0
 as_role a "$agent_secrets_bin" self >/dev/null 2>&1 || p8_self=$?
-p8_listing=$(ls -A "$p8_keys" | paste -sd ' ' -)
+p8_listing=$(find "$p8_keys" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | paste -sd ' ' -)
 observe p8 "the ticks exited $p8_kept; the key directory uses $p8_used KiB and holds [$p8_listing]; agent-secrets self exited $p8_self"
 if [ "$p8_kept" != "0 0 0 " ]; then
   fail p8 "a's keeper ticks exited $p8_kept; want 0 each"
