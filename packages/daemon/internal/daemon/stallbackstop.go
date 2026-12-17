@@ -49,11 +49,10 @@ import (
 // name the call the agent is actually in (supervise.StallBackstop.Step).
 //
 // Nobody is told from here. What this pass asks for is not what happens — the machine's own
-// fence can leave the turn alone, a wake already parked over the claim takes it, and a
-// suspension held for that turn ends the process rather than replacing it — so the owner is told
-// by the machine's own report of the end it made (stallBackstopped), and a sweep that posts over
-// a claim already told nothing tells nothing. The one thing left here is the notice a store
-// refused, told again at this tick (tellStallsOwed).
+// fence can leave the turn alone, and a wake already parked over the claim takes it — so the
+// owner is told by the machine's own report of the end it made (stallBackstopped), and a sweep
+// that posts over a claim already told nothing tells nothing. The one thing left here is the
+// notice a store refused, told again at this tick (tellStallsOwed).
 func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervise.Claim) {
 	s.tellStallsOwed(ctx)
 	now := s.plan.clock.Now()
@@ -286,14 +285,12 @@ const stallBackstopNotice = "worker-stalled"
 // carried.
 //
 // What it says happened is the end the machine reported (supervise.StallBackstopStop.End),
-// never what the sweep asked for and never what the machine set out to do: a turn a suspension
-// was already waiting for ends in that suspension, with nothing launched in its place, and an
-// owner told that the session had come back would go looking for a process that is not there.
-// Every other end reads the same way — a replacement the pacing parked has taken the task back
-// and not replaced the process yet, one the store would not write has stopped the worker and
-// not brought it back, and one whose every try the runtime refused has failed the claim — so
-// each says what is running for the claim now and what the owner is waiting on
-// (stallBackstopEnds).
+// never what the sweep asked for and never what the machine set out to do: a replacement the
+// pacing parked has taken the task back and not replaced the process yet, one the store would
+// not write has stopped the worker and not brought it back, and one whose every try the runtime
+// refused has failed the claim, and an owner told that the session had come back would go
+// looking for a process that is not there. So each end says what is running for the claim now
+// and what the owner is waiting on (stallBackstopEnds).
 //
 // Its opening is the end's too, and not one sentence shared by all of them, because the ends
 // are not one thing done. Its first clause — what the daemon did to the turn — is derived from
@@ -416,7 +413,7 @@ func stallStopClause(words stallEndWords, stop supervise.StallBackstopStop) stri
 // makes about the claim's stalled process. stallStopRefused says what the daemon knows and no
 // more: the runtime did not answer the stop, so the process is one nobody has seen end, and a
 // pod of it goes on holding its node's room and its disk until an operator or the tree's close
-// ends it (supervise's endHeld, stopPrevious). stallProcessNotStopped is the end that asked
+// ends it (supervise's stopPrevious). stallProcessNotStopped is the end that asked
 // for no stop at all, where that room and that disk are what nothing of the daemon's has given
 // back, and where the claim goes on recording the process until the queued launch comes due
 // (supervise's reserveWake, waitOnMachine).
@@ -533,7 +530,7 @@ func stallChargeClause(stop supervise.StallBackstopStop) string {
 //
 // No row names the stalled process or the stalled turn — not to say the
 // process was stopped, however plainly its end let that process go, and not that the turn was
-// ended: the runtime can refuse a stop and the machine goes on anyway (supervise's endHeld,
+// ended: the runtime can refuse a stop and the machine goes on anyway (supervise's
 // stopPrevious), so both subjects belong to the clauses the daemon derives from the machine's
 // own record of the stop (stallTurnClause, stallStopClause, stallProcessFate). A row that names
 // either of them by a name the property lists is a row the property fails

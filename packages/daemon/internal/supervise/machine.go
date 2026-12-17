@@ -1248,8 +1248,8 @@ type Timeouts struct {
 	RPC time.Duration
 	// Probe is how soon an uncertain process is probed again (probe_interval_seconds).
 	Probe time.Duration
-	// Stop is how long a suspension that arrives while the agent is in a turn waits for that turn
-	// to end before it stops the process anyway (worker_stop_timeout_seconds).
+	// Stop is worker_stop_timeout_seconds as the daemon hands it to every machine; the Deps check
+	// requires it, and no wait of the machine reads it.
 	Stop time.Duration
 	// LaunchBackoff is the first wait before a launch is tried again after a charged launch
 	// failure, doubled for each failure charged since the claim was last ready, and jittered
@@ -1616,10 +1616,10 @@ type Deps struct {
 	// (backstopStalledTurn), with the record it acted on and the end it made: the owner's notice
 	// says what happened to that worker, and only the machine knows it. The sweep that posted the
 	// request cannot: its claims were read before the decision, the machine's own fence can leave
-	// the turn alone, a suspension held for that turn ends the process rather than replacing it,
-	// the wake pacing can park the relaunch the take-back has already begun, and a replacement
-	// the store or the runtime refused on the way still ended the turn (ProcessEnd). Every end
-	// but the one that changed nothing is told here, once per decision (ProcessEnd.TellsOwner), and
+	// the turn alone, the wake pacing can park the relaunch the take-back has already begun, and a
+	// replacement the store or the runtime refused on the way still ended the turn (ProcessEnd).
+	// Every end but the one that changed nothing is told here, once per decision
+	// (ProcessEnd.TellsOwner), and
 	// none of a decision whose claim write the store refused, which ends with the claim built again
 	// over its row and leaves the stalled turn to the backstop's next pass. Nil
 	// tells no one — a daemon with no workflow has no owner to tell. It is called inside the
@@ -6093,17 +6093,17 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // It reads the session id from the claim before anything clears it (forgetStored), and a claim
 // that recorded none — never registered, or already forgotten — has nothing to stop. A relaunch
 // of the claim registers the same session again — in the same decision after a death, or at a
-// later wake after a suspension — which is the state the listener should then read, so the stop
-// says what is true when it is sent.
+// later start after an end of its session — which is the state the listener should then read, so
+// the stop says what is true when it is sent.
 //
 // A claim that records a session it does not hold sends no stop (holdRecorded, plan E's t-e-54).
 // The stop deletes the registration the listener holds for the session id, whichever process
 // wrote it last (cleanSessionStop reads its client instance id first), and where another claim
 // holds the id its live process can be that writer, as after a rollback: the stop of this claim's
 // ended process would delete the registration of a process it never ran, and that claim's role
-// would read gone until the next heartbeat. The boot suspends such a claim (the merge of
-// cybermonklabs/legion#4088 into #4220 made that suspension send a stop), so the stop is held as
-// a publish to the claim's role is (outbox.publish). A store that does not answer sends nothing
+// would read gone until the next heartbeat. The boot fails such a claim (the daemon's
+// session_conflicts.go), and every stop of such a claim's process is held as a publish to the
+// claim's role is (outbox.publish). A store that does not answer sends nothing
 // either, since whose registration the id names is then unknown; the registration lapses when its
 // record expires, the wait the session had before the stop existed. A claim holding its session
 // is stopped as before (R9): with names this machine has admitted already (Machine.heldNames) it
@@ -6429,16 +6429,17 @@ const (
 // letGo ends what the machine had with the claim's process: no timer watches it — the ladder's
 // wait after a provider error among them (providererror.go) — no relaunch waits on one
 // (relaunchLater), no wait for a pod's update round stands, nor the pod it was for
-// (podRoundWaiting, awaitsPod: a suspension, a retirement or a failure of the waiting claim ends
-// that wait, and every launch, whatever raised it, keeps the pod through its own try, launchNow),
+// (podRoundWaiting, awaitsPod: an end of its session, a retirement or a failure of the waiting
+// claim ends that wait, and every launch, whatever raised it, keeps the pod through its own try,
+// launchNow),
 // no wake of the pacing waits its turn (reserveWake), no launch waits at its issue pod's gate,
 // whose start leaves the gate at the end of the decision for what the decision left of the claim
 // (endPodPark) — the launch it was to make is the one this end replaces — no send talks to it,
 // no prompt of the pending task waits on a
 // result from it (Machine.outstanding: the process that would answer is gone, and the next one
-// is sent the task anew), no suspension is held for its turn,
-// no stale-plugin relaunch waits for that turn either (refreshPlugin) — the process it was to
-// replace is gone — no compaction runs against it (Machine.Compact, whose end then finds the
+// is sent the task anew), no stale-plugin relaunch waits for its turn (refreshPlugin) — the
+// process it was to replace is gone — no compaction runs against it (Machine.Compact, whose end
+// then finds the
 // claim records none and answers ErrCompactProcessGone, giving it back nothing and sending
 // nothing: ownsCompaction), and none that a gone verdict dropped with it is kept for this
 // record any more (lostCompaction) — and the process the claim records, when it records one,

@@ -462,7 +462,7 @@ func (c Claim) Gone() bool { return IsGone(c.State) }
 // postgres), which every tree's pods read, so it resumes in the new tree while the old tree
 // lingers, whatever the old tree's cleanup takes. Only a claim that runs nothing is re-pointed; one
 // whose process still runs in the old tree is a wait (wait.ErrWaiting): the new tree's start
-// suspends it first, keeping its session, and waits for that suspension to land (the daemon's
+// ends its session first, keeping the session, and waits for that end to land (the daemon's
 // outbox, stopElsewhere).
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
@@ -502,9 +502,10 @@ type standing struct {
 // before acting and returns ErrStepLeft if it no longer holds. It normally checks under its lock.
 //
 // The first act that passes commits the request. Later acts of that request do not check again,
-// so a move after that act cannot leave the request half done. For a suspension that cancels a
-// start in flight, the check at the cancel commits the request before it takes the lock (Handle,
-// startCancelled). If the suspension cancels no start, it checks again under the lock.
+// so a move after that act cannot leave the request half done. For an end of the claim's session
+// that cancels a start in flight (RequestEnd), the check at the cancel commits the request before
+// it takes the lock (handle, startCancelled). If the end cancels no start, it checks again under
+// the lock.
 func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
 	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
 }
@@ -533,8 +534,8 @@ func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
 	return nil
 }
 
-// startCancelled passes the standing ctx carries (Standing): its request's suspension cancelled a
-// start in flight on a judgment that held, so later acts do not check the standing again.
+// startCancelled passes the standing ctx carries (Standing): its request's end cancelled a start
+// in flight on a judgment that held, so later acts do not check the standing again.
 func startCancelled(ctx context.Context) {
 	if s, ok := ctx.Value(standingKey{}).(*standing); ok {
 		s.mu.Lock()

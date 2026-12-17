@@ -29,8 +29,7 @@ var ErrCompactInstructions = errors.New("a compaction carries custom instruction
 // claim's session is not held to it (holdRecorded), so the daemon had nothing to ask through,
 // nothing worth asking or nothing it may ask (compactStart). The claim is where the request found
 // it and no task was sent, where every other outcome gives the claim back and sends the task it
-// owes (compactEnded). A claim a suspension is held over is not one of these: it is refused in
-// its state, as every other action refuses such a claim (RefusedError, compactStart).
+// owes (compactEnded).
 var ErrCompactNotTaken = errors.New("the claim was not taken for a compaction, so nothing was asked of its session")
 
 // ErrCompactNotEnded is a compaction whose end did not finish: Oh My Pi answered and a step of
@@ -53,8 +52,9 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 
 // ErrCompactProcessGone is a compaction whose end found it was no longer the claim's own
 // (ownsCompaction): the process it ran on was found gone while Oh My Pi wrote the summary
-// (judge's gone verdict, compactionLostProcess), it was let go for a suspension or a failure
-// (letGo), or a relaunch has moved the claim past the generation the compaction was taken at.
+// (judge's gone verdict, compactionLostProcess), it was let go for an end of its session or a
+// failure (letGo), or a relaunch has moved the claim past the generation the compaction was taken
+// at.
 // So compactEnded never ran: the claim was not given back and the task it owes was not sent.
 //
 // What happens to the claim next is its own path's, and that path is not always a relaunch. A
@@ -435,9 +435,9 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 
 // compactEnded gives the claim back once Oh My Pi has answered, or once the wait for it ran out.
 // It is turnEnded's shape, for the same reason: the claim was working, nothing of it is working
-// now, and what was held for that is owed now — a suspension asked for while the compaction ran,
-// and the task the claim owes, which goes again whether the compaction ran or was
-// refused (dispatch://INFRA-956 R3). A claim that owes none is sent nothing.
+// now, and what was held for that is owed now — the task the claim owes, which goes again whether
+// the compaction ran or was refused (dispatch://INFRA-956 R3). A claim that owes none is sent
+// nothing.
 //
 // A compaction that ran puts the claim's run of provider-error turns back to zero, so the notice
 // at providerErrorRunTold can go a second time if the compacted session's turns go the same way;

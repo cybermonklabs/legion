@@ -379,7 +379,7 @@ func (s *server) refuseInATurn(w http.ResponseWriter, r *http.Request, token cla
 // refuseWorkingClaim is the one read of a claim stored working, which both recoveries make in
 // this order, and it reports whether it answered the caller. It has three callers: the
 // compaction's door (refuseState), the fresh session's (freshSession), and the fresh session's
-// second read of a claim whose suspension the machine refused as working (suspendForFreshSession).
+// second read of a claim the machine refused as working (refuseFreshSessionRefusedAsWorking).
 //
 // A launch the wake pacing parks is read first, because such a claim is nearest to that
 // launch whatever its process is doing: the launch's turn lets that process go and starts the
@@ -397,9 +397,9 @@ func (s *server) refuseInATurn(w http.ResponseWriter, r *http.Request, token cla
 //   - a process that is gone is answered by no caller here: this reports that it answered
 //     nothing, and each caller acts on it in its own words — the fresh session stops the claim
 //     and starts it again (freshSession, storedWorking), the compaction, which has no agent to
-//     ask, names that door (refuseState), and the fresh session's second read, which already
-//     had its suspension refused, answers that the claim moved under the request
-//     (suspendForFreshSession, refuseMovedClaim);
+//     ask, names that door (refuseState), and the fresh session's second read, made once the
+//     machine refused the claim as working, answers that the claim moved under the request
+//     (refuseFreshSessionRefusedAsWorking, refuseMovedClaim);
 //   - a runtime that would not say is no statement about the process, so neither door acts
 //     and nothing of the claim changes (refuseUnreadableProcess);
 //   - a process that is running is a claim in a turn, in the words every claim stored working
@@ -435,8 +435,8 @@ func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *s
 	// machine is (server.decision): the context it runs under outlives the caller's connection
 	// and ends at the daemon's drain, so a caller that hangs up mid-request does not cut the
 	// probe short, nor the write of a death charge the read clears (supervise.Machine.ReadProcess).
-	// The decision ends when this returns; the suspension that follows a gone read runs under a
-	// decision of its own (postClaimEvent). Nesting one inside another decision is the
+	// The decision ends when this returns; the fresh session that follows a gone read runs under a
+	// decision of its own (startUnderWay). Nesting one inside another decision is the
 	// compaction's case, and the set counts them (RouteDecisions.begin).
 	ctx, decided := s.decision(r, token)
 	defer decided()
@@ -488,8 +488,8 @@ func (s *server) refuseParkedRelaunch(w http.ResponseWriter, r *http.Request, to
 // process for a dead one would stop a process that is running and cut its turn off. Nor may
 // the answer say a turn is running, which nobody read: the code is the one of a claim with no
 // state the daemon can act on (claimUnsettled), and the sentence names the read that did not
-// happen and says the claim is left exactly as the request found it — nothing suspended,
-// nothing forgotten and nothing started. What the caller does is ask again, once the runtime
+// happen and says the claim is left exactly as the request found it — nothing stopped,
+// nothing left behind and nothing started. What the caller does is ask again, once the runtime
 // answers again (askAgainLater); the sentence names no moment for that, as no refusal here
 // does.
 func (s *server) refuseUnreadableProcess(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
@@ -511,13 +511,14 @@ func (s *server) refuseUnrecordedProcess(w http.ResponseWriter, r *http.Request,
 }
 
 // refuseMovedClaim is the refusal of a claim whose state moved under the request, which both
-// recoveries give. The fresh session gives it where the machine refused the suspension of a
+// recoveries give. The fresh session gives it where the machine refused the fresh session of a
 // claim it found working and either the view read after that refusal no longer shows it
-// working or the read made again found the process gone, which is the claim that suspension
-// lands on (suspendForFreshSession); the compaction gives it where the machine refused the
-// compaction of a claim it found working and the view read after that refusal no longer shows
-// it working (refuseState). This request does not chase the claim: the caller is told so, that
-// nothing of the claim changed, and to read the state and ask again (askAgainLater).
+// working or the read made again found the process gone, which is not the claim the machine
+// refused (refuseFreshSessionRefusedAsWorking); the compaction gives it where the machine
+// refused the compaction of a claim it found working and the view read after that refusal no
+// longer shows it working (refuseState). This request does not chase the claim: the caller is
+// told so, that nothing of the claim changed, and to read the state and ask again
+// (askAgainLater).
 func (s *server) refuseMovedClaim(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction) {
 	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
 		"%s moved while the request was made, and nothing of it changed. %s. %s",

@@ -528,13 +528,13 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		// is logged below with it as the cause.
 		permanent := permanentRefusal(row, err)
 		if errors.Is(err, wait.ErrWaiting) {
-			// A wait is not a failure (wait.ErrWaiting): a held notice, a suspension or start held
-			// for a turn, a task behind the claim's pending delivery, a tree's cleanup reservation,
-			// a close waiting for its stops, a claim release Dispatch has yet to allow, a child's
-			// architect's first start waiting for its tree to run again, or a next change's start
-			// waiting for the head of the merge the change's branch starts from. The row runs again
-			// on its backoff, logged when it first waits and as a warning once it has waited long,
-			// unless the wait ends on its own.
+			// A wait is not a failure (wait.ErrWaiting): a held notice, an end of a session or a
+			// start that waits for a turn (supervise.ErrInTurn), a task behind the claim's pending
+			// delivery, a tree's cleanup reservation, a close waiting for its stops, a claim release
+			// Dispatch has yet to allow, a child's architect's first start waiting for its tree to
+			// run again, or a next change's start waiting for the head of the merge the change's
+			// branch starts from. The row runs again on its backoff, logged when it first waits and
+			// as a warning once it has waited long, unless the wait ends on its own.
 			level := slog.LevelDebug
 			switch {
 			case row.Attempts == 0:

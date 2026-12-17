@@ -618,10 +618,9 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 }
 
 // list answers the claims the daemon supervises, in token order: as its machine last published it
-// (supervise.Machine.View), or, for a claim no machine supervises, as the store holds it. The
-// machine's is what knows whether a suspension is held. It never waits on a decision in flight: a
-// relaunch holds its machine for as long as the runtime waits out its pods, and with many claims
-// one is nearly always relaunching.
+// (supervise.Machine.View), or, for a claim no machine supervises, as the store holds it. It never
+// waits on a decision in flight: a relaunch holds its machine for as long as the runtime waits out
+// its pods, and with many claims one is nearly always relaunching.
 //
 // A request names what it asks for, and the route reads only that:
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims

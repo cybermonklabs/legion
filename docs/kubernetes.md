@@ -9784,26 +9784,22 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 - An idle or ready role stops at once.
 
-- A role in a turn stops when that turn ends, with no deadline.
-  The stop waits for the result of the turn's prompt, so a role whose turn a provider refused keeps its task and is owed a launch for it.
+- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and its `pause_stop` row asks again ten minutes later (`pauseStopWait`, `internal/daemon/pause.go`), so the role stops at the first ask after its turn ends, with no deadline.
+  A boot while the project is paused asks each such stop again at once.
 
-- A start still in flight is cancelled, and its claim is stopped at once.
-  A launch whose start has finished is stopped when its agent is ready, before it gets a task.
+- A start still in flight is cancelled, and a launch under way (`launching`, `shim_connected` or `registered`) is stopped at once, since its agent has run no turn.
 
-- A launch that waits in the wake pacing with no process behind it is stopped at once.
-  So is a relaunch that waits there over a process that has died: the daemon stops what is left of that process and owes the role the launch.
+- A launch with no process behind it — a wake parked in the pacing, a launch at its issue pod's gate, or one waiting out the hour of its failed launches — has nothing to stop, and the stop takes that launch with it.
 
 - A launch that reaches the gate while the project is paused runs nothing.
-  The daemon stops its claim in that claim's next decision and owes the role the launch.
+  The gate holds it with no timer, and the claim's next decision ends the claim's session for the pause (`pauseGate` and `pauseStopDue`, `internal/supervise/pause.go`).
 
 Background work that a session still runs ends with its process.
-A stopped role's claim is `suspended` by the daemon with its session kept (`supervise.SuspendedByDaemon`), so `legion claims list` prints it as `suspended:daemon`.
-That suspension takes back the phase task the claim held, as a daemon suspension with a phase does, and the resume gives each phase owner its phase's work again (below).
-A park, a close or a linger takes the issue out of the workflow, so the resume does not start it (`store.Store.PauseStoppedClaims`).
-Each stop is one store transaction (`projectPause.stopped`, `internal/daemon/pause.go`).
-It writes the claim and the stop's record (`store.RecordPauseStoppedTx`), with whether the role is owed a launch, and arms nothing: it writes no `start` row, sets no timer and holds no pod.
-A role is owed a launch when it holds a task that no turn has taken, or when the stop met a launch of it: a wake parked in the pacing, a start that the stop cancelled, a launch held until its agent was ready, a relaunch waiting for its retry, or a launch that the gate held.
-The resume reads that debt for an operator's spawn alone, whose issue the daemon keeps no record of (below).
+A stopped role's claim is `queued` with its session kept, and nothing of the pause is stored on the claim.
+The end retires the phase task the claim held, and the resume gives each phase owner its phase's work again (below).
+A park, a close or a linger takes the issue out of the workflow, so the resume does not start it.
+Each stop ends its stop record (`store.Store.EndPauseStop`): `stopped` where the role's session ended or the claim stood queued with nothing to stop, `failed` where the claim has failed or retired, and `cancelled` where the resume came first.
+A stop writes no `start` row, sets no timer and holds no pod.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
@@ -9829,22 +9825,19 @@ Then the daemon clears its flag and, in this order:
 - posts the end of the pause to every machine of the project (`supervise.ResumePause`), which lets a launch that the gate held into the wake pacing and sends a task that the claim held where it may now go;
 
 - applies the resume's fact (`intake.ProjectResumed`).
-  Its workflow handler queues the start of each suspended phase owner of an issue in the workflow, the ones the pause stopped among them, on its phase's work, the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
+  Its workflow handler queues the start of each queued owner of an open step in a running tree, the ones the pause stopped among them, on the work of the entry it stands behind or else the phase's resume task, as a daemon's boot does (`workflow.Engine.projectResumed`).
+  No record of what the pause stopped decides what starts.
   An issue out of the workflow, `backlog` among them, has no phase owner, so the resume queues no start of its claims.
   Its admission handler runs one pass;
-
-- resumes by rule each claim the pause stopped that still stands suspended by the daemon and whose issue and tree root stand in the workflow, and each operator's spawn the pause stopped owing a launch, whose issue the daemon keeps no record of, so no `start` row can carry it (`supervise.RequestRuleResume`, `store.Store.PauseStoppedClaims`).
-  A resume by rule leaves a claim that already runs as it is, and never lifts a suspension that holds;
 
 - wakes every outbox lane of the project with a row, so the starts just queued and the rows the pause held run now.
 
 Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a rate (with `worker_wake_burst`, 1 by default), and at once where none is set, so a resume launches each session it starts once, and never all of them at once.
 A role's held rows find it launching or live and are delivered to it.
-A `pause_stop` row that read its pause open before the resume, and whose stop the claim decides after the flag is cleared, stops nothing and finishes.
-A stop that the claim decided before the flag was cleared, and that commits after the resume, still stops the role: once it commits, the daemon applies the resume's fact again under a key of that late stop and resumes by rule the claims the pause stopped again (`resumeLateStop`).
+A `pause_stop` row whose end its claim decides once the flag is cleared ends nothing and finishes (`supervise.ErrPauseEnded`).
 A role message that a pause held for a role that a pause stopped waits until the role is back and its session holds the role's topic, and then reaches it once (`heldMessageOwed`, `internal/daemon/outbox.go`).
 A second pause that begins before the role is back holds the row again, and the row still reaches the role once it is back.
-The row ends undelivered on these events alone: a root's own exit, a failure, a retirement, and the issue leaving the workflow while the role stands suspended, a lingering tree and a backlog included.
+The row ends undelivered on these events alone: a root's own exit, a failure, a retirement, and the issue leaving the workflow while the role stands stopped, a lingering tree and a backlog included.
 Any other role message to a role with no live session finishes undelivered, as at any other time.
 `wakesWaiting` on `GET /legion/v1/state` lists the launches that still wait in the pacing.
 `legion state` prints them as its `wakes waiting:` line, and the summary of the controller's `read_state` counts them in its `wakes waiting <n>` line, with the moment the next one is due.
@@ -9869,7 +9862,7 @@ The daemon logs four messages, each with the claim it is about where it has one:
 
 - `pause: the project is paused`, with the pause, who paused, the reason and the claims asked to stop;
 
-- `pause: a role stopped`, once for each stop, with the claim, the pause and whether the role is owed a launch (`launch_owed`);
+- `outbox pause stop ended its stop row`, once for each stop, with the row, the issue, the claim, the pause, how the stop ended and why;
 
 - `pause: the project is resumed`, with the pause, who ended it and how many rows it held;
 

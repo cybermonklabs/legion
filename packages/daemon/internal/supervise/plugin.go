@@ -48,12 +48,10 @@ const PodUpdateContract = 46
 // claim without a task (RelaunchesWithoutATask): the project controller's turn, a turn in flight
 // at this daemon's start, or a task's turn. A post that reaches any other claim in a turn a
 // message or a catch-up started after the start holds nothing, and that claim moves to the
-// current plugin at its next task (sendPending, StaleTask). A suspension held for that same turn
-// runs at its end instead of the relaunch (turnEnded), and stops the process this lane would have
-// replaced.
+// current plugin at its next task (sendPending, StaleTask).
 //
-// A claim whose process holds no capability is decided nothing (HoldsCapability): a suspended, a
-// failed, a launching or a queued claim has no process to replace, and the one its next launch
+// A claim whose process holds no capability is decided nothing (HoldsCapability): a failed, a
+// launching or a queued claim has no process to replace, and the one its next launch
 // starts speaks this daemon's contract by itself. A claim that already holds a wake of any kind is
 // decided nothing either: that wake is a launch of this same claim, which brings its process up on
 // this daemon's plugin, and a relaunch raised over it would take a second place in the pacing.
@@ -106,11 +104,10 @@ func (m *Machine) servesPlugin(contract int) bool {
 
 // holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which
 // re-decides it through refreshPlugin as it stands then: the claim is idle, so the relaunch runs,
-// and a registration that recorded this daemon's contract meanwhile leaves it alone, as does a
-// suspension held for that same turn, which the turn's end runs first. trigger is the pass that
-// found the claim, carried so the line the relaunch logs names it. A sweep finds the same claim
-// every tick while its turn runs, so only the first of them logs; the rest replace the trigger
-// and say nothing.
+// and a registration that recorded this daemon's contract meanwhile leaves it alone. trigger is
+// the pass that found the claim, carried so the line the relaunch logs names it. A sweep finds
+// the same claim every tick while its turn runs, so only the first of them logs; the rest replace
+// the trigger and say nothing.
 func (m *Machine) holdStaleRelaunch(trigger string) {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",

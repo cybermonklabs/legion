@@ -82,8 +82,8 @@ type StallBackstopStop struct {
 // wake with a launch that does what the parked one was already going to do. A relaunch parked on
 // the pacing leaves the claim working, so without this guard every sweep of a wave would raise
 // another. Nothing is lost by returning, and nothing is owed to this request: the wake standing
-// over the claim is what decides the turn — its own turn replaces the stalled process, unless a
-// suspension already waiting or the tree's close ends the claim there instead (wakeNow, letGo) —
+// over the claim is what decides the turn — its own turn replaces the stalled process, unless
+// the tree's close ends the claim there instead (wakeNow, letGo) —
 // and a claim that turn leaves working — a relaunch its own lifecycle recheck refused, which
 // keeps the process it found — is swept again at the next tick, since this pass posts over
 // every claim still in a turn past its bound.
