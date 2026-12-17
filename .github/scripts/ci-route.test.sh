@@ -1023,6 +1023,24 @@ class Shape(unittest.TestCase):
         waited["jobs"]["ci-ok"]["needs"].append("quality")
         self.assertEqual(self.verdict_faults(waited), ["quality is exempt and in ci-ok's needs"])
 
+    def reading_exempt(self, text):
+        """CI_OK_EXEMPT as the CI reading's critical path reads it (ci-test-results' pinned ci-reading-v23.py,
+        parse_exempt): the first line of the file that sets it, a quoted one-line JSON list."""
+        lines = re.findall(r"(?m)^\s*CI_OK_EXEMPT:\s*(.*)$", text)
+        self.assertEqual(len(lines), 1, lines)
+        return set(json.loads(lines[0].strip().strip("'\"")))
+
+    def test_the_ci_reading_leaves_out_the_jobs_ci_ok_does_not_need(self):
+        # The reading judges every job but those CI_OK_EXEMPT names, so a job ci-ok does not need that the list
+        # leaves out would read as the run's critical path whenever it ended last.
+        self.assertEqual(self.reading_exempt(CI_TEXT), set(self.VERDICT_EXEMPT) - {"ci-ok"})
+        self.assertEqual(json.loads(load(CI_TEXT)["jobs"]["ci-ok"]["env"]["CI_OK_EXEMPT"]),
+                         sorted(set(self.VERDICT_EXEMPT) - {"ci-ok"}))
+        # The control: a list that leaves quality out is named.
+        dropped = CI_TEXT.replace("CI_OK_EXEMPT: '[\"quality\"]'", "CI_OK_EXEMPT: '[]'", 1)
+        self.assertNotEqual(dropped, CI_TEXT)
+        self.assertNotEqual(self.reading_exempt(dropped), set(self.VERDICT_EXEMPT) - {"ci-ok"})
+
 
 def leg_own(step):
     """A step a leg whose part is empty still runs: its checkout, its one fetch of history, which

@@ -263,6 +263,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 ## The selection and the verdict
 
 The `ci-ok` job needs every other ci.yaml job but `quality`, the advisory quality report, whose check no ruleset requires.
+Its `CI_OK_EXEMPT` names `quality` for the CI reading (ci-test-results' pinned `ci-reading-v23.py`), whose critical path judges every job but those the list names; a report that ended last would otherwise read as the run's path.
 Of `private-names` it reads the result only on the merge bot's staging dispatch; `daily-report` runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.

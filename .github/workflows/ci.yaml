@@ -1001,6 +1001,9 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # No step reads this: the CI reading's parse_exempt (pinned ci-reading-v23.py) does, so its critical
+      # path leaves out the jobs ci-ok does not need; ci-route.test.sh holds the list to them.
+      CI_OK_EXEMPT: '["quality"]'
     permissions:
       contents: read
       # For the browser rows' artifacts, and the withheld verdict's force-cancel of this run.
