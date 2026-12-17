@@ -338,6 +338,56 @@ patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/issue-create-clients
     directory = "packages/dispatch",
 )
 
+# Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
+# the dashboard's app program type-checked, the program of the web build a person makes from the
+# patched tree for --web-dist (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/
+# control-patches.md).
+bun_script_test(
+    name = "control_live_conversation_send_order_case1",
+    before = GEN_API + """
+patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case1-press-place.patch ||
+  { echo 'control live-conversation-send-order-case1: the patch does not apply' >&2; exit 1; }
+""",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = [
+        "e2e/live-conversation.ts",
+        "e2e/testdata/send-order-case1-press-place.patch",
+        "//packages/dispatch:typecheck_web_files",
+    ],
+    directory = "packages/dispatch",
+)
+
+bun_script_test(
+    name = "control_live_conversation_send_order_case3",
+    before = GEN_API + """
+patch --batch --forward --fuzz=0 -p1 < scripts/e2e/testdata/send-order-case3-stored-time.patch ||
+  { echo 'control live-conversation-send-order-case3: the patch does not apply' >&2; exit 1; }
+""",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = [
+        "e2e/live-conversation.ts",
+        "e2e/testdata/send-order-case3-stored-time.patch",
+        "//packages/dispatch:typecheck_web_files",
+    ],
+    directory = "packages/dispatch",
+)
+
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls has one
 # control test, which applies it to a copy of the package it mutates and builds the copy, or a
 # reason here that it has none (scripts/e2e/docs/control-patches.md).
@@ -347,6 +397,8 @@ control_inventory_test(
     controls = [
         ":control_issue_create_clients_settings_drops",
         ":control_issue_create_clients_signin_scopes",
+        ":control_live_conversation_send_order_case1",
+        ":control_live_conversation_send_order_case3",
         "//packages/daemon/internal/config:control_controller_exchange_no_account_accepted",
         "//packages/daemon/internal/daemon:control_controller_exchange_daemon_broker",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
