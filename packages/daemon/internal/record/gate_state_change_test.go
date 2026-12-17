@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,19 +52,31 @@ func gateChangesOf(t *testing.T, q stateQuerier, project, key string) []string {
 // a changes request told on a closed step, and an approval written again. A second step's
 // registration is a change of its own step. In hash mode the answer is the verdict's, not the
 // standing told: a newer version that owes its digest closes the step though the told standing
-// stays open. The clear of the issue's generation deletes both rows and queues one change naming
-// each step from its answer to null, in step order. Each queued row calls the publication's queued
-// once (PublishState). A store whose state events are off, as every test seed's is, queues none,
-// and a write that rolls back leaves none.
+// stays open. The clear of the tree's generation deletes both rows and the `decisions` row an
+// earlier release left on a child of the tree, answers both issues as emptied, as the events-off
+// clear does, and queues one change naming each step of the root from its answer to null, in step
+// order, and none for the child, whose row no reader of this release is handed. Each queued row
+// calls the publication's queued once (PublishState). A store whose state events are off, as every
+// test seed's is, queues none, and a write that rolls back leaves none.
 func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	issue := issueFixture("LEGION-301")
 	at := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issue, issue.Phase) })
+	child := issueFixture("LEGION-303")
+	child.Tree, child.Parent = issue.Key, &issue.Key
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, child, child.Phase)
+		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+			values ($1, 'decisions', 'artifact-303-decisions', 2, 2)`, child.Key); err != nil {
+			t.Fatalf("store the decisions row of %s as an earlier release wrote it: %v", child.Key, err)
+		}
+	})
 	records := NewStore()
 	queued := 0
+	var emptied []string
 	records.PublishState(stateRun, func(context.Context) { queued++ })
 	spec := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-301-spec", LatestVersion: 1}
 	criteria := DesignGate{Issue: issue.Key, Step: DesignStepCriteria, ArtifactID: "artifact-301-criteria", LatestVersion: 1,
@@ -94,8 +107,9 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 		{"the criteria step is registered on an approval of its version", put(criteria), []string{`[criteria null→"open"]`}},
 		{"Dispatch's verdict says the approval stands for the newer version", put(verdict), []string{`[spec "closed"→"open"]`}},
 		{"a version owes its digest while the told standing stays open", put(owed), []string{`[spec "open"→"closed"]`}},
-		{"the issue's generation is cleared", func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+		{"the tree's generation is cleared", func(tx pgx.Tx) error {
+			var err error
+			emptied, err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}, []string{`[criteria "open"→null spec "closed"→null]`}},
 	} {
@@ -108,6 +122,12 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 		if got := queued - calls; got != len(step.want) {
 			t.Errorf("%s called the publication's queued %d times, want once for each row it queued: %d", step.name, got, len(step.want))
 		}
+	}
+	if want := []string{issue.Key, child.Key}; !slices.Equal(emptied, want) {
+		t.Errorf("the tree's clear answered %q as emptied, want %q: each issue it deleted a row of, the decisions row's included", emptied, want)
+	}
+	if got := gateChangesOf(t, st.Pool(), child.Project, child.Key); len(got) != 0 {
+		t.Errorf("the tree's clear queued %q for %s, whose only row is a decisions row, want none", got, child.Key)
 	}
 
 	quiet, other := NewStore(), issueFixture("LEGION-302")
@@ -153,5 +173,55 @@ func TestAGateAnswerIsOpenClosedOrNull(t *testing.T) {
 	}
 	if got := gateChange(DesignStep("decisions"), nil, &open); got != nil {
 		t.Errorf("a decisions row's write changes %+v on the lane, want nothing: no reader of this release is handed its row", got)
+	}
+}
+
+// The boot's reset after an earlier release's boot puts each gate row in version mode, which moves
+// a step's answer where Dispatch's verdict and the version rule disagree: open on a verdict for the
+// latest version of an approval one version before reads closed, and closed on a latest version
+// that owes its digest though a person approved it reads open. The reset answers each such move as
+// the designGate change of its issue (GateReset.Moved), in issue order, and none for a step both
+// rules read alike, so the boot can queue them after its boot event.
+func TestTheBootResetAnswersEachStepWhoseAnswerItMoves(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	at := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
+	quiet := NewStore()
+	gate := func(key string, latest, approved, verdict int) DesignGate {
+		return DesignGate{Issue: key, Step: DesignStepSpec, ArtifactID: "artifact-" + key, LatestVersion: latest,
+			ApprovedVersion: new(approved), ApprovedMark: EventMark{Seq: 3, At: at},
+			Verdict:  &GateVerdict{Version: verdict, Current: true, Digest: fmt.Sprintf("digest-%d", verdict), Mark: EventMark{Seq: 4, At: at}},
+			ToldOpen: new(true)}
+	}
+	gates := []DesignGate{gate("LEGION-311", 2, 1, 2), gate("LEGION-312", 2, 2, 1), gate("LEGION-313", 2, 2, 2)}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, written := range gates {
+			fixture := issueFixture(written.Issue)
+			seedAt(t, tx, fixture, fixture.Phase)
+			must(t, quiet.PutGate(ctx, tx, written))
+		}
+		if _, err := tx.Exec(ctx, `insert into daemon_boot (project, started_at) values ('LEGION', $1)`, at); err != nil {
+			t.Fatalf("record an earlier release's boot, which writes no marker: %v", err)
+		}
+	})
+	var reset GateReset
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		reset, err = ResetGatesAfterEarlierRelease(ctx, tx, quiet, "LEGION", []DesignStep{DesignStepSpec}, at)
+		must(t, err)
+	})
+	if reset.EarlierBoot == 0 {
+		t.Fatalf("the reset found no earlier boot without its marker, so it reset nothing: %+v", reset)
+	}
+	var got []string
+	for _, moved := range reset.Moved {
+		for _, change := range moved.Changes {
+			got = append(got, fmt.Sprintf("%s %s %s %s→%s", moved.Issue, change.Field, change.Step, change.Old, change.New))
+		}
+	}
+	want := []string{`LEGION-311 designGate spec "open"→"closed"`, `LEGION-312 designGate spec "closed"→"open"`}
+	if !slices.Equal(got, want) {
+		t.Errorf("the reset answered the moves %q, want %q", got, want)
 	}
 }

@@ -4,9 +4,10 @@
 // the phase the state route and a change serve for an issue the daemon holds no record of
 // (Unrecorded), with the checks a row must pass before it is queued (Validate).
 //
-// internal/record queues the rows of its own issue, slot and admission-block writes, internal/store
-// computes the change of each claim write, and internal/daemon queues each run's boot row through
-// record's insert (record.Postgres.Enqueue). The tests of internal/record import internal/store, so
+// internal/record queues the rows of its own issue, slot, design-gate and admission-block writes,
+// internal/store computes the change of each claim write, and internal/daemon queues each run's
+// boot row, with the design-gate answers that boot's reset moved, through record's insert
+// (record.Postgres.Enqueue). The tests of internal/record import internal/store, so
 // internal/store cannot import internal/record. So the shape is written here once: record's state
 // payloads are types over this package's (record.StateChange over Change, StateAdmission over
 // Admission, StateBoot over Boot), and the store hands each change it computes to the record

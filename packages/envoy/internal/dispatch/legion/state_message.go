@@ -190,8 +190,10 @@ type stateEvent struct {
 
 // stateChange is one field of a change event: the field and its new value, the value the state
 // route serves at that issue. A claim names its role. The old value is not read: legion_current
-// holds what Dispatch observed last. A designGate change also names its step, which Dispatch does
-// not read either (changeObservation).
+// holds what Dispatch observed last. A designGate change, one step's design-gate answer, also names
+// its step, and Dispatch observes neither (changeObservation's default): no whole read serves the
+// field, so legion_current could never restate it after a gap, and the store that keeps the lane's
+// history reads it from the bus.
 type stateChange struct {
 	Field string          `json:"field"`
 	Role  string          `json:"role"`
@@ -200,13 +202,12 @@ type stateChange struct {
 
 // The fields a change event names (packages/contracts' legionStateChange).
 const (
-	changePhase      = "phase"
-	changeTree       = "tree"
-	changeSlot       = "slot"
-	changeWaitingOn  = "waitingOn"
-	changeClaim      = "claim"
-	changeStepRole   = "stepRole"
-	changeDesignGate = "designGate"
+	changePhase     = "phase"
+	changeTree      = "tree"
+	changeSlot      = "slot"
+	changeWaitingOn = "waitingOn"
+	changeClaim     = "claim"
+	changeStepRole  = "stepRole"
 )
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
@@ -358,11 +359,6 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			stepRole = *role
 		}
 		observation.Field, observation.Value = FieldStepRole, stepRoleValue(stepRole)
-	case changeDesignGate:
-		// One step's design-gate answer: the lane carries it for the store that keeps the lane's
-		// history, and no reader of Dispatch's reads it from legion_current, where a whole read,
-		// which serves no such field, could never restate it after a gap.
-		return Observation{}, false, nil
 	default:
 		return Observation{}, false, nil
 	}

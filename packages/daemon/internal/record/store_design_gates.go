@@ -302,8 +302,9 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // returns the row as Postgres stores it, so each side's answer is the one every reader of the
 // gate reads (scanGate). Where the answer moved, or the step's first row was written, the write
 // queues the state change naming the step's designGate (gateChange), due at the transaction's own
-// time, now(). Every test seed that writes a gate through here with the events off queues nothing,
-// which is why this queue can live here and PublishChangedGates' cannot.
+// time, now(). The switch decides the read of the old row and the queue alone, so the upsert is
+// one statement either way. Every test seed that writes a gate through here with the events off
+// queues nothing, which is why this queue can live here and PublishChangedGates' cannot.
 //
 // A gate built with no step is written as DesignStepSpec (DesignStep.OrSpec, the one place that
 // rule is written). Go names no missing field at build time, so a caller that forgets the step
@@ -389,27 +390,27 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
 		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried}
 	state := s.state.Load()
-	if state == nil {
-		if _, err := tx.Exec(ctx, putGateSQL, args...); err != nil {
-			return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
+	var before *DesignGate
+	if state != nil {
+		var err error
+		if before, err = lockedGate(ctx, tx, gate.Issue, step); err != nil {
+			return fmt.Errorf("put design gate for %s: read the row it replaces: %w", gate.Issue, err)
 		}
-		noteRecordWrite(ctx)
-		return nil
-	}
-	before, err := lockedGate(ctx, tx, gate.Issue, step)
-	if err != nil {
-		return fmt.Errorf("put design gate for %s: read the row it replaces: %w", gate.Issue, err)
 	}
 	var due time.Time
-	after, err := scanGate(tx.QueryRow(ctx, putGateReturningSQL, args...), &due)
+	after, err := scanGate(tx.QueryRow(ctx, putGateSQL, args...), &due)
 	if err != nil {
 		return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
 	}
 	noteRecordWrite(ctx)
+	if state == nil {
+		return nil
+	}
 	return s.queueStateChange(ctx, tx, state, keyProject(gate.Issue), gate.Issue, gateChange(step, before, &after), due)
 }
 
-// putGateSQL is PutGate's upsert; its comment says what each column's write keeps.
+// putGateSQL is PutGate's upsert, returning the row it wrote as scanGate reads it and the
+// transaction's own time; PutGate's comment says what each column's write keeps.
 const putGateSQL = `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
 		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
@@ -442,11 +443,8 @@ const putGateSQL = `insert into design_gates (issue, step, artifact_id, latest_v
 		basis_moves = design_gates.basis_moves + case
 			when (design_gates.basis_issue, design_gates.basis_artifact_id, design_gates.basis_version, design_gates.basis_pending_ask)
 				is distinct from (excluded.basis_issue, excluded.basis_artifact_id, excluded.basis_version, excluded.basis_pending_ask) then 1
-			else 0 end`
-
-// putGateReturningSQL is putGateSQL returning the row it wrote, as scanGate reads it, and the
-// transaction's own time: PutGate's statement while the state events are on.
-const putGateReturningSQL = putGateSQL + ` returning ` + gateColumns + `, now()`
+			else 0 end
+		returning ` + gateColumns + `, now()`
 
 // lockedGate is the gate of step of issue as the record stores it, read with its row locked until
 // tx ends, so that no other write moves it before tx's own write; nil for a step the issue holds

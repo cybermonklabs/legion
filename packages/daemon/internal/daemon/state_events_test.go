@@ -907,3 +907,67 @@ type listenerEnvelope struct {
 	Payload        string `json:"payload,omitempty"`
 	TraceID        string `json:"trace_id"`
 }
+
+// A boot after an earlier release's boot puts the project's design gates in version mode
+// (record.ResetGatesAfterEarlierRelease) while the state events are still off, and each step whose
+// answer that moved goes out right after the boot event, in the boot row's own transaction and so
+// in its message: here a spec step open on Dispatch's verdict for its latest version, which a
+// person approved one version before, reads closed in version mode. The boot then holds no move
+// for a later boot event to carry again.
+func TestTheBootPublishesEachDesignGateAnswerItsResetMovedRightAfterItsBootEvent(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	ctx := context.Background()
+	st, err := store.Open(ctx, r.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	issue := stateIssue()
+	approvedAt := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+			return err
+		}
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-legion-1-spec",
+			LatestVersion: 2, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 3, At: approvedAt},
+			Verdict: &record.GateVerdict{Version: 2, Current: true, Digest: "digest-2", Mark: record.EventMark{Seq: 4, At: approvedAt}}, ToldOpen: new(true)})
+	})
+	if _, err := r.pool.Exec(ctx, `insert into daemon_boot (project, started_at) values ('LEGION', now())`); err != nil {
+		t.Fatalf("record an earlier release's boot, which writes no marker: %v", err)
+	}
+	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: r.records, project: "LEGION"}, dispatchProject: "LEGION",
+		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
+		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger())}
+	if err := w.recordBoot(ctx, st); err != nil {
+		t.Fatalf("record the boot: %v", err)
+	}
+	w.takeBoot()
+	if err := w.queueStateBoot(ctx, stateTestRun, api.Settings{}, 1); err != nil {
+		t.Fatalf("queue the boot event: %v", err)
+	}
+	if w.gatesMoved != nil {
+		t.Errorf("the boot still holds the moves %+v after queueing them, want none for a later boot event to carry again", w.gatesMoved)
+	}
+	r.drain(t)
+	states := statesPublished(t, r.publisher, 0)
+	var kinds []string
+	for _, state := range states {
+		for _, event := range state.events {
+			kinds = append(kinds, event.Kind)
+		}
+	}
+	if len(states) != 1 || !slices.Equal(kinds, []string{"boot", "change"}) {
+		t.Fatalf("the boot published %d messages of events %q, want one message of its boot event and then the reset's change", len(states), kinds)
+	}
+	change := states[0].events[1]
+	if len(change.Changes) != 1 {
+		t.Fatalf("the reset's change names %+v, want the spec step's design-gate answer alone", change.Changes)
+	}
+	moved := change.Changes[0]
+	if change.Issue != issue.Key || moved.Field != record.StateFieldDesignGate || moved.Step != string(record.DesignStepSpec) ||
+		string(moved.Old) != `"open"` || string(moved.New) != `"closed"` {
+		t.Errorf("the reset's change is %s's %s of %q from %s to %s, want %s's designGate of spec from \"open\" to \"closed\"",
+			change.Issue, moved.Field, moved.Step, moved.Old, moved.New, issue.Key)
+	}
+}

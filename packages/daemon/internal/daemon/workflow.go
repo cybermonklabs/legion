@@ -84,6 +84,10 @@ type workflowRuntime struct {
 	// stop.
 	bootRecord int64
 	bootStore  *store.Store
+	// gatesMoved is the designGate changes of the steps this boot's reset moved (recordBoot,
+	// record.GateReset.Moved), which the boot queues right after its boot event and then drops
+	// (queueStateBoot).
+	gatesMoved []record.GatesMoved
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
 	// the daemon hands on to the runtime it builds and to the API's routes (run, serve): both

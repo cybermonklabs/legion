@@ -668,29 +668,14 @@ func compareTrue(a, b bool) int {
 // every member of a re-admitted tree whose architect registered nothing — costs no Dispatch
 // write. A row comes back for each step, so an issue gated on several steps is answered once.
 //
-// The delete takes each step's answer away too, so with the state events on (PublishState) it
-// returns each row it deleted, as scanGate reads it, and the transaction's own time, and queues
-// one state change for each issue it emptied, naming each step's designGate from its answer to
-// null (gateChange), in step order (DesignSteps) and due at that time. This store queues that
-// change itself, as PutGate does, since the state lane is the project's and its wake is the one
-// PublishState was handed.
+// The delete takes each step's answer away too. It returns each row it deleted, as scanGate reads
+// it, and the transaction's own time, and with the state events on (PublishState) queues one state
+// change for each issue it emptied, naming each step's designGate from its answer to null
+// (gateChange), in step order (DesignSteps) and due at that time. The switch decides the queue
+// alone, so the delete is one statement either way. This store queues that change itself, as
+// PutGate does, since the state lane is the project's and its wake is the one PublishState was
+// handed.
 func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	state := s.state.Load()
-	if state == nil {
-		rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning issue", key)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-		emptied, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-		if len(emptied) > 0 {
-			noteRecordWrite(ctx)
-		}
-		slices.Sort(emptied)
-		return slices.Compact(emptied), nil
-	}
 	rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning "+gateColumns+", now()", key)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -706,6 +691,7 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 	slices.SortFunc(cleared, func(a, b DesignGate) int {
 		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(DesignSteps, a.Step), slices.Index(DesignSteps, b.Step)))
 	})
+	state := s.state.Load()
 	emptied := make([]string, 0, len(cleared))
 	for at := 0; at < len(cleared); {
 		issue := cleared[at].Issue
@@ -714,6 +700,9 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 			changes = append(changes, gateChange(cleared[at].Step, &cleared[at], nil)...)
 		}
 		emptied = append(emptied, issue)
+		if state == nil {
+			continue
+		}
 		if err := s.queueStateChange(ctx, tx, state, keyProject(issue), issue, changes, due); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}

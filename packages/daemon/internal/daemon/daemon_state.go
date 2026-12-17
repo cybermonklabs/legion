@@ -31,27 +31,38 @@ import (
 // calls it before it turns the state events on, so that sequence is below every one the run's other
 // state rows take. The key is the project's own, so enqueueOutbox always writes the row
 // (claim.KeyOfProject).
+//
+// The same transaction queues, after the boot row, a state change of each issue whose design-gate
+// answers this boot's reset moved (gatesMoved, record.GateReset.Moved): the reset rewrote those
+// rows before the state events were on, and the lane's readers keep each step's answer from its
+// designGate changes alone. So the changes follow the boot event and come before any fact's. A boot
+// that fails between its record and this queue publishes none of them, and the next boot runs no
+// reset to find them again; such a boot exits, and its operator reads its error.
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, run string, settings api.Settings, schemaVersion int64) error {
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("encode the settings of the boot event of %s: %w", w.dispatchProject, err)
 	}
-	if _, err := w.enqueueOutbox(ctx, w.dispatchProject, record.StateBoot{
-		Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion,
-	}); err != nil {
+	payloads := make([]record.OutboxPayload, 0, 1+len(w.gatesMoved))
+	payloads = append(payloads, record.StateBoot{Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion})
+	for _, moved := range w.gatesMoved {
+		payloads = append(payloads, record.StateChange{Project: w.dispatchProject, Run: run, Issue: moved.Issue, Changes: moved.Changes})
+	}
+	if _, err := w.enqueueOutbox(ctx, w.dispatchProject, payloads...); err != nil {
 		return fmt.Errorf("queue the boot event of %s: %w", w.dispatchProject, err)
 	}
+	w.gatesMoved = nil
 	return nil
 }
 
-// publishRecordStates turns the state events of the issue and slot writes and of the admission
-// block on (record.Postgres.PublishState) for run, the id of this daemon run, in the record store
-// the workflow's records are built over (workflowRuntime.recordStore), whose switch the admission
-// pass reads as well (record.Store.StatePublished). The store tells each write that queued a state
-// row, and the project's state lane is woken once that write's transaction commits
+// publishRecordStates turns the state events of the issue, slot and design-gate writes and of the
+// admission block on (record.Postgres.PublishState) for run, the id of this daemon run, in the
+// record store the workflow's records are built over (workflowRuntime.recordStore), whose switch
+// the admission pass reads as well (record.Store.StatePublished). The store tells each write that
+// queued a state row, and the project's state lane is woken once that write's transaction commits
 // (projectRecords.wakeOnCommit), as publishClaimStates routes the claim writes' wake: every state
-// row of the project names the lane by the bare project key in its issue column, which an issue
-// or a slot write does not name.
+// row of the project names the lane by the bare project key in its issue column, which an issue,
+// a slot or a gate write does not name.
 func publishRecordStates(workflow *workflowRuntime, run string) {
 	lane := projectRecords{project: workflow.dispatchProject, wake: workflow.wakeOutbox, log: workflow.log}
 	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })

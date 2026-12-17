@@ -45,11 +45,11 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 	if err != nil {
 		return err
 	}
-	w.bootRecord, w.bootStore = id, st
+	w.bootRecord, w.bootStore, w.gatesMoved = id, st, reset.Moved
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
-			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds)
+			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds, "issuesWithMovedAnswers", len(reset.Moved))
 	}
 	return nil
 }

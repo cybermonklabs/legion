@@ -527,10 +527,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// boot row is queued in a transaction of its own, which commits before either switch below
 		// is on, so it takes the project's next state sequence before any state row this run
 		// writes: supervision's restore, the boot probes' reconcile pass and every later issue,
-		// slot, claim and admission write queue theirs after it, and openWorkflow above wrote none,
-		// since nothing was on while it ran. A row an earlier run left unpublished holds a lower
-		// sequence still, so the project's state lane publishes it first and the boot event follows
-		// it with no gap. Both switches carry this run's id and wake the project's state lane once
+		// slot, gate, claim and admission write queue theirs after it, and openWorkflow above wrote
+		// none, since nothing was on while it ran: the design-gate answers its reset after an
+		// earlier release's boot moved ride in the boot row's own transaction, right after it
+		// (queueStateBoot). A row an earlier run left unpublished holds a lower sequence still, so
+		// the project's state lane publishes it first and the boot event follows it with no gap.
+		// Both switches carry this run's id and wake the project's state lane once
 		// a write that queued a row commits (publishRecordStates, publishClaimStates). Only a
 		// daemon with a workflow runs the outbox that sends and deletes the rows, so a daemon with
 		// none writes no boot row and turns nothing on. The event carries the schema version the

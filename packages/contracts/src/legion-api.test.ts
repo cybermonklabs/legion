@@ -5586,9 +5586,9 @@ test("a state change carries the step role and a claim of a role the deployment 
 });
 
 // A design gate's answer at one step moves as a change of `designGate`, which names the step, one
-// of the design gate's own (`decisions` is gone), and goes between `open`, `closed` and `null`: the
-// step's first registration and the clear of its row. No other change names a step, and a value
-// other than the two answers is refused.
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
 test("a state change carries one step's design-gate answer and names that step", () => {
   for (const change of [
     { field: "designGate", step: "spec", old: null, new: "closed" },

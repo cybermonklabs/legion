@@ -1,7 +1,7 @@
 # Rolling back the release that publishes each design gate's opening and closing
 
 This release adds no outbox kind and no migration.
-Each write of a design gate that moves one step's answer, open or closed (`record.GateOpen`), queues a state event (`state_change`) whose one change is `designGate`, naming the step as `step`: a registration, a person's approval, a newer version, a verdict, and the clear of a generation, which takes each step to `null`.
+Each write of a design gate that moves one step's answer, open or closed (`record.GateOpen`), queues a state event (`state_change`) whose changes are `designGate`, each naming its step as `step`: a registration, a person's approval, a newer version, a verdict, the clear of a generation, which takes each step to `null`, and the boot's reset after an earlier release's boot, whose moves the boot queues right after its boot event.
 Dispatch reads the change and keeps no row of it, so the daemon and Dispatch deploy in either order.
 
 **A queued state event that names `designGate` must be deleted before the earlier image is pinned.**
