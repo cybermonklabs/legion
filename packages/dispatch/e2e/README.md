@@ -979,9 +979,9 @@ Witness mode still runs every control and every case in every applicable order a
 
 Each content-measuring row asserts its classified result after attaching its record.
 With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
-Cross-build limit rows assert the losses described below; merge-base rows use main's classification.
+Cross-build rows assert their one-build result; merge-base rows use main's classification.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
-The main-results table for compatibility and negative controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
+The main-results table for the merge-base controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
 
 The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
 A case whose step replaces the block a word is typed in (a header-row delete, the promotion table repair makes after a delete that promotes no row, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
@@ -1022,7 +1022,7 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the server rewrites the paragraphs in place, as `main`'s does, so the row is an ordinary edit (line 6) whose document is `main`'s on every surface: `PFIRST`, `PLASTKEPT`, `PTARGET` |
 | `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and KAPI goes as `main` leaves it (`asAtMain`): lost on every surface, and the write refused with `409 EDIT_LOST_TO_CONCURRENT_CHANGE` in `page-before-api` |
 | `K-api-move-list`, `K-api-move-list-adjacent` | On `witness-K-two-lists` (a paragraph between the lists) and `witness-K-two-lists-adjacent` (none), the API moves the whole list AFIRST, ASECOND, ATHIRD past the shorter list BFIRST, BSECOND while page B types KEPT after AFIRST and checks ASECOND's box (one held step, `keyboard-type-toggle`) and page A types KNEW after ATHIRD; with the paragraph, both servers write the moved list again with its block ids and the carry keeps every edit in its own item, which `main` loses, and a typist page of the previous release carries nothing (D1); with the lists side by side, both servers keep the moved list's element and its first two items and write BFIRST and BSECOND into them, so B's word and box stay there as at `main` (`asAtMain`), and ATHIRD, written again with its block id, carries KNEW, which `main` loses; those kept items need no carry, so the row is the same beside a page of the previous release |
-| `K-api-move-list-delete-second`, `-delete-third`, `-delete-word` | R7 in the same move: on `witness-K-two-lists`, page B deletes the item ASECOND or the item ATHIRD while the API moves list A, and on `witness-K-two-lists-drop` it cuts ADROP from the item ASECOND ADROP; `main` brings each deleted item or word back; the deletes of ATHIRD and ADROP hold wherever page B runs this release, while the deleted ASECOND, which the rewrite writes into an element it keeps, comes back as at `main` in every run (`keepsMainResult` in `witness/cases.ts`, class `lost as at main`); each row asserts its whole document |
+| `K-api-move-list-delete-second`, `-delete-third`, `-delete-word` | R7 in the same move: on `witness-K-two-lists`, page B deletes the item ASECOND or the item ATHIRD while the API moves list A, and on `witness-K-two-lists-drop` it cuts ADROP from the item ASECOND ADROP; `main` brings each deleted item or word back; the deletes of ATHIRD and ADROP hold, while the deleted ASECOND, which the rewrite writes into an element it keeps, comes back as at `main` in every run (`keepsMainResult` in `witness/cases.ts`, class `lost as at main`); each row asserts its whole document |
 | `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
 | `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
 
@@ -1103,7 +1103,7 @@ Deliberate-deletion controls still assert the same delete.
 
 ### Rollback
 
-A cross-build collection adds `witness <id> <order> @rollback` for every structural case/order.
+A cross-build collection adds `witness <id> <order> @rollback` for every structural case and order but `both-local`, whose two rooms need the pages on two processes.
 The row reads what this release stored with the previous release's server alone: no page of the previous release loads, and no page or reader connects to b.
 It stops b before it seeds and runs its case on a alone, every page and the API on a (`all-on-a`), which each record's `topology.placement` names.
 Once it has read a's result, it closes a's raw observer, every reader and every writer page, stops a, and reads the stored state.

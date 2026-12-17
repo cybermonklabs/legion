@@ -554,8 +554,7 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   const failed = await write;
   // A row with no assertion records what main does, and main's server can refuse the API's write
   // because the page's change, applied while the write was parked, removed what it wrote. A case
-  // whose API result is main's (`asAtMain`), or a previous-release API held to main's refusal,
-  // requires that refusal.
+  // whose API result is main's (`asAtMain`) requires that refusal.
   const rowClass = driving.run.expectation?.class;
   const refusedAtMain =
     driving.run.case.asAtMain?.[driving.run.order]?.refused === true ||
@@ -870,9 +869,9 @@ async function sequenceSteps(driving: Driving, phase: "before" | "after"): Promi
         : prepared.shows === undefined
           ? wordsShow(step, tree)
           : prepared.shows(tree);
-    // A row that holds main's result, or that asserts the typist's text lost under a release
-    // limit, can leave an after step nothing to act on, such as an Undo of a carry that never
-    // ran: the step is recorded with why, and the run is judged without it.
+    // A row that holds main's result, a merge-base limit row among them, can leave an after step
+    // nothing to act on, such as an Undo of a carry that never ran: the step is recorded with why,
+    // and the run is judged without it.
     const rowClass = driving.run.expectation?.class;
     const carryMayBeAbsent =
       phase === "after" &&

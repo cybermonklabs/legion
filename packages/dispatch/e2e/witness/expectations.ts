@@ -1,8 +1,9 @@
 /** Row assertions for this release and for the merge-base controls.
  *
- *  Every row's writers run this release. In a cross-build run (`DISPATCH_E2E_BINARY_B` on two
- *  processes) the previous release's server serves only a rollback row's read, once the run on
- *  this release is over, so no row asserts what a page or a write of the previous release does.
+ *  Every page runs this release. In a cross-build run (`DISPATCH_E2E_BINARY_B` on two processes)
+ *  b serves the previous release's server: a row that puts a page's socket or the API there asserts
+ *  its one-build result, and a rollback row reads through b alone what this release stored, so no
+ *  row asserts what a page of the previous release does.
  *  A page promoter of this release removes matching duplicate runs (R2).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's

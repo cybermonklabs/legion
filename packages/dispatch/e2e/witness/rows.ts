@@ -1,8 +1,8 @@
 /** Both specs use the same driver and row assertions. Producer qualification starts from fresh
  *  contexts. Each row records its release/topology classification before running, then checks
  *  the judgement and, for carried/deletion rows, placement on every recorded surface.
- *  Compatibility limits and merge-base controls use expectations.ts; rollback reads the stored
- *  shape again with only the previous release serving. */
+ *  Merge-base controls use expectations.ts; a rollback row reads the stored shape again with only
+ *  the previous release's server serving it. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 

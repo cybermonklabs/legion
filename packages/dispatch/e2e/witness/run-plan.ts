@@ -167,8 +167,14 @@ export function topologiesOf(
   const page = replacer === "A" || replacer === "B";
   const apiSteps = witnessCase.steps.filter((step) => step.writer === "api");
   if (crossBuild) {
+    // api-b sends every API write of the case to b, those before and after the held steps too.
+    const apiWrites = [
+      ...(witnessCase.before ?? []),
+      ...apiSteps,
+      ...(witnessCase.after ?? []),
+    ].filter((step) => step.writer === "api");
     const apiOnB =
-      apiSteps.length > 0 && !apiSteps.some(({ edit }) => previousReleaseApiLimits[edit.kind]);
+      apiSteps.length > 0 && !apiWrites.some(({ edit }) => previousReleaseApiLimits[edit.kind]);
     return [
       ...(typistsOf(witnessCase).length > 0 ? (["typist-on-b"] as const) : []),
       ...(page ? (["replacer-on-b"] as const) : []),
