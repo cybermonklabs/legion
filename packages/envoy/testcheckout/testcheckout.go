@@ -14,9 +14,9 @@
 // that reads its sources names source_tree, except the daemon targets that read the live checkout
 // on purpose: api_test, which runs in the sandbox and whose check of the contract fixture tree
 // needs the checkout's real entries (a copy turns a link into a file and holds no empty
-// directory), and legion_test, launcher_test, pg_source_walk_test and storetext_source_walk_test,
-// which run outside the sandbox (no-sandbox). A copy of the test binary the test starts inherits
-// the variables, wherever it runs.
+// directory), and pg_source_walk_test and storetext_source_walk_test, which run outside the
+// sandbox (no-sandbox). A copy of the test binary the test starts inherits the variables, wherever
+// it runs.
 package testcheckout
 
 import (

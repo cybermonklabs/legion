@@ -158,6 +158,10 @@ TOOLS = {
         data = ["//bazel/tools:quint_evaluator"],
     ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    # shfmt at the release bazel/tools/shfmt-module/go.mod pins, built from its module
+    # (//bazel/tools:shfmt), on PATH and in SOURCE_SCAN_SHFMT, the parser
+    # scripts/e2e/lib/source-scan.ts runs from there in place of building its own with go install.
+    "shfmt": struct(path = ["//bazel/tools:shfmt"], files = {"SOURCE_SCAN_SHFMT": "//bazel/tools:shfmt"}),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
     # testcheckout.Find and bazel/sh/checkout.sh read in place of the live checkout. A go command

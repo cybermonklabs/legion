@@ -198,10 +198,9 @@ listener, the in-process NATS server's natsd and fixturebuckets, which provision
 the buckets a listener copies. An -o ending in a separator names a directory, as
 packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages build in one
 command. No test of the test-arm64 legs builds them with the host go: the stack tests start Bazel's
-build, //packages/envoy:envoy_stack_binaries, from their own runfiles (each that sets
-LEGION_ENVOY_STACK_BIN to its rlocationpath) or, for the live suites of a real Dispatch that still
-inherit that variable, from the copy the leg makes (.github/scripts/ci-leg.sh prepare), and
-e2e_local runs //packages/envoy/scripts:e2e_local_binaries (e2e-local.sh --binaries).
+build, //packages/envoy:envoy_stack_binaries, from their own runfiles (each sets
+LEGION_ENVOY_STACK_BIN to its rlocationpath), and e2e_local runs
+//packages/envoy/scripts:e2e_local_binaries (e2e-local.sh --binaries).
 
 The fill runs no go vet, on purpose (PR #5289): with one, full or -stdmethods alike, the saved x64
 entry was 475 MB against 202 MB without, so a go-envoy reader that vets reruns cgo for net, os/user
