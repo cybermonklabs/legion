@@ -8,9 +8,17 @@
 -- cascade` (20261217062947 to 20261217063006). The tables whose key only their trigger holds
 -- take it from this trigger, which re-keys them in the move's own statement:
 --
--- - embedding_issue_sources, search_coverage_issues (by key), issue_sessions,
---   issue_task_progress_rules (by issue_key) and search_text_versions_spec (by id): project_key,
---   the moved issue's new project;
+-- - embedding_issue_sources, issue_sessions, issue_task_progress_rules (by issue_key) and
+--   search_text_versions_spec (by id): project_key, the moved issue's new project;
+-- - search_coverage_issues (by key): project_key, the moved issue's new project, on a row no
+--   other transaction holds (`for update skip locked`). An embedding write holds its issue's row
+--   until it commits (search_coverage_issue_refresh), and main holds an issue move to never wait
+--   on one (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy); a row this skips takes the
+--   new project at its issue's next refresh, since its key trigger fires on every update
+--   (20261217063004), and the coverage recount's periodic find of stale rows refreshes a row whose
+--   key is not its issue's (embedqueue's staleIssueKeys). No restricted request reads the table:
+--   its readers are embedqueue's counts and coverage loops, and the coverage route answers 404 to a
+--   caller who may not read every project before it reads a count (api/search_coverage.go:36-58);
 -- - check_result_retractions: project_key and target_project_key from the issues of its result,
 --   where either is the moved issue;
 -- - write_suggestions: project_key and target_project_key computed again, as their key trigger
@@ -34,7 +42,8 @@ language plpgsql security definer set search_path = pg_catalog, public
 as $$
 begin
   update public.embedding_issue_sources set project_key = new.project_key where key = new.key;
-  update public.search_coverage_issues set project_key = new.project_key where key = new.key;
+  update public.search_coverage_issues s set project_key = new.project_key
+  where s.key in (select c.key from public.search_coverage_issues c where c.key = new.key for update skip locked);
   update public.issue_sessions set project_key = new.project_key where issue_key = new.key;
   update public.issue_task_progress_rules set project_key = new.project_key where issue_key = new.key;
   update public.search_text_versions_spec set project_key = new.project_key where id = new.key;

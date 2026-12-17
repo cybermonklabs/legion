@@ -547,17 +547,18 @@ func rowSecurityTableOf(sql string) string {
 //
 //   - `alter table <t> add column <name> text`, or `text[]`, or `text not null default
 //     'deployment'`, with no other default and no constraint;
-//   - `create trigger <t>_keys before insert [or update of <columns>] on <t> for each row execute
-//     function dispatch_keys_<…>(<column names>)`, groups 3 the trigger, 4 the function's schema
-//     and 5 the function;
+//   - `create trigger <t>_keys before insert [or update [of <columns>]] on <t> for each row
+//     execute function dispatch_keys_<…>(<column names>)`, whose groups differ: 1 the trigger's
+//     schema, 2 the trigger, 3 the table's schema, 4 the table, 5 the function's schema and 6 the
+//     function;
 //   - `alter table <t> add constraint <name> foreign key (<columns>) references <parent>
 //     (<columns>) [on delete … | on update …] not valid`, groups 3 the columns, 4 the parent's
 //     schema, 5 the parent and 6 its columns.
 var (
 	keyAddColumn = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+column\s+(` +
 		rowSecurityIdentifier + `)\s+(?:(text\s*\[\s*\])|(text\s+not\s+null\s+default\s+'deployment')|text)$`)
-	keyTrigger = regexp.MustCompile(`(?is)^create\s+trigger\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+before\s+insert(?:\s+or\s+update\s+of\s+` +
-		rowSecurityIdentifier + `(?:\s*,\s*` + rowSecurityIdentifier + `)*)?\s+on\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier +
+	keyTrigger = regexp.MustCompile(`(?is)^create\s+trigger\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+before\s+insert(?:\s+or\s+update(?:\s+of\s+` +
+		rowSecurityIdentifier + `(?:\s*,\s*` + rowSecurityIdentifier + `)*)?)?\s+on\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier +
 		`)\s+for\s+each\s+row\s+execute\s+function\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s*\(\s*(?:'[a-z0-9_]+'(?:\s*,\s*'[a-z0-9_]+')*)?\s*\)$`)
 	keyForeignKey = regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+constraint\s+` + rowSecurityIdentifier +
 		`\s+foreign\s+key\s*\(([^()]*)\)\s+references\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s*\(([^()]*)\)` +

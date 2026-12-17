@@ -347,26 +347,37 @@ func TestEveryKeyIsItsParents(t *testing.T) {
 
 // unkeySeededRows writes every seeded table's key columns null as the owner with
 // session_replication_role = replica, so no trigger fires, as the rows a release before the key
-// migrations stored hold no key.
-func unkeySeededRows(t *testing.T, ctx context.Context, database *Store) {
+// migrations stored hold no key. Each table's write runs under a savepoint of its own: a table
+// whose row cannot be left unkeyed (a check a key migration added would refuse it) fails t naming
+// that table, and the other tables are unkeyed still, so the test that called it goes on to read
+// them. It answers the tables it unkeyed.
+func unkeySeededRows(t *testing.T, ctx context.Context, database *Store) map[string]bool {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the unkeying: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	statements := []string{`set local session_replication_role = replica`}
+	keyExec(t, ctx, tx, "turn the triggers off", `set local session_replication_role = replica`)
+	unkeyed := map[string]bool{}
 	for _, seed := range keySeeds {
 		assignments := make([]string, len(seed.keys))
 		for index, key := range seed.keys {
 			assignments[index] = key + " = null"
 		}
-		statements = append(statements, "update "+seed.table+" set "+strings.Join(assignments, ", "))
+		keyExec(t, ctx, tx, "take a savepoint", `savepoint unkey`)
+		if _, err := tx.Exec(ctx, "update "+seed.table+" set "+strings.Join(assignments, ", ")); err != nil {
+			t.Errorf("%s: a row could not be left unkeyed, as a row stored before its key migration is: a check or foreign key a key migration adds refuses it, and would refuse the release before's writes of such a row: %v", seed.table, err)
+			keyExec(t, ctx, tx, "roll back to the savepoint", `rollback to savepoint unkey`)
+			continue
+		}
+		keyExec(t, ctx, tx, "release the savepoint", `release savepoint unkey`)
+		unkeyed[seed.table] = true
 	}
-	keyExec(t, ctx, tx, "unkey the seeded rows", statements...)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the unkeying: %v", err)
 	}
+	return unkeyed
 }
 
 // TestTheKeyFillFillsEveryStoredRow: rows the seed wrote, their keys then written null as the
@@ -382,11 +393,17 @@ func TestTheKeyFillFillsEveryStoredRow(t *testing.T) {
 	database := openMigratedTestStore(t, latestVersion)
 	checkEveryFillHasASeed(t)
 	seedKeyWorld(t, ctx, database)
-	unkeySeededRows(t, ctx, database)
+	unkeyed := unkeySeededRows(t, ctx, database)
 	for _, seed := range keySeeds {
+		if !unkeyed[seed.table] {
+			continue
+		}
 		if got := readKeys(t, ctx, database.Pool, seed.table, seed.where, seed.keys); slices.ContainsFunc(got, func(value string) bool { return value != keyNull }) {
 			t.Fatalf("%s's seeded row still holds the keys %v after they were written null, so this test would read a key its fill did not write", seed.table, got)
 		}
+	}
+	if len(unkeyed) == 0 {
+		t.Fatal("no seeded row could be left unkeyed, so this test reads no fill")
 	}
 
 	if err := FillKeys(ctx, database, keyTestLog); err != nil {

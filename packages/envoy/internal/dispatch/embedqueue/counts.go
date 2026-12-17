@@ -190,12 +190,17 @@ var countsGroups = func() []countsGroup {
 }()
 
 // staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
-// state row is missing or records other inputs than the issue's own now:
-// search_coverage_issue_inputs over issueSource, the issue's created_at and its embeddings row's id
-// and xmin, the one rendering the refresh records, so a write to any input with its triggers off
-// changes a value or a row's xmin and the comparison finds it (issueSource's comment names its one
-// theoretical miss). It only reads: it refreshes nothing and locks no row, and refreshIssueStates
-// refreshes the issues it answers (refreshIssues).
+// state row is missing, records other inputs than the issue's own now, or is keyed by a project
+// other than its issue's. The inputs are search_coverage_issue_inputs over issueSource, the
+// issue's created_at and its embeddings row's id and xmin, the one rendering the refresh records,
+// so a write to any input with its triggers off changes a value or a row's xmin and the comparison
+// finds it (issueSource's comment names its one theoretical miss). The key arm finds a row an
+// issue's move left on its old project: the move re-keys this table only where no embedding write
+// holds the row (issues_rekey_children, migration 20261217063010), and the refresh re-derives the
+// key, since the row's key trigger fires on every update. A row with no key yet is the key fill's
+// (store.FillKeys), so the arm leaves it to the fill rather than refresh every stored row in one
+// recount. It only reads: it refreshes nothing and locks no row, and refreshIssueStates refreshes
+// the issues it answers (refreshIssues).
 //
 // The join to the state rows bounds their key at $1 as well, which changes no row it answers,
 // since i.key > $1 already holds: Postgres carries no range condition from one side of a join to
@@ -208,7 +213,8 @@ const staleIssueKeys = `
 	from ` + issueSourceFrom + `
 	left join search_coverage_issues s on s.key = i.key and s.key > $1
 	where i.key > $1
-	  and s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
+	  and (s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
+	    or (s.project_key is not null and s.project_key is distinct from i.project_key))
 	order by i.key
 	limit $2`
 
