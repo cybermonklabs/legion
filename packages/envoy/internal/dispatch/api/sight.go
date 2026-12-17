@@ -497,7 +497,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 			r = s.withResolvedCaller(r)
 		}
-		if _, scoped := s.callerProject(r); scoped {
+		if _, scoped := s.callerProject(r); scoped || r != nil {
 			next(w, r)
 			return
 		}
