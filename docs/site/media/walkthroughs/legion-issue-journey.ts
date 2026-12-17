@@ -24,7 +24,7 @@ import {
   type Tracked,
   writeDesign,
 } from "../legion/journey";
-import { highlight, linger, pointTo, ring, type Walkthrough } from "../recording";
+import { highlight, linger, pointTo, ring, scrollBy, type Walkthrough } from "../recording";
 
 interface Seeded {
   /** The issue Legion has already taken to done. */
@@ -179,6 +179,12 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await carrier.check();
         cue("pick");
         const answer = view.getByRole("button", { exact: true, name: "Answer" });
+        // At the frame's 896 px the column draws its Answer under the window's edge: the reader
+        // scrolls the column, under the pointer the pick left in it, until Answer is in view.
+        const below = await answer.evaluate(
+          (button) => button.getBoundingClientRect().bottom - window.innerHeight
+        );
+        if (below > -48) await scrollBy(page, below + 48);
         await pointTo(page, answer);
         await answer.click();
         // The last question waiting on the viewer answered, the list beside the column is empty.

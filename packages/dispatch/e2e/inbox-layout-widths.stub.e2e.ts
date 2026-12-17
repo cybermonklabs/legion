@@ -918,6 +918,23 @@ surfacesTest(
     await surface.narrow();
     const chips = surface.row.locator(`[data-chip-strip] > *`);
     await expect(chips.first(), "the narrowing's chip in the Board's line").toBeVisible();
+    // Whole: the chip stands inside the box the line gives the chips, not cut by its edge or
+    // drawn over the control after it.
+    const chipInBox = await chips.first().evaluate((chip) => {
+      const box = chip.closest("[data-chip-strip]")?.parentElement;
+      if (box === null || box === undefined) return { box: 0, chip: 0, inside: false };
+      const own = chip.getBoundingClientRect();
+      const room = box.getBoundingClientRect();
+      return {
+        box: Math.round(room.right),
+        chip: Math.round(own.right),
+        inside: own.left >= room.left - 0.5 && own.right <= room.right + 0.5,
+      };
+    });
+    expect(
+      chipInBox.inside,
+      `the chip ends at ${chipInBox.chip} px, its box at ${chipInBox.box} px`
+    ).toBe(true);
     await expect(
       surface.row.getByRole("button", { name: /more filters?$/ }),
       "a chip of the Board's behind +N more"
