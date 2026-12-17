@@ -14,7 +14,9 @@ The captures are `packages/envoy/internal/dispatch/dbgauge/dbgaugetest/testdata/
 The script first runs `go test -v ./internal/dispatch/dbgauge/... ./cmd/dispatch-gauge-test/...` at the checkout's head, and requires each named test to pass by name, so a test that did not run is no pass:
 
 - `TestTheCloudSQLGaugeDecodesTheAdmittingCapture` and `TestTheCloudSQLGaugeDecodesTheRefusingCapture`: each field of the reading is the value a person read from the same files, and `indexupkeep.Admit` decides a parallel rebuild of a 45 GiB graph, whose disk need is 2.0 times the graph, on the decoded reading as on the hand-read one, admitting `admit/` at the default bar and refusing `refuse/` by load at the lowered bar its README gives.
+
 - `TestASecondPageOfOneSeriesIsRead`, `TestReservedCoresComeFromEachSample`, `TestASampleWithoutItsMinutesReservedCoresIsLeftOut`, `TestAMissingSeriesIsAnErrorNeverZero`, `TestAForbiddenReadNamesTheStatus`, `TestTheTierGivesTheCurrentCores`, `TestFreeDiskUsesTheSmallerOfQuotaAndSettings` and `TestGrowableBytesFollowTheAutoResizeLimit`, over the captures and copies of `admit/` with one answer changed.
+
 - `TestThePassingReadingPassesEveryGuard`: `dbgaugetest.PassingReading`, which other packages' tests use, passes every guard at the default settings, and a rebuild is refused by disk once its free disk falls one byte short of 2.0 times the index and the reserve, while the cycle's cleanup and a cleanup vacuum call, which take the pause alone, are still admitted.
 
 Then `dispatch-gauge-test --mode mutants` writes the five wrong decoders of `dbgauge/cloudsql.go`, each a checked substitution with its `go test -overlay` file, and `mutants/identities.json` names each one's test and the phrase its failure prints.
