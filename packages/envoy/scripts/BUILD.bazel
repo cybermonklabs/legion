@@ -100,8 +100,10 @@ _DISPATCH_ACCEPTANCE_PRODUCTION_DATA = _DISPATCH_ACCEPTANCE_DATA + [
 bun_script_test(
     name = "dispatch_acceptance_outside_agent_acceptance_test",
     timeout = "long",
-    # 720 s holds one leg hung to its 540 s tailnetLeg bound (e2e/acceptance/bounds.ts) beside the
-    # file's other runs, as the edge check's 720 s does for its 540 s edgeRun bound.
+    # The file read 134.1 s in test-x86_64 (4) of run 50123036757 (job 154588716903). 720 s is more
+    # than three times that, and holds one leg hung to its 540 s tailnetLeg bound
+    # (e2e/acceptance/bounds.ts) beside the rest of the file, 134.1 s + 540 s = 674.1 s, as the edge
+    # check's 720 s does for its 540 s edgeRun bound; Bazel's long timeout, 900 s, holds both.
     command = [
         "bash",
         "-c",

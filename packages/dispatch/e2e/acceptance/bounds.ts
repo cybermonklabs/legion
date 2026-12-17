@@ -36,8 +36,9 @@ const bounds = Object.freeze({
    *  read 26.3 s at most. A leg is no `short` child, which starts nothing: an unloaded run starts
    *  about 380 processes one after another (147 execs and 233 `$(...)` subshells, counted with
    *  `strace -f -e trace=process`), and a run under load starts more, since each pass of a wait
-   *  loop of `outside-agent-lib.sh` starts about four (`jobs -rp`, `now`'s `date`, `sleep`). Three
-   *  times 169.3 s, rounded up to the minute, is 540 s. */
+   *  loop of `outside-agent-lib.sh` starts about four (`jobs -rp`, `now`'s `date`, `sleep`), and
+   *  its cost is that count times what starting a process costs under load. Three times 169.3 s,
+   *  rounded up to the minute, is 540 s. */
   tailnetLeg: 540_000,
   /** No stuck child's bound: the row "a leg that its bound stops" of
    *  `outside-agent-acceptance.test.ts` stops `peer_start` on purpose, 5 s into its wait for the
