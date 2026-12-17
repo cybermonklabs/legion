@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -85,4 +86,52 @@ func TestAListedReadersTokenIsRefusedOnEveryOtherRoute(t *testing.T) {
 			t.Errorf("GET /ws/live answered %d %s, want the token past its credential check", live.Code, firstLine(live.Body.String()))
 		}
 	})
+}
+
+// The secrets broker's own account is, in a deployment, both a project repository reader and an
+// access account. While DISPATCH_PROJECT_REPOSITORY_READERS lists it and DISPATCH_ACCESS_ACCOUNTS
+// does too, its verified service-account token reads the project repositories and both access
+// answers, the membership answer and the person answer at both versions; every other route the
+// table mounts, test hooks and public routes included, and the live socket, answer it 401
+// UNAUTHORIZED before the route reads anything, as a bearer Dispatch does not know.
+// Control: drop the access-account clause from servesServiceToken, and the membership read is 401.
+func TestTheBrokersAccountReadsTheAccessAnswersAndTheRepositories(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, oidc: issuer.verifier(t),
+		projectRepositoryReaders: []string{projectRepositoryReader}, accessAccounts: []string{projectRepositoryReader},
+	})
+	createTestProject(t, handler, "SEEN")
+	seedMember(t, database, deps, accessFull, "full", "")
+	token := issuer.mintAs(t, projectRepositoryReader)
+	reads := []string{"/api/v2/access/projects/SEEN/repositories"}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		reads = append(reads, version+"/projects/SEEN/membership?person="+accessFull, version+"/access/person?person="+accessFull)
+	}
+	for _, target := range reads {
+		if read := agentRequest(t, handler, http.MethodGet, target, nil, token); read.Code != http.StatusOK {
+			t.Errorf("the broker's account reads %s: %d %s, want 200", target, read.Code, firstLine(read.Body.String()))
+		}
+	}
+	admitted := append([]string{projectRepositoriesRoute}, accessAnswerRoutes...)
+	refused := 0
+	for _, route := range served.routes() {
+		if slices.Contains(admitted, route.Method+" "+route.Pattern) {
+			continue
+		}
+		refused++
+		target := walkTarget(route.Pattern)
+		response := agentRequest(t, handler, route.Method, target, nil, token)
+		if want, _, _ := codePair(route.Version, apicode.Unauthorized); response.Code != http.StatusUnauthorized || refusalCode(response.Body.Bytes()) != want {
+			t.Errorf("%s %s at %s answered %d %s, want 401 %s", route.Method, route.Pattern, target, response.Code, firstLine(response.Body.String()), want)
+		}
+	}
+	if refused < 500 {
+		t.Fatalf("the walk sent %d routes besides the five the broker's account reads, want the table's hundreds", refused)
+	}
+	live := agentRequest(t, handler, http.MethodGet, "/ws/live", nil, token)
+	if code := refusalCode(live.Body.Bytes()); live.Code != http.StatusUnauthorized || code != apicode.Unauthorized.V1Name() {
+		t.Errorf("GET /ws/live answered %d %s, want 401 %s", live.Code, firstLine(live.Body.String()), apicode.Unauthorized.V1Name())
+	}
 }

@@ -7,8 +7,9 @@ package api
 // repositories, so only a verified service-account token whose subject
 // DISPATCH_PROJECT_REPOSITORY_READERS lists reads it (readsProjectRepositories). While the
 // setting lists any subject, a verified service-account token is accepted as a listed subject on
-// this route and nowhere else: every route of the table, and the live socket, refuses any other
-// as a credential Dispatch does not know (serviceTokenActor, decideServiceToken).
+// this route, and as a subject DISPATCH_ACCESS_ACCOUNTS lists on the access answers
+// (accessAnswerRoutes), and nowhere else: every route of the table, and the live socket, refuses
+// any other as a credential Dispatch does not know (serviceTokenActor, decideServiceToken).
 
 import (
 	"context"
@@ -30,21 +31,29 @@ import (
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
 // projectRepositoriesRoute is the route's one mount, by the name routeName gives a request's
-// route: the only route a service-account token is accepted on while a reader is listed.
+// route: the one route a reader's service-account token is accepted on while a reader is listed.
 const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
 // errServiceTokenOffItsRoute is serviceTokenActor's refusal, while a reader is listed, of a
-// verified service-account token that is not a listed subject on projectRepositoriesRoute: the
-// answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It is
-// one value, which decideServiceToken knows it by.
+// verified service-account token that servesServiceToken does not accept on the request's route:
+// the answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It
+// is one value, which decideServiceToken knows it by.
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
 // servesServiceToken reports whether a verified service-account token of subject is accepted on
-// ctx's request under readers: every one where none is listed, as before the setting; and, where
-// one is, a listed subject's at projectRepositoriesRoute alone. A request no mount served, a
-// websocket's, is at no route.
-func servesServiceToken(ctx context.Context, readers []string, subject string) bool {
-	return len(readers) == 0 || slices.Contains(readers, subject) && routeName(ctx) == projectRepositoriesRoute
+// ctx's request under readers and accessAccounts (DISPATCH_PROJECT_REPOSITORY_READERS and
+// DISPATCH_ACCESS_ACCOUNTS): every one where no reader is listed, as before the setting; and,
+// where one is, a listed reader's at projectRepositoriesRoute, and a listed access account's at
+// the access answers it reads (accessAnswerRoutes), alone. The secrets broker's own account is
+// typically both, so it keeps the access answers once it reads the repositories. A request no
+// mount served, a websocket's, is at no route.
+func servesServiceToken(ctx context.Context, readers, accessAccounts []string, subject string) bool {
+	if len(readers) == 0 {
+		return true
+	}
+	route := routeName(ctx)
+	return slices.Contains(readers, subject) && route == projectRepositoriesRoute ||
+		slices.Contains(accessAccounts, subject) && slices.Contains(accessAnswerRoutes, route)
 }
 
 // decideServiceToken resolves a request's service-account token before its route does anything,

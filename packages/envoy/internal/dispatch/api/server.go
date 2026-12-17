@@ -1939,8 +1939,9 @@ var (
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
 // reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
-// verified token resolves only as a listed subject on the project repositories route, and is
-// otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know (servesServiceToken,
+// verified token resolves only as a listed subject on the project repositories route, or as a
+// subject DISPATCH_ACCESS_ACCOUNTS lists on the access answers, and is otherwise the 401
+// UNAUTHORIZED of a bearer Dispatch does not know (servesServiceToken,
 // errServiceTokenOffItsRoute): no other workload of the issuer's cluster is an unscoped caller,
 // and the broker's own credential reads nothing else. The access-log line still names its
 // subject.
@@ -1961,7 +1962,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
-	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, claims.Subject) {
+	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, s.deps.AccessAccounts, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a

@@ -25,7 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"byte, [] where there is none. One reader reads it, since it names a private project's repositories: " +
 			"a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists. While the " +
 			"setting lists any subject, a service-account token whose subject it does not list is 401 UNAUTHORIZED " +
-			"here as on every route, the answer of a bearer Dispatch does not know. Every other caller with a " +
+			"here, the answer of a bearer Dispatch does not know, as it is on every route but the secrets broker's " +
+			"access answers, which accept a subject DISPATCH_ACCESS_ACCOUNTS lists. Every other caller with a " +
 			"credential (a person's sign-in, a personal token, the shared agent token, any broker token, a broker " +
 			"token whose service the setting lists among them, and every service-account token while the setting " +
 			"is unset) is 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project; a " +

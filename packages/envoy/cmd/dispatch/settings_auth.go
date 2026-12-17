@@ -34,7 +34,9 @@ var _ = declareSettingGroup(settingGroup{
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
 				"it lists any subject, a verified service-account token is accepted as a listed subject on that " +
-				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
+				"route, and as a subject `DISPATCH_ACCESS_ACCOUNTS` lists on the access answers (`GET " +
+				"/api/v1/projects/{key}/membership`, `GET /api/v1/access/person` and their `/api/v2` rows), alone: " +
+				"every other route of the API, public ones and the test hooks included, and `GET " +
 				"/ws/live` answer a listed subject's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
 				"Dispatch does not know, and so does every route, that one included, for the token of a subject it " +
 				"does not list. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +

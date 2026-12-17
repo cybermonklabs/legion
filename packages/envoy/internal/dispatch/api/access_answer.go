@@ -27,6 +27,16 @@ type personAccessAnswerQuery struct {
 	Person string `query:"person" required:"true"`
 }
 
+// accessAnswerRoutes are the access answers' mounts, by the name routeName gives a request's
+// route, at both versions: the routes a service-account token DISPATCH_ACCESS_ACCOUNTS lists is
+// accepted on while DISPATCH_PROJECT_REPOSITORY_READERS lists any subject (servesServiceToken).
+var accessAnswerRoutes = []string{
+	http.MethodGet + " /api/v1/projects/{key}/membership",
+	http.MethodGet + " /api/v2/projects/{key}/membership",
+	http.MethodGet + " /api/v1/access/person",
+	http.MethodGet + " /api/v2/access/person",
+}
+
 // isAccessAccount reports whether r's caller is a verified service-account token whose subject
 // DISPATCH_ACCESS_ACCOUNTS names: the caller the access answers admit, and the one the sight gate
 // lets reach any project on a row that marks AccessAccountsReach. A caller that does not
