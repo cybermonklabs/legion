@@ -115,22 +115,19 @@ export interface PendingEditRow {
 
 /** Writes `rows` into the page's store of unsent document edits as the next rows of Yjs client
  *  `clientId` of document `artifactId`, in order and in the shape `pending-edits.ts` stores them,
- *  in one transaction, and answers their keys: in this build's key form (`keptKey`), or with
- *  `v37` in `legion-envoy-v37.0.0`'s, the document's bare id with no count and no login, as that
- *  build's pages store a row. It is the browser suite's test-only path to an earlier page's unsent
- *  edits: `clientId` names that page's document, never the page's own, and a writable admission
- *  of the document then restores each row and sends it in an Update frame of its own
- *  (`pending-sync.ts`, `admit`). `page` must be on the dashboard's origin, and its document not
- *  admitted yet: a page that has admitted restores nothing more until it opens the document
- *  again. */
+ *  in this build's key form (`keptKey`), in one transaction, and answers their keys. It is the
+ *  browser suite's test-only path to an earlier page's unsent edits: `clientId` names that page's
+ *  document, never the page's own, and a writable admission of the document then restores each row
+ *  and sends it in an Update frame of its own (`pending-sync.ts`, `admit`). `page` must be on the
+ *  dashboard's origin, and its document not admitted yet: a page that has admitted restores
+ *  nothing more until it opens the document again. */
 export async function seedPendingEdits(
   page: Page,
   artifactId: string,
   clientId: number,
-  rows: readonly Uint8Array[],
-  { v37 = false }: { v37?: boolean } = {}
+  rows: readonly Uint8Array[]
 ): Promise<PendingEditRow["key"][]> {
-  const storedId = v37 ? artifactId : keptKey(artifactId);
+  const storedId = keptKey(artifactId);
   const seqs = await page.evaluate(
     async ({ clientId, rows, storedId }) => {
       const decoded = rows.map((row) => Uint8Array.from(atob(row), (char) => char.charCodeAt(0)));
