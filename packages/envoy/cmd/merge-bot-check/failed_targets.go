@@ -240,7 +240,7 @@ func (r failedRule) undeclaredState() []string {
 
 // readRules reads `bazel query --output=streamed_jsonproto` of the failed targets: each rule's tags
 // and local attribute, by label.
-func readRules(name string) (map[string]failedRule, error) {
+func readRules(name string) (rules map[string]failedRule, err error) {
 	if name == "" {
 		return nil, errors.New("no rules of the failed targets were read (--rules), so whether each can read a state no input shows is unknown")
 	}
@@ -248,8 +248,12 @@ func readRules(name string) (map[string]failedRule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the failed targets' rules are unreadable: %v", err)
 	}
-	defer f.Close()
-	rules := map[string]failedRule{}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			rules, err = nil, fmt.Errorf("the failed targets' rules are unreadable: %v", closeErr)
+		}
+	}()
+	rules = map[string]failedRule{}
 	dec := json.NewDecoder(f)
 	for {
 		var target struct {
