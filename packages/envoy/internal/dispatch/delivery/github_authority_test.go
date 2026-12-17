@@ -202,7 +202,8 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 // lists, or every repository where the listener could not carry its list whole, with no ids even
 // where a payload lists some beside that mark; an installation event that lists none, such as a
 // suspension, and an authorization revocation, which names a person and no repository, append
-// none.
+// none. Each delivery is still recorded once, so a row that appends none cannot pass by never
+// reaching the application.
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -212,6 +213,13 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 	var past []any
 	for index := range 400 {
 		past = append(past, map[string]any{"id": float64(1_000_000_000 + index), "full_name": "acme/r" + strconv.Itoa(index)})
+	}
+	// recorded is how many deliveries the github_authority effect holds.
+	recorded := func() (count int) {
+		if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where effect = 'github_authority'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
 	}
 	for _, row := range []struct {
 		name, event string
@@ -233,7 +241,7 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		{name: "a revocation", event: "github_app_authorization", body: map[string]any{"action": "revoked",
 			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"}}},
 	} {
-		before := len(invalidatedEvents(t, ctx, pool))
+		before, deliveries := len(invalidatedEvents(t, ctx, pool)), recorded()
 		items := []contracts.Envelope{{Source: "github", SourceEventID: row.name, Payload: row.payload}}
 		if row.payload == "" {
 			items = contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
@@ -244,6 +252,9 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		}
 		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
 			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		}
+		if now := recorded(); now != deliveries+1 {
+			t.Fatalf("%s: the github_authority effect holds %d deliveries, want %d: the delivery was not applied once", row.name, now, deliveries+1)
 		}
 		logged := invalidatedEvents(t, ctx, pool)[before:]
 		if row.ids == nil && !row.every {
