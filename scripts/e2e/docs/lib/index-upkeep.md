@@ -3,7 +3,7 @@
 The index upkeep's proofs run this shared build route with their mode as its first argument: `rebuild` ([index-upkeep-rebuild](../index-upkeep-rebuild.md)), `cycle-copy` ([index-upkeep-cycle-copy](../index-upkeep-cycle-copy.md)) and `copy-inputs`.
 Run it only in a builds Job, never in an issue pod.
 It requires `--output` with an empty absolute evidence directory, `DATABASE_URL`, and a disk-backed `TMPDIR`.
-`cycle-copy` and `copy-inputs` also require `--live-rows` and `--pgvector-version`, the pgvector version the scratch server ships, and `cycle-copy` requires `--cycle-limit`; none of the three has a default.
+`cycle-copy` and `copy-inputs` also require `--live-rows` and `--pgvector-version`, the pgvector version the scratch server ships, and `cycle-copy` requires `--cycle-limit` and `--base-commit`, the commit of `main` whose server its second control runs; none of these has a default.
 `--mix` (`today` or `post6816`, default `today`) and `--scale` (default 1.0) set the copy's writer, and `rebuild` takes `--case`, one of `a` to `p` or `all`, the default.
 Before creating directories or building, the helper clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and reads `DATABASE_URL` by name through the libpq loopback guard of [`lib/loopback-dsn.sh`](loopback-dsn.md), which accepts only `127.0.0.1`, `localhost` or `::1`.
 
@@ -52,10 +52,10 @@ It writes `controls.txt`, a line per predicate, and one log per judgement.
 
 ```bash
 DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/lib/index-upkeep.sh cycle-copy --output /work/cycle-copy \
-  --live-rows 6422181 --pgvector-version 0.8.7 --cycle-limit 146m
+  --live-rows 6422181 --pgvector-version 0.8.7 --cycle-limit 146m --base-commit <main's full commit>
 ```
 
-The driver builds the copy in the migrated database's own `embeddings` table and runs the server's cycle on it under the writer, as [index-upkeep-cycle-copy](../index-upkeep-cycle-copy.md#running-cf-cycle-copy) describes.
+The driver builds the copy in the migrated database's own `embeddings` table and runs the server's cycle on it under the writer, then the same run against the wrong build `cleanup-first` and against `main`'s server, as [index-upkeep-cycle-copy](../index-upkeep-cycle-copy.md#running-cf-cycle-copy) describes.
 
 ## copy-inputs
 

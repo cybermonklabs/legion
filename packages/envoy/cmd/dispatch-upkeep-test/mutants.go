@@ -12,8 +12,8 @@ import (
 // relative to packages/envoy/internal.
 type substitution struct{ file, old, replacement string }
 
-// wrongBuild is one compiled wrong build of cf-rebuild: the server built with every substitution
-// applied, as a go build -overlay of the files they change.
+// wrongBuild is one compiled wrong build: the server built with every substitution applied, as a go
+// build -overlay of the files they change.
 type wrongBuild struct {
 	name    string
 	changes []substitution
@@ -32,10 +32,10 @@ const (
 	lockWatch       = "pgmigrate/lock.go"
 )
 
-// wrongBuilds are cf-rebuild's twenty wrong builds, each named as Verification's negative control
-// names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to fail on its named
-// predicate.
-var wrongBuilds = []wrongBuild{
+// rebuildWrongBuilds are cf-rebuild's twenty wrong builds, each named as Verification's negative
+// control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to fail on its
+// named predicate.
+var rebuildWrongBuilds = []wrongBuild{
 	// The option goes off once the cycle is due, before its rebuilds.
 	{"option-before-rebuilds", []substitution{{upkeepWorker,
 		"\t\tif !row.optionOwned && !rebuiltEach {\n",
@@ -134,6 +134,29 @@ var wrongBuilds = []wrongBuild{
 			"\t\theld, heldAt, heldReading := heldFields(row.held)\n"}}},
 }
 
+// cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With
+// nothing rebuilt it starts the cleanup, whose completion ends the cycle, so no graph is rebuilt and
+// the cycle the copy judges never completes within its limit.
+var cycleCopyWrongBuilds = []wrongBuild{
+	{"cleanup-first", []substitution{{upkeepCycle,
+		"\tvar next *IndexState\n",
+		"\trebuiltAny := false\n" +
+			"\tfor _, index := range indexes {\n" +
+			"\t\trebuiltAny = rebuiltAny || index.Rebuilt\n" +
+			"\t}\n" +
+			"\tif !rebuiltAny {\n" +
+			"\t\tstep.Statement, step.Target = StatementCleanup, table.Name\n" +
+			"\t\treturn step\n" +
+			"\t}\n" +
+			"\tvar next *IndexState\n"}}},
+}
+
+// checks names the check each wrong build belongs to.
+var checks = []struct {
+	check  string
+	builds []wrongBuild
+}{{"cf-rebuild", rebuildWrongBuilds}, {"cf-cycle-copy", cycleCopyWrongBuilds}}
+
 type mutantFile struct {
 	SourceSHA256 string `json:"source_sha256"`
 	MutantSHA256 string `json:"mutant_sha256"`
@@ -141,14 +164,15 @@ type mutantFile struct {
 }
 
 type mutantIdentity struct {
+	Check   string                `json:"check"`
 	Files   map[string]mutantFile `json:"files"`
 	Overlay string                `json:"overlay"`
 }
 
 // writeMutants writes each wrong build's changed files and its overlay under output/<name>/, and
-// identities.json with each file's SHA-256 before and after. Every substitution is checked before
-// the first directory is created, and an existing directory of a wrong build is refused rather than
-// overwritten.
+// identities.json with its check and each file's SHA-256 before and after. Every substitution is
+// checked before the first directory is created, and an existing directory of a wrong build is
+// refused rather than overwritten.
 func writeMutants(root, output string) error {
 	root, err := resolved(root)
 	if err != nil {
@@ -156,30 +180,32 @@ func writeMutants(root, output string) error {
 	}
 	sources := map[string]string{}
 	type built struct {
-		name  string
-		files map[string]string // file -> its text with every substitution of the build applied
+		name, check string
+		files       map[string]string // file -> its text with every substitution of the build applied
 	}
-	builds := make([]built, 0, len(wrongBuilds))
-	for _, w := range wrongBuilds {
-		b := built{name: w.name, files: map[string]string{}}
-		for _, s := range w.changes {
-			text, ok := b.files[s.file]
-			if !ok {
-				if text, ok = sources[s.file]; !ok {
-					data, err := os.ReadFile(filepath.Join(root, "packages/envoy/internal", s.file))
-					if err != nil {
-						return err
+	var builds []built
+	for _, c := range checks {
+		for _, w := range c.builds {
+			b := built{name: w.name, check: c.check, files: map[string]string{}}
+			for _, s := range w.changes {
+				text, ok := b.files[s.file]
+				if !ok {
+					if text, ok = sources[s.file]; !ok {
+						data, err := os.ReadFile(filepath.Join(root, "packages/envoy/internal", s.file))
+						if err != nil {
+							return err
+						}
+						text = string(data)
+						sources[s.file] = text
 					}
-					text = string(data)
-					sources[s.file] = text
 				}
+				if n := strings.Count(text, s.old); n != 1 {
+					return fmt.Errorf("%s: %d substitution sites for %q in %s, not one", w.name, n, s.old, s.file)
+				}
+				b.files[s.file] = strings.Replace(text, s.old, s.replacement, 1)
 			}
-			if n := strings.Count(text, s.old); n != 1 {
-				return fmt.Errorf("%s: %d substitution sites for %q in %s, not one", w.name, n, s.old, s.file)
-			}
-			b.files[s.file] = strings.Replace(text, s.old, s.replacement, 1)
+			builds = append(builds, b)
 		}
-		builds = append(builds, b)
 	}
 	if err := os.MkdirAll(output, 0700); err != nil {
 		return err
@@ -194,7 +220,7 @@ func writeMutants(root, output string) error {
 			return fmt.Errorf("create wrong build %s: %w", b.name, err)
 		}
 		replace := map[string]string{}
-		identity := mutantIdentity{Files: map[string]mutantFile{}}
+		identity := mutantIdentity{Check: b.check, Files: map[string]mutantFile{}}
 		for file, text := range b.files {
 			changed := filepath.Join(directory, filepath.Base(file))
 			if err := os.WriteFile(changed, []byte(text), 0600); err != nil {
