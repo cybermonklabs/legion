@@ -427,6 +427,11 @@ type Config struct {
 	// at a stand-in Google. For the broker's local stack alone: a production start, one whose
 	// store (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	AirlockTestGoogleTokenURL string
+	// BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL: the token endpoint every slack-login secret's chain is
+	// refreshed at, in place of the Slack method its stored value names, so a release of one
+	// refreshes at a stand-in Slack. For the broker's local stack alone: a production start, one
+	// whose store (BROKER_SECRETS_STORE) is no development store, is refused naming it.
+	AirlockTestSlackTokenURL string
 	// BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL: the token exchange an anthropic-federation secret
 	// is minted at, in place of https://api.anthropic.com/v1/oauth/token, so a release of one
 	// mints at a stand-in Anthropic (cmd/dev-proxy-stands). For the broker's local stack alone: a
@@ -2834,10 +2839,12 @@ func Load(getenv func(string) string) (Config, error) {
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.
 	// cmd/cipherd refuses every one of them on a production start; what is refused here is a
 	// value the broker could not act on.
-	// The anthropic-federation minter's two stand-ins are read as given, as the GitHub and Google
-	// minter bases above are: a URL no exchange can be made at fails that release, at the minter.
+	// The anthropic-federation minter's two stand-ins and the slack-login minter's one are read as
+	// given, as the GitHub and Google minter bases above are: a URL no exchange or refresh can be
+	// made at fails that release, at the minter.
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
+	cfg.AirlockTestSlackTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL"))
 	// The azure-login minter's stand-in cluster: its address must name a host and a port, which
 	// the minter joins into its base URL, and its two files are read as given, as the minter
 	// stand-ins above are: a file the mint cannot read fails that release, at the minter.

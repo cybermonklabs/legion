@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -240,6 +241,7 @@ func airlockTestSettings() []struct {
 	}{
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE", func(c *config.Config) { c.AirlockTestGitHubAPIBase = "http://127.0.0.1:18080" }, "http://127.0.0.1:18080", nil},
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", func(c *config.Config) { c.AirlockTestGoogleTokenURL = "http://127.0.0.1:18081/token" }, "http://127.0.0.1:18081/token", nil},
+		{"BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL", func(c *config.Config) { c.AirlockTestSlackTokenURL = "http://127.0.0.1:18086/api/oauth.v2.user.access" }, "http://127.0.0.1:18086/api/oauth.v2.user.access", nil},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", func(c *config.Config) { c.AirlockTestAnthropicTokenURL = "http://127.0.0.1:18082/v1/oauth/token" }, "http://127.0.0.1:18082/v1/oauth/token", nil},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", func(c *config.Config) { c.AirlockTestIAMCredentialsURL = "http://127.0.0.1:18083" }, "http://127.0.0.1:18083", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", func(c *config.Config) { c.AirlockTestKubernetesAddress = "127.0.0.1:18085" }, "127.0.0.1:18085", nil},
@@ -264,7 +266,7 @@ func airlockTestSettings() []struct {
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the twenty-one points the broker at
+// TestEachAirlockTestSettingIsRefusedInProduction: every one of the twenty-two points the broker at
 // a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
 // cache below what production gives it, moves its clock, or turns a check off, so each on its own
 // refuses a start that is not a local run, naming itself.
@@ -485,6 +487,58 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	}
 	if len(exchanged) != 1 || exchanged[0]["assertion"] != ciphertokentest.IAMIdentityToken || exchanged[0]["service_account_id"] != "svac_01exampletarget" {
 		t.Fatalf("the stand-in exchange was sent %d bodies, the first %v; want one whose assertion is the stand-in IAM's identity token", len(exchanged), exchanged)
+	}
+}
+
+// TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTheStore: the
+// slack-login minter newRequestMachine builds keeps its chains in the broker's own store and
+// refreshes at the endpoint BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL names, in place of the Slack method
+// the stored value names. A minter given no store would keep no chain, and one that kept Slack's
+// own endpoint would send the local stack's refresh to the internet.
+func TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTheStore(t *testing.T) {
+	t.Parallel()
+	var refreshes atomic.Int32
+	slack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshes.Add(1)
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("grant_type") != "refresh_token" {
+			t.Errorf("the stand-in Slack was sent %v, %v; want a refresh", r.PostForm, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"acc` + `ess_token":"stand-in-access","ref` + `resh_token":"stand-in-refresh","expires_in":43200}`))
+	}))
+	t.Cleanup(slack.Close)
+	cfg, err := config.Load(func(name string) string {
+		return map[string]string{
+			"BROKER_DATABASE_URL":                 "postgres://unused",
+			"BROKER_PUBLIC_URL":                   "https://secrets.internal.example",
+			"BROKER_MACHINE_LOGIN_URL":            "https://dispatch.example/credentials/machine",
+			"BROKER_SECRETS_PREFIX":               "example/agent-secrets/",
+			"BROKER_SECRETS_KMS_KEY_ARN":          "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+			"BROKER_SIGNIN_ISSUER":                testSignInIssuer,
+			"BROKER_SIGNIN_CLIENT_ID":             ciphertest.SignInClientID,
+			"BROKER_SIGNIN_CLIENT_SECRET_FILE":    signInClientSecretFile(t),
+			"BROKER_SIGNIN_DOMAIN":                ciphertest.SignInDomain,
+			"BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL": slack.URL + "/api/oauth.v2.user.access",
+		}[name]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := storetest.Open(t)
+	m := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil)
+	const value = `{"client_id":"1111.2222","token_url":"https://slack.com/api/oauth.v2.user.access","ref` + `resh_token":"seed-refresh"}`
+	for range 2 {
+		minted, err := m.Minters[policy.TypeSlackLogin](t.Context(), secrets.MintRequest{Name: "SLACK_LOGIN", Source: "SLACK_LOGIN", Type: policy.TypeSlackLogin, HumanTier: true, Value: value})
+		if err != nil || minted.Value != "stand-in-access" {
+			t.Fatalf("the slack-login minter answered a value of %d bytes, %v; want the stand-in's access token", len(minted.Value), err)
+		}
+	}
+	var chains int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from slack_login_chains where source = 'SLACK_LOGIN' and refreshed_at is not null`).Scan(&chains); err != nil {
+		t.Fatal(err)
+	}
+	if refreshes.Load() != 1 || chains != 1 {
+		t.Fatalf("two releases made %d refreshes and left %d refreshed chains in the store; want one of each", refreshes.Load(), chains)
 	}
 }
 

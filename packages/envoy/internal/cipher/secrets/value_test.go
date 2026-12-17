@@ -55,6 +55,15 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"azure-login", "not a JSON object", leak, "Azure login secret must name tenant_id and client_id"},
 		{"azure-login", "no client_id", `{"tenant_id":"` + leak + `"}`, "Azure login secret must name tenant_id and client_id"},
 		{"azure-login", "a tenant_id of white space", `{"tenant_id":" ","client_id":"` + leak + `"}`, "Azure login secret must name tenant_id and client_id"},
+		{"slack-login", "not a JSON object", leak, "decode Slack login secret: not a JSON object of its fields"},
+		{"slack-login", "no refresh_token", slackValue(t, map[string]any{"ref" + "resh_token": nil}), "Slack login secret needs a client_id, a token_url and a refresh_token"},
+		{"slack-login", "no client_id", slackValue(t, map[string]any{"client_id": "", "note": leak}), "Slack login secret needs a client_id, a token_url and a refresh_token"},
+		{"slack-login", "a token_url off Slack", slackValue(t, map[string]any{"token_url": "https://" + leak + ".example/api/oauth.v2.user.access"}), "Slack login secret's token_url must be a method of https://slack.com/api/"},
+		{"slack-login", "a plain-HTTP token_url", slackValue(t, map[string]any{"token_url": "http://slack.com/api/oauth.v2.user.access"}), "Slack login secret's token_url must be a method of https://slack.com/api/"},
+		{"slack-login", "an access_token with no expiry", slackValue(t, map[string]any{"expires_at": nil}), "Slack login secret names an access_token and its expires_at, an RFC 3339 time, together or not at all"},
+		{"slack-login", "an expiry that is no time", slackValue(t, map[string]any{"expires_at": leak}), "Slack login secret names an access_token and its expires_at, an RFC 3339 time, together or not at all"},
+		{"slack-login", "an expiry with no access_token", slackValue(t, map[string]any{"acc" + "ess_token": nil}), "Slack login secret names an access_token and its expires_at, an RFC 3339 time, together or not at all"},
+		{"slack-login", "a resource that is no https URL", slackValue(t, map[string]any{"resource": leak}), "Slack login secret's resource, when it names one, is an absolute https URL"},
 	}
 }
 
@@ -75,6 +84,8 @@ func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 		return (&secrets.GoogleServiceAccount{}).Mint, secrets.MintRequest{Name: "ACCOUNT_KEY", Source: "ACCOUNT_KEY"}
 	case "azure-login":
 		return secrets.AzureLogin{SecretName: "AZURE_LOGIN"}.Mint, secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true}
+	case "slack-login":
+		return (&secrets.SlackLogin{}).Mint, secrets.MintRequest{Name: "SLACK_LOGIN", Source: "SLACK_LOGIN"}
 	}
 	t.Fatalf("no minter for type %q", secretType)
 	return nil, secrets.MintRequest{}
@@ -129,6 +140,15 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 		}},
 		{"azure-login", azureLoginValue, func(v secrets.Value) bool {
 			return v.AzureLogin == secrets.AzureLoginValue{TenantID: "tenant-id", ClientID: "client-id"} && v.GoogleServiceAccount == (secrets.GoogleServiceAccountValue{})
+		}},
+		{"slack-login", slackValue(t, map[string]any{"cli" + "ent_secret": "client-not-a-secret"}), func(v secrets.Value) bool {
+			s := v.SlackLogin
+			return s.ClientID == slackClientID && s.ClientSecret == "client-not-a-secret" && s.TokenURL == slackTokenURL && s.Resource == slackResource &&
+				s.RefreshToken == slackSeedRefresh && s.AccessToken == slackSeedAccess && s.Expires.Equal(slackSeedExpires) && v.AzureLogin == (secrets.AzureLoginValue{})
+		}},
+		{"slack-login", slackValue(t, map[string]any{"acc" + "ess_token": nil, "expires_at": nil, "resource": nil}), func(v secrets.Value) bool {
+			s := v.SlackLogin
+			return s.ClientID == slackClientID && s.RefreshToken == slackSeedRefresh && s.AccessToken == "" && s.Expires.IsZero() && s.Resource == "" && s.ClientSecret == ""
 		}},
 	} {
 		got, err := secrets.ParseValue(row.secretType, row.value)

@@ -4,6 +4,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	typeGoogleServiceAccount = "google-service-account"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeSlackLogin           = "slack-login"
 )
 
 // Value is a type secret's stored value as ParseValue decodes it: the field of the type it was
@@ -32,6 +34,7 @@ type Value struct {
 	GoogleServiceAccount GoogleServiceAccountValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	SlackLogin           SlackLoginValue
 }
 
 // GitHubAppValue is a github-app secret's value: the App's id, a run of ASCII digits, and its
@@ -78,8 +81,27 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
-// githubAppSecret, googleLoginSecret, googleServiceAccountSecret, azureLoginSecret and
-// anthropicFederationSecret are the JSON objects each type stores, as ParseValue decodes them.
+// SlackLoginValue is a slack-login secret's value: one Slack OAuth sign-in as it was made, the
+// seed of the refresh chain the broker keeps beside it (SlackLogin). ClientID is the OAuth client
+// the sign-in was made with, and ClientSecret its secret, empty for a client that signed in with
+// PKCE and refreshes with none. TokenURL is the Slack method the chain is refreshed at, and
+// Resource the RFC 8707 resource the sign-in asked for, which each refresh asks for again, empty
+// for none. RefreshToken is the sign-in's refresh token, and AccessToken the access token handed
+// over with it, which lasts until Expires; a value that names no access token leaves both zero,
+// and its first release refreshes.
+type SlackLoginValue struct {
+	ClientID     string
+	ClientSecret string
+	TokenURL     string
+	Resource     string
+	RefreshToken string
+	AccessToken  string
+	Expires      time.Time
+}
+
+// githubAppSecret, googleLoginSecret, googleServiceAccountSecret, azureLoginSecret,
+// anthropicFederationSecret and slackLoginSecret are the JSON objects each type stores, as
+// ParseValue decodes them.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -105,10 +127,19 @@ type (
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
 	}
+	slackLoginSecret struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret,omitempty"`
+		TokenURL     string `json:"token_url"`
+		Resource     string `json:"resource,omitempty"`
+		RefreshToken string `json:"refresh_token"`
+		AccessToken  string `json:"access_token,omitempty"`
+		ExpiresAt    string `json:"expires_at,omitempty"`
+	}
 )
 
 // ParseValue is the one reader of a type secret's stored value: it decodes value as type stores
-// it and refuses every value that type's minter cannot mint from. The six minters call it
+// it and refuses every value that type's minter cannot mint from. The seven minters call it
 // before anything else they do with the value, and agent-secrets calls it before it writes one,
 // so a value one refuses the other refuses too, in the same words.
 //
@@ -125,6 +156,10 @@ type (
 //     federation_rule_id is an fdrl_ id and service_account_id an svac_ id, whose service_account
 //     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
 //     is a wrkspc_ id.
+//   - slack-login: a JSON object naming a client_id, a token_url that is a method under
+//     https://slack.com/api/, and a refresh_token, with an access_token and its expires_at, an
+//     RFC 3339 time, together or not at all, a resource that is an absolute https URL when it
+//     names one, and a client_secret when the client has one.
 //
 // Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
 // value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
@@ -149,6 +184,9 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeSlackLogin:
+		parsed, err := parseSlackLogin(value)
+		return Value{SlackLogin: parsed}, err
 	default:
 		return Value{}, fmt.Errorf("%w: %q is no type a minter reads", ErrMintStoredValue, secretType)
 	}
@@ -246,4 +284,65 @@ func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 		OrganizationID: secret.OrganizationID, FederationRuleID: secret.FederationRuleID,
 		ServiceAccountID: secret.ServiceAccountID, ServiceAccount: secret.ServiceAccount, WorkspaceID: secret.WorkspaceID,
 	}, nil
+}
+
+// parseSlackLogin is ParseValue for a slack-login value. The token_url is held to Slack's Web
+// API, https://slack.com/api/<method>: each refresh posts the chain's refresh token there, so a
+// value naming another host would have the broker send a credential, in a request of the
+// writer's choosing, wherever the value says.
+func parseSlackLogin(value string) (SlackLoginValue, error) {
+	var secret slackLoginSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return SlackLoginValue{}, fmt.Errorf("%w: decode Slack login secret: not a JSON object of its fields", ErrMintStoredValue)
+	}
+	if strings.TrimSpace(secret.ClientID) == "" || secret.TokenURL == "" || strings.TrimSpace(secret.RefreshToken) == "" {
+		return SlackLoginValue{}, fmt.Errorf("%w: Slack login secret needs a client_id, a token_url and a refresh_token", ErrMintStoredValue)
+	}
+	if !slackMethod(secret.TokenURL) {
+		return SlackLoginValue{}, fmt.Errorf("%w: Slack login secret's token_url must be a method of https://slack.com/api/", ErrMintStoredValue)
+	}
+	var expires time.Time
+	if secret.AccessToken != "" || secret.ExpiresAt != "" {
+		parsed, err := time.Parse(time.RFC3339, secret.ExpiresAt)
+		if secret.AccessToken == "" || err != nil {
+			return SlackLoginValue{}, fmt.Errorf("%w: Slack login secret names an access_token and its expires_at, an RFC 3339 time, together or not at all", ErrMintStoredValue)
+		}
+		expires = parsed
+	}
+	if resource, err := url.Parse(secret.Resource); secret.Resource != "" && (err != nil || resource.Scheme != "https" || resource.Host == "" || resource.User != nil) {
+		return SlackLoginValue{}, fmt.Errorf("%w: Slack login secret's resource, when it names one, is an absolute https URL", ErrMintStoredValue)
+	}
+	return SlackLoginValue{
+		ClientID: secret.ClientID, ClientSecret: secret.ClientSecret, TokenURL: secret.TokenURL, Resource: secret.Resource,
+		RefreshToken: secret.RefreshToken, AccessToken: secret.AccessToken, Expires: expires,
+	}, nil
+}
+
+// slackMethod reports whether raw is a method of Slack's Web API: https://slack.com/api/ and a
+// method's name, with no credentials, query or fragment.
+func slackMethod(raw string) bool {
+	method, err := url.Parse(raw)
+	return err == nil && method.Scheme == "https" && method.Host == "slack.com" && method.User == nil &&
+		strings.HasPrefix(method.Path, "/api/") && len(method.Path) > len("/api/") && method.RawQuery == "" && method.Fragment == ""
+}
+
+// EncodeSlackLogin is the stored value of the sign-in v, in the form ParseValue reads, which it
+// refuses in ParseValue's words where ParseValue would: what agent-secrets stores for a sign-in it
+// made. The expiry is written in UTC to the second, as RFC 3339 holds it.
+func EncodeSlackLogin(v SlackLoginValue) (string, error) {
+	secret := slackLoginSecret{
+		ClientID: v.ClientID, ClientSecret: v.ClientSecret, TokenURL: v.TokenURL, Resource: v.Resource,
+		RefreshToken: v.RefreshToken, AccessToken: v.AccessToken,
+	}
+	if v.AccessToken != "" {
+		secret.ExpiresAt = v.Expires.UTC().Format(time.RFC3339)
+	}
+	encoded, err := json.Marshal(secret)
+	if err != nil {
+		return "", fmt.Errorf("%w: encode Slack login secret", ErrMintStoredValue)
+	}
+	if _, err := parseSlackLogin(string(encoded)); err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }

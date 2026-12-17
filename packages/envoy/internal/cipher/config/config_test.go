@@ -4139,22 +4139,23 @@ func TestLoadRefusesAnySignInSwitchButOff(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheAirlocksTestOnlySettings pins each of the fifteen settings the broker's local
-// stack configures with: the airlock's fourteen — the four minter stand-ins (GitHub's and Google's
-// bases, Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation
-// secret's identity token is read), the stand-in cluster an azure-login secret's TokenRequest
-// mint is made at (its address, the pod token file and the CA file), the addresses the proxy may
-// dial although they are loopback, the extra upstream roots, where a name resolves to, the token
-// authority the azure exchange is held to, the GitHub API host the App's JSON Web Token is held
-// to, and its two negative-control switches — and the judge's one, the switch that turns its
-// checks before the model off. Each is read as it is given and is empty or off when unset. The
-// refusal of each on a production start is cmd/cipherd's, which has its own rows.
+// TestLoadReadsTheAirlocksTestOnlySettings pins each of the sixteen settings the broker's local
+// stack configures with: the airlock's fifteen — the five minter stand-ins (GitHub's and Google's
+// bases, Slack's token endpoint, Anthropic's token exchange and IAM's generateIdToken, where an
+// anthropic-federation secret's identity token is read), the stand-in cluster an azure-login
+// secret's TokenRequest mint is made at (its address, the pod token file and the CA file), the
+// addresses the proxy may dial although they are loopback, the extra upstream roots, where a name
+// resolves to, the token authority the azure exchange is held to, the GitHub API host the App's
+// JSON Web Token is held to, and its two negative-control switches — and the judge's one, the
+// switch that turns its checks before the model off. Each is read as it is given and is empty or
+// off when unset. The refusal of each on a production start is cmd/cipherd's, which has its own
+// rows.
 func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
+	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestSlackTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
 		cfg.AirlockTestAnthropicTokenURL != "" || cfg.AirlockTestIAMCredentialsURL != "" ||
 		cfg.AirlockTestKubernetesAddress != "" || cfg.AirlockTestKubernetesTokenFile != "" || cfg.AirlockTestKubernetesCAFile != "" ||
 		len(cfg.AirlockTestDialAllow) != 0 || len(cfg.AirlockTestResolve) != 0 || cfg.AirlockTestKeepValues || cfg.AirlockTestNoKind ||
@@ -4166,6 +4167,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	e := validEnv()
 	e["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = "http://127.0.0.1:18080"
 	e["BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL"] = "http://127.0.0.1:18081/token"
+	e["BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL"] = " http://127.0.0.1:18086/api/oauth.v2.user.access "
 	e["BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"] = " http://127.0.0.1:18082/v1/oauth/token "
 	e["BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"] = "http://127.0.0.1:18083"
 	e["BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS"] = " 127.0.0.1:18085 "
@@ -4185,6 +4187,9 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	}
 	if cfg.AirlockTestGitHubAPIBase != "http://127.0.0.1:18080" || cfg.AirlockTestGoogleTokenURL != "http://127.0.0.1:18081/token" {
 		t.Errorf("the minter bases read %q and %q; want the two the environment named", cfg.AirlockTestGitHubAPIBase, cfg.AirlockTestGoogleTokenURL)
+	}
+	if cfg.AirlockTestSlackTokenURL != "http://127.0.0.1:18086/api/oauth.v2.user.access" {
+		t.Errorf("the slack-login minter's stand-in reads %q; want the one the environment named, trimmed", cfg.AirlockTestSlackTokenURL)
 	}
 	if cfg.AirlockTestAnthropicTokenURL != "http://127.0.0.1:18082/v1/oauth/token" || cfg.AirlockTestIAMCredentialsURL != "http://127.0.0.1:18083" {
 		t.Errorf("the anthropic-federation minter's stand-ins read %q and %q; want the two the environment named, trimmed", cfg.AirlockTestAnthropicTokenURL, cfg.AirlockTestIAMCredentialsURL)

@@ -746,6 +746,9 @@ func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
 		policy.TypeAzureLogin: `{"tenant_id": "` + marker + `", "client_id": " "}`,
 		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
 			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
+		// The token_url is no method of Slack's, so the object is refused there.
+		policy.TypeSlackLogin: `{"client_id": "` + marker + `", "token_url": "https://` + marker + `.example/api/oauth.v2.user.access", "refresh_token": "` + marker +
+			`", "access_token": "` + marker + `", "expires_at": "` + marker + `", "resource": "` + marker + `", "client_secret": "` + marker + `"}`,
 	}
 	const profile = "GITHUB_APP_OBJECT_READ"
 	var stored []memory.Secret
