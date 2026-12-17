@@ -41,7 +41,7 @@
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-reading-rows.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_reading_rows_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -70,7 +70,7 @@ fi
 step_run=${step_runs[0]}
 
 # The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
-# `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.
+# `${{ inputs.job }}`: dispatch-browser-nightly.yaml's dispatch-browser, unless a case says otherwise.
 caller=dispatch-browser
 
 # fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
