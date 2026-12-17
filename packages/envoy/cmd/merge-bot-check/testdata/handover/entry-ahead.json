@@ -5,82 +5,350 @@
     "id": 28951581,
     "bypass_actors": [],
     "rules": [
-      {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci-ok", "integration_id": 15368}, {"context": "pr-title", "integration_id": 15368}]}},
-      {"type": "merge_queue", "parameters": {"max_entries_to_build": 50, "max_entries_to_merge": 50, "grouping_strategy": "HEADGREEN", "merge_method": "SQUASH", "min_entries_to_merge": 1, "min_entries_to_merge_wait_minutes": 0, "check_response_timeout_minutes": 180}}
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            { "context": "ci-ok", "integration_id": 15368 },
+            { "context": "pr-title", "integration_id": 15368 }
+          ]
+        }
+      },
+      {
+        "type": "merge_queue",
+        "parameters": {
+          "max_entries_to_build": 50,
+          "max_entries_to_merge": 50,
+          "grouping_strategy": "HEADGREEN",
+          "merge_method": "SQUASH",
+          "min_entries_to_merge": 1,
+          "min_entries_to_merge_wait_minutes": 0,
+          "check_response_timeout_minutes": 180
+        }
+      }
     ]
   },
   "pull_requests": [
-    {"number": 11, "part": "bot", "head": "head-11", "merged_at": "2026-12-18T10:03:00Z"},
-    {"number": 12, "part": "bot", "head": "head-12", "merged_at": "2026-12-18T10:03:00Z"},
-    {"number": 13, "part": "bot", "head": "head-13", "merged_at": "2026-12-18T10:03:00Z"},
-    {"number": 14, "part": "foreign", "head": "head-14", "merged_at": null},
-    {"number": 15, "part": "cutover", "head": "head-15", "merged_at": "2026-12-18T10:03:00Z"},
-    {"number": 16, "part": "drain", "head": "head-16", "merged_at": null},
-    {"number": 17, "part": "drain", "head": "head-17", "merged_at": null},
-    {"number": 18, "part": "revert", "head": "head-18", "merged_at": null},
-    {"number": 19, "part": "ahead", "head": "head-19", "merged_at": null}
+    { "number": 11, "part": "bot", "head": "head-11", "merged_at": "2026-12-18T10:03:00Z" },
+    { "number": 12, "part": "bot", "head": "head-12", "merged_at": "2026-12-18T10:03:00Z" },
+    { "number": 13, "part": "bot", "head": "head-13", "merged_at": "2026-12-18T10:03:00Z" },
+    { "number": 14, "part": "foreign", "head": "head-14", "merged_at": null },
+    { "number": 15, "part": "cutover", "head": "head-15", "merged_at": "2026-12-18T10:03:00Z" },
+    { "number": 16, "part": "drain", "head": "head-16", "merged_at": null },
+    { "number": 17, "part": "drain", "head": "head-17", "merged_at": null },
+    { "number": 18, "part": "revert", "head": "head-18", "merged_at": null },
+    { "number": 19, "part": "ahead", "head": "head-19", "merged_at": null }
   ],
   "steps": [
-    {"at": "2026-12-18T10:00:00Z", "kind": "required", "required": [{"context": "ci-ok", "app": 15368}, {"context": "pr-title", "app": 15368}]},
-    {"at": "2026-12-18T10:00:05Z", "kind": "role", "role": "land"},
-    {"at": "2026-12-18T10:01:00Z", "kind": "enter", "number": 11, "by": "bot"},
-    {"at": "2026-12-18T10:01:01Z", "kind": "enter", "number": 12, "by": "bot"},
-    {"at": "2026-12-18T10:01:02Z", "kind": "enter", "number": 13, "by": "bot"},
-    {"at": "2026-12-18T10:01:03Z", "kind": "enter", "number": 14, "by": "other"},
-    {"at": "2026-12-18T10:01:10Z", "kind": "queue", "queue": [{"number": 11, "group": "group-11"}, {"number": 12, "group": "group-12"}, {"number": 13, "group": "group-13"}, {"number": 14, "group": "group-14"}]},
-    {"at": "2026-12-18T10:01:15Z", "kind": "remove", "number": 14, "by": "bot"},
-    {"at": "2026-12-18T10:01:20Z", "kind": "queue", "queue": [{"number": 11, "group": "group-11"}, {"number": 12, "group": "group-12"}, {"number": 13, "group": "group-13"}]},
-    {"at": "2026-12-18T10:01:25Z", "kind": "required", "required": [{"context": "pr-title", "app": 15368}, {"context": "merge-bot", "app": 5341240}]},
-    {"at": "2026-12-18T10:01:40Z", "kind": "enter", "number": 15, "by": "bot"},
-    {"at": "2026-12-18T10:01:50Z", "kind": "queue", "queue": [{"number": 11, "group": "group-11"}, {"number": 12, "group": "group-12"}, {"number": 13, "group": "group-13"}, {"number": 15, "group": "group-15"}]},
-    {"at": "2026-12-18T10:03:10Z", "kind": "queue", "queue": []},
-    {"at": "2026-12-18T10:04:00Z", "kind": "enter", "number": 16, "by": "bot"},
-    {"at": "2026-12-18T10:04:01Z", "kind": "enter", "number": 17, "by": "bot"},
-    {"at": "2026-12-18T10:04:10Z", "kind": "queue", "queue": [{"number": 16, "group": "group-16"}, {"number": 17, "group": "group-17"}]},
-    {"at": "2026-12-18T10:04:20Z", "kind": "rollback"},
-    {"at": "2026-12-18T10:04:21Z", "kind": "remove", "number": 17, "by": "bot"},
-    {"at": "2026-12-18T10:04:26Z", "kind": "queue", "queue": [{"number": 16, "group": "group-16"}]},
-    {"at": "2026-12-18T10:04:27Z", "kind": "remove", "number": 16, "by": "bot"},
-    {"at": "2026-12-18T10:04:32Z", "kind": "queue", "queue": []},
-    {"at": "2026-12-18T10:04:33Z", "kind": "role", "role": "stage"},
-    {"at": "2026-12-18T10:04:40Z", "kind": "required", "required": [{"context": "ci-ok", "app": 15368}, {"context": "pr-title", "app": 15368}]},
-    {"at": "2026-12-18T10:05:30Z", "kind": "enter", "number": 18, "by": "other"},
-    {"at": "2026-12-18T10:05:31Z", "kind": "enter", "number": 19, "by": "other", "jump": true},
-    {"at": "2026-12-18T10:05:40Z", "kind": "queue", "queue": [{"number": 19, "group": "group-19"}, {"number": 18, "group": "group-18-x"}]},
-    {"at": "2026-12-18T10:09:40Z", "kind": "queue", "queue": [{"number": 19, "group": "group-19"}, {"number": 18, "group": "group-18-x"}]},
-    {"at": "2026-12-18T10:09:45Z", "kind": "cleanup", "number": 18, "by": "other"},
-    {"at": "2026-12-18T10:09:46Z", "kind": "cleanup", "number": 19, "by": "other"}
+    {
+      "at": "2026-12-18T10:00:00Z",
+      "kind": "required",
+      "required": [{ "context": "ci-ok", "app": 15368 }, { "context": "pr-title", "app": 15368 }]
+    },
+    { "at": "2026-12-18T10:00:05Z", "kind": "role", "role": "land" },
+    { "at": "2026-12-18T10:01:00Z", "kind": "enter", "number": 11, "by": "bot" },
+    { "at": "2026-12-18T10:01:01Z", "kind": "enter", "number": 12, "by": "bot" },
+    { "at": "2026-12-18T10:01:02Z", "kind": "enter", "number": 13, "by": "bot" },
+    { "at": "2026-12-18T10:01:03Z", "kind": "enter", "number": 14, "by": "other" },
+    {
+      "at": "2026-12-18T10:01:10Z",
+      "kind": "queue",
+      "queue": [
+        { "number": 11, "group": "group-11" },
+        { "number": 12, "group": "group-12" },
+        { "number": 13, "group": "group-13" },
+        { "number": 14, "group": "group-14" }
+      ]
+    },
+    { "at": "2026-12-18T10:01:15Z", "kind": "remove", "number": 14, "by": "bot" },
+    {
+      "at": "2026-12-18T10:01:20Z",
+      "kind": "queue",
+      "queue": [
+        { "number": 11, "group": "group-11" },
+        { "number": 12, "group": "group-12" },
+        { "number": 13, "group": "group-13" }
+      ]
+    },
+    {
+      "at": "2026-12-18T10:01:25Z",
+      "kind": "required",
+      "required": [
+        { "context": "pr-title", "app": 15368 },
+        { "context": "merge-bot", "app": 5341240 }
+      ]
+    },
+    { "at": "2026-12-18T10:01:40Z", "kind": "enter", "number": 15, "by": "bot" },
+    {
+      "at": "2026-12-18T10:01:50Z",
+      "kind": "queue",
+      "queue": [
+        { "number": 11, "group": "group-11" },
+        { "number": 12, "group": "group-12" },
+        { "number": 13, "group": "group-13" },
+        { "number": 15, "group": "group-15" }
+      ]
+    },
+    { "at": "2026-12-18T10:03:10Z", "kind": "queue", "queue": [] },
+    { "at": "2026-12-18T10:04:00Z", "kind": "enter", "number": 16, "by": "bot" },
+    { "at": "2026-12-18T10:04:01Z", "kind": "enter", "number": 17, "by": "bot" },
+    {
+      "at": "2026-12-18T10:04:10Z",
+      "kind": "queue",
+      "queue": [{ "number": 16, "group": "group-16" }, { "number": 17, "group": "group-17" }]
+    },
+    { "at": "2026-12-18T10:04:20Z", "kind": "rollback" },
+    { "at": "2026-12-18T10:04:21Z", "kind": "remove", "number": 17, "by": "bot" },
+    {
+      "at": "2026-12-18T10:04:26Z",
+      "kind": "queue",
+      "queue": [{ "number": 16, "group": "group-16" }]
+    },
+    { "at": "2026-12-18T10:04:27Z", "kind": "remove", "number": 16, "by": "bot" },
+    { "at": "2026-12-18T10:04:32Z", "kind": "queue", "queue": [] },
+    { "at": "2026-12-18T10:04:33Z", "kind": "role", "role": "stage" },
+    {
+      "at": "2026-12-18T10:04:40Z",
+      "kind": "required",
+      "required": [{ "context": "ci-ok", "app": 15368 }, { "context": "pr-title", "app": 15368 }]
+    },
+    { "at": "2026-12-18T10:05:30Z", "kind": "enter", "number": 18, "by": "other" },
+    { "at": "2026-12-18T10:05:31Z", "kind": "enter", "number": 19, "by": "other", "jump": true },
+    {
+      "at": "2026-12-18T10:05:40Z",
+      "kind": "queue",
+      "queue": [{ "number": 19, "group": "group-19" }, { "number": 18, "group": "group-18-x" }]
+    },
+    {
+      "at": "2026-12-18T10:09:40Z",
+      "kind": "queue",
+      "queue": [{ "number": 19, "group": "group-19" }, { "number": 18, "group": "group-18-x" }]
+    },
+    { "at": "2026-12-18T10:09:45Z", "kind": "cleanup", "number": 18, "by": "other" },
+    { "at": "2026-12-18T10:09:46Z", "kind": "cleanup", "number": 19, "by": "other" }
   ],
   "groups": [
-    {"sha": "group-11", "members": [11], "checks": [
-      {"id": 1, "name": "ci-ok", "status": "completed", "conclusion": "success", "head_sha": "group-11", "app": {"id": 15368}},
-      {"id": 2, "name": "pr-title", "status": "completed", "conclusion": "success", "head_sha": "group-11", "app": {"id": 15368}},
-      {"id": 3, "name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "group-11", "app": {"id": 5341240}}]},
-    {"sha": "group-12", "members": [11, 12], "checks": [
-      {"id": 4, "name": "ci-ok", "status": "completed", "conclusion": "success", "head_sha": "group-12", "app": {"id": 15368}},
-      {"id": 5, "name": "pr-title", "status": "completed", "conclusion": "success", "head_sha": "group-12", "app": {"id": 15368}},
-      {"id": 6, "name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "group-12", "app": {"id": 5341240}}]},
-    {"sha": "group-13", "members": [11, 12, 13], "checks": [
-      {"id": 7, "name": "ci-ok", "status": "completed", "conclusion": "success", "head_sha": "group-13", "app": {"id": 15368}},
-      {"id": 8, "name": "pr-title", "status": "completed", "conclusion": "success", "head_sha": "group-13", "app": {"id": 15368}},
-      {"id": 9, "name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "group-13", "app": {"id": 5341240}}]},
-    {"sha": "group-14", "members": [11, 12, 13, 14], "checks": [
-      {"id": 10, "name": "ci-ok", "status": "completed", "conclusion": "cancelled", "head_sha": "group-14", "app": {"id": 15368}},
-      {"id": 11, "name": "pr-title", "status": "completed", "conclusion": "cancelled", "head_sha": "group-14", "app": {"id": 15368}},
-      {"id": 12, "name": "merge-bot", "status": "completed", "conclusion": "failure", "head_sha": "group-14", "app": {"id": 5341240}}]},
-    {"sha": "group-15", "members": [11, 12, 13, 15], "checks": [
-      {"id": 13, "name": "pr-title", "status": "completed", "conclusion": "success", "head_sha": "group-15", "app": {"id": 15368}},
-      {"id": 14, "name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "group-15", "app": {"id": 5341240}}]},
-    {"sha": "group-16", "members": [16], "checks": [
-      {"id": 15, "name": "pr-title", "status": "completed", "conclusion": "cancelled", "head_sha": "group-16", "app": {"id": 15368}},
-      {"id": 16, "name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "group-16", "app": {"id": 5341240}}]},
-    {"sha": "group-17", "members": [16, 17], "checks": [
-      {"id": 17, "name": "pr-title", "status": "completed", "conclusion": "cancelled", "head_sha": "group-17", "app": {"id": 15368}},
-      {"id": 18, "name": "merge-bot", "status": "completed", "conclusion": "success", "head_sha": "group-17", "app": {"id": 5341240}}]},
-    {"sha": "group-19", "members": [19], "checks": [
-      {"id": 19, "name": "pr-title", "status": "completed", "conclusion": "success", "head_sha": "group-19", "app": {"id": 15368}}]},
-    {"sha": "group-18-x", "members": [19, 18], "checks": [
-      {"id": 20, "name": "ci-ok", "status": "in_progress", "conclusion": "", "head_sha": "group-18-x", "app": {"id": 15368}},
-      {"id": 21, "name": "pr-title", "status": "completed", "conclusion": "success", "head_sha": "group-18-x", "app": {"id": 15368}}]}
+    {
+      "sha": "group-11",
+      "members": [11],
+      "checks": [
+        {
+          "id": 1,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-11",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 2,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-11",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 3,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-11",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-12",
+      "members": [11, 12],
+      "checks": [
+        {
+          "id": 4,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-12",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 5,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-12",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 6,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-12",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-13",
+      "members": [11, 12, 13],
+      "checks": [
+        {
+          "id": 7,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-13",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 8,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-13",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 9,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-13",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-14",
+      "members": [11, 12, 13, 14],
+      "checks": [
+        {
+          "id": 10,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "cancelled",
+          "head_sha": "group-14",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 11,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "cancelled",
+          "head_sha": "group-14",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 12,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": "group-14",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-15",
+      "members": [11, 12, 13, 15],
+      "checks": [
+        {
+          "id": 13,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-15",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 14,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-15",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-16",
+      "members": [16],
+      "checks": [
+        {
+          "id": 15,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "cancelled",
+          "head_sha": "group-16",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 16,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-16",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-17",
+      "members": [16, 17],
+      "checks": [
+        {
+          "id": 17,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "cancelled",
+          "head_sha": "group-17",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 18,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-17",
+          "app": { "id": 5341240 }
+        }
+      ]
+    },
+    {
+      "sha": "group-19",
+      "members": [19],
+      "checks": [
+        {
+          "id": 19,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-19",
+          "app": { "id": 15368 }
+        }
+      ]
+    },
+    {
+      "sha": "group-18-x",
+      "members": [19, 18],
+      "checks": [
+        {
+          "id": 20,
+          "name": "ci-ok",
+          "status": "in_progress",
+          "conclusion": "",
+          "head_sha": "group-18-x",
+          "app": { "id": 15368 }
+        },
+        {
+          "id": 21,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": "group-18-x",
+          "app": { "id": 15368 }
+        }
+      ]
+    }
   ]
 }
