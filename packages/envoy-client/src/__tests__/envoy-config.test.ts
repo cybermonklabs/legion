@@ -1170,7 +1170,11 @@ describe("a ! command in envoy.json", () => {
     jest.useFakeTimers();
     try {
       const reading = resolve();
-      await turnsUntil("the command to start", () => existsSync(runs));
+      // The shell makes the file as it opens it for `>>`, before `echo` writes the line.
+      await turnsUntil(
+        "the command to write its run",
+        () => existsSync(runs) && readFileSync(runs, "utf-8") === "run\n"
+      );
       jest.advanceTimersByTime(commandTimeoutMs(env));
       const first = await reading;
       for (const step of [61_000, 24 * 60 * 60_000 - 61_000]) {
