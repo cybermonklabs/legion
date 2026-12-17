@@ -260,12 +260,13 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
 	// goal runs in a checkout whose origin/main holds a squash commit for each merge the stand-in's
-	// searches list, the week before's and the window's, and a tip past the window's end.
+	// searches list, the week before's and the window's, and a tip past the window's end. Its root
+	// commit is a month older, so the walk reaches back past the week before as a whole clone's does.
 	type commit = struct {
 		subject string
 		at      time.Time
 	}
-	var history []commit
+	history := []commit{{"the repository's start", fixture.From.Add(-30 * 24 * time.Hour)}}
 	for i, number := range fixture.MergedBefore {
 		history = append(history, commit{fmt.Sprintf("earlier work (#%d)", number), fixture.From.Add(-goalWeek + time.Duration(i+1)*time.Hour)})
 	}
@@ -462,8 +463,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 3 merged and #4, %v, older, prior and ready, and 1",
 			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
 	}
-	if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-1 || collected.MainHistory.ReadError != "" {
-		t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-1)
+	// Every commit but the root and the direct push past the window's end is in the two weeks.
+	if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-2 || collected.MainHistory.ReadError != "" {
+		t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-2)
+	}
+	if !collected.MainHistory.Bottom.Equal(history[0].at) {
+		t.Fatalf("recorded main history's bottom %v; want the root commit's %v", collected.MainHistory.Bottom, history[0].at)
 	}
 	if !strings.Contains(stdout.String(), "4 ready pull requests") || !strings.Contains(stdout.String(), "ready and not merged: 1 at the start, 1 at the end") {
 		t.Fatalf("stdout %s; want #4 among the 4 ready pull requests, waiting at the start and at the end", &stdout)

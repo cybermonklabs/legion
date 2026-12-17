@@ -143,7 +143,7 @@ func (b *goalBuild) record() *goalRecord {
 		}
 	}
 	r.Merged = []int{}
-	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{}}
+	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Bottom: r.From.Add(-30 * 24 * time.Hour), Commits: []goalCommit{}}
 	for i, number := range r.MergedBefore {
 		history.Commits = append(history.Commits, goalCommit{SHA: fmt.Sprintf("%040d", number), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: number})
 	}
@@ -259,7 +259,7 @@ func goalTopStarvedRecord() *goalRecord {
 	}
 	// main's first-parent history holds a squash commit for each merge both searches list, newest
 	// first.
-	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{}}
+	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Bottom: r.From.Add(-30 * 24 * time.Hour), Commits: []goalCommit{}}
 	for i, n := range r.MergedBefore {
 		r.MainHistory.Commits = append(r.MainHistory.Commits, goalCommit{SHA: fmt.Sprintf("%040d", n), CommittedAt: r.From.Add(-goalWeek + time.Duration(i+1)*time.Minute), Number: n})
 	}

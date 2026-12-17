@@ -60,7 +60,8 @@
         "committed_at": "2026-12-02T05:01:00Z",
         "number": 90
       }
-    ]
+    ],
+    "bottom_committed_at": "2026-11-01T00:00:00Z"
   },
   "groups": [
     {

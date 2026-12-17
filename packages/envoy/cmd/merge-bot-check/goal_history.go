@@ -15,11 +15,15 @@ import (
 )
 
 // goalHistory is main's first-parent history at Ref, read in the checkout goal ran in: the
-// committer date of Ref's tip, and each first-parent commit committed from the week before's start
-// to the window's end; or why it could not be read.
+// committer date of Ref's tip, the committer date of the last first-parent commit the walk read,
+// and each first-parent commit committed from the week before's start to the window's end; or why
+// it could not be read.
 type goalHistory struct {
-	Ref       string       `json:"ref"`
-	Tip       time.Time    `json:"tip_committed_at"`
+	Ref string    `json:"ref"`
+	Tip time.Time `json:"tip_committed_at"`
+	// Bottom is the committer date of the last first-parent commit the walk read: the root for a
+	// whole history, the shallow boundary or a range's end otherwise.
+	Bottom    time.Time    `json:"bottom_committed_at"`
 	Commits   []goalCommit `json:"commits"`
 	ReadError string       `json:"read_error,omitempty"`
 }
@@ -43,7 +47,7 @@ var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
 // ref that looks like an option a ref.
 func goalMainHistory(ctx context.Context, dir, ref string, start, end time.Time) *goalHistory {
 	h := &goalHistory{Ref: ref}
-	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--format=%H %cI %s", "--end-of-options", ref, "--")
+	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--no-show-signature", "--format=%H %cI %s", "--end-of-options", ref, "--")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -69,6 +73,7 @@ func goalMainHistory(ctx context.Context, dir, ref string, start, end time.Time)
 		if first {
 			h.Tip = at.UTC()
 		}
+		h.Bottom = at.UTC() // the last line read wins
 		if at.Before(start) || !at.Before(end) {
 			continue
 		}
@@ -111,6 +116,14 @@ func goalCheckHistory(r *goalRecord, out *result) {
 		return
 	case h.Tip.Before(end):
 		out.unread("main's first-parent history at %s ends at %s, before the window's end %s: fetch it first", h.Ref, h.Tip.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+		return
+	case h.Commits == nil:
+		out.unread("main's first-parent history at %s was recorded with no commit list", h.Ref)
+		return
+	case h.Bottom.IsZero() || !h.Bottom.Before(from.Add(-goalWeek-24*time.Hour)):
+		// A shallow clone or a range stops the walk short with exit 0; a merge can come up to hours
+		// after its commit, so the walk must reach a day before the week before's start.
+		out.unread("main's first-parent history at %s stops at a commit of %s, not a day before the week before's start %s: the checkout is shallow or the ref is a range; fetch the whole history", h.Ref, h.Bottom.UTC().Format(time.RFC3339), from.Add(-goalWeek).UTC().Format(time.RFC3339))
 		return
 	}
 	searched := map[int]bool{}

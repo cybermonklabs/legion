@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,12 +81,12 @@ func TestGoalHistoryHoldsTheMergedSearches(t *testing.T) {
 		}, []string{"1 judged against the merged searches, 1 reached by main after the newest merge they list"}, []string{"UNKNOWN: #7 is on main's"}},
 		{"a merge committed in the week before that the window's search lists", func() *goalRecord {
 			b := merged()
-			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Commits: []goalCommit{goalCommitAt(1, goalAt(-20*time.Minute))}}
+			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-30 * 24 * h), Commits: []goalCommit{goalCommitAt(1, goalAt(-20*time.Minute))}}
 			return b.record()
 		}, nil, []string{"UNKNOWN: #1 is on main's"}},
 		{"a merge committed in the week before that merged after the window's end by its facts", func() *goalRecord {
 			b := newGoalBuild().pr(5, 5, goalAt(-3*24*h), goalAt(7*24*h+2*h))
-			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Commits: []goalCommit{goalCommitAt(5, goalAt(-24*h))}}
+			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-30 * 24 * h), Commits: []goalCommit{goalCommitAt(5, goalAt(-24*h))}}
 			return b.record()
 		}, []string{"1 judged against the merged searches"}, []string{"UNKNOWN: #5 is on main's"}},
 		{"commits outside the two weeks", func() *goalRecord {
@@ -111,6 +112,23 @@ func TestGoalHistoryHoldsTheMergedSearches(t *testing.T) {
 			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(6 * 24 * h), Commits: []goalCommit{goalCommitAt(1, goalAt(2*h))}}
 			return b.record()
 		}, []string{"UNKNOWN: main's first-parent history at origin/main ends at 2026-12-15T05:00:00Z, before the window's end 2026-12-16T05:00:00Z: fetch it first"}, nil},
+		{"a history that stops short, as a shallow clone does, over an empty week-before search", func() *goalRecord {
+			b := newGoalBuild()
+			r := b.record()
+			r.MergedBefore = []int{}
+			r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-7*24*h - 23*h), Commits: []goalCommit{}}
+			return r
+		}, []string{"UNKNOWN: main's first-parent history at origin/main stops at a commit of 2026-12-01T06:00:00Z, not a day before the week before's start 2026-12-02T05:00:00Z: the checkout is shallow or the ref is a range; fetch the whole history"}, nil},
+		{"a history recorded with no bottom", func() *goalRecord {
+			r := newGoalBuild().record()
+			r.MainHistory.Bottom = time.Time{}
+			return r
+		}, []string{"UNKNOWN: main's first-parent history at origin/main stops at a commit of 0001-01-01T00:00:00Z"}, nil},
+		{"a history recorded with no commit list", func() *goalRecord {
+			r := newGoalBuild().record()
+			r.MainHistory.Commits = nil
+			return r
+		}, []string{"UNKNOWN: main's first-parent history at origin/main was recorded with no commit list"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -193,6 +211,9 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	if h == nil || h.ReadError != "" || !h.Tip.Equal(end.Add(time.Hour)) || h.Ref != "origin/main" {
 		t.Fatalf("history %+v; want origin/main read, its tip at %v", h, end.Add(time.Hour))
 	}
+	if !h.Bottom.Equal(from.Add(-8 * 24 * time.Hour)) {
+		t.Errorf("history's bottom %v; want the root commit's %v", h.Bottom, from.Add(-8*24*time.Hour))
+	}
 	var got []string
 	for _, c := range h.Commits {
 		if len(c.SHA) != 40 {
@@ -212,5 +233,20 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "written")); !os.IsNotExist(err) {
 		t.Errorf("a ref read as git's --output option: %v", err)
+	}
+	// A shallow clone's walk stops at its boundary with exit 0: its bottom is the boundary, after the
+	// week before's start, and the check is UNKNOWN rather than a history that judges nothing.
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	goalGit(t, filepath.Dir(shallow), nil, "clone", "-q", "--depth", "2", "file://"+dir, shallow)
+	sh := goalMainHistory(t.Context(), shallow, "origin/main", from.Add(-goalWeek), end)
+	if sh == nil || sh.ReadError != "" || !sh.Bottom.After(from.Add(-goalWeek)) {
+		t.Fatalf("shallow history %+v; want a bottom after the week before's start %v", sh, from.Add(-goalWeek))
+	}
+	r := newGoalBuild().record()
+	r.From, r.Days, r.MergedBefore, r.MainHistory = from, 2, []int{}, sh
+	var out result
+	goalCheckHistory(r, &out)
+	if !slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "the checkout is shallow or the ref is a range") }) {
+		t.Errorf("a shallow history read %+v; want UNKNOWN naming the short walk", out)
 	}
 }

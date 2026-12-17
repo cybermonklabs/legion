@@ -333,6 +333,8 @@ go test -race -count=1 ./cmd/merge-bot-check/
 go vet ./cmd/merge-bot-check/
 ```
 
+The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date` on `PATH`.
+
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers, including both scratch-queue outcomes. They
 do not write to GitHub or prove GitHub's queue behavior.
