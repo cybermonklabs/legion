@@ -1864,32 +1864,83 @@ function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
   );
 }
 
+/** How a block of the retired text waits for the view: `waitForView`. */
+const WAITING_STYLE = {
+  "contain-intrinsic-block-size": "auto 1lh",
+  "content-visibility": "auto",
+  "overflow-clip-margin": "8px",
+} as const;
+
 /**
- * Leaves each block of `root` after the one holding `block` out of layout until it nears the view
- * (`content-visibility: auto`), so a long text's open lays out its text down to the block only.
+ * Leaves the blocks of `root`, the retired text, that the open does not show out of layout until
+ * they near the view (`content-visibility: auto`), so a long text's open lays out its decision's
+ * section and little else: every block after the one holding `block`, and every block more than
+ * four screens above the section's heading.
  *
- * Nothing up to the block waits: the column's placement measures the section's heading and the
- * block, and the section bar stands at the heading's place in the column's content, so a block
- * above them that came into layout at its own height later would move the heading under a bar
- * already drawn. What comes into layout after the block moves nothing the placement measured.
+ * Nothing of the section waits: the column's placement measures its heading and the block, and
+ * the section bar stands at the heading's place in the column's content. A block that comes into
+ * layout above the heading moves it, and the bar follows a frame later, so none may do so while
+ * the bar or the open's first frame shows it. The browser lays a waiting block out once it stands
+ * within a margin of the view, a screen and a half in Chromium, and the column opens at most a
+ * screen above the heading (a kept turn): four screens laid out above the heading keep every
+ * waiting block outside that margin in the open's first frame, and leave the heading more than a
+ * screen below the view when the reader's scroll brings one in. A block after the section moves
+ * nothing the placement measured. Without a heading the column opens at the text's start, so
+ * nothing above the block waits.
  *
  * A block of text is at least one line tall, so the height it stands at while it waits, one line,
- * is never above its own: a block shorter than that would pull a block the browser judged far from
- * view into the column, unpainted in the frame that opens it. The containment that waiting brings
- * clips what a block paints to its box, which would cut a focus ring round a link that starts a
- * line, so the clip edge stands clear of the box; and it keeps a block's overflow out of the
- * column's scroll, so a block holding preformatted text, whose lines do not wrap, never waits.
+ * is never above its own: the four screens, read at those heights, are at least four, and no block
+ * shorter than its estimate pulls a block the browser judged far from view into the open's first
+ * frame unpainted. The containment that waiting brings clips what a block paints to its box, which
+ * would cut a focus ring round a link that starts a line, so the clip edge stands clear of the box;
+ * and it keeps a block's overflow out of the column's scroll, so a block holding preformatted text,
+ * whose lines do not wrap, never waits.
  */
-function waitForViewPast(root: HTMLElement, block: HTMLElement): void {
-  let top: HTMLElement = block;
-  while (top.parentElement !== null && top.parentElement !== root) top = top.parentElement;
-  for (let next = top.nextElementSibling; next !== null; next = next.nextElementSibling) {
-    if (next instanceof HTMLElement && !next.matches("pre") && next.querySelector("pre") === null) {
-      next.style.setProperty("content-visibility", "auto");
-      next.style.setProperty("contain-intrinsic-block-size", "auto 1lh");
-      next.style.setProperty("overflow-clip-margin", "8px");
+function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): void {
+  const topLevel = (element: HTMLElement): HTMLElement => {
+    let top = element;
+    while (top.parentElement !== null && top.parentElement !== root) top = top.parentElement;
+    return top;
+  };
+  const mayWait = (element: Element): element is HTMLElement =>
+    element instanceof HTMLElement &&
+    !element.matches("pre") &&
+    element.querySelector("pre") === null;
+  const setWaiting = (element: HTMLElement, waits: boolean) => {
+    for (const [property, value] of Object.entries(WAITING_STYLE)) {
+      if (waits) element.style.setProperty(property, value);
+      else element.style.removeProperty(property);
+    }
+  };
+  for (
+    let next = topLevel(block).nextElementSibling;
+    next !== null;
+    next = next.nextElementSibling
+  ) {
+    if (mayWait(next)) setWaiting(next, true);
+  }
+  const headingId = sectionHeadingId(root, blockId);
+  const heading = headingId === undefined ? null : blockElement(root, headingId);
+  if (heading === null) return;
+  const above: HTMLElement[] = [];
+  for (
+    let previous = topLevel(heading).previousElementSibling;
+    previous !== null;
+    previous = previous.previousElementSibling
+  ) {
+    if (mayWait(previous)) {
+      setWaiting(previous, true);
+      above.push(previous);
     }
   }
+  // Every height is read before any block is let out of waiting, so the reads lay the text out
+  // once, with all of it waiting but the section.
+  const room = 4 * window.innerHeight;
+  let near = 0;
+  for (let height = 0; near < above.length && height < room; near += 1) {
+    height += above[near].getBoundingClientRect().height;
+  }
+  for (const each of above.slice(0, near)) setWaiting(each, false);
 }
 
 /**
@@ -1958,7 +2009,7 @@ function RetiredContext({
     block.setAttribute("data-inbox-decision", item);
     // The pane's own question stands in the header slot, so the block's source copy of it hides.
     block.querySelector<HTMLElement>("[data-proof-block-content]")?.setAttribute("hidden", "");
-    waitForViewPast(element, block);
+    waitForView(element, block, blockId);
     setSlots({ footer: footerSlot, header: headerSlot });
   }, [blockId, item, text.data]);
   return (

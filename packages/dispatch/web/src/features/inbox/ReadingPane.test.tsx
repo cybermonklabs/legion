@@ -4571,10 +4571,11 @@ test("a decision in a retired document is placed at its block in the document's 
 
 // The text after the decision's block waits for the column's view before the browser lays it out,
 // so a long document's open lays out its text down to the block only. Everything the placement
-// measures - the block and what stands above it - is laid out as it is drawn. A block holding
-// preformatted text is laid out too: its lines do not wrap, and the containment that waiting
-// brings would cut what stands past the column's edge out of the column's horizontal scroll.
-test("a retired document's current text past the decision's block waits for the column's view before it is laid out, and nothing up to the block waits", async () => {
+// measures - the section's heading, the block and what stands between them - is laid out as it is
+// drawn. A block holding preformatted text is laid out too: its lines do not wrap, and the
+// containment that waiting brings would cut what stands past the column's edge out of the column's
+// horizontal scroll.
+test("a retired document's current text past the decision's block waits for the column's view before it is laid out, and nothing of its section waits", async () => {
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
     readinessOf(retired("writable"))
@@ -4608,6 +4609,62 @@ test("a retired document's current text past the decision's block waits for the 
     ]);
   } finally {
     view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// The text far above the decision's section waits too, and four screens of it next to the
+// section, at the height it waits at, are laid out as they are drawn: the browser lays a waiting
+// block out once it nears the view, which, that close to the section, would move the heading under
+// the section bar while the bar or the first frame shows it.
+test("a retired document's current text far above the decision's section waits for the column's view, and four screens of it next to the section do not", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(
+      `# Plan\n\nFar one.\n\nFar two.\n\nNear one.\n\nNear two.\n\nNear three.\n\nNear four.\n\n## The question\n\n${SHIP_IT_BLOCK}\nAfter the question.\n`
+    )
+  );
+  // Each block of the current text a screen tall.
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const drawn = this.parentElement?.parentElement?.hasAttribute("data-inbox-retired-context");
+    return new DOMRect(0, 0, 0, drawn === true ? window.innerHeight : 0);
+  });
+  const asks = mockAskReads([ask]);
+  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const block = await waitFor(() => {
+      const placed = view.container.querySelector<HTMLElement>(
+        `[data-inbox-retired-context] [data-block-id="ship_it"]:has([data-inbox-placed="${ask.id}"])`
+      );
+      if (placed === null) throw new Error("the decision is not placed in the current text");
+      return placed;
+    });
+    const blocks = [...(block.parentElement?.children ?? [])].map((each) => [
+      each === block ? "the decision's block" : (each.textContent ?? "").trim(),
+      getComputedStyle(each).contentVisibility === "auto",
+    ]);
+    expect(blocks).toEqual([
+      ["Plan", true],
+      ["Far one.", true],
+      ["Far two.", true],
+      ["Near one.", false],
+      ["Near two.", false],
+      ["Near three.", false],
+      ["Near four.", false],
+      ["The question", false],
+      ["the decision's block", false],
+      ["After the question.", true],
+    ]);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
     readiness.mockRestore();
     text.mockRestore();
     asks.mockRestore();
