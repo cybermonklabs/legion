@@ -39,7 +39,7 @@ transcript_to "$evidence/transcript.log"
 
 old_image=ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-nats_version=v2.15.1
+nats_version=v2.15.4
 test_name=TestClaudePluginLayoutOnAnOlderWorkerLive
 cluster=legion-claude-layout-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-claude-plugin-layout.XXXXXXXX")

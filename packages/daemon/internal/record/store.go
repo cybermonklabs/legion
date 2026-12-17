@@ -63,7 +63,7 @@ func NewStore() *Postgres { return &Postgres{} }
 // Each of these writes calls queued with its own context once for each state row it queued, inside
 // its transaction and once the row is queued, and a write that queued none calls nothing: the
 // store knows nothing of the lanes, and the daemon wakes the project's state lane from there once
-// the transaction commits (its commit hooks, store.OnCommit). A nil queued calls nothing.
+// the transaction commits (its commit hooks, pg.OnCommit). A nil queued calls nothing.
 func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 	if queued == nil {
 		queued = func(context.Context) {}
@@ -1463,21 +1463,6 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
 		where outbox.id = $8 and ` + outboxClaimable + `
 		returning ` + outboxColumns
-
-// catchUpLockKey is the key of the transaction-scoped advisory lock of an issue's catch-ups, for
-// the issue the SQL expression issue names: the one lock a catch-up's claim (ClaimRow) and the
-// drop of the issue's queued catch-ups (DropCatchUps, through LockCatchUps) take.
-func catchUpLockKey(issue string) string {
-	return "hashtext('legion.outbox.catch-up:' || " + issue + ")"
-}
-
-// claimCatchUpLockSQL is ClaimRow's take of the catch-up lock of row $1's issue, a select over the
-// row, so a row that is no catch-up notice, or one finished and gone, locks nothing.
-var claimCatchUpLockSQL = builtSQL(`select pg_advisory_xact_lock(` + catchUpLockKey("issue") + `) from outbox
-		where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`)
-
-// lockCatchUpsSQL is LockCatchUps' take of the catch-up lock of the issue $1.
-var lockCatchUpsSQL = builtSQL(`select pg_advisory_xact_lock(` + catchUpLockKey("$1::text") + `)`)
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
