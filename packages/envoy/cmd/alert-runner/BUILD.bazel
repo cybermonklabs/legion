@@ -32,12 +32,14 @@ go_binary(
 # The build of the runner with control breaks, whose tag adds control.go and drops release.go: the
 # k-alerts controls run it, and TestAReleaseBuildHoldsNoControlBreak reads it beside :alert-runner.
 # Gazelle reads the tag as false, so alert-runner_lib holds release.go and not control.go.
+# //packages/envoy:go_tree_srcs lists it with every go_binary under packages/envoy.
 # keep
 go_binary(
     name = "alert-runner_control",
     srcs = ["control.go"],
     embed = [":alert-runner_lib"],
     gotags = ["alertcontrol"],
+    visibility = ["//packages/envoy:__pkg__"],
 )
 
 go_test(
