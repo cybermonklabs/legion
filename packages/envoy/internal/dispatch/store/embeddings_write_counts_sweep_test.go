@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -217,24 +218,44 @@ func TestAFoldReadsABoundedPrefixOfABacklog(t *testing.T) {
 	t.Logf("the fold read %d rows", read)
 }
 
-// TestAFoldPastManySingleRowGroupsStillFolds stages one row in each of the five classes of each
-// hour from four hours ago back to the last hour retention keeps, 4,180 groups the fold leaves as
-// they are, and two rows of one group three hours ago: a fold of limit 2 folds those two, however
-// many single-row groups come before them, since it reads at least one row more than retention can
-// hold groups.
+// checkedClasses reads the classes the table's check constraint admits, from its definition.
+func checkedClasses(t *testing.T, database *Store) []string {
+	t.Helper()
+	var definition string
+	if err := database.Pool.QueryRow(context.Background(), `select pg_get_constraintdef(oid) from pg_constraint
+		where conrelid = 'public.embeddings_write_counts'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%class%'`).Scan(&definition); err != nil {
+		t.Fatalf("read the check of the classes: %v", err)
+	}
+	var classes []string
+	for _, match := range regexp.MustCompile(`'([a-z_]+)'::text`).FindAllStringSubmatch(definition, -1) {
+		classes = append(classes, match[1])
+	}
+	return classes
+}
+
+// TestAFoldPastManySingleRowGroupsStillFolds stages one row in each class the table's check admits
+// (checkedClasses), whose count must be embeddingsWriteCountsClasses, for each hour from four hours
+// ago back to 839 hours ago, 4,180 groups the fold leaves as they are with today's five classes,
+// and two rows of one group three hours ago: a fold of limit 2 folds those two, however many
+// single-row groups come before them, since it reads at least one row more than retention can hold
+// groups.
 func TestAFoldPastManySingleRowGroupsStillFolds(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	classes := checkedClasses(t, database)
+	if len(classes) != embeddingsWriteCountsClasses {
+		t.Fatalf("the table's check admits %d classes %v, and embeddingsWriteCountsClasses budgets %d; want them equal", len(classes), classes, embeddingsWriteCountsClasses)
+	}
 	now := databaseNow(t, database.Pool).UTC()
 	execFixture(t, context.Background(), database, "stage single-row groups",
 		`insert into embeddings_write_counts (class, n, at)
 		 select c, 1, date_trunc('hour', $1::timestamptz - make_interval(hours => h), 'UTC')
-		 from generate_series(4, 839) h, unnest(array['insert', 'delete', 'update_embed', 'update_vector', 'update_keep']) c`, now)
+		 from generate_series(4, 839) h, unnest($2::text[]) c`, now, classes)
 	group := hourOf(now.Add(-3 * time.Hour)).Add(time.Minute)
 	stageWriteCount(t, database, "insert", 2, group)
 	stageWriteCount(t, database, "insert", 3, group.Add(time.Second))
 	if _, folded := rowsAFoldReads(t, database, 2); folded != 2 {
-		t.Fatalf("a fold of limit 2 past 4,180 single-row groups folded %d rows, want the 2 of the one group that holds two", folded)
+		t.Fatalf("a fold of limit 2 past %d single-row groups folded %d rows, want the 2 of the one group that holds two", 836*len(classes), folded)
 	}
 }
 

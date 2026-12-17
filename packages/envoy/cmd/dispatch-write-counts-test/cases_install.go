@@ -250,7 +250,8 @@ func duplicateObject(err error) bool {
 // coverage start (i/atomic). Two attempts of the build, the server's own install function, are
 // let go at once just before their lock (lockBarrier): each ends in success or already installed,
 // with one creator and one coverage start, and three triggers carry it (i/race); none answers
-// duplicate_object, and no server logged one (i/race_duplicate_object).
+// duplicate_object, none of their statements ended in it, answered or retried (lockBarrier), and
+// no server logged one (i/race_duplicate_object).
 func caseI(ctx context.Context, c *caseRun) error {
 	first, err := c.startServer(ctx, "first", serverReadiness)
 	if err != nil {
