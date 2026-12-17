@@ -433,16 +433,19 @@ func (b *bridge) answerSynced(d delivery) {
 
 // settledAwaitsSync is whether the durable take of d owes its client a settled line that waits for
 // its row's sync, for which its attempt is held awaiting_take until that line goes out: no sync
-// covers the row yet, though one still can, and the line is owed by the answer answerSynced now
-// gives d, take_unrecorded (holdUnsynced), or, where holdsForSettled lets that hold be, by d's
-// answer given already (owed, unhold) or by the journal, as for a Send answered before its take
-// (awaitSettled).
-func (b *bridge) settledAwaitsSync(d delivery, owed bool) bool {
+// covers the row yet, though one still can, and the line is owed by an answer of d's attempt that
+// answerSynced gives take_unrecorded (holdUnsynced): d's own, another delivery's decided with it
+// (answering, unhold), or one that already holds the attempt for its row's sync (syncWaits). Or,
+// where holdsForSettled lets that hold be, it is owed by d's answer given already (owed) or by the
+// journal, as for a Send answered before its take (awaitSettled).
+func (b *bridge) settledAwaitsSync(d delivery, owed, answering bool) bool {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
-	switch synced, found, lost := b.rows.rowSync(b.rowOf(a)); {
-	case synced || lost:
+	synced, found, lost := b.rows.rowSync(b.rowOf(a))
+	if synced || lost {
 		return false
-	case syncAnswered(d) && !b.journal.settledAcked(a) && !b.restartFoundNoRow(a, found):
+	}
+	answered := syncAnswered(d) || answering || slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool { return w.attempt() == a })
+	if answered && !b.journal.settledAcked(a) && !b.restartFoundNoRow(a, found) {
 		return true
 	}
 	return b.holdsForSettled(a) && (owed || slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {

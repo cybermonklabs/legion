@@ -79,13 +79,14 @@ func (b *bridge) holdAs(d delivery, reason HeldReason, untaken bool) {
 // which that line ends (endAwaitingTake): a none written between the two would show the Send with
 // no held line while its row is unsynced, to a reader that loads the attempt then, or for good
 // where the second report fails. owed is whether d was answered already in a way that owes its
-// client that line, before its owed mark is durable (answerTaken).
-func (b *bridge) unhold(d delivery, owed bool) {
+// client that line, before its owed mark is durable (answerTaken); answering is whether another
+// delivery of d's attempt, decided with it, waits for the take answer answerSynced gives it.
+func (b *bridge) unhold(d delivery, owed, answering bool) {
 	if b.cfg.Held == nil {
 		return
 	}
 	if s, ok := b.heldSends[JournalAttempt{ID: d.id, UUID: d.uuid}]; ok && !b.awaitRow(d) {
-		if b.settledAwaitsSync(d, owed) {
+		if b.settledAwaitsSync(d, owed, answering) {
 			b.awaitTake(d)
 			b.reportSession()
 		} else {

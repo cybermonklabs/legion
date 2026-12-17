@@ -16,8 +16,9 @@ body: |-
     announcement ends, unless the message's own line has come, whose hold then goes on as any
     queued line's. A held Send that Claude Code takes before any sync covers its row goes from its
     hold straight to `awaiting_take` until its settled line, so Dispatch is never told in between
-    that nothing holds it. This holds also for a Send answered undecided before its take, and for
-    one whose take the journal could not record at once.
+    that nothing holds it. This holds also for a Send answered undecided before its take, for one
+    whose take the journal could not record at once, and where one take decides several lines of
+    the Send at once, as a restart's replay and the Send's new line.
 time: 2026-12-17T14:37:42Z
 custom:
     Issue: LINUX-2471

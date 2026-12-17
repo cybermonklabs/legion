@@ -1054,8 +1054,9 @@ func (b *bridge) recordDecided(s *attemptState, d delivery, found bool, records 
 	b.record(&journalOp{records: records,
 		durable: func() {
 			s.decided = true
-			b.unhold(d, false)
-			for _, waiting := range b.takeEach(d.uuid) {
+			taken := b.takeEach(d.uuid)
+			b.unhold(d, false, slices.ContainsFunc(taken, func(w delivery) bool { return w.id == d.id && syncAnswered(w) }))
+			for _, waiting := range taken {
 				b.log.Printf("Envoy delivery %s is taken: the restart's decision of its attempt is durable", waiting.id)
 				b.answerSynced(waiting)
 			}

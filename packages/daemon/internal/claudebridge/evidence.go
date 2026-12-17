@@ -886,25 +886,43 @@ func (b *bridge) offerAgain(d delivery) {
 // later gets a settled line, its owed mark recorded before it; an unmarked line's request stays
 // pending until the record is durable. A take that may come to owe a settled line so, or by its
 // answer (answerSynced), is pinned until its answer goes out or the owed mark that makes it owe
-// that line is durable (transcriptRows.pin).
+// that line is durable (transcriptRows.pin). A person's Send that waits for its answer is counted
+// among its attempt's answering takes over the same span (bridge.answering): a take decides every
+// delivery of a frame in one turn, and the unhold of one with no answer of its own comes before
+// the answer of another holds the attempt for its settled line.
 func (b *bridge) answerTaken(d delivery, evidence string) {
 	if d.uuid == "" {
 		d.respond(nil)
 		return
 	}
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	deferred, pinned := false, syncAnswered(d)
+	answering := pinned
 	if pinned {
 		b.rows.pin(d.uuid)
+		if b.answering == nil {
+			b.answering = make(map[JournalAttempt]int)
+		}
+		b.answering[a]++
 	}
 	unpin := func() {
 		if pinned {
 			b.rows.unpin(d.uuid)
 		}
+		if answering {
+			if b.answering[a]--; b.answering[a] == 0 {
+				delete(b.answering, a)
+			}
+		}
 	}
 	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow,
-		Row: b.takeRows[JournalAttempt{ID: d.id, UUID: d.uuid}]}}}
+		Row: b.takeRows[a]}}}
 	op.durable = func() {
-		b.unhold(d, deferred)
+		others := b.answering[a]
+		if answering {
+			others--
+		}
+		b.unhold(d, deferred, others > 0)
 		if deferred {
 			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: unpin, unwritable: keepTrying})
 			return
