@@ -4,6 +4,7 @@ evidence, the graph checks, the change base and fetches, and the Go and Bun reco
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def ci_run_targets():
     """Declares the targets."""
@@ -33,8 +34,9 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
-    # captured cold and flaky shapes.
-    harness_test(
+    # captured cold and flaky shapes. leg-evidence.sh converts each Go test log with the declared
+    # go's `go tool test2json`.
+    tool_harness_test(
         name = "leg_evidence_test",
         src = "leg-evidence.test.sh",
         data = [
@@ -42,6 +44,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
         ],
+        tools = ["go"],
     )
 
     harness_test(
@@ -109,8 +112,8 @@ def ci_run_targets():
     )
 
     # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
-    # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
-    harness_test(
+    # //bazel/go:defs.bzl's go_vet_darwin runs for each set, with the declared go.
+    tool_harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
         data = [
@@ -119,6 +122,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel/go:defs.bzl",
         ],
+        tools = ["go"],
     )
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
@@ -126,8 +130,8 @@ def ci_run_targets():
     # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
     # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
     # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
-    # lists the fixture's test files with the go on PATH.
-    harness_test(
+    # lists the fixture's test files with the declared go.
+    tool_harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
         data = [
@@ -136,6 +140,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
         ],
+        tools = ["go"],
     )
 
     # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
@@ -175,9 +180,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the Bun on PATH
+    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the declared Bun
     # over test files of its own.
-    harness_test(
+    tool_harness_test(
         name = "bun_test_reports_test",
         src = "bun_test_reports.test.sh",
         data = [
@@ -187,6 +192,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//:.bun-version",
         ],
+        tools = ["bun"],
     )
 
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
@@ -194,7 +200,7 @@ def ci_run_targets():
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
     # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
     # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
-    # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
+    # (LEGION_PLATFORM), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
@@ -210,10 +216,9 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
-    # host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the
-    # Go the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of
-    # Envoy's go.mod too.
-    harness_test(
+    # declared go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of
+    # the Go go.work selects, the one the jobs install from the daemon's and Envoy's go.mod.
+    tool_harness_test(
         name = "go_cache_working_set_test",
         src = "go-cache-working-set.test.sh",
         data = [
@@ -222,8 +227,35 @@ def ci_run_targets():
             "//packages/daemon:go.mod",
             "//packages/envoy:go.mod",
         ],
+        tools = ["go"],
     )
 
+    # Job test-arm64: the refusing programs a host leg writes first on a cacheable test's PATH
+    # (undeclared-tool-stubs.sh), one for each name of undeclared-tools.txt, each naming the TOOLS
+    # entry of bazel/tools/defs.bzl to declare.
+    harness_test(
+        name = "undeclared_tool_stubs_test",
+        src = "undeclared-tool-stubs.test.sh",
+        data = [
+            "test-lib.sh",
+            "undeclared-tool-stubs.sh",
+            "undeclared-tools.txt",
+            "//bazel/tools:defs.bzl",
+        ],
+        env = {"DEFS": "$(rootpath //bazel/tools:defs.bzl)"},
+    )
+
+    # Job test-arm64: the platform identity setup-bazel exports into every test's key
+    # (platform-identity.sh), over the runner's own Debian package database, whose programs that
+    # identity keys.
+    harness_test(
+        name = "platform_identity_test",
+        src = "platform-identity.test.sh",
+        data = [
+            "platform-identity.sh",
+            "test-lib.sh",
+        ],
+    )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote).

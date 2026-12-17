@@ -58,8 +58,6 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
-      # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
