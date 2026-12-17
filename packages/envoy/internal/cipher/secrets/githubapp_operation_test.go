@@ -1,0 +1,71 @@
+package secrets_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt: an App operation's attempt runs under
+// the per-attempt bound a release's calls run under (MintAttemptTimeoutForTest, 5 s), within a
+// caller's context that has no deadline of its own. A GitHub that never begins its answer fails
+// the attempt as ErrAppUnanswered, and one that begins it and never ends its body fails the read
+// of that body, each after the one request. Named revert: send with the caller's context alone,
+// and each row waits on GitHub until the test gives up on it.
+func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
+	t.Parallel()
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := secrets.AppSource{Name: "WIDGETS_APP", Type: "github-app", Value: githubAppValue(t, "123456", key), AppID: "123456"}
+	for _, row := range []struct {
+		name  string
+		serve func(http.ResponseWriter, *http.Request)
+	}{
+		{"no answer begun", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }},
+		{"a body never ended", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":`)
+			http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requests := make(chan struct{}, 8)
+			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- struct{}{}
+				row.serve(w, r)
+			}))
+			t.Cleanup(github.Close)
+
+			var failed error
+			testwait.Returns(t, "an App operation on a stalled GitHub", func() {
+				response, err := (secrets.GitHubApp{Base: github.URL}).AppOperation(context.Background(), app, secrets.AppRequest{Method: http.MethodGet, Path: "/app"})
+				if err != nil {
+					failed = err
+					return
+				}
+				defer response.Body.Close()
+				_, failed = io.ReadAll(response.Body)
+			})
+			if !errors.Is(failed, context.DeadlineExceeded) {
+				t.Fatalf("an App operation on a stalled GitHub failed with %v; want its attempt's deadline", failed)
+			}
+			if row.name == "no answer begun" && !errors.Is(failed, secrets.ErrAppUnanswered) {
+				t.Fatalf("an App operation GitHub never began to answer failed with %v; want ErrAppUnanswered", failed)
+			}
+			if sent := len(requests); sent != 1 {
+				t.Fatalf("an App operation on a stalled GitHub sent %d requests, want one", sent)
+			}
+		})
+	}
+}
