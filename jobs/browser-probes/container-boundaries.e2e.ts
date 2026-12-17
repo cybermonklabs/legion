@@ -1801,8 +1801,8 @@ function nestText(nest: Nest, n: number, salt: number): Written {
 
 /** What Enter may take in a nest's text besides its whole-text GFM reads. */
 const OWN_WORK_MS = 2000;
-/** The whole-text GFM reads Enter makes in a nest's text. */
-const READS_PER_PRESS = 5;
+/** The whole-text GFM reads Enter makes in a nest's text: the checkout's read-count rows hold it. */
+const READS_PER_PRESS = 3;
 
 for (const [shape, nest] of Object.entries(NESTS)) {
   // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.

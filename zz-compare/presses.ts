@@ -41,8 +41,9 @@ export type Pressed<R> = { readonly result: R; readonly overrun?: undefined } | 
 /** The time bound of a press's own work, outside its whole-text reads, in seconds. */
 export const PRESS_SECONDS = 2;
 /** The whole-text reads a press may make: its time bound is `PRESS_SECONDS` plus this many times
- *  one read of its text. */
-export const READS_PER_PRESS = 5;
+ *  one read of its text. The newline key reads the text, each form it tries (at most four) and the
+ *  text after a word typed at each. */
+export const READS_PER_PRESS = 9;
 /** A press's child may hold this multiple of its peak during one read of the text, where that
  *  passes the script's fixed bound. A press child at rest holds about 0.3 GiB, and this multiple of
  *  it stays under collect's fixed 512 MiB and the census's 1024 MiB, so a text whose read adds
