@@ -20,17 +20,20 @@ import (
 )
 
 // servedSeams is the bridge side of the served rows' seam rows (scripts/e2e/claude-served-rows.ts):
-// it wires three of Config's test seams to a control socket the driver drives, for the local
+// it wires four of Config's test seams to a control socket the driver drives, for the local
 // faults no release bridge can be given from outside: journalFile, whose syncs of the journal's
 // local file (and of a rewrite's new file, apart) it fails or holds; syncTranscript, whose fsyncs
-// of the native transcript it fails or holds; and rewriteEvery, which makes the journal rewrite
-// itself every SERVED_ROWS_REWRITE_EVERY appends. Each act goes to seams.jsonl in its directory.
+// of the native transcript it fails or holds; rewriteEvery, which makes the journal rewrite
+// itself every SERVED_ROWS_REWRITE_EVERY appends; and journalReady, which gives it the journal, so
+// that holding the rewrite seam also starts a rewrite. Each act goes to seams.jsonl in its
+// directory.
 type servedSeams struct {
-	dir  string
-	mu   sync.Mutex
-	log  *os.File
-	mode map[string]string
-	free map[string]chan struct{}
+	dir     string
+	mu      sync.Mutex
+	log     *os.File
+	mode    map[string]string
+	free    map[string]chan struct{}
+	journal *Journal
 }
 
 func (s *servedSeams) event(kind string, fields map[string]any) {
@@ -59,6 +62,7 @@ func (s *servedSeams) wait(seam, file string) error {
 }
 
 // control serves one request: {"seam": "journal"|"rewrite"|"transcript", "mode": "pass"|"fail"|"hold"}.
+// A request that holds the rewrite seam also starts a rewrite of the journal (rewrite).
 func (s *servedSeams) control(conn net.Conn) {
 	defer conn.Close()
 	var req struct{ Seam, Mode string }
@@ -74,9 +78,30 @@ func (s *servedSeams) control(conn net.Conn) {
 	if req.Mode == "hold" && was != "hold" {
 		s.free[req.Seam] = make(chan struct{})
 	}
+	journal := s.journal
 	s.mu.Unlock()
 	s.event("mode", map[string]any{"seam": req.Seam, "mode": req.Mode, "was": was})
+	if req.Seam == "rewrite" && req.Mode == "hold" && was != "hold" {
+		s.rewrite(journal)
+	}
 	_ = json.NewEncoder(conn).Encode(map[string]any{"ok": true})
+}
+
+// rewrite starts a rewrite of the journal now, with the bridge's own holds, so a row that holds
+// the rewrite seam meets a rewrite in progress at a moment it chooses: the journal's own rewrites
+// wait for a count of appends no row can time against a press. Unlike those, it records no read
+// of the transcript first, a record only a later start of the bridge reads, and no row that holds
+// this seam starts the session's bridge again.
+func (s *servedSeams) rewrite(j *Journal) {
+	if j == nil {
+		s.event("rewrite_refused", map[string]any{"error": "the bridge has no open journal"})
+		return
+	}
+	s.event("rewrite_started", map[string]any{})
+	go func() {
+		err := j.Rewrite(j.holds)
+		s.event("rewrite_ended", map[string]any{"error": fmt.Sprint(err)})
+	}()
 }
 
 type servedFile struct {
@@ -214,6 +239,11 @@ func TestServedRowsSeamBridge(t *testing.T) {
 			return err
 		}
 		return s.timed("transcript", file.Name(), file.Sync)
+	}
+	cfg.journalReady = func(j *Journal) {
+		s.mu.Lock()
+		s.journal = j
+		s.mu.Unlock()
 	}
 	if every := os.Getenv("SERVED_ROWS_REWRITE_EVERY"); every != "" {
 		var n int

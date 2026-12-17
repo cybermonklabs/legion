@@ -1,16 +1,40 @@
 // The Stop rows: c-output-durability's, with a person's Send waiting in Claude Code's own queue
 // under each of its variants, and c-held-status-view's S6, with Claude Code frozen.
+import { join } from "node:path";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
-import { check, field, sleep, token, waitFor } from "./served-rows-stack";
+import { check, field, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
 import type { LiveView } from "./served-rows-view";
 
 /** How the Stop meets the journal: writable; the store blocked at the press; a rewrite of the
- *  journal in progress at the press (the seam bridge's rewrite seam held); or the bridge killed
- *  once its cancel is sent, and restarted. */
+ *  journal in progress at the press (one the seam bridge starts as the row holds its rewrite
+ *  seam); or the bridge killed once its cancel is sent, and restarted. */
 export type StopVariant = "writable" | "stall" | "rewrite" | "restart";
 
 const STOP_HOOK_SECONDS = 8;
+
+/** The bridge's answer to a Stop, from its own line: when the driver read it, the outcome, the
+ *  bridge's time from the stop line to that answer, and what it withdrew. */
+interface BridgeAnswer {
+  at: number;
+  outcome: string;
+  ms: number;
+  withdrew: string;
+}
+
+/** The bridge's answer to the Stop pressed at `since`, once its line has been read. */
+function bridgeAnswer(session: Session, since: number): BridgeAnswer | undefined {
+  const found = session.lines(/stop \S+ of turn \S+: \S+ in \d+ ms, withdrew /, since)[0];
+  const parts = found?.line.match(/: (\S+) in (\d+) ms, withdrew (.*)$/);
+  return found && parts
+    ? {
+        at: found.at,
+        outcome: parts[1] as string,
+        ms: Number(parts[2]),
+        withdrew: parts[3] as string,
+      }
+    : undefined;
+}
 
 /**
  * Stop, with F queued in Claude Code: Claude Code runs a Stop hook of 8 s after each turn and reads
@@ -25,8 +49,12 @@ const STOP_HOOK_SECONDS = 8;
  * - restart: the bridge is killed once the cancel is sent and restarted; F is not handed over
  *   again.
  *
- * In each, the bridge's turn ends within 2 s of the press, the view shows "The turn stopped.", F
- * never runs, and the next message works in the same session.
+ * In each, Claude Code's turn ends within 2 s of the press, the view shows "The turn stopped.", F
+ * never runs, and the next message works in the same session. With F handed over, the bridge
+ * answers stopped only on Claude Code's own lines that end the step it stopped, held or acted on,
+ * so its answer line, read as S6 reads it, shows that end; so does its turns watch, but a stalled
+ * store or a held rewrite keeps the bridge's loop, and with it that watch, from the end until the
+ * row ends the fault, so a report after that shows the row's release, not Claude Code's turn.
  */
 async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> {
   const { session, view } = await ctx.anchored({
@@ -34,8 +62,7 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
     ...(variant === "rewrite"
       ? {
           seam: {
-            name: "rewrite: each sync of a rewrite of the journal is held from just before the press until after it; a rewrite every 4 appends",
-            rewriteEvery: 4,
+            name: "rewrite: a rewrite of the journal the seam bridge starts just before the press, its sync held until after the Stop's answer",
           },
         }
       : {}),
@@ -68,7 +95,27 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
     premise
   );
   if (variant === "stall") ctx.store.set("stall");
-  if (variant === "rewrite") await session.seamMode("rewrite", "hold");
+  if (variant === "rewrite") {
+    const asked = Date.now();
+    const seamsFile = join(session.seamDir, "seams.jsonl");
+    await session.seamMode("rewrite", "hold");
+    const rewriting = await waitFor(
+      "the rewrite of the journal to reach its held sync",
+      () =>
+        jsonLines(seamsFile).find(
+          (event) =>
+            event.event === "sync_held" && event.seam === "rewrite" && Number(event.at_ms) >= asked
+        ),
+      10_000
+    ).catch(() => undefined);
+    ctx.facts.rewriting = rewriting;
+    if (!rewriting) await session.seamMode("rewrite", "pass");
+    check(
+      rewriting !== undefined,
+      "a rewrite of the journal is in progress at the press, its sync held",
+      jsonLines(seamsFile).filter((event) => Number(event.at_ms) >= asked)
+    );
+  }
   await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
   const stopPromise = view.stop();
   const pressedAt = Date.now();
@@ -92,18 +139,24 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
       10_000
     )
     .catch(() => undefined);
-  const turnEnded = turns.find((report) => !report.running && report.at >= pressedAt)?.at;
   const log = {
     durable: session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
     pending: session.lines(/stop \S+ presses with the records of its turn pending/, pressedAt)[0]
       ?.at,
     cancel: session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0]
       ?.at,
-    answer: session.lines(/stop \S+ of turn \S+: \w+ in \d+ ms, withdrew/, pressedAt)[0]?.line,
   };
+  const faultEndedAt = variant === "stall" || variant === "rewrite" ? Date.now() : undefined;
   if (variant === "stall") ctx.store.set("pass");
   if (variant === "rewrite") await session.seamMode("rewrite", "pass");
   await sleep(30_000);
+  const answer = bridgeAnswer(session, pressedAt);
+  const turnEnded = turns.find(
+    (report) =>
+      !report.running &&
+      report.at >= pressedAt &&
+      (faultEndedAt === undefined || report.at < faultEndedAt)
+  )?.at;
   const attempt = await ctx.dispatch.latest(sentF.id);
   const row = await view.rowOf(sentF.id);
   const ran = {
@@ -122,8 +175,10 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   const named = Array.isArray(listed) && listed.includes(sentF.id);
   ctx.facts.stop = stop;
   ctx.facts.log = log;
+  ctx.facts.answer = answer;
   ctx.facts.pressedAt = pressedAt;
   ctx.facts.restartedAt = restartedAt;
+  ctx.facts.faultEndedAt = faultEndedAt;
   ctx.facts.turnEnded = turnEnded;
   ctx.facts.outcomeText = outcomeText;
   ctx.facts.attempt = attempt;
@@ -168,12 +223,16 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   if (variant === "restart") {
     check(ran.handovers === 1, "after the restart F is not handed over again", ran);
   }
+  const shown = [answer?.outcome === "stopped" ? answer.at : undefined, turnEnded].filter(
+    (at): at is number => at !== undefined
+  );
+  const claudeEnded = shown.length > 0 ? Math.min(...shown) : undefined;
   // The restart variant's bridge, and Claude Code's turn with it, ends at the kill.
-  const endedAt = variant === "restart" ? (restartedAt ?? turnEnded) : turnEnded;
+  const endedAt = variant === "restart" ? (restartedAt ?? claudeEnded) : claudeEnded;
   check(
     endedAt !== undefined && endedAt - pressedAt <= 2_000,
-    "the bridge's turn ends within 2 s of the press",
-    { pressedAt, turnEnded, restartedAt }
+    "Claude Code's turn ends within 2 s of the press",
+    { pressedAt, answer, turnEnded, faultEndedAt, restartedAt }
   );
   check(outcomeText !== undefined, 'the view shows "The turn stopped."', {
     shown: await view.stopOutcome(),
@@ -206,7 +265,7 @@ export async function stopRestart(ctx: RowContext): Promise<void> {
  *  line, and what the view says of the press. */
 interface FrozenStop {
   stop: Awaited<ReturnType<LiveView["stop"]>>;
-  answer: { at: number; outcome: string; ms: number; withdrew: string } | undefined;
+  answer: BridgeAnswer | undefined;
   gaveBack: string | undefined;
   outcome: string | null;
 }
@@ -220,21 +279,7 @@ async function frozenStop(session: Session, view: LiveView, name: string): Promi
     const stop = await view.stop();
     const answer = await waitFor(
       "the bridge's answer to the Stop",
-      () => {
-        const found = session.lines(
-          /stop \S+ of turn \S+: \S+ in \d+ ms, withdrew /,
-          stop.pressedAt
-        )[0];
-        const parts = found?.line.match(/: (\S+) in (\d+) ms, withdrew (.*)$/);
-        return found && parts
-          ? {
-              at: found.at,
-              outcome: parts[1] as string,
-              ms: Number(parts[2]),
-              withdrew: parts[3] as string,
-            }
-          : undefined;
-      },
+      () => bridgeAnswer(session, stop.pressedAt),
       30_000,
       100
     ).catch(() => undefined);

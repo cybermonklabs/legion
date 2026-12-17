@@ -455,6 +455,7 @@ const CONTROLS: Record<string, string[]> = {
   "rows-hold-every-take": ["load-never-written"],
   "stop-interrupt-before-records": ["stop-writable", "stop-restart"],
   "stop-no-press-bound": ["stop-stall", "stop-rewrite"],
+  "rewrite-not-started": ["stop-rewrite"],
   "recovery-reads-nothing": ["transcript-survives"],
   "started-frame-bounded": ["held-started-no-bound"],
   "record-line-missing": ["held-record-unsaved"],
