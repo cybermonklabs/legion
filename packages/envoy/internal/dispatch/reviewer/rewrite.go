@@ -33,7 +33,7 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 		return Rewritten{}, err
 	}
 	var rewritten Rewritten
-	reply, c, err := call[Text](ctx, m, PurposeRewrite, p.system, p.input, rewriteSchema(record.Text.Kind), nil)
+	reply, c, err := call[Text](ctx, m, PurposeRewrite, p, rewriteSchema(record.Text.Kind), nil)
 	rewritten.Calls = append(rewritten.Calls, c)
 	if err != nil {
 		return rewritten, err

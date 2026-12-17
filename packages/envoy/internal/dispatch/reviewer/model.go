@@ -108,21 +108,21 @@ func (e *ModelError) Error() string {
 
 func (e *ModelError) Unwrap() error { return e.Err }
 
-// call makes one model call for purpose: system as the system prompt, input as the one user
-// message, and a reply that must be one object of schema, decoded as T, which usable may still
-// refuse with a detail ("" for a reply it can use; nil refuses none). A reply that is not such an
-// object, or that usable refuses, is FaultMalformed, and the call asks again, callTries tries in
-// all; so does a try whose stream broke with no error status (FaultProviderError with Status 0,
-// such as an Anthropic stream a proxy ended before its message_stop). Every try waits for the
-// pacer first, charged with the prompt's estimated tokens and the whole reply's bound, so every
-// try is paid for, and settles that charge to the tokens the provider reported it used, where the
-// provider reported them. Every try runs inside the call's one time bound (Model.Timeout, and
-// ctx's own deadline where it is sooner): a try that cannot start inside it is not made, and the
-// call ends on the fault of the try before it. So a retry never makes a call last longer. The
-// bound runs on the model's clock, and each try is given it as a moment as well as through ctx,
-// since a deadline context on a fake clock reports no deadline. Every failure is a *ModelError,
-// and the Call holds every try made.
-func call[T any](ctx context.Context, m Model, purpose, system, input string, schema json.RawMessage, usable func(T) string) (T, Call, error) {
+// call makes one model call for purpose: p's system prompt, p's user message in the two parts its
+// cut makes (prepared.messages), and a reply that must be one object of schema, decoded as T,
+// which usable may still refuse with a detail ("" for a reply it can use; nil refuses none). A
+// reply that is not such an object, or that usable refuses, is FaultMalformed, and the call asks
+// again, callTries tries in all; so does a try whose stream broke with no error status
+// (FaultProviderError with Status 0, such as an Anthropic stream a proxy ended before its
+// message_stop). Every try waits for the pacer first, charged with the prompt's estimated tokens
+// and the whole reply's bound, so every try is paid for, and settles that charge to the tokens the
+// provider reported it used, where the provider reported them. Every try runs inside the call's
+// one time bound (Model.Timeout, and ctx's own deadline where it is sooner): a try that cannot
+// start inside it is not made, and the call ends on the fault of the try before it. So a retry
+// never makes a call last longer. The bound runs on the model's clock, and each try is given it as
+// a moment as well as through ctx, since a deadline context on a fake clock reports no deadline.
+// Every failure is a *ModelError, and the Call holds every try made.
+func call[T any](ctx context.Context, m Model, purpose string, p prepared, schema json.RawMessage, usable func(T) string) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
 	clk := m.clock()
@@ -134,7 +134,7 @@ func call[T any](ctx context.Context, m Model, purpose, system, input string, sc
 		if last != nil && ctx.Err() != nil {
 			break
 		}
-		value, made, err := m.try(ctx, deadline, &c, system, input, schema)
+		value, made, err := m.try(ctx, deadline, &c, p, schema)
 		switch {
 		case !made && last != nil:
 			return none, c, last
@@ -170,11 +170,11 @@ func call[T any](ctx context.Context, m Model, purpose, system, input string, sc
 // broke, since what the try used is then unknown. made is false where no try was made, because
 // the pacer could not serve it inside the call's bound or the bound was spent; the error then says
 // so, and a reservation the pacer served for a try never sent is settled to nothing.
-func (m Model) try(ctx context.Context, deadline time.Time, c *Call, system, input string, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
+func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
 	if m.Pace != nil {
-		reservation, err = m.Pace.ReserveBy(ctx, deadline, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
+		reservation, err = m.Pace.ReserveBy(ctx, deadline, utf8.RuneCountInString(p.system)+utf8.RuneCountInString(p.input), output)
 		if err != nil {
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {
@@ -195,11 +195,12 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, system, inp
 	}
 	c.Attempts++
 	started := clk.Now()
+	history, input := p.messages()
 	result, err := agentloop.Run(ctx, agentloop.Request{
 		Model:   m.Model,
-		System:  system,
-		Input:   []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}},
-		NoCache: true,
+		System:  p.system,
+		History: history,
+		Input:   input,
 		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
 		Final:   schema,
 		Clock:   clk,
@@ -220,6 +221,20 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, system, inp
 		return nil, true, &ModelError{Purpose: c.Purpose, Fault: result.Fault, Detail: result.Detail, Status: result.Status}
 	}
 	return result.Value, true, nil
+}
+
+// messages are p's user message as a call sends it: the part before the cut as the history, whose
+// end agentloop marks for the prompt cache, and the rest as the new message. Where nothing follows
+// the cut, the whole message is the new message, which agentloop marks too: a message of no text is
+// none a provider takes.
+func (p prepared) messages() (history, input []agentloop.Message) {
+	text := func(s string) []agentloop.Message {
+		return []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: s}}}}
+	}
+	if p.cut >= len(p.input) {
+		return nil, text(p.input)
+	}
+	return text(p.input[:p.cut]), text(p.input[p.cut:])
 }
 
 // plus is two usages added, as agentloop adds a run's calls: the sum is metered where either

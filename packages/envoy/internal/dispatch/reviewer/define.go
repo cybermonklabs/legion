@@ -52,7 +52,7 @@ func Define(ctx context.Context, m Model, rules []RuleSet, record Record, words 
 	if err != nil {
 		return Defined{}, err
 	}
-	reply, c, err := call(ctx, m, PurposeDefine, p.system, p.input, defineSchema, func(reply defineReply) string {
+	reply, c, err := call(ctx, m, PurposeDefine, p, defineSchema, func(reply defineReply) string {
 		if len(reply.Definitions) == 0 {
 			return "the reply defines none of the words"
 		}

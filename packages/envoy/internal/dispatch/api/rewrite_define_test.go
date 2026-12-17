@@ -296,15 +296,17 @@ func keptRewrite(t *testing.T) string {
 
 // rewriteRigOptions are what a rig is built with beside its defaults: the server's clock (nil is
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
-// model group's deployment, its model id ("" is standInModel's reviewer), the share of the
-// deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
-// stand-in's rules before its defaults, the model the provider says served each reply (""
-// is the deployment the request names, as the stand-in answers; else servedAs), and where the
-// server writes its lines (nil is the default logger) with the commit it says it was built from.
+// model group's deployment, its model id ("" is standInModel's reviewer), whether it speaks
+// Anthropic Messages rather than Chat Completions, the share of the deployment's pacer the model
+// group calls through (nil paces nothing) with its call bound, the stand-in's rules before its
+// defaults, the model the provider says served each reply ("" is the deployment the request
+// names, as the stand-in answers; else servedAs), and where the server writes its lines (nil is
+// the default logger) with the commit it says it was built from.
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
 	deployment  string
+	anthropic   bool
 	pace        *modelpace.Caller
 	timeout     time.Duration
 	rules       []modeltest.Rule
@@ -332,6 +334,9 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	group := standInModel(stand.URL)
 	if options.deployment != "" {
 		group.Model.ID = options.deployment
+	}
+	if options.anthropic {
+		group.Model.Endpoint.Kind = agentloop.AnthropicMessages
 	}
 	if options.served != "" {
 		group.Model.Endpoint.BaseURL = servedAs(t, stand.URL, group.Model.ID, options.served)
@@ -2079,6 +2084,58 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 		select count(*) from word_questions where source = 'define' and person = 'alice' and words = '{store}'
 			and project = 'RWD' and verdict = 'asks_word_meaning' and text_key = 'define:' || $1`, defined.ID); recorded != 1 {
 		t.Fatalf("%d word_questions rows of the Define use, want 1 with source define", recorded)
+	}
+}
+
+// Two Defines by one person on two words of one ask send the same cached part: the second Define's
+// reader words hold the first's use, after the cut, and the two requests' bodies are the same up
+// to their first cache mark, with the same system prompt, so the second reads from the prompt
+// cache what the first wrote to it.
+func TestTwoDefinesByOnePersonSendTheSameCachedPart(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{anthropic: true})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
+	rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"node"}})
+	var bodies [][]byte
+	for _, request := range rig.stand.Requests() {
+		if strings.Contains(request.Text, defineMarker) {
+			bodies = append(bodies, request.Body)
+		}
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("the stand-in got %d Define requests, want 2", len(bodies))
+	}
+	type sent struct {
+		System   json.RawMessage `json:"system"`
+		Messages []struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	var first, second sent
+	for i, into := range []*sent{&first, &second} {
+		if err := json.Unmarshal(bodies[i], into); err != nil {
+			t.Fatalf("read Define request %d: %v", i+1, err)
+		}
+		if len(into.Messages) != 1 || len(into.Messages[0].Content) != 2 {
+			t.Fatalf("Define request %d's messages = %+v, want one user turn of the input's two parts", i+1, into.Messages)
+		}
+	}
+	if !bytes.Equal(first.System, second.System) {
+		t.Errorf("the two Defines' system prompts differ:\n%s\n%s", first.System, second.System)
+	}
+	// The second Define asks of "node", so its "- store" is the reader's word the first one's use
+	// recorded.
+	stable, rest := second.Messages[0].Content[0].Text, second.Messages[0].Content[1].Text
+	if !strings.Contains(stable, "We spin up the node.") || strings.Contains(stable, "- store") || !strings.Contains(rest, "- store") {
+		t.Errorf("the second Define's parts:\n%s\n---\n%s\nwant the ask's text in the first and the first Define's word among the reader's words in the second", stable, rest)
+	}
+	mark := []byte(`"cache_control"`)
+	one, two := bytes.Index(bodies[0], mark), bytes.Index(bodies[1], mark)
+	if one < 0 || two < 0 || !bytes.Equal(bodies[0][:one], bodies[1][:two]) {
+		t.Errorf("the two Define requests differ before their first cache mark (at %d and %d):\n%s\n---\n%s", one, two, bodies[0][:max(one, 0)], bodies[1][:max(two, 0)])
 	}
 }
 
