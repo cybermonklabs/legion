@@ -19,7 +19,6 @@ import { ASK_GLUE, askGlue } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
   dispatchIssue,
-  repositoryParser,
   send,
   servedCheckout,
   servedParser,
@@ -27,6 +26,7 @@ import {
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { withGoOverlay } from "./go-overlay";
 import { ReplayWrites } from "./replay-writes";
+import { repositoryParser } from "./repository-parser";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 /** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one

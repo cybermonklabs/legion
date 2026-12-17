@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -64,15 +64,9 @@ import {
   WRITTEN_ASK_GLUE,
   writtenAskGlue,
 } from "./dispatch-blocks-glue";
-import {
-  capturedAnswer,
-  checkoutServed,
-  dispatchIssue,
-  parserCheckoutKey,
-  repositoryParser,
-  send,
-} from "./dispatch-fixtures";
+import { capturedAnswer, checkoutServed, dispatchIssue, send } from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
+import { parserCheckoutKey, repositoryParser, startRepositoryParser } from "./repository-parser";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
@@ -84,8 +78,15 @@ const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
 const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
 /** The tests' parser, built from this repository's envoy module, or opened where a build is kept
- *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
-const built = repositoryParser();
+ *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser): the file's load starts
+ *  its build, and this file's beforeAll opens it, or waits for it, under one PARSER_BUILD allowance. */
+let built: DispatchBlocks;
+startRepositoryParser();
+beforeAll(
+  ...rowWithLimit(() => {
+    built = repositoryParser();
+  }, PARSER_BUILD)
+);
 
 /** Git as the served-checkout rows run it in `cwd`: hooks off, file transport only, and a fixture
  *  identity for the planted commits. Its trimmed output, after a zero exit. */

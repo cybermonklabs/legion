@@ -8,13 +8,14 @@ import type { Server } from "bun";
 import { z } from "zod";
 import type { DispatchBlocks } from "./dispatch-blocks";
 import { captureDispatch } from "./dispatch-capture";
-import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import { builtParserCheck, dispatchIssue } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
+import { repositoryParser } from "./repository-parser";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 /** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one

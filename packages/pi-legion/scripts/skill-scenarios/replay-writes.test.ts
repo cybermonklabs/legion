@@ -33,13 +33,7 @@ import {
   ParserFailed,
   type ParserRefusal,
 } from "./dispatch-blocks";
-import {
-  capturedAnswer,
-  repositoryParser,
-  type Sent,
-  send,
-  servedParser,
-} from "./dispatch-fixtures";
+import { capturedAnswer, type Sent, send, servedParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { newestPlans, type OwnerCasesEvidence } from "./owner-cases";
 import {
@@ -55,6 +49,7 @@ import { OWNER_CASES_ITEMS } from "./owner-cases-items";
 import { shellWord } from "./rebuild";
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
+import { repositoryParser } from "./repository-parser";
 import { OWNER_CASES } from "./run-names";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
@@ -63,7 +58,8 @@ const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 const servedDirectory = temporaryDirectory("skill-scenarios-replay-writes-served");
 
 /** The replay's Dispatch parser's build in these tests: dispatch-blocks.go built once, from this
- *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser). */
+ *  repository's packages/envoy at its commit (repository-parser.ts repositoryParser). The fixtures
+ *  below hold the schema it embeds, so the file waits for it as it loads. */
 const parser = repositoryParser();
 // The served build inserts beside the document-level list; the current build inserts inside its
 // anchor's list item. Each era row opens its build under its own guard. A filtered run that selects

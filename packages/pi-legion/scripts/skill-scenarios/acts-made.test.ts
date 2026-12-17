@@ -1,15 +1,22 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { repositoryParser, storedTextFor } from "./dispatch-fixtures";
+import { storedTextFor } from "./dispatch-fixtures";
 import type { AnsweredWriteLine } from "./owner-cases-contracts";
+import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { planOf } from "./scored-run-fixtures";
-import { SCRIPT_RUN } from "./test-limit";
+import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN } from "./test-limit";
 
-// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
-repositoryParser();
+// Every row stores a plan through the tests' parser: this hook opens its build, or waits for it,
+// under one PARSER_BUILD allowance, and the file's load only starts it.
+startRepositoryParser();
+beforeAll(
+  ...rowWithLimit(() => {
+    repositoryParser();
+  }, PARSER_BUILD)
+);
 
 const script = path.join(import.meta.dir, "acts-made.ts");
 const fresh = temporaryDirectories("acts-made");

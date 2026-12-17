@@ -4,7 +4,7 @@
 // score.ts scores it. Each row runs rig.sh's own functions, owner-cases-run.ts, score.ts, the
 // dispatch CLI or scored-job.sh as real processes, with stand-ins for the label's composer and the
 // RPC session alone, or, in the whole run, a script in place of the owner's session.
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -24,14 +24,9 @@ import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { BLOCK_SCHEMA_FILE, blockSchemaRead } from "./block-schema";
 import { PROJECT, post, REPO, refused, register, withStandin } from "./daemon-standin-harness";
 import type { LaunchRole } from "./deployment-roles";
+import type { DispatchBlocks } from "./dispatch-blocks";
 import { environmentOf } from "./dispatch-blocks-environment";
-import {
-  capturedAnswer,
-  dispatchIssue,
-  parserProgramFor,
-  plansPath,
-  repositoryParser,
-} from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, parserProgramFor, plansPath } from "./dispatch-fixtures";
 import { checkLabelPlan } from "./label-features";
 import {
   type OwnerCase,
@@ -50,6 +45,7 @@ import {
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { takePlans } from "./owner-cases-run";
+import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
 import {
@@ -58,7 +54,7 @@ import {
   RunRow,
   WorldRequest,
 } from "./scored-runs-contracts";
-import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+import { PARSER_BUILD, RIG_STEP, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const SCENARIO_ROW_GUARD_MS = 300_000;
 
@@ -74,8 +70,10 @@ function guardedScenario(name: string, run: () => void | Promise<void>): void {
   );
 }
 
-// Parser builds and waits for their lock happen at module load, outside any row's guard.
-const parser = repositoryParser();
+// The tests' parser serves only the describes "owner-cases-run.ts" and "an owner-cases run,
+// scored", whose beforeAll each opens its build, or waits for it, under one PARSER_BUILD
+// allowance: the rig.sh rows before them run while it builds.
+startRepositoryParser();
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
 /** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
@@ -2152,6 +2150,13 @@ describe("launch_rpc's directory and session", () => {
 });
 
 describe("owner-cases-run.ts", () => {
+  let parser: DispatchBlocks;
+  beforeAll(
+    ...rowWithLimit(() => {
+      parser = repositoryParser();
+    }, PARSER_BUILD)
+  );
+
   /** Runs the real launcher with a staged bundle, the entry it must match, and its session. */
   function launch(
     origin: { dir: string; commit: string },
@@ -3671,6 +3676,11 @@ describe("the 429s of an owner-cases cell", () => {
 });
 
 describe("an owner-cases run, scored", () => {
+  beforeAll(
+    ...rowWithLimit(() => {
+      repositoryParser();
+    }, PARSER_BUILD)
+  );
   const OWNER = "INFRA-5535";
   const PLANNED = "INFRA-6680";
   const NAME = "owner-cases-infra6680-h-claude-head-1";

@@ -1,24 +1,26 @@
 // The one fact of a case of split, applied where the rig builds the case's world (split-world.ts):
 // the ends of the turn's own blocked_by links become tasks of one plan, an end that stood at the
 // turn's start leaving the world as an issue, an end the turn filed being nowhere in it.
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { blockSchemaRead } from "./block-schema";
-import {
-  capturedAnswer,
-  plansPath,
-  repositoryParser,
-  storedPlanTasks,
-  storedText,
-} from "./dispatch-fixtures";
+import { capturedAnswer, plansPath, storedPlanTasks, storedText } from "./dispatch-fixtures";
 import { type CapturedRead, OwnerCase } from "./owner-cases-contracts";
 import { StagedCase } from "./rebuild-case";
 import { tokenOf } from "./replay-values";
+import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { splitWorld } from "./split-world";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
-// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
-repositoryParser();
+// Rows read the tests' parser's output: this hook opens its build, or waits for it, under one
+// PARSER_BUILD allowance, and the file's load only starts it.
+startRepositoryParser();
+beforeAll(
+  ...rowWithLimit(() => {
+    repositoryParser();
+  }, PARSER_BUILD)
+);
 
 /** The block schema this repository's Dispatch declares, which declares plan_task. */
 const SCHEMA = readFileSync(

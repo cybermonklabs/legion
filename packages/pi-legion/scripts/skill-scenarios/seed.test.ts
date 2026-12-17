@@ -15,22 +15,29 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { repositoryParser, storedText } from "./dispatch-fixtures";
+import { storedText } from "./dispatch-fixtures";
 import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
+import { repositoryParser, startRepositoryParser } from "./repository-parser";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
-import { fileRowLimit } from "./test-limit";
-
-// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
-repositoryParser();
+import { fileRowLimit, PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
 // what they wait for, set before the hooks below.
 setDefaultTimeout(fileRowLimit());
+
+// A row stores a plan through the tests' parser: this hook opens its build, or waits for it, under
+// one PARSER_BUILD allowance, and the file's load only starts it.
+startRepositoryParser();
+beforeAll(
+  ...rowWithLimit(() => {
+    repositoryParser();
+  }, PARSER_BUILD)
+);
 
 // The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
 // bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
