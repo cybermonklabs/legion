@@ -306,6 +306,9 @@ func (p *famClientProxy) recordedAttempts() []famClientAttemptRecord {
 	return slices.Clone(p.attempts)
 }
 
+// famClientForward sends a client's request on to target as the client sent it, and records what
+// it presents in the ledger the windows judge token rows by (identifierRecordPresentation), as a
+// direct send does: a token the client sends through the proxy is one a request presented.
 func famClientForward(ctx context.Context, client *http.Client, target *identifierRoleStack, method, uri string, header http.Header, body []byte) (famClientAnswer, error) {
 	outReq, err := http.NewRequestWithContext(ctx, method, target.Process.url(uri), bytes.NewReader(body))
 	if err != nil {
@@ -318,6 +321,7 @@ func famClientForward(ctx context.Context, client *http.Client, target *identifi
 		}
 	}
 	outReq.Header.Set("Accept-Encoding", "identity")
+	identifierRecordPresentation(outReq.URL.String(), outReq.Header)
 	start := time.Now().UTC().Add(-identifierWindowMargin)
 	resp, err := client.Do(outReq)
 	if err != nil {
