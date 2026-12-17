@@ -32,12 +32,16 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
    -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
    that build that runs the package with no -test.run and hands tests to its parts by a
-   `-test.skip` takes it in that skip. Rule 4 holds the skip to the parts' lists from the other
-   side, so a list dropped from the skip, or a name two lists take, runs once, not twice. A target
-   with no -test.skip runs every test of its package, its parts' too, as a check-states unit's base
-   does by design; a part of another build runs a test again on purpose (pmdoc's tables without
-   inlining, the stamped merge-order tests, a two-build scenario under its tag); and the race build
-   compiles no test of a `//go:build !race` file.
+   `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
+   Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
+   or a name two lists take, runs once, not twice. A part of another build runs a test again on
+   purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
+   under its tag), and the race build compiles no test of a `//go:build !race` file.
+   What rule 5 does not check: a target with no -test.skip runs every test of its package, its
+   parts' too, as a check-states unit's base (model_test, intake_test) does by design, so a skip
+   deleted whole goes unseen; two targets that both run the package with no -test.run are not
+   compared; a tagged wrapper (--tagged) is no part; and a build is read from the target's
+   attributes and every _test.go file of its directory, not its srcs, env, services or data.
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
@@ -444,11 +448,12 @@ def named(pattern: str, have: set) -> list:
 def run_of(test: GoTest) -> tuple:
     """What two targets of one package must share for a test both run to run twice (rule 5): the race
     build, the rest of the build (build_of), and the run's shape: its -test.count, where 1, go
-    test's default, is none; its -test.cpu; and its -test.fuzz, where an empty one fuzzes nothing.
-    A test run ten times, on other GOMAXPROCS values, or fuzzed is another run of it."""
+    test's default, is none; its -test.cpu, where an empty one is go test's default; and its
+    -test.fuzz, where an empty one fuzzes nothing. A test run ten times, on other GOMAXPROCS
+    values, or fuzzed is another run of it."""
     count = flag_value(test.args, "-test.count")
     count = None if count is None or count.strip() == "1" else count.strip()
-    return (test.race, test.build, count, flag_value(test.args, "-test.cpu"),
+    return (test.race, test.build, count, (flag_value(test.args, "-test.cpu") or "").strip() or None,
             flag_value(test.args, "-test.fuzz") or None)
 
 

@@ -435,6 +435,11 @@ run_check fuzz_none
 check "a part whose -test.fuzz is empty fuzzes nothing: exits 1" "$(is "$status" 1)"
 check "names both parts" \
   "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+extra="$(part daemon_group2_test on '^(TestA)$$' -test.cpu=)"$'\n'
+run_check cpu_none
+check "a part whose -test.cpu is empty runs on go test's default: exits 1" "$(is "$status" 1)"
+check "names both parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
 extra="$(RULE_GOTAGS=alpha,beta part daemon_ab_test on '^(TestA)$$')
 $(RULE_GOTAGS=beta,alpha part daemon_ba_test on '^(TestA)$$')"$'\n'
 run_check gotags_order
@@ -442,6 +447,22 @@ check "two parts whose gotags differ only in their order: exits 1" "$(is "$statu
 check "names those two parts" \
   "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_ab_test and $pkg:daemon_ba_test")"
 check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=
+
+echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
+# As record_test and its parts were: the race wrapper's skip takes daemon_group1_test's TestA,
+# and a check-states part runs TestB, which the skip does not take, so TestB runs in both.
+defaults
+extra="$(part daemon_check_states_test on '^(TestB)$$')"$'\n'
+run_check check_states_part
+check "exits 1 while the skip takes the group's TestA and not the check-states part's TestB" "$(is "$status" 1)"
+check "names TestB and the check-states part" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestB, which $pkg:daemon_check_states_test runs by its -test.run in the same build")"
+check "names nothing of the part whose test the skip takes" "$(is "$(grep -c . <<<"$out")" 1)"
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+run_check check_states_part_skipped
+check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
 extra=
 
 echo "case: rule 5 reads the tests each build compiles"

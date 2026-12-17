@@ -148,6 +148,9 @@ go_library(
 # change to the daemon outside this package's data reaches that part alone.
 COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
+# The check-states unit runs these tests, and record_test skips them, so each runs once.
+CHECK_STATES_TESTS = ["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]
+
 go_test(
     name = "record_test",
     timeout = "eternal",  # keep
@@ -325,7 +328,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(COPY_WRITERS),
+        anchored(COPY_WRITERS + CHECK_STATES_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -372,14 +375,14 @@ go_test(
 )
 
 # The check-states job's plain unit (daemon-go/check-states): the store test a check names that
-# job for, under one name at every head. record_test runs it too.
+# job for, under one name at every head.
 # keep
 go_test_part(
     name = "record_check_states_test",
     of = "record_test",
     args = [
         "-test.run",
-        anchored(["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]),
+        anchored(CHECK_STATES_TESTS),
     ],
 )
 
