@@ -420,12 +420,17 @@ func (p searchBM25Path) String() string {
 }
 
 // searchBM25WideShare is the least share of search_items a search's projects must hold for the
-// wide path. On production on 2026-12-17 (dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt)
-// the wide read of INFRA (46.5% of 1.02 million items) took 0.59 to 0.68 s against the narrow
-// read's 1.47 to 2.82 s; of LINUX (22.4%) the two tied, 1.29 to 1.78 s against 1.45 to 1.65 s; and
-// of BET (13.4%), OSSV (9.2%) and AHXV6 (4.4%) the narrow read took as long or less, AHXV6's wide
-// read 5.6 to 17.6 s. A tie reads narrow, whose rows are the read's before the wide path.
-const searchBM25WideShare = 0.30
+// wide path. On production on 2026-12-17, with the wide read's first searchBM25RescoreDepth
+// candidates of each kind scored from their text
+// (dispatch://INFRA-8556/artifact/infra8556-wref-part1-production-txt, parts 1 to 4), the wide
+// read of plain searches of LINUX (22.4% of 1.02 million items), BET (13.4%) and OSSV (9.2%) took
+// 1.07 s at the median and 1.47 s at p90 against the narrow read's 2.58 and 4.75 s, faster in 52
+// of 59, and was at least as exact against a text-scored reference in all but one of 293 per-kind
+// lists (cmd/dispatch/README.md's keyword search section). Of AHXV6 (4.4%) the wide read took 5.6
+// to 17.6 s against the narrow read's 1.0 to 2.3 s
+// (dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt). No project between
+// 4.4% and 9.2% was measured; 8% keeps a margin above 4.4%. A tie reads narrow.
+const searchBM25WideShare = 0.08
 
 // searchBM25ProjectShares is the share of search_items each of the projects $1 names holds, read
 // from the statistics Postgres keeps of search_items.project_key (pg_stats' most common values and
