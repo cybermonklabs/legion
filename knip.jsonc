@@ -197,6 +197,8 @@
         "scripts/skill-scenarios/daemon-standin.ts",
         // scripts/skill-scenarios/dispatch-proxy.test.ts runs it as a process.
         "scripts/skill-scenarios/dispatch-proxy.ts",
+        // :served_parsers's action runs it (scripts/skill-scenarios/served-parsers.sh).
+        "scripts/skill-scenarios/served-parsers.ts",
         // src/host-stop.test.ts runs it as a process.
         "test/host-stop-pane.ts",
         // scripts/e2e/register-gate-basis.sh, at the repository root.
