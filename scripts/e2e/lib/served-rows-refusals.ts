@@ -16,15 +16,12 @@ export async function storeDownAtStart(
 ): Promise<{ session: Session; view: LiveView }> {
   const { session, view } = await ctx.anchored();
   ctx.store.set("down");
-  await session.killBridge();
-  const restartedAt = Date.now();
-  session.launch();
+  const restartedAt = await session.relaunch("bridge");
   await waitFor(
     "the restarted bridge to say its journal cannot be opened",
     () => session.lines(/the journal cannot be opened/, restartedAt).length > 0,
     60_000
   );
-  await session.registered();
   await view.reload();
   return { session, view };
 }
@@ -198,10 +195,7 @@ export async function unrecordedStopped(ctx: RowContext): Promise<void> {
     requests: ctx.provider.reaching(s).length,
     attempt: await ctx.dispatch.latest(sent.id),
   };
-  await session.killBridge();
-  const restartedAt = Date.now();
-  session.launch();
-  await session.registered();
+  const restartedAt = await session.relaunch("bridge");
   await sleep(30_000);
   await view.reload();
   await view.shot("after-restart");
@@ -283,14 +277,12 @@ export async function unrecordedLocalStop(ctx: RowContext): Promise<void> {
   }
   await view.shot("local-stop");
   ctx.provider.release(p);
-  await session.crash();
-  session.launch();
+  const restartedAt = await session.relaunch("crash");
   await waitFor(
     "the restarted bridge to say its journal cannot be opened",
-    () => session.lines(/the journal cannot be opened/, Date.now() - 60_000).length > 0,
+    () => session.lines(/the journal cannot be opened/, restartedAt).length > 0,
     60_000
   ).catch(() => undefined);
-  await session.registered();
   await view.reload();
   for (let i = 0; i < 40; i++) {
     await poll();

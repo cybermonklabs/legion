@@ -32,25 +32,23 @@ async function undrawnDiagnosis(
   };
 }
 
-/** A resume after `kill`, a live Send, and whether the page drew its answer. */
+/** A resume after `kill`, a live Send from the page (reloaded after the new registration, or kept
+ *  open across the restart), and whether the page drew its answer. */
 async function resumeAndSend(
   ctx: RowContext,
   kill: "crash" | "bridge",
+  reload: boolean,
   shot: string
 ): Promise<boolean> {
   const { session, view } = await ctx.anchored();
-  if (kill === "crash") await session.crash();
-  else await session.killBridge();
-  const relaunchedAt = Date.now();
-  session.launch();
-  await session.registered();
+  const relaunchedAt = await session.relaunch(kill);
   const histories: string[] = [];
   const keep = async (response: Response) => {
     if (response.url().includes("/stream/history"))
       histories.push(await response.text().catch(() => ""));
   };
   const live = token("live");
-  await view.reload();
+  if (reload) await view.reload();
   view.page.on("response", keep);
   await view.send(`Answer comparison live Send: reply with ${live}.`);
   const drawn = await ctx.answeredAndDrawn(view, live).catch(() => undefined);
@@ -72,21 +70,32 @@ async function resumeAndSend(
  * fixture is what L1 fails on.
  */
 export async function answerResumePlain(ctx: RowContext): Promise<void> {
-  const drawn = await resumeAndSend(ctx, "crash", "resume-plain");
-  check(drawn, "after a resume with no fixture, the live answer is drawn", ctx.facts);
+  const drawn = await resumeAndSend(ctx, "crash", true, "resume-plain");
+  check(drawn, "after a resume with no fixture, the live answer is drawn", { ...ctx.facts });
 }
 
 /**
  * The resume of a bridge killed alone, with no fixture: Claude Code and claude-envoy end on the
- * bridge's parent-death SIGTERM, on their own time, while the next bridge starts on the session at
- * once; the live Send's answer is drawn all the same.
+ * bridge's parent-death SIGTERM, cleanly and on their own time, while the next bridge starts on
+ * the session at once; a page reloaded once the new claude-envoy has registered draws the live
+ * Send's answer all the same.
  */
 export async function answerResumeOverlap(ctx: RowContext): Promise<void> {
-  const drawn = await resumeAndSend(ctx, "bridge", "resume-overlap");
+  const drawn = await resumeAndSend(ctx, "bridge", true, "resume-overlap");
   check(
     drawn,
-    "after a resume that overlaps the old Claude Code's end, the live answer is drawn",
-    ctx.facts
+    "after a resume that overlaps the old Claude Code's end, a reloaded page draws the live answer",
+    { ...ctx.facts }
+  );
+}
+
+/** As answerResumeOverlap, with the page kept open across the restart, as a person leaves it. */
+export async function answerResumeOverlapOpen(ctx: RowContext): Promise<void> {
+  const drawn = await resumeAndSend(ctx, "bridge", false, "resume-overlap-open");
+  check(
+    drawn,
+    "after a resume that overlaps the old Claude Code's end, a page kept open draws the live answer",
+    { ...ctx.facts }
   );
 }
 
@@ -187,8 +196,9 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
     rows: fixture.length,
     tokens: [i1, i2, i3],
   });
+  const relaunchedAt = Date.now();
   session.launch();
-  await session.registered();
+  await session.registered(120_000, relaunchedAt);
   const histories: string[] = [];
   const keep = async (response: Response) => {
     if (response.url().includes("/stream/history"))

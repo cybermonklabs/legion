@@ -42,9 +42,7 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
       .catch(() => undefined);
   const before = await watch(90_000, "F's row to read taken, its record not saved");
   await view.shot("taken-unsaved");
-  await session.crash();
-  session.launch();
-  await session.registered();
+  await session.relaunch("crash");
   await view.reload();
   await sleep(5000);
   const after = await watch(90_000, "F's row to read taken after the restart");

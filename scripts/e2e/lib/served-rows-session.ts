@@ -644,8 +644,32 @@ export class Session {
     });
   }
 
-  /** Waits until the session reads live at the listener. */
-  async registered(capMs = 120_000): Promise<void> {
+  /**
+   * Kills the session as `kill` says, every process of it at once (`crash`) or the bridge alone
+   * (`bridge`, Claude Code and claude-envoy then ending on its parent-death SIGTERM, on their own
+   * time), starts the next bridge at once, and waits for claude-envoy's registration of the new
+   * bridge: one made after the old claude-envoy has ended. Gives when the next bridge started.
+   */
+  async relaunch(kill: "crash" | "bridge"): Promise<number> {
+    const oldPlugin = this.plugin();
+    if (kill === "crash") await this.crash();
+    else await this.killBridge();
+    const relaunchedAt = Date.now();
+    this.launch();
+    await waitFor(
+      "the old claude-envoy to end",
+      () => !oldPlugin || !alive(oldPlugin),
+      30_000,
+      100
+    );
+    await this.registered(120_000, Date.now());
+    return relaunchedAt;
+  }
+
+  /** Waits until the session reads live at the listener, by a registration at `since` or later
+   *  where `since` is given: an earlier process's registration reads live for the live window
+   *  after that process has ended. */
+  async registered(capMs = 120_000, since = 0): Promise<void> {
     const header = `Bearer ${readFileSync(this.stack.envoyTokenFile, "utf8").trim()}`;
     await waitFor(
       `session ${this.id} to read live at the listener`,
@@ -660,7 +684,8 @@ export class Session {
           }
         ).catch(() => undefined);
         if (!answer?.ok) return false;
-        return field(await answer.json(), "state") === "live";
+        const body = await answer.json();
+        return field(body, "state") === "live" && Number(field(body, "last_seen") ?? 0) >= since;
       },
       capMs,
       250
