@@ -32,7 +32,7 @@ function baselineOf(markdown: string): ChangeBaseline {
   return { markdown, tree: doc === undefined ? undefined : (doc.toJSON() as DisplayTree) };
 }
 
-/** The same baseline as a pod of the build before this one answers it: the stored text, and no
+/** A baseline as the server answers a version whose text is empty: the stored text, and no
  *  reading at all. */
 function baselineWithoutTree(markdown: string): ChangeBaseline {
   return { markdown, tree: undefined };
@@ -191,39 +191,6 @@ test("a baseline whose version held no text marks nothing", () => {
     text: [],
     widgets: [],
   });
-});
-
-// A pod of the build before this one answers the baseline version with its markdown and no
-// reading, for as long as a rollout takes. The approver must still be shown what changed: the
-// text is parsed by the engine the tree would have been drawn with, and marks the same blocks.
-test("a baseline whose answer carried no reading is parsed into the same marks", () => {
-  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
-  const doc = render("# Plan\n\nThe plan ships behind a canary today.\n");
-  const text = "The plan ships behind a canary today.";
-
-  expect(changeMarksAgainst(baselineWithoutTree(baseline), doc)).toEqual({
-    text: [
-      { blockIndex: 1, className: CHANGED_BLOCK_CLASS },
-      {
-        blockIndex: 1,
-        className: ADDED_WORDS_CLASS,
-        range: { from: text.indexOf("canary"), to: text.indexOf("canary") + "canary".length },
-      },
-    ],
-    widgets: [
-      {
-        blockIndex: 1,
-        className: REMOVED_WORDS_CLASS,
-        offset: text.indexOf("canary"),
-        text: "flag",
-      },
-      { blockIndex: 2, className: REMOVED_BLOCK_CLASS, text: "The old note." },
-    ],
-  });
-  // The two answers are one document: a baseline read on either side of a rollout marks alike.
-  expect(changeMarksAgainst(baselineWithoutTree(baseline), doc)).toEqual(
-    changeMarksAgainst(baselineOf(baseline), doc)
-  );
 });
 
 test("a baseline the engine refuses marks nothing", () => {

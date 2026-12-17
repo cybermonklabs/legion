@@ -398,9 +398,9 @@ export const keptStatement = shape.record({
 
 const keptRequest = shape.record({
   anchor: shape.optional(keptAnchor),
-  // Written on every send kept that goes as written: a send of this build other than an edit,
-  // and an edit of a later build that sends edits as written. A record without it is an edit,
-  // or a send the build before this one kept, and goes trimmed (`SentRequest.trimsBody`).
+  // Written on every send kept that goes as written: a send of this build other than an edit. A
+  // record without it is an edit, or a send the build before this one kept, and goes trimmed
+  // (`SentRequest.trimsBody`).
   asWritten: shape.optional(shape.oneOf(true)),
   ask: keptAsk,
   draft: keptDraft,
@@ -471,8 +471,8 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
  *  the body its editor read, its `If-Match` and its block ids beside the edit (`KeptEditSave`).
  *  An edit an older build kept is kept with neither, though its own record is never written again
  *  (`Entry.takenUpFrom`). A send that trims its body - an edit, or a send of the build before this
- *  one - is kept without the mark of one that goes as written (`asWritten`), so the build before
- *  takes it up as the save it made, and it stays trimmed after another reload. */
+ *  one - is kept without the mark of one that goes as written (`asWritten`), so it stays trimmed
+ *  after another reload. */
 function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
   const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
   if (edit === undefined) return { ...request, edit: null };
@@ -501,8 +501,7 @@ const HELD_EDIT_NAME = "comment-body-save";
 
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`): one
  *  without the mark of a send that goes as written is an edit, or the build before's, and goes
- *  trimmed as that build sends it (`SentRequest.trimsBody`); one with it goes as written, an edit
- *  a later build kept so among them. */
+ *  trimmed as that build sends it (`SentRequest.trimsBody`); one with it goes as written. */
 function restoredRequest({
   asWritten,
   draft,

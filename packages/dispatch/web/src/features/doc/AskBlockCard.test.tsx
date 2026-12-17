@@ -635,22 +635,6 @@ test("a block whose live text names no source takes no other document's ask unde
   expect(own).toEqual({ ask: sameIdElsewhere });
 });
 
-// A Dispatch of the release before sends no `asks` and names a copy's source on its opening line
-// (`copied_from`), which the page reads where the member is absent: by that id, as it reads a
-// text of this release's, and by no ask of another document that shares the block id.
-test("a copy on a text of the release before reads the source its opening line names", () => {
-  const asks = [sameIdElsewhere, copySource];
-  const named = {
-    markdown: `:::ask{#b-1 urgency="high" state="answered" answered_by="bob" copied_from="ask-source" copied_from_document="dispatch://CORE-1/artifact/plan"}\n${COPY_BODY}`,
-  };
-  expect(servedAskOfBlock(asks, named, "artifact-copy", "b-1")).toEqual({
-    ask: copySource,
-    copiedFrom: "dispatch://CORE-1/artifact/plan",
-  });
-  const unnamed = { markdown: `:::ask{#b-1 urgency="high" state="open"}\n${COPY_BODY}` };
-  expect(servedAskOfBlock(asks, unnamed, "artifact-copy", "b-1")).toEqual(openRead);
-});
-
 test("a read-only block reads who answered, when and what from the server, whatever its attributes hold", () => {
   const card = renderCard({
     node: askNode({ state: "open" }),

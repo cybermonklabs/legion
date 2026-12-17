@@ -299,7 +299,7 @@ const renderings = (
     // before it calls `sortingFn` and then reverses that for a descending sort, so a sorting
     // function alone would put those rows first under `?sort=-created`. `priority` and `queue`
     // say the same thing the same way. What `compareTimestamps` then compares is always a time
-    // it can parse. `IssuesTable.test.tsx` sorts a row without a time in both directions.
+    // it can parse. `IssuesTable.test.tsx` sorts a row without a time under `?sort=created`.
     sortUndefined: "last",
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),

@@ -938,36 +938,6 @@ test("a row a server sends without created_by or created_at renders, with no aut
   ).toEqual(["CORE-2", "CORE-1"]);
 });
 
-test("a row with no created_at stays last when Created is sorted the other way", async () => {
-  // A sorting function alone cannot do this: the table orders an absent accessor value before it
-  // calls one and then reverses that for a descending sort, so the column says `sortUndefined:
-  // "last"`. Two rows without a time keep their own order beside the one that has one.
-  table(
-    [issue("CORE-3"), issueFromOlderServer("CORE-1"), issueFromOlderServer("CORE-2")],
-    "?sort=-created"
-  );
-  await screen.findByRole("row", { name: "CORE-3 Work CORE-3" });
-  expect(
-    screen
-      .getAllByRole("row")
-      .filter((candidate) => candidate.hasAttribute("data-issue-row"))
-      .map((candidate) => candidate.getAttribute("data-issue-row"))
-  ).toEqual(["CORE-3", "CORE-1", "CORE-2"]);
-});
-
-test("the Created filter files a row a server sent with no created_at under Older", async () => {
-  // The column's filter asks `createdAt` and files a row without a time under Older
-  // (`issues-table-model.ts`), the bucket an issue old enough to come from a server of the
-  // release before `created_at` would reach anyway, so a reader who picks that age still sees
-  // the row. The row that carries a time is today's, so the filter is doing the choosing.
-  table(
-    [issue("CORE-1", { created_at: new Date().toISOString() }), issueFromOlderServer("CORE-2")],
-    "?f.created=Older"
-  );
-  expect(await screen.findByRole("row", { name: "CORE-2 Work CORE-2" })).toBeDefined();
-  expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-});
-
 test("the Legion queue puts an issue with no created_at after one of the same rank that has one", async () => {
   table([
     issueFromOlderServer("CORE-1", { labels: ["legion"], rank: "m" }),

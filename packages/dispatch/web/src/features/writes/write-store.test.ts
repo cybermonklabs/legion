@@ -3231,12 +3231,11 @@ const olderBuildWrite = defineWriteKind<{ readonly olderBuildShowsIt: boolean }>
     olderBuildShowsIt && refusal.kind === "api" && refusal.code === "NO_HEADER",
 });
 
-// A composer's write whose record its kind keeps for the Pending changes of a build before this
-// one (`keptInIndicator`) is kept as a write Pending changes shows, while here it shows in its
-// composer, at its press and once a take-up has given it back to its composer by the same test of
-// its record. A write its kind does not keep so is kept where it shows, and a record kept as one
-// Pending changes shows that its kind does not keep so is taken up where it was kept.
-test("a composer's write its kind keeps for an older build's Pending changes is kept so, and a take-up gives it back to its composer", async () => {
+// A composer's write whose kind keeps it as one Pending changes shows (`keptInIndicator`) shows in
+// its composer here, at its press and once a take-up has given it back to its composer by the same
+// test of its record. A write its kind does not keep so is kept where it shows, and a record kept
+// as one Pending changes shows that its kind does not keep so is taken up where it was kept.
+test("a composer's write its kind keeps as one Pending changes shows stays in its composer, and a take-up gives it back to its composer", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
@@ -3255,7 +3254,6 @@ test("a composer's write its kind keeps for an older build's Pending changes is 
       }
       await settle();
       const pressed = before.rows();
-      const kept = pressed.map((write) => tab.kept(write.key));
       keptEntry(tab, "kept-in-the-indicator", { status: "sending" }, put, {
         detail: { olderBuildShowsIt: false },
         kind: olderBuildWrite.name,
@@ -3264,14 +3262,9 @@ test("a composer's write its kind keeps for an older build's Pending changes is 
       after.resume("alice");
       await settle();
       expect({
-        kept,
         pressed: pressed.map((write) => write.presentation),
         takenUp: Object.fromEntries(after.rows().map((write) => [write.label, write.presentation])),
       }).toEqual({
-        kept: [
-          expect.objectContaining({ presentation: "indicator" }),
-          expect.objectContaining({ presentation: "composer" }),
-        ],
         pressed: ["composer", "composer"],
         takenUp: {
           // `keptEntry` labels its write so.

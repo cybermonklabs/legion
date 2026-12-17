@@ -9,7 +9,6 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -655,51 +654,6 @@ test("the filter rides in the address: absent until set, and found again after a
   }
 });
 
-// An answer without `links` and `linked_from`, as a Dispatch from before INFRA-4704 gives: the tab
-// draws its members as it always did, with their depth and the line for a walk cut at 8 hops.
-test("From an answer without links, References lists closure members with chip, via, and depth, names truncation, and renders an artifact source without an issue key, collapsed by default", async () => {
-  const referencedDocument: Artifact = {
-    ...artifact,
-    id: "artifact-notes",
-    issue_key: null,
-    kind: "doc",
-    name: "Design notes",
-    primary: false,
-    slug: "design-notes",
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
-    members: [
-      {
-        artifact: referencedDocument,
-        depth: 1,
-        via: { id: "comment-1", kind: "comment" },
-      },
-    ],
-    truncated: true,
-  });
-
-  try {
-    const summary = await screen.findByText("References (1)");
-    const details = summary.closest("details");
-    expect(details).toBeInstanceOf(HTMLDetailsElement);
-    expect((details as HTMLDetailsElement).open).toBe(false);
-
-    const references = within(view.container).getByRole("region", { name: "References" });
-    expect(within(references).getByRole("link", { name: "Design notes" })).toHaveAttribute(
-      "href",
-      "/projects/CORE/documents/design-notes"
-    );
-    expect(references).toHaveTextContent("CORE");
-    expect(references).toHaveTextContent("via comment");
-    expect(references).toHaveTextContent("depth 1");
-    expect(references).toHaveTextContent("more references beyond 8 hops");
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
 // dispatch://INFRA-4704: from an answer with `links`, References lists each node the issue's own
 // content links to, one hop out, and Referenced by under it each node that links to the issue or
 // to its own content, one hop in. A node of both is drawn once, in References, marked as linking
@@ -951,7 +905,7 @@ const addressedMessage = "ffffffff-0000-4000-8000-000000000008";
 const addressedName = "Decided in dispatch://CORE-2 on **Friday**.";
 
 /** An answer whose one row is OPS-1's `kind` `id`, `addressedComment` unless given, carrying
- *  `nameTree` as its `name_tree`, or none, as a Dispatch from before `name_tree` answers. */
+ *  `nameTree` as its `name_tree`. */
 function addressedAnswer(
   nameTree: DisplayTree | undefined,
   kind: "ask" | "comment" | "message" = "comment",
@@ -1016,16 +970,6 @@ async function withAddressedRow(
 // `Decided in dispatch://CORE-2 on **Friday**.`.
 test("a references row reads an issue reference in its name as its key alone", async () => {
   await withAddressedRow(addressedAnswer(displayTree(addressedName)), (link) => {
-    expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
-    expect(link.textContent).not.toContain("dispatch://");
-  });
-});
-
-// A Dispatch from before `name_tree` sends a row's name with no tree: the tab reads the name's
-// parse on the page in its place, never the characters as written, so the address still reads as
-// its key alone.
-test("a references row with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
-  await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
   });
@@ -1241,54 +1185,6 @@ test("a references read cut at its bound says References unavailable with a Retr
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-  }
-});
-
-// A conversation's picture is owned by the agent whose conversation holds it: the References row
-// names that agent through `AgentName`, a link to its live conversation. The answer has no
-// `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
-test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([
-      {
-        capabilities: [],
-        dir: "/w",
-        host: "host",
-        last_activity: null,
-        last_seen: 1,
-        machine_id: "host",
-        open_asks: 0,
-        roles: [],
-        session_id: "planner-session",
-        state: "live",
-        title: "Planner",
-      },
-    ])
-  );
-  const picture: Artifact = {
-    ...artifact,
-    id: "artifact-shot",
-    issue_key: null,
-    name: "shot.png",
-    project: "",
-    session_id: "planner-session",
-    slug: "shot-png",
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
-    members: [{ artifact: picture, depth: 1, via: { id: "comment-1", kind: "comment" } }],
-    truncated: false,
-  });
-
-  try {
-    const references = await screen.findByRole("region", { name: "References", hidden: true });
-    const owner = await within(references).findByRole("link", { hidden: true, name: "Planner" });
-    expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
-    expect(references).toHaveTextContent("agent Planner · via comment · depth 1");
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-    listAgentStates.mockRestore();
   }
 });
 

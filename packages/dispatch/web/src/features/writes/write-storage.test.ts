@@ -316,8 +316,7 @@ test("unknown outcome: a write a reload interrupted after its request went out c
 // The key's lifetime runs while a refusal is kept: a write the reader stopped at hour 1, or one a
 // reload interrupted then, and a page loads at hour 25 comes back expired, since Dispatch has
 // forgotten its key meanwhile and a Retry of it is a new write. Nothing of that is in the entry -
-// the kind kept is still `stopped` or `interrupted`, so an older release reads every entry this
-// one writes - it is read from the key.
+// the kind kept is still `stopped` or `interrupted` - it is read from the key.
 test("a write kept without a verdict comes back expired once its key has run out", () => {
   for (const kept of [
     keptRefusal(new SendStoppedError()),

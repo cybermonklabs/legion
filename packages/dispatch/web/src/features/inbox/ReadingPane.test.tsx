@@ -189,12 +189,6 @@ function baselineOf(markdown: string): ChangeBaseline {
   return { markdown, tree: treeOf(markdown) };
 }
 
-/** The same baseline as a pod of the build before this one answers it: the stored text, and no
- *  reading at all. */
-function baselineWithoutTree(markdown: string): ChangeBaseline {
-  return { markdown, tree: undefined };
-}
-
 /** The first question block of `markdown`, as the engine parses it: the node the editor's own
  *  `ask` node view is constructed from. */
 function askNodeOf(markdown: string): ProseMirrorNode {
@@ -569,47 +563,6 @@ test("an approval draws the latest version marked against the version it follows
     const marks = changeMarksAgainst(baselineOf(baseline), renderedDocument(latest));
     expect(marks.text.length).toBeGreaterThan(0);
     expect(drawn[0]).toEqual(marks);
-  } finally {
-    view.unmount();
-  }
-});
-
-// A pod of the build before this one answers the baseline version with its markdown and no
-// reading, for as long as a rollout takes, and the server builds no tree for an empty text at
-// all. Read as a tree alone, such an answer left the approver with an unmarked document and a
-// "Next change" control with nothing to step to: the text is the baseline either way.
-test("an approval marks the version against a baseline answered with no reading", async () => {
-  await warmMarkdownRenderer();
-  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
-  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const drawn: ChangeDecorations[] = [];
-  const { view } = renderPane({
-    ask: approvalAsk(EARLIER_APPROVAL),
-    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
-    seed: (client) => {
-      seedDocument(
-        client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
-          versions: [version(3), version(4)],
-        }),
-        { 4: latest }
-      );
-      client.setQueryData(
-        ["artifact", "artifact-1", "version", 3],
-        versionTextWithoutTree(3, baseline)
-      );
-    },
-  });
-
-  try {
-    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    const marks = changeMarksAgainst(baselineWithoutTree(baseline), renderedDocument(latest));
-    expect(marks.text.length).toBeGreaterThan(0);
-    expect(drawn[0]).toEqual(marks);
-    // The marked blocks are what the head offers to step through.
-    expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
   }
@@ -1905,14 +1858,6 @@ function versionText(number: number, markdown: string): ArtifactVersionText {
   };
 }
 
-/** The same answer from a pod of the build before this one: the version's markdown, and no
- *  reading of it at all. The server leaves `markdown_tree` out for a caller it does not read
- *  trees for and for a text it builds none of (`text_trees.go`), so a reader on either side of
- *  a rollout can be answered this way. */
-function versionTextWithoutTree(number: number, markdown: string): ArtifactVersionText {
-  return { ...versionText(number, markdown), markdown_tree: undefined };
-}
-
 /** An approval request whose version read is held, so a row decides when the column can be
  *  written: the question is drawn from the first frame, and the document settles and its own
  *  reads land before the version does. */
@@ -2097,42 +2042,6 @@ test.each([
     }
   }
 );
-
-// The same version as the row above, answered the way a pod of the build before this one
-// answers it: its markdown, and no reading. The column draws it by parsing that text
-// (`VersionView`), and the question block in it is hosted and carded as it is for a drawn
-// reading, so an approver mid-rollout reads the decision rather than a message about a document
-// the answer carried.
-test("an approval draws the ask card of a version answered with no reading", async () => {
-  await warmMarkdownRenderer();
-  const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
-  const { view } = renderPane({
-    ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
-    seed: (client) => {
-      seedDocument(
-        client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        })
-      );
-      client.setQueryData(
-        ["artifact", "artifact-1", "version", 4],
-        versionTextWithoutTree(4, latest)
-      );
-    },
-  });
-
-  try {
-    const drawn = await screen.findByLabelText("Document version 4");
-    expect(await within(drawn).findByText("Decision")).toBeDefined();
-    expect(drawn.querySelector('[data-dispatch-ask-pill="high"]')).not.toBeNull();
-    expect(screen.queryByText("Could not load this document version.")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
 // for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it

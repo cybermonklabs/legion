@@ -109,14 +109,12 @@ const TEXT_DRAFTS: DraftKind<string> = {
  * reload keeps and closing the tab drops, as the held sends are kept (`write-storage.ts`). Each
  * draft is one entry, `dispatch.draft:<store>:<key>`, in one versioned format: the words the
  * store keeps the draft as (`DraftKind.kept`), any fields its kind keeps beside them
- * (`DraftKind.fields`), and the login of the person who typed it. The version stays 1 while a
- * field is added, so two builds a rolling release runs at once each read what the other kept: a
- * build reads the words of an entry the other kept, and a field it does not know is left. A store
- * reads its entries back only for that person, at the first sign-in it is told of, and drops
- * each entry of another person's, of another format, or that holds no draft; a sign-out drops
- * every entry that names the person who signed out, of whatever format. No store reads the
- * entries of a store name that is none of `STORE_NAMES`, so the first store to load over a tab's
- * storage drops those.
+ * (`DraftKind.fields`), and the login of the person who typed it. A store reads the words of an
+ * entry beside any field it does not know, and ignores that field. A store reads its entries back
+ * only for that person, at the first sign-in it is told of, and drops each entry of another
+ * person's, of another format, or that holds no draft; a sign-out drops every entry that names
+ * the person who signed out, of whatever format. No store reads the entries of a store name that
+ * is none of `STORE_NAMES`, so the first store to load over a tab's storage drops those.
  */
 const ENTRY_PREFIX = "dispatch.draft:";
 

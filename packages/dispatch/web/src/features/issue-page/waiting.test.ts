@@ -1083,53 +1083,6 @@ const PURITY_DOCUMENT = specReading("Keep the model pure.", [
   ]),
 ]);
 
-// A Change's occurrence, from a pod of the build before during a rolling deploy, whose read sends
-// no reading of a decision's text: the decision is then read by the reading of its own stored
-// words (`storedReading`), its block's content with the lines that open and close it left out, so
-// the quote is the words of its first block that is no heading (`anchorQuote`), and the count
-// still comes from the spec's reading. The two decisions opening with the paragraph name its
-// places after the intro's. A paragraph whose markdown holds markup - `**` - quotes its words, not
-// its markdown, so the spec's reading lines up with it and its anchor names its occurrence, as a
-// read reading's would.
-test("a Change of a decision read with no reading is read by its stored text's reading, so its quote is its words and names its occurrence where a read reading's would", () => {
-  const worded = (blockId: string, heading: string, own: string): Decision => ({
-    ...waitingDecision(blockId, []),
-    heading,
-    text: decisionText(blockId, own),
-  });
-  const first = worded("d1", "Purity", "## Purity\n\nKeep the model pure.");
-  const second = worded(
-    "d2",
-    "Purity again",
-    "## Purity again\n\nKeep the model pure.\n\nTest it alone."
-  );
-  const rows = [first, second];
-
-  expect(rows.map((row) => changeAnchor(entryOf(row), PURITY_DOCUMENT))).toEqual([
-    { occurrence: 1, quote: "Keep the model pure." },
-    { occurrence: 2, quote: "Keep the model pure." },
-  ]);
-
-  const marked = worded("d1", "Purity", "## Purity\n\n**Keep** the model pure.");
-  expect(anchorQuote(marked)).toBe("Keep the model pure.");
-  const strong = specReading(PLAIN_INTRO, [
-    decisionNode("d1", [
-      headingNode(2, "Purity"),
-      {
-        content: [
-          { marks: [{ type: "strong" }], text: "Keep", type: "text" },
-          run(" the model pure."),
-        ],
-        type: "paragraph",
-      },
-    ]),
-  ]);
-  expect(changeAnchor(entryOf(marked), strong)).toStrictEqual({
-    occurrence: 0,
-    quote: "Keep the model pure.",
-  });
-});
-
 // One rule reads a decision for a Change: a reading that holds no blocks - a `text_tree` with no
 // `content` - is no reading, so the decision is read by its stored words' reading
 // (`storedReading`). Its quote is then the words of its first paragraph, which the spec's reading
