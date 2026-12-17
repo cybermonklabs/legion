@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,8 +241,9 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 // (SQLSTATE 57014, nearCopyBoundHit). It releases the lock before the related-item check needs it.
 func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	t.Parallel()
+	trace := &statementTrace{}
 	handler, database, _ := newTestServer(t, testServerOptions{
-		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t),
+		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t), tracer: trace,
 	})
 	createDuplicateTestProject(t, handler, "STEP")
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -252,6 +254,7 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
+	mark := len(trace.recorded())
 	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "STEP", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
 	})
@@ -264,11 +267,15 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, reader).Scan(&cancelled); err != nil || !cancelled {
 		t.Fatalf("cancel the gate's term pick on backend %d: cancelled %t, %v", reader, cancelled, err)
 	}
-	// The lock is let go only once the cancelled statement waits no more, so the read cannot take
-	// the lock and answer instead.
-	testwait.Until(t, "the cancelled term pick to stop waiting", func() (int, bool) {
-		pid := gateTermReadWaiting(t, ctx, database)
-		return pid, pid != reader
+	// The lock is let go only once the cancelled statement has ended, so the read cannot take
+	// the lock and answer instead. The test waits for that statement's end (statementTrace), not
+	// for its backend to stop waiting: the related-item check's term pick can take the same backend
+	// back from the pool and wait on the same lock, and it waits until the lock is let go.
+	testwait.Until(t, "the cancelled term pick to end", func() (bool, bool) {
+		ended := slices.ContainsFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
+			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermsSQL
+		})
+		return ended, ended
 	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release search_term_stats: %v", err)
