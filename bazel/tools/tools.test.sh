@@ -286,14 +286,17 @@ case $tool in
     case ${GO_LICENSES:-} in "$runfiles"/*) ;; *) fail "GO_LICENSES is '${GO_LICENSES:-}', which is no runfile" ;; esac
     pinned=$(sed -n 's|^[[:space:]]*github\.com/google/go-licenses/v2 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
     [ -n "$pinned" ] || fail "$2 pins no github.com/google/go-licenses/v2"
-    # The build information `go version -m` reads, a line `dep <module> <version> <sum>` for each
-    # module the binary links: go-licenses has no version command.
-    grep -aqF "$(printf 'dep\tgithub.com/google/go-licenses/v2\t%s\t' "$pinned")" "$GO_LICENSES" ||
+    # The build information `go version -m` reads: a line `mod <module> <version> [<sum>]` for the
+    # module the binary's main package is in, or `dep <module> <version> <sum>` for one it links,
+    # as scripts/go-third-party-notices.sh reads it. go-licenses has no version command.
+    line=$(printf '(mod|dep)\tgithub\\.com/google/go-licenses/v2\t%s(\t|$)' "${pinned//./\\.}")
+    grep -aqE "$line" "$GO_LICENSES" ||
       fail "$GO_LICENSES links no github.com/google/go-licenses/v2 $pinned, the release $2 pins"
-    out=$("$GO_LICENSES" --help 2>&1) || fail "$GO_LICENSES --help exited $?: $out"
+    # `help`, not --help: main's flag.Parse takes --help and prints klog's flags alone.
+    out=$("$GO_LICENSES" help 2>&1) || fail "$GO_LICENSES help exited $?: $out"
     case $out in
       *report*) echo "tools.test.sh $tool: go-licenses $pinned runs: $out" ;;
-      *) fail "$GO_LICENSES --help names no report command: $out" ;;
+      *) fail "$GO_LICENSES help names no report command: $out" ;;
     esac
     ;;
   golangci_lint)
