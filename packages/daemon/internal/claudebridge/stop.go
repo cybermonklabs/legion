@@ -551,9 +551,16 @@ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 }
 
 // unstarted is whether Claude Code holds h queued or has reported no state of it, where this Claude
-// Code reports states (lifecycleSeen): one that reports none may take no cancel either.
+// Code reports states: it has shown one (lifecycleSeen), or its version writes them
+// (writesLifecycle). A stop may come before the bridge reads the queued row of a frame it has just
+// written, the session's first among them, and it chooses its cancels then, without waiting for
+// that row. One that reports none may take no cancel either.
 func (b *bridge) unstarted(h *handedFrame) bool {
-	return h.state == "queued" || h.state == "" && b.lifecycleSeen
+	if h.state == "queued" {
+		return true
+	}
+	writes, _ := writesLifecycle(b.claudeVersion)
+	return h.state == "" && (b.lifecycleSeen || writes)
 }
 
 // handedDelivery is a delivery of the handed frame uuid that the bridge still holds.
