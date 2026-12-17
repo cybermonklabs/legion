@@ -5606,7 +5606,10 @@ test("a state change carries one step's design-gate answer and names that step",
     { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
     { field: "phase", step: "spec", old: "planning", new: "implementing" },
   ]) {
-    expect(legionStateMessage.safeParse(changeMessage(change)).success, JSON.stringify(change)).toBeFalse();
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
   }
 });
 
