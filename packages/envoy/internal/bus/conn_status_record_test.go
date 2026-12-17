@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -183,98 +182,56 @@ func TestAStatusRecordThatMayNotBeTheConnectionsStatusIsNotTakenForIt(t *testing
 		}
 		return client, hold, life
 	}
-	// holdTheDrain holds the drain at the first report it takes that it reads for the life, and
-	// answers the wait for it to be there and the release.
-	holdTheDrain := func(t *testing.T, life *connLife) (held <-chan struct{}, release func()) {
-		t.Helper()
-		there, let := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		hold := func() {
-			once.Do(func() {
-				close(there)
-				<-let
-			})
-		}
-		life.reportTaken.Store(&hold)
-		release = sync.OnceFunc(func() { close(let) })
-		t.Cleanup(func() {
-			release()
-			life.reportTaken.Store(nil)
-		})
-		life.reports <- nats.RECONNECTING
-		testwait.Receive(t, "the drain to take the row's first report and hold there", there)
-		return there, release
-	}
-	// takenAll waits until the drain has taken every report on the listener.
-	takenAll := func(t *testing.T, life *connLife, want uint64) {
-		t.Helper()
-		testwait.Until(t, "the drain to take every report the row put on the listener", func() (string, bool) {
-			life.mu.Lock()
-			taken, queued := life.statusTaken, len(life.reports)
-			life.mu.Unlock()
-			return fmt.Sprintf("%d of %d taken, %d waiting", taken, want, queued), taken >= want && queued == 0
-		})
-	}
 
 	t.Run("a report nats.go may have dropped", func(t *testing.T) {
 		t.Parallel()
 		client, hold, life := followedLiveClient(t)
-		mark := life.statusMark()
-		_, release := holdTheDrain(t, life)
-		// The listener is filled while the drain is held, so nats.go would drop the next report,
-		// and the drain reads the place after the reports queued then as one a report may be
-		// missing from. They are CONNECTED, so the record ends on a connected status.
+		// The listener is filled, so nats.go would drop the next report, and the take reads the
+		// place after the reports queued then as one a report may be missing from. They are
+		// CONNECTED, so the record ends on a connected status.
 		kept := 0
-		for range cap(life.reports) {
+		for range cap(life.states) {
 			select {
-			case life.reports <- nats.CONNECTED:
+			case life.states <- nats.CONNECTED:
 				kept++
 			default:
 			}
 		}
-		if kept != cap(life.reports) {
-			t.Fatalf("control: the row put %d reports on a listener of %d, want it filled", kept, cap(life.reports))
+		if kept != cap(life.states) {
+			t.Fatalf("control: the row put %d reports on a listener of %d, want it filled", kept, cap(life.states))
 		}
 		select {
-		case life.reports <- nats.CONNECTED:
+		case life.states <- nats.CONNECTED:
 			t.Fatal("control: the listener took a report past its room, so nothing was dropped")
 		default:
 		}
-		release()
-		takenAll(t, life, mark+1+uint64(kept))
+		requireLostUnderHeldLock(t, client, hold, life, "a report dropped behind a full listener")
 		life.mu.Lock()
 		status := life.status
 		life.mu.Unlock()
 		if status != nats.CONNECTED {
 			t.Fatalf("control: the record holds %v after the reports the listener kept, want CONNECTED, the last of them", status)
 		}
-		requireLostUnderHeldLock(t, client, hold, life, "a report dropped behind a full listener")
 	})
 
-	t.Run("a report waiting on the listener", func(t *testing.T) {
+	t.Run("a report sent before a read with the lock", func(t *testing.T) {
 		t.Parallel()
 		client, hold, life := followedLiveClient(t)
-		_, release := holdTheDrain(t, life)
-		defer release()
-		// The report the drain is held at is recorded already, so the row reads the connection
-		// with the lock again, as the watch's check does, and only then puts its own report on the
-		// listener: the record is sure and connected, with that report still to be taken.
-		life.observed(life.statusMark(), nats.CONNECTED)
-		life.reports <- nats.CONNECTED
-		life.mu.Lock()
-		sure, status, queued := life.sure, life.status, len(life.reports)
-		life.mu.Unlock()
-		if !sure || status != nats.CONNECTED || queued != 1 {
-			t.Fatalf("control: the record holds %v, sure %t, with %d reports waiting; want a sure connected record and the row's one report", status, sure, queued)
-		}
-		requireLostUnderHeldLock(t, client, hold, life, "a report waiting on the listener")
+		mark := life.statusMark()
+		life.states <- nats.RECONNECTING
+		// The read answered CONNECTED before that report was sent, so it is as old as the report
+		// or older: it stands for nothing, and the record keeps what the report says.
+		life.observed(mark, nats.CONNECTED)
+		requireLostUnderHeldLock(t, client, hold, life, "a read with the lock a report was sent before")
 	})
 
 	t.Run("a connection the bus has begun to close", func(t *testing.T) {
 		t.Parallel()
 		client, hold, life := followedLiveClient(t)
 		markClosing(client.Connection())
+		// Neither a read with the lock nor a report of nats.go's makes a closing connection sure.
 		life.observed(life.statusMark(), nats.CONNECTED)
+		life.states <- nats.CONNECTED
 		requireLostUnderHeldLock(t, client, hold, life, "the bus began to close the connection")
 	})
 }
