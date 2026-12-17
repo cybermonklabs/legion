@@ -32,8 +32,8 @@ import { ControlRow, type ControlRowProps } from "./ControlRow";
  * carries.
  */
 const HEIGHT_RULE_CSS =
-  ".flex{display:flex}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.flex-nowrap{flex-wrap:nowrap}.shrink-0{flex-shrink:0}.flex-1{flex:1 1 0%}.min-w-0{min-width:0}.gap-2{gap:0.5rem}.overflow-x-auto{overflow-x:auto}" +
-  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}`;
+  ".flex{display:flex}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.flex-nowrap{flex-wrap:nowrap}.shrink-0{flex-shrink:0}.flex-1{flex:1 1 0%}.flex-auto{flex:1 1 auto}.min-w-0{min-width:0}.gap-2{gap:0.5rem}.overflow-x-auto{overflow-x:auto}" +
+  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}.\[flex-shrink\:0\.001\]{flex-shrink:0.001}`;
 
 const FUTURE = { v7_relativeSplatPath: true, v7_startTransition: true } as const;
 
@@ -1271,8 +1271,9 @@ test("the bar is one line, and however many chips are on they stand in it", () =
       (node) => getComputedStyle(node).flexWrap === "wrap"
     );
     expectSameElements(wrapping, []);
-    // The chips are in the bar's own line, in the box of its empty space, which takes the room
-    // the rest of the line leaves and gives way rather than push a control past the edge.
+    // The chips are in the bar's own line, in the box of its empty space, which grows with the
+    // bar and gives width only once the search box stands at its narrowest: its shrink is a
+    // thousandth of the search box's, so the search box gives way first.
     const strip = row().querySelector<HTMLElement>("[data-chip-strip]");
     if (strip === null) throw new Error("the bar draws no chips strip");
     expect(lineChips()).toHaveLength(3);
@@ -1290,6 +1291,7 @@ test("the bar is one line, and however many chips are on they stand in it", () =
       .getByRole("searchbox", { name: "Search asks" })
       .closest("[data-row-slot]");
     expect(search === null ? undefined : getComputedStyle(search).flexGrow).toBe("1");
+    expect(getComputedStyle(box).flexShrink).toBe("0.001");
     for (const slot of row().children) {
       if (slot === box || slot === search) continue;
       expect(getComputedStyle(slot).flexShrink).toBe("0");
@@ -1679,6 +1681,30 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+// The search box gives way to the narrowings the reader put on: while it can still narrow toward
+// its placeholder, the line draws every chip, and only once it stands at its narrowest do chips go
+// behind `+N more`.
+test("the search box gives the chips its room before any chip goes behind +N more", () => {
+  const sizes = installResizeObserver();
+  const search = { floor: 0, width: 400 };
+  const restore = layOutLine({ width: 300 }, FOUR, { width: 0 }, search);
+  const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+  try {
+    // 300 px of the chips' own and 400 the search box can give: the four chips' 424 px fit.
+    expect(lineChips()).toEqual(["Alpha", "Beta", "Gamma", "Delta"]);
+    expect(screen.queryByRole("button", { name: /more filters?$/ })).toBeNull();
+    // The search box at its narrowest gives nothing: two chips and `+2 more` take the 300 px.
+    search.width = 0;
+    sizes.resize();
+    expect(lineChips()).toEqual(["Alpha", "Beta"]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toHaveTextContent("+2 more");
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
   }
 });
 
