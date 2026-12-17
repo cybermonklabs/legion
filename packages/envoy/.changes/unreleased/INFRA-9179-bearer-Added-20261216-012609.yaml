@@ -8,8 +8,9 @@ body: |-
   carries a cut, a results token and an approve-only token as `GET /ws/live` does; a document of a
   project the token does not read is answered as a room no document has. Each heartbeat checks the
   credential and the project again, so a revoked token's sockets, and a cookie's or a token's
-  socket whose person lost the document's project, close at the next heartbeat. A page write that
-  names, in `Dispatch-Login`, the person the request's credential acts for passes the login check.
+  socket whose person lost the document's project, close at the next heartbeat. A page write under
+  a person's own token that names its owner in `Dispatch-Login` passes the login check; a
+  broker-issued token's write is answered `409 LOGIN_CHANGED`, since it is no page's credential.
   A cookie sent beside a bearer decides nothing, and no answer to a bearer sets a cookie.
 time: 2026-12-16T01:26:09Z
 custom:

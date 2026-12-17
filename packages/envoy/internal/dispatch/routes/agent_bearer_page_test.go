@@ -278,12 +278,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		rig := newAgentBearerRig(t, nil)
 		caller := ciphertokentest.NewCaller(t)
 		const token = "a-broker-token-acting-for-the-owner"
-		answer := ciphertoken.Introspection{
-			Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
-			ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
-			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
-		}
-		rig.broker.Says(token, answer)
+		answer := rig.ownerBrokerToken(caller, token)
 		// The page's identity read names the present (event_head), so it refuses what every read
 		// of the present refuses: an approve-only token, and a token narrowed to reading as of a
 		// cut, each of which acts for its person.
@@ -385,6 +380,19 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 					credential.name, refused.Code, refused.Body.String())
 			}
 		}
+		// A broker-issued token acting for the owner is held to the project as the owner's own
+		// token is: its upgrade on the private project's document gets exactly a room no document
+		// has. Each upgrade presents a proof of its own, since a proof is single use.
+		caller := ciphertokentest.NewCaller(t)
+		const broker = "a-broker-token-acting-for-the-owner"
+		rig.ownerBrokerToken(caller, broker)
+		const absent = "00000000-0000-0000-0000-000000000001"
+		hidden, hiddenBody, accepted := rig.dialDocument(t, private, brokerSocketHeader(t, caller, broker, private))
+		missing, missingBody, _ := rig.dialDocument(t, absent, brokerSocketHeader(t, caller, broker, absent))
+		if accepted || hidden != http.StatusNotFound || hidden != missing || hiddenBody != missingBody {
+			t.Errorf("the document socket of the private project's document under the owner's broker token answered %d %q (accepted %t), and a room no document has %d %q: want one 404",
+				hidden, hiddenBody, accepted, missing, missingBody)
+		}
 	})
 
 	t.Run("Project lost", func(t *testing.T) {
@@ -393,37 +401,42 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		opened := fake.Now()
 		rig := newAgentBearerRig(t, fake)
 		token := rig.mint(t, "the agent's page", "person")
+		caller := ciphertokentest.NewCaller(t)
+		const broker = "a-broker-token-acting-for-the-owner"
+		rig.ownerBrokerToken(caller, broker)
 
 		sockets := []struct {
-			name string
-			peer *documentPeer
+			name   string
+			header http.Header
+			peer   *documentPeer
 		}{
-			{"the cookie's socket", nil},
-			{"the bearer's socket", nil},
+			{"the cookie's socket", cookieHeader(rig.owner), nil},
+			{"the bearer's socket", bearerHeader(token.Token), nil},
+			{"the broker token's socket", brokerSocketHeader(t, caller, broker, rig.artifactID), nil},
 		}
-		for index, header := range []http.Header{cookieHeader(rig.owner), bearerHeader(token.Token)} {
-			peer, scope := rig.openDocument(t, header)
+		for index, socket := range sockets {
+			peer, scope := rig.openDocument(t, socket.header)
 			if scope != "read-write" {
-				t.Fatalf("%s answered %q, want read-write", sockets[index].name, scope)
+				t.Fatalf("%s answered %q, want read-write", socket.name, scope)
 			}
 			rig.roomState(t, peer)
 			sockets[index].peer = peer
 		}
-		// The third heartbeat armed for both proves each found its person reading the project at
+		// The third heartbeat armed for each proves each found its person reading the project at
 		// the first (the Revoke row says why).
 		first := opened.Add(agentBearerHeartbeat)
-		awaitBothArmed(t, fake, first)
+		awaitArmed(t, fake, first, len(sockets))
 		fake.Set(first)
-		awaitBothArmed(t, fake, first.Add(agentBearerHeartbeat))
+		awaitArmed(t, fake, first.Add(agentBearerHeartbeat), len(sockets))
 		fake.Set(first.Add(agentBearerHeartbeat))
 		next := first.Add(2 * agentBearerHeartbeat)
-		awaitBothArmed(t, fake, next)
+		awaitArmed(t, fake, next, len(sockets))
 
 		// The loss is read at the next heartbeat, as the design states, so an edit a socket sends
 		// between the loss and that heartbeat is applied; the edits sent once the heartbeat has
 		// closed the sockets are not.
 		rig.giveProjectAway(t)
-		closeByTheNextHeartbeat(t, fake, next, sockets[0].peer.Ended, sockets[1].peer.Ended)
+		closeByTheNextHeartbeat(t, fake, next, sockets[0].peer.Ended, sockets[1].peer.Ended, sockets[2].peer.Ended)
 		for _, socket := range sockets {
 			// The socket is closed, so the write may fail; what counts is that nothing of it is
 			// applied.
@@ -749,6 +762,26 @@ func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header ht
 	var body bytes.Buffer
 	_, _ = body.ReadFrom(response.Body)
 	return response.StatusCode, body.String(), false
+}
+
+// ownerBrokerToken has the rig's broker answer token as a broker-issued token acting for the owner
+// with the person scope, bound to caller's key, and answers what the broker says of it.
+func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, token string) ciphertoken.Introspection {
+	answer := ciphertoken.Introspection{
+		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
+		ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+	}
+	rig.broker.Says(token, answer)
+	return answer
+}
+
+// brokerSocketHeader is the upgrade header of document's socket under the broker-issued token,
+// with a proof of caller's signed for that upgrade alone, since a proof is single use.
+func brokerSocketHeader(t *testing.T, caller *ciphertokentest.Caller, token, document string) http.Header {
+	t.Helper()
+	signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+"/ws/doc/"+document, token)
+	return http.Header{"Authorization": signed.Header.Values("Authorization"), "DPoP": signed.Header.Values("DPoP")}
 }
 
 // documentPeer is a document socket a row opened, counting the answers to the room's document it
