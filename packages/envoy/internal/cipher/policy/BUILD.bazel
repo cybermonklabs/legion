@@ -63,6 +63,7 @@ go_test(
         "profile_federation_test.go",
         "profile_groups_test.go",
         "profile_project_test.go",
+        "profile_repositories_test.go",
         "profile_restricted_test.go",
         "profiles_test.go",
         "profileset_test.go",

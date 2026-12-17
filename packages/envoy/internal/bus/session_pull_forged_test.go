@@ -117,7 +117,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	// and nothing but the row moves it.
 	pullClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	consumers.pullClock = pullClock
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_inboxed"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
@@ -223,7 +223,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const one, two = "ses_forging", "ses_forged"
 	agentOne, agentTwo := contracts.LegacyAgentSubject(one), contracts.LegacyAgentSubject(two)
 	for _, session := range []string{one, two} {

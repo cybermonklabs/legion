@@ -13,7 +13,6 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -56,12 +56,18 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
 		owner, consumers := liveSessionConsumers(t, testnats.HubImage)
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		publishOthers(t, owner, 2)
-		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0)
+			return err
+		}); err != nil {
 			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
 		}
-		if _, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects)
+			return err
+		}); err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
 		}
 		pull := pullSession(t, consumers, scanSession)
@@ -143,22 +149,36 @@ var scanSubjects = []string{contracts.LegacyAgentSubject(scanSession)}
 // (Ensure, RestartAtFloor, Pull), a release (Delete), other sessions' traffic and one message on
 // the session's agent subject in each form stored while it had no consumer, more traffic, and a
 // registration again. It returns the new pull and the session's own messages, in stream order.
+// Each call is made under the shared wait's context (testwait.Context), not under the bound the
+// code under it arms for a caller with no deadline, and a call that sent nothing because the
+// session consumers' client read its connection down (connForRequest), which a loaded runner can
+// read for a connection that is up, is made again once the connection is back
+// (madeAgainOnceBack), as the listener makes it.
 func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionConsumers) (*SessionPull, []ownMessage) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	register := func() *SessionPull {
 		t.Helper()
-		if _, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.Ensure(ctx, scanSession, scanSubjects, 0)
+			return err
+		}); err != nil {
 			t.Fatalf("ensure the consumer of %s: %v", scanSession, err)
 		}
-		if _, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects); err != nil {
+		if err := madeAgainOnceBack(ctx, func() error {
+			_, err := consumers.RestartAtFloor(ctx, scanSession, scanSubjects)
+			return err
+		}); err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", scanSession, err)
 		}
 		return pullSession(t, consumers, scanSession)
 	}
 	publishOthers(t, owner, 2)
 	register().Stop()
-	if _, err := consumers.Delete(ctx, scanSession, nil); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Delete(ctx, scanSession, nil)
+		return err
+	}); err != nil {
 		t.Fatalf("delete the consumer of %s at its release: %v", scanSession, err)
 	}
 	publishOthers(t, owner, otherSessionsTraffic)

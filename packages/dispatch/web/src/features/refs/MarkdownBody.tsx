@@ -218,6 +218,8 @@ interface MarkdownBodyProps {
    *  and each is read for its own thing. Defaults to `markdown`, which is every caller drawing
    *  a whole field. */
   referenceText?: string;
+  /** False for a mutable stream frame: format it without linking or reading Dispatch targets. */
+  resolveReferences?: boolean;
   /** What a single newline inside a paragraph becomes: `"space"` for a document (hard-wrapped
    *  Markdown is one paragraph), `"line"` for text whose author meant its lines as lines, such
    *  as a model's streamed turn (`SoftBreaks`). Read only for a text with no `tree`: a stored
@@ -324,6 +326,7 @@ function PaintedBody({
   onRendered,
   preservePaintedNodes = false,
   referenceText = markdown,
+  resolveReferences = true,
   softBreaks = "space",
   source,
   taskComments,
@@ -350,7 +353,12 @@ function PaintedBody({
     : preservePaintedNodes
       ? { buildInSlices: buildBlockInSlices, preservePaintedNodes: true as const }
       : { buildInSlices: buildBlockInSlices, paintInSlices: replaceBlockInSlices };
-  const references = useTextReferences(referenceText, source, { wholeText });
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined,
+    { wholeText }
+  );
+  const references = resolveReferences ? reading : undefined;
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -
   // however long its engine, its worker or its slices take - and the titles those links read
@@ -422,7 +430,7 @@ function PaintedBody({
           those readings are of `referenceText`, so a caller drawing one block of a longer field
           draws no cards: the references are the field's, and the body that holds it whole is
           where its cards belong. */}
-      {hostLinksReferences(host) && referenceText === markdown ? (
+      {references !== undefined && hostLinksReferences(host) && referenceText === markdown ? (
         <UnfurlRead
           body={referenceText}
           reading={references.reading}
