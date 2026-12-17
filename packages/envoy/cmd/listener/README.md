@@ -144,6 +144,8 @@ it fails with messages missing on v2.10.29.
   With nothing outstanding the hold ends at its first read and messages reach their sessions about 5 to 6 s after the last renewal;
   otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first: at the latest about 12 to 13 s after the last renewal.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
+  A copy held for its session's own consumer is such a message to the standby, which cannot tell it from one the dead pod had in hand; the pod's own held copies are not: a settle hold counts each copy its own pod holds as in hand while that copy's hold runs, since it comes back only to be decided and is delivered to nobody (`unplaceableDeferrals.consumerHoldsWaiting`, `receiveTerm.settle`).
+  So a pod whose late join adopts its own subscription over a dead holder's record ("Without the grant: no-lease mode" below) ends its hold at its first read when nothing but its own held copies is outstanding.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s.
 
@@ -570,7 +572,7 @@ A grant applied after the pod started is so taken within one wait, with no resta
   A record that is absent or released it takes, and its subscription, its queue and the message in hand become the holder's: nothing is unsubscribed, so no message waits for the switch and no second pod delivers (`durableReceiver.joinTerm`, `durableReceiver.adopt`).
   A record that is not released and that nobody writes, a dead holder's however long the bucket has kept it, it takes as any standby takes it, once its revision has stood unchanged for the TTL (5 s), delivering on its subscription until then, and that subscription becomes the holder's in the same way.
   The term then settles as a term taken over an expired record does, on that subscription (`durableReceiver.adopt`): it holds what arrives until every message the durable has outstanding is in its hands, or for the settle cap (7 s), and delivers that in stream order, so what the dead holder received and never acked, which comes back at its ack wait, goes before newer messages;
-  where no other subscriber holds any, the hold ends at its first read of the durable.
+  where no other subscriber holds any, the hold ends at its first read of the durable, the copies this pod holds for their sessions' own consumers counted as in hand ("Hard stop" above).
   `/healthz` drops `lease` and names the pod `active`, and the holder's loops start under the lease.
 
 - A record another pod holds it cannot take: that pod took the lease while this one delivered without it.

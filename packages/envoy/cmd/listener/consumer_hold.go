@@ -55,6 +55,13 @@ import (
 // (packages/daemon/internal/daemon's idleRigAgentWait), which reads the delay of a listener's NAK
 // to tell this hold from that wait. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins the
 // relations this rests on.
+//
+// A held copy stays outstanding in the durable for the whole hold, so a settle hold, which waits
+// until every outstanding message is in its pod's hands, counts each copy its own pod holds as in
+// hand while the hold runs (unplaceableDeferrals.consumerHoldsWaiting, receiveTerm.settle): the
+// copy comes back only to be decided, never delivered. A copy another pod held is outstanding to
+// the pod that takes over as any message is, and keeps its hold to the rest of the copy's hold or
+// its cap.
 const consumerCopyHold = 9 * time.Second
 
 // copyHold is the hold cfg's copies take for their sessions' consumers: consumerHold where the

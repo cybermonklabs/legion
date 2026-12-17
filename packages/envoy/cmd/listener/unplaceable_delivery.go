@@ -198,6 +198,33 @@ func (d *unplaceableDeferrals) release(seq uint64) bool {
 	return marked && d.now().Before(expiry)
 }
 
+// consumerHoldsWaiting reports the stream sequences of the copies this listener holds back for
+// their sessions' consumers (holdForConsumer) that it took at or after since and whose hold, hold
+// from the take, has not run out by now, and whose next delivery has not reached this listener
+// (release gives the slot back). Each such copy is still outstanding in the durable: its NAK asked
+// the server to send it again only once its hold has run out, and a NAK that a dropped connection
+// lost is one taken before since, when the caller passes the connection's last reconnect. A settle
+// hold counts them as in hand (receiveTerm.settle): the durable path delivers such a copy to
+// nobody when it comes back (decideConsumerCopy), so where it falls among newer messages orders no
+// session's events. It sweeps nothing, as release does not.
+func (d *unplaceableDeferrals) consumerHoldsWaiting(since time.Time, hold time.Duration) []uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	var waiting []uint64
+	for seq, slotExpiry := range d.held {
+		markExpiry, marked := d.consumerHeld[seq]
+		if !marked || !now.Before(markExpiry) {
+			continue
+		}
+		taken := slotExpiry.Add(-d.expiry)
+		if !taken.Before(since) && now.Before(taken.Add(hold)) {
+			waiting = append(waiting, seq)
+		}
+	}
+	return waiting
+}
+
 // firstUnread marks the message at stream sequence seq as one whose unanswered read this listener
 // logged, and reports whether it was not marked yet, which is when the caller logs it. A mark
 // already there is kept, its expiry counted again from this delivery, so a read that keeps failing

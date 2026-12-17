@@ -41,7 +41,11 @@ import (
 // that reached no subscriber of this machine's needs. With nothing outstanding the hold ends at
 // its first read. A message a handler NAKed with a longer delay (a retry) stays outstanding until
 // its delay ends, so the hold runs to its cap, or to its mark, and the retry arrives after it, as
-// it would have on the previous holder.
+// it would have on the previous holder. A copy this pod itself holds for its session's own
+// consumer (consumerCopyHold, 9 s) is outstanding the same way but holds nothing up: the hold
+// counts it as in hand while its hold runs (receiveTerm.settle), since the durable path delivers it
+// to nobody when it comes back. One the previous holder held cannot be told from a message it had
+// in hand, and holds the hold to the rest of its 9 s or the cap.
 //
 // A pod that takes the lease from an absent or released record with neither stale_binding nor
 // unsettled and finds the durable push-bound finds a listener build from before the lease bound to
@@ -326,6 +330,11 @@ type durableReceiverOptions struct {
 	// so this is the one writer of that flag. Nil for a listener that relays nothing, and in a
 	// rig that has no relays.
 	relays *sessionRelays
+	// consumerHolds reports the stream sequences of the copies this listener holds back for their
+	// sessions' consumers, taken at or after since, that are still outstanding in the durable
+	// (unplaceableDeferrals.consumerHoldsWaiting), which a settle hold counts as in hand
+	// (receiveTerm.settle). Nil for a rig whose handler holds no such copy.
+	consumerHolds func(since time.Time) []uint64
 	// refused is called once the durable is refused (errListenerDurableRefused); the receive loop
 	// ends after it.
 	refused func(error)
@@ -393,6 +402,10 @@ type durableReceiver struct {
 	// does not settle. Any other acquisition is another pod's record, dead or handed back, and
 	// settles as that record says.
 	awaitedBinding bool
+	// reconnectedAt is when the reconnect hook last ran (reconnected), in Unix nanoseconds, zero
+	// before any: a hold's NAK sent before it may have been lost with the connection it went on
+	// (copiesHeld).
+	reconnectedAt atomic.Int64
 
 	mu    sync.Mutex
 	state receiveState
@@ -524,12 +537,24 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 // no lock of the receive loop's, so a hook that lands while a subscribe is in flight waits for
 // nothing (clientConn). It makes no request, so the run's context it is handed bounds nothing.
 func (r *durableReceiver) reconnected(_ context.Context, conn *nats.Conn) error {
+	r.reconnectedAt.Store(time.Now().UnixNano())
 	r.clientConn.Store(conn)
 	select {
 	case r.reconnects <- struct{}{}:
 	default:
 	}
 	return nil
+}
+
+// copiesHeld reports the stream sequences of the copies this pod holds for their sessions'
+// consumers that are still outstanding in the durable (consumerHolds), counted from the last
+// reconnect the receive loop heard of: a NAK the connection's drop lost came before it. It is nil
+// for a receiver given no consumerHolds.
+func (r *durableReceiver) copiesHeld() []uint64 {
+	if r.consumerHolds == nil {
+		return nil
+	}
+	return r.consumerHolds(time.Unix(0, r.reconnectedAt.Load()))
 }
 
 // holding reports whether this pod may deliver now: it holds the lease, or runs without one. A
@@ -988,7 +1013,10 @@ const (
 // at their ack wait, and the hold delivers them before what reached this pod after the adopt. The
 // hold ends at its first read of the durable that finds every outstanding message in this pod's
 // hands, at once where no other subscriber holds any, and reports the term settled
-// (lease.Settled). A term that need not settle holds nothing.
+// (lease.Settled). A copy this pod NAKed for its session's own consumer counts as in hand while its
+// hold runs (durableReceiver.copiesHeld): this pod received on this subscription before the adopt,
+// so those copies are what it held there, and the durable path delivers them to nobody. A term
+// that need not settle holds nothing.
 func (r *durableReceiver) adopt(ctx, termCtx context.Context, status leaseStatus) bool {
 	l := r.lease.Load()
 	r.mu.Lock()

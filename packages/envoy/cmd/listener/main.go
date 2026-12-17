@@ -3587,6 +3587,11 @@ func main() {
 		loops:    holderLoops,
 		// The term elects the pod that relays its machine's session consumers: that ends with it.
 		relays: relays,
+		// The copies the handler holds for their sessions' consumers, which a settle hold counts as
+		// in hand while their hold runs: the durable path delivers them to nobody.
+		consumerHolds: func(since time.Time) []uint64 {
+			return deliveryConfig.deferredUnplaceable.consumerHoldsWaiting(since, deliveryConfig.copyHold())
+		},
 		// A durable refused after the check above (an operator changed it since) can never be
 		// received from, so the listener stops, as that check stops a start.
 		refused: func(err error) {

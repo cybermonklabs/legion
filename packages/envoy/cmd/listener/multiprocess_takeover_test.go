@@ -1550,13 +1550,16 @@ func TestTwoPodsLeaseHeldElsewhereOnALateGrantStoresARepeatedRoleForwardOnce(t *
 // leaseJoinedHolderLine and never leaseJoinedStandbyLine. So it holds the lease within the wait it
 // was in, one try of the grant, leaseTTL, a standby poll and a second. The term must settle, so it
 // holds what it receives on that subscription (durableReceiver.adopt); the dead holder never
-// received, so every outstanding message is already in this pod's hands and the hold ends settled,
-// not at its cap, within a second of the take. It subscribes to the durable once in all, its
-// relays never stop nor restart a session's consumer, and every message reaches its session
-// exactly once and within 3 s of its publish. Before, the join stood down at its first read of
-// that record: the pod ended the term it received on, and its lease took the record a leaseTTL
-// later and settled for up to an ack wait, so the messages the ended term held came back at their
-// ack wait, after newer ones.
+// received, so every outstanding message is already in this pod's hands or is a copy this pod
+// holds for its session's consumer (consumerCopyHold), which the hold counts as in hand
+// (durableReceiver.copiesHeld), and the hold ends settled, not at its cap, within a second of the
+// take. It subscribes to the durable once in all, its relays never stop nor restart a session's
+// consumer, and every message reaches its session exactly once and within 3 s of its publish.
+// Before, the join stood down at its first read of that record: the pod ended the term it received
+// on, and its lease took the record a leaseTTL later and settled for up to an ack wait, so the
+// messages the ended term held came back at their ack wait, after newer ones. And before the hold
+// counted the pod's own held copies, every copy it held in the 9 s before the take was outstanding
+// beyond its hands, and the hold ran to its 7 s cap.
 func TestTwoPodsLeaseHeldByADeadPodOnALateGrantIsTakenWhenItExpires(t *testing.T) {
 	// Not parallel: the join must take the dead holder's record within the wait between two of
 	// pod-a's tries, one try of the grant, leaseTTL, a standby poll and a second (mpJoinedWithin),

@@ -807,6 +807,73 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 	})
 }
 
+// A pod that delivered without a lease and holds a copy for its session's consumer - NAKed for the
+// consumer hold, consumerCopyHold, with its slot and mark in the deferral set (holdForConsumer,
+// decideConsumerCopy) - joins its machine's lease over a dead holder's record and settles on the
+// subscription it received on (durableReceiver.adopt). Its settle hold counts that copy as in hand
+// while its hold runs (durableReceiver.copiesHeld, receiveTerm.settle), since the durable path
+// delivers such a copy to nobody when it comes back, so the hold ends settled within a second of
+// the take although the copy stays outstanding in the durable for its 9 s hold. A message NAKed for
+// any other retry is no such copy: it is delivered once it comes back, so the hold waits for it,
+// to its cap here, as it waits for a message a dead holder had in hand.
+//
+// Before, the hold counted only what it had in hand against the durable's NumAckPending, so a pod
+// that held any copy for a session's consumer in the 9 s before the take held to its 7 s cap.
+func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	for _, row := range []struct {
+		name        string
+		machineID   string
+		forConsumer bool
+		outcome     string
+	}{
+		{"a copy held for its session's consumer", "box-join-held-copy", true, "settled"},
+		{"a message sent back for a retry", "box-join-retry", false, "cap"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			deferred := newUnplaceableDeferrals(0)
+			naked := make(chan struct{})
+			var nakOnce sync.Once
+			rig := startJoiningReceiverRig(t, uri, row.machineID, func(_ *receiverRig, options *durableReceiverOptions) {
+				options.handle = func(_ context.Context, msg *natsgo.Msg) {
+					if meta, err := msg.Metadata(); err == nil && string(msg.Data) == "held" && meta.NumDelivered == 1 {
+						if row.forConsumer {
+							deferred.holdForConsumer(meta.Sequence.Stream)
+						}
+						_ = msg.NakWithDelay(consumerCopyHold)
+						nakOnce.Do(func() { close(naked) })
+						return
+					}
+					_ = msg.Ack()
+				}
+				options.consumerHolds = func(since time.Time) []uint64 {
+					return deferred.consumerHoldsWaiting(since, consumerCopyHold)
+				}
+			})
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			publishDurable(t, rig.client, "held")
+			testwait.Receive(t, "the handler's NAK of the held message", naked)
+
+			putLeaseRecord(t, uri, row.machineID, deadHolderRecord)
+			joinRigLease(rig)
+			if joined := rig.logRecord(t, leaseJoinedHolderLine, 5*time.Second); joined["lease"] != leaseTakenExpired.String() {
+				t.Fatalf("the join took the lease from a record it reads %v, want the dead holder's expired one: %v", joined["lease"], joined)
+			}
+			taken := rig.logRecord(t, "listener lease acquired", time.Second)
+			end := rig.settleHoldEnd(t, rig.receiver.timing.settleCap+5*time.Second)
+			after := logRecordTime(t, end).Sub(logRecordTime(t, taken))
+			if end["outcome"] != row.outcome || (row.outcome == "settled" && after > time.Second) {
+				t.Fatalf("the settle hold of the term taken over the dead holder's record ended %v, %s after the take, want %s (within a second when settled)",
+					end, after.Round(time.Millisecond), row.outcome)
+			}
+			if want := map[bool]float64{true: 1, false: 0}[row.forConsumer]; end["copies_held"] != want {
+				t.Fatalf("the settle hold's end counted %v copies held for their sessions' consumers, want %v: %v", end["copies_held"], want, end)
+			}
+		})
+	}
+}
+
 // A pod that delivered without a lease, whose binding broke while the holder of the record its
 // join later meets bound the durable and took messages it never acked before it died, holds what
 // reaches it after the join until those messages come back at their ack wait: the lease takes
