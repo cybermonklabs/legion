@@ -17,6 +17,9 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -1391,6 +1394,92 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 	if calls := r.grants.valueReads(testGrantID); calls != 2 {
 		t.Fatalf("AirlockValues ran %d times; want twice: the second answer is held as the first was", calls)
 	}
+}
+
+// TestAStoredValueIsReadAgainWithinTenMinutes: a stored value, such as a person's gh or GitLab
+// token, carries no expiry of its own, and the release checks can come to refuse its grant while
+// its connection still reads as live: its person leaves their group or becomes a restricted
+// member, which moves no policy version and rereads no name. So the proxy holds such a value for
+// ten minutes from the read that took it at most. A grant still live is read again then and its
+// calls keep their value; a grant the release checks refuse is refused at the first call ten
+// minutes after the read, the service is sent nothing, and the pod no longer holds the value. A
+// minted capability's value ends with its grant, whose end every request's connection read
+// checks, so it is held to that end and minted no second time.
+//
+// The rows move the clock by a literal ten minutes, not by the constant the proxy holds, so a
+// longer hold fails them. The named revert: proxy-stored-value-held-past-ten-minutes, which holds
+// a stored value one second longer.
+func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
+	const tenMinutes = 10 * time.Minute
+	carried := func(t *testing.T, r *rig, path string) {
+		t.Helper()
+		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+path, "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusOK {
+			t.Fatalf("the call to %s answered %d %q; want 200", path, answer.StatusCode, body)
+		}
+		seen := r.requests()
+		if got, want := seen[len(seen)-1].Header.Get("Authorization"), "Bearer "+workerValue; got != want {
+			t.Fatalf("the service saw Authorization %q on %s; want %q", got, path, want)
+		}
+	}
+
+	t.Run("a grant still live is read again and keeps its value", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRig(t, Options{Clock: fake})
+		read := fake.Now()
+		carried(t, r, "/v1/first")
+		fake.Set(read.Add(time.Minute))
+		carried(t, r, "/v1/second")
+		if reads := r.grants.valueReads(testGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times a minute after the read; want once: a held value serves the calls between reads", reads)
+		}
+		fake.Set(read.Add(tenMinutes))
+		carried(t, r, "/v1/third")
+		if reads := r.grants.valueReads(testGrantID); reads != 2 {
+			t.Fatalf("AirlockValues ran %d times ten minutes after the read; want twice: a stored value is read again within ten minutes", reads)
+		}
+	})
+
+	t.Run("a grant the release checks refuse carries nothing from ten minutes after the read", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRig(t, Options{Clock: fake})
+		read := fake.Now()
+		carried(t, r, "/v1/first")
+		r.grants.refuseValues(requests.ErrGrantNotLive)
+		fake.Set(read.Add(tenMinutes))
+		sent := len(r.requests())
+		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/second", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusProxyAuthRequired || answer.Header.Get(codeHeader) != codeGrantNotLive {
+			t.Fatalf("the call ten minutes after the read of a grant the release checks now refuse = %d, %s %q (%s); want 407 %s", answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeGrantNotLive)
+		}
+		if got := r.requests()[sent:]; len(got) != 0 {
+			t.Fatalf("the service was sent %+v; want nothing once the release checks refuse the grant", got)
+		}
+		if names := cachedNames(r.proxy, testGrantID); len(names) != 0 {
+			t.Errorf("the pod still holds %v of a grant the release checks refused; want none of its values", names)
+		}
+	})
+
+	t.Run("a minted capability's value is held to its grant's end", func(t *testing.T) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := fakeClock()
+		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
+		r.grants.setConnection(mintedPlaceholder, mintedConnection())
+		r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
+		read := fake.Now()
+		for _, at := range []time.Time{read, read.Add(tenMinutes)} {
+			fake.Set(at)
+			if answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder); answer.StatusCode != http.StatusOK {
+				t.Fatalf("the minted grant's call %s after the read = %d %s; want 200", at.Sub(read), answer.StatusCode, body)
+			}
+		}
+		if reads := r.grants.valueReads(mintedGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times for the minted grant; want once: its value ends with its grant, not ten minutes after the read", reads)
+		}
+	})
 }
 
 // TestAnEndedStoredGrantsValuesAreDropped: a grant released from a stored secret ends at the end
