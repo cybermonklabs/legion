@@ -77,6 +77,11 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
+	// In land and drain the bot is the queue's one writer, landing in flight or not; in stage the
+	// roles still enter the queue.
+	if finishesLanding(b.Modes.Of(repo)) {
+		b.sweepQueue(ctx, repo)
+	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
 	for range StagingTransitionsPerStep {

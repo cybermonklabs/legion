@@ -44,6 +44,17 @@ type QueueStore interface {
 	// RecordLandingDeparture records the departure of the member whose own change ends a landing,
 	// once, for its issue's comment.
 	RecordLandingDeparture(context.Context, StagingLeft) error
+	// JournalledQueueEntries is the head of each of entries' pull requests the journal wrote, by
+	// number: an enqueue intent at that head GitHub did not refuse, with no confirmed removal of it
+	// after.
+	JournalledQueueEntries(ctx context.Context, repo string, entries []QueueEntry) (map[int]string, error)
+	// IntendForeignDequeue journals the removal of an entry the journal did not write before it is
+	// sent, and answers the one unsettled intent of that entry, a new one or one a lost answer left.
+	IntendForeignDequeue(ctx context.Context, repo string, number int, head, issue string) (int64, error)
+	ConfirmForeignDequeue(ctx context.Context, id int64, response string) error
+	RefuseForeignDequeue(ctx context.Context, id int64, reason string) error
+	UnsettledForeignDequeues(ctx context.Context, repo string) ([]ForeignDequeue, error)
+	UntoldForeignDequeues(ctx context.Context, repo string, limit int) ([]ForeignDequeue, error)
 }
 
 type QueueReads interface {

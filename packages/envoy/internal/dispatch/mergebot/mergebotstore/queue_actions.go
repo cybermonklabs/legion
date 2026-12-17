@@ -201,12 +201,18 @@ func (s *Store) RecordObservedRemoval(ctx context.Context, repo string, staging 
 	return err == nil, err
 }
 
-// DayQueueJournal reads intents and confirmations whose observation falls on the UTC day.
+// DayQueueJournal reads intents and confirmations whose observation falls on the UTC day: the
+// landings' entries and removals, and each removal of an entry no enqueue of the journal wrote, a
+// dequeue whose reason is not_journalled.
 func (s *Store) DayQueueJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueJournalEntry, error) {
 	end := day.AddDate(0, 0, 1)
-	rows, err := s.pool.Query(ctx, `select number,head,action,reason,intended_at,confirmed_at from merge_bot_queue_actions
+	rows, err := s.pool.Query(ctx, `select number,head,action,reason,intended_at,confirmed_at from (
+		select number,head,action,reason,intended_at,confirmed_at,id,0 as kind from merge_bot_queue_actions
 		where repo=$1 and ((intended_at >= $2 and intended_at < $3) or (confirmed_at >= $2 and confirmed_at < $3))
-		order by intended_at,id`, repo, day, end)
+		union all
+		select number,head,'dequeue','not_journalled',intended_at,confirmed_at,id,1 from merge_bot_foreign_dequeues
+		where repo=$1 and ((intended_at >= $2 and intended_at < $3) or (confirmed_at >= $2 and confirmed_at < $3))
+	) j order by intended_at,kind,id`, repo, day, end)
 	if err != nil {
 		return nil, err
 	}

@@ -19,19 +19,11 @@ import (
 var errLandingWaits = errors.New("the landing waits for the next step")
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
-	store, ok := b.Stagings.(QueueStore)
-	if !ok || b.QueueLease == nil {
-		return false, errors.New("merge bot queue store or window lease is unavailable")
+	store, reads, writes, err := b.queueSurfaces()
+	if err != nil {
+		return false, err
 	}
-	reads, ok := b.StagingGitHub.(QueueReads)
-	if !ok {
-		return false, errors.New("merge bot queue reads are unavailable")
-	}
-	writes, ok := b.Writes.(QueueWrites)
-	if !ok {
-		return false, errors.New("merge bot queue writes are unavailable")
-	}
-	_, err := b.QueueLease(ctx, func(ctx context.Context) error {
+	_, err = b.QueueLease(ctx, func(ctx context.Context) error {
 		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
@@ -62,6 +54,11 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 	}
 	queue, err := reads.QueueSnapshot(ctx, s.Repo)
 	if err != nil {
+		return err
+	}
+	// The bot is the queue's one writer: an entry its journal did not write leaves at this read, and
+	// the landing goes on with the queue as read after it.
+	if queue, err = b.removeForeignEntries(ctx, store, reads, writes, s.Repo, queue); err != nil {
 		return err
 	}
 	confirmed := 0
