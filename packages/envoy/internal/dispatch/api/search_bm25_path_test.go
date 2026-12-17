@@ -59,7 +59,9 @@ func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 // searchBM25WideShare of search_items or more, and the narrow path for smaller projects, by the
 // share of search_items.project_key Postgres's statistics give each project (searchBM25PathFor):
 // BIG holds most of the fixture's items, MID about a fifth and SMALL about a twentieth, MID over
-// the share and SMALL under it.
+// the share and SMALL under it. A search of projects the caller can read none of reads narrow
+// whatever their share, since it answers no row and the wide walk would be whole; the same caller's
+// search of a project it reads (MID) is the control, read wide.
 func TestASearchReadsWideOverAProjectOfEightPercentOfTheItemsAndNarrowOverASmallerOne(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -67,8 +69,13 @@ func TestASearchReadsWideOverAProjectOfEightPercentOfTheItemsAndNarrowOverASmall
 		t.Fatal(err)
 	}
 	shares := projectShares(t, database)
-	if shares["BIG"] < searchBM25WideShare || shares["MID"] < 0.1 || shares["SMALL"] <= 0 || shares["SMALL"] >= 0.08 {
-		t.Fatalf("the fixture's shares are %v, want BIG and MID at a tenth or more and SMALL under 8%%", shares)
+	if shares["BIG"] < searchBM25WideShare || shares["MID"] < searchBM25WideShare || shares["SMALL"] <= 0 || shares["SMALL"] >= searchBM25WideShare {
+		t.Fatalf("the fixture's shares are %v, want BIG and MID at %v or more and SMALL under it", shares, searchBM25WideShare)
+	}
+	seesMID := model.Viewer{Sees: []string{"MID"}, Open: true}
+	as := func(viewer model.Viewer, parameters searchParameters) searchParameters {
+		parameters.viewer = viewer
+		return parameters
 	}
 	for _, row := range []struct {
 		name       string
@@ -81,6 +88,10 @@ func TestASearchReadsWideOverAProjectOfEightPercentOfTheItemsAndNarrowOverASmall
 		{"SMALL", pathSearch("SMALL"), searchBM25Narrow},
 		{"SMALL and BIG", pathSearch("", "SMALL", "BIG"), searchBM25Wide},
 		{"SMALL and a project with no items", pathSearch("", "SMALL", "NONE"), searchBM25Narrow},
+		{"BIG by a caller who reads only MID", as(seesMID, pathSearch("BIG")), searchBM25Narrow},
+		{"BIG and SMALL by a caller who reads only MID", as(seesMID, pathSearch("", "BIG", "SMALL")), searchBM25Narrow},
+		{"MID by a caller who reads only MID", as(seesMID, pathSearch("MID")), searchBM25Wide},
+		{"BIG and MID by a caller who reads only MID", as(seesMID, pathSearch("", "BIG", "MID")), searchBM25Wide},
 	} {
 		if got := searchPathOf(t, database, row.parameters); got != row.want {
 			t.Errorf("a search of %s reads on path %s, want %s (shares %v)", row.name, got, row.want, shares)

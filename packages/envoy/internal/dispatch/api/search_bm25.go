@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -429,7 +430,7 @@ func (p searchBM25Path) String() string {
 // lists (cmd/dispatch/README.md's keyword search section). Of AHXV6 (4.4%) the wide read took 5.6
 // to 17.6 s against the narrow read's 1.0 to 2.3 s
 // (dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt). No project between
-// 4.4% and 9.2% was measured; 8% keeps a margin above 4.4%. A tie reads narrow.
+// 4.4% and 9.2% was measured; 8% keeps a margin above 4.4%.
 const searchBM25WideShare = 0.08
 
 // searchBM25ProjectShares is the share of search_items each of the projects $1 names holds, read
@@ -1141,12 +1142,14 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 // that names an author, an issue status or a date window (searchParameters.filtered), or whose
 // query writes a condition (engine.conditions, an operator query's), reads narrow, and so does a
 // restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees (searchBM25OwnerFilter). A project of 4.4% of the items
-// read wide several times slower than narrow on production (searchBM25WideShare holds the
-// measurement); a narrowing other than the project, which no measurement took apart, holds
-// back the rows the scan hands back as that project's test does. While the index over every kind is
-// missing, every search reads narrow: each kind's scan then reads its own index on either path
-// (searchBM25BodyScan), and the path the read names (searchStep.Path) is the one it took.
+// tests keep only the few that member sees (searchBM25OwnerFilter), and a search of projects the
+// caller can read none of, which answers no row and whose wide walk every scan would make whole.
+// A project of 4.4% of the items read wide several times slower than narrow on production
+// (searchBM25WideShare holds the measurement); a narrowing other than the project, which no
+// measurement took apart, holds back the rows the scan hands back as that project's test does.
+// While the index over every kind is missing, every search reads narrow: each kind's scan then
+// reads its own index on either path (searchBM25BodyScan), and the path the read names
+// (searchStep.Path) is the one it took.
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
 	switch {
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
@@ -1160,6 +1163,11 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	projects := []string{parameters.project}
 	if parameters.projectScope() == searchSeveralProjects {
 		projects = parameters.projectArgument().([]string)
+	}
+	if !parameters.viewer.All && !slices.ContainsFunc(projects, func(project string) bool {
+		return slices.Contains(parameters.viewer.Sees, project)
+	}) {
+		return searchBM25Narrow, nil
 	}
 	var share float64
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
