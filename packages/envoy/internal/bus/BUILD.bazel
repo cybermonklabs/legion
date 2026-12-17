@@ -101,6 +101,7 @@ go_test(
         "callback_lines_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
+        "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
         "close_core_publish_test.go",

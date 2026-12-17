@@ -137,8 +137,10 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 // leaves no connection to close: each of its tries closed its own client before it returned. The
 // error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
 // on the start's held clock (heldStart) without ending its process. A listener that owns the stream
-// (edge nil) then creates ClickHouse's durable when the stream has none
-// (bus.Client.EnsureClickHouseDurable), which logs its own failure and ends no start.
+// (edge nil) and is no host's (cfg.HostListener false) then ensures ClickHouse's durable
+// (bus.Client.EnsureClickHouseDurable), which logs its own failure and ends no start: a host's
+// listener's user (natsgrant.Host) holds no session consumer's call, so its ensure would only be
+// refused.
 func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
 	client, err := connectListenerBus(cfg, edge, instance, start)
 	if err != nil {
@@ -146,7 +148,7 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 		exit(1)
 		return client, err
 	}
-	if edge == nil {
+	if edge == nil && !cfg.HostListener {
 		_ = client.EnsureClickHouseDurable(context.Background())
 	}
 	return client, nil

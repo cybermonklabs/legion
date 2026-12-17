@@ -227,10 +227,18 @@ func writeConfig(args []string) error {
 	user := func(name string, publish, subscribe []string) string {
 		return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }", keyEnv[name], quoted(publish), quoted(subscribe))
 	}
+	second := secondIdentityGrant()
 	users := []string{
 		user("service", []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
 		user("admin", []string{">"}, []string{">"}),
-		user("other", []string{"notifications.>", "$JS.API.>", "$JS.ACK.>", "_INBOX.>"}, []string{"_INBOX.>"}),
+		user("other", second.Publish, second.Subscribe),
+	}
+	grantJSON, err := json.Marshal(second)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*dir, "second-grant.json"), grantJSON, 0o600); err != nil {
+		return err
 	}
 	authUsers := []string{}
 	for _, name := range append([]string{"service"}, staticUsers...) {
@@ -273,6 +281,17 @@ authorization {
 		}
 	}
 	return nil
+}
+
+// secondIdentityGrant is the grant of the rig's second identity, the static user other: the stream
+// subjects, the JetStream API, acknowledgements and replies. config writes it both into the
+// servers' configuration and into second-grant.json, which the negative control hands calloutd
+// (-clickhouse-grant) so ClickHouse's identity is answered with it.
+func secondIdentityGrant() natsgrant.Permissions {
+	return natsgrant.Permissions{
+		Publish:   []string{"notifications.>", "$JS.API.>", "$JS.ACK.>", "_INBOX.>"},
+		Subscribe: []string{"_INBOX.>"},
+	}
 }
 
 // streamSubjects is every subject the rig's notification stream carries: the stream's own

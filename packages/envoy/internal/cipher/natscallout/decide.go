@@ -335,9 +335,10 @@ const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 // decideClickHouse decides ClickHouse's NATS reader's connection from the user JWT it presents as
 // its password: the JWT decodes with a valid signature of its issuer (jwt.DecodeUserClaims), that
 // issuer is BROKER_NATS_CLICKHOUSE_ISSUER and signed for no other account, and it names a user key,
-// an expiry this broker's clock has not passed and an issue at most longestClickHouseCredential
-// before it. The JWT is a bearer, as a service's platform token is: a hub in config mode drops a
-// user JWT sent in the CONNECT's own field and asks for no proof of its key (natscred.ClickHouseUser).
+// an expiry this broker's clock has not passed, at most longestClickHouseCredential after now and
+// after its own issue, whatever issue time it names. The JWT is a bearer, as a service's platform
+// token is: a hub in config mode drops a user JWT sent in the CONNECT's own field and asks for no
+// proof of its key (natscred.ClickHouseUser).
 // Its own permissions and limits are not read: the answer is natsgrant.ClickHouse, in the hub
 // account every other client sits in, until the JWT's expiry. No issuer configured admits no JWT.
 func decideClickHouse(deps Deps, req Request) (Decision, error) {
@@ -362,7 +363,7 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if !expires.After(now) || (user.NotBefore > 0 && time.Unix(user.NotBefore, 0).After(now.Add(ciphertoken.ProofClockSkew))) {
 		return Decision{}, refuse(labelTokenNotLive, "user JWT not live")
 	}
-	if user.IssuedAt <= 0 || expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential {
+	if user.IssuedAt <= 0 || expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
 	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil

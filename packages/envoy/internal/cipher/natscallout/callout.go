@@ -264,6 +264,14 @@ func Start(ctx context.Context, settings Settings, deps Deps) (*Service, error) 
 	return start(ctx, settings, deps, Decide)
 }
 
+// StartDeciding is Start with decide in place of Decide, for a test fixture that answers with a
+// decision of its own: calloutd's -clickhouse-grant (internal/testnats/cmd/calloutd), the negative
+// control of the ClickHouse identity rig. Every answer still passes the grant guard (admit). The
+// broker never calls it.
+func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide func(context.Context, Deps, []config.NATSService, Request) (Decision, error)) (*Service, error) {
+	return start(ctx, settings, deps, decide)
+}
+
 func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (*Service, error) {
 	rs := deployed()
 	if settings.replica != nil {

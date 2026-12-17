@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -27,21 +28,15 @@ func ClickHouseFilters() []string {
 	return slices.Clone(clickHouseFilters)
 }
 
-// ClickHouseDurableConfig is the configuration ClickHouse's durable is created with: a pull
-// consumer with explicit acknowledgements, from the stream's first message, replayed at once, with
-// no delivery limit, at most 10,000 messages unacknowledged and 60 s for each acknowledgement,
-// filtering each of clickHouseFilters that a subject of the stream holds, since nats-server refuses
-// a filter the stream does not carry. Its copies are the stream's.
+// ClickHouseDurableConfig is ClickHouse's durable as this build declares it: a pull consumer over
+// every filter of clickHouseFilters, with explicit acknowledgements, from the stream's first
+// message, replayed at once, with no delivery limit, at most 10,000 messages unacknowledged and
+// 60 s for each acknowledgement. Its copies are the stream's. EnsureClickHouseDurable keeps only
+// the filters the deployed stream carries, since nats-server refuses a filter the stream does not.
 func ClickHouseDurableConfig() nats.ConsumerConfig {
-	var filters []string
-	for _, filter := range clickHouseFilters {
-		if slices.ContainsFunc(streamCarriedSubjects, func(subject string) bool { return SubjectContains(subject, filter) }) {
-			filters = append(filters, filter)
-		}
-	}
 	return nats.ConsumerConfig{
 		Durable:        ClickHouseDurable,
-		FilterSubjects: filters,
+		FilterSubjects: ClickHouseFilters(),
 		AckPolicy:      nats.AckExplicitPolicy,
 		DeliverPolicy:  nats.DeliverAllPolicy,
 		ReplayPolicy:   nats.ReplayInstantPolicy,
@@ -51,20 +46,58 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 	}
 }
 
-// EnsureClickHouseDurable creates ClickHouse's durable on the stream when the stream has no
-// consumer of its name, and never changes one that exists: one that differs from
-// ClickHouseDurableConfig is logged at WARN, naming each setting that differs, and left as it is,
-// since changing what a reader's durable reads is an operator's step. Two listeners that find it
-// absent together each send the create, and nats-server answers the second with the first's
-// consumer when their configurations agree. A failure is logged at WARN and returned, and the
-// caller goes on: ClickHouse's reader is no part of delivery, and the next start tries again. The
-// listener that owns the stream calls it once its start has ensured the stream; its grant holds the
-// durable's info and create (natsgrant.Listener's session consumer calls). Each request is bounded
-// by ctx and RequestTimeout.
+// carriedFilters is each filter of filters that a subject of the stream holds (SubjectContains),
+// in filters' order.
+func carriedFilters(filters, streamSubjects []string) []string {
+	var carried []string
+	for _, filter := range filters {
+		if slices.ContainsFunc(streamSubjects, func(subject string) bool { return SubjectContains(subject, filter) }) {
+			carried = append(carried, filter)
+		}
+	}
+	return carried
+}
+
+// configFilters is every filter subject of a consumer's configuration, whichever field holds it.
+func configFilters(cfg nats.ConsumerConfig) []string {
+	filters := slices.Clone(cfg.FilterSubjects)
+	if cfg.FilterSubject != "" {
+		filters = append(filters, cfg.FilterSubject)
+	}
+	return filters
+}
+
+// EnsureClickHouseDurable keeps ClickHouse's durable on the stream reading every declared filter
+// the deployed stream carries (ClickHouseDurableConfig, read against the stream's own subjects):
+// it creates the durable when the stream has no consumer of its name, and adds to one that exists
+// each such filter it lacks, so a filter whose subject the stream comes to carry later (a lane a
+// later build adds) reaches the durable whichever build rolls out first. It adds and nothing else:
+// it removes no filter, and changes no other setting, since changing what a reader's durable reads
+// otherwise is an operator's step; each setting that still differs from the declaration is logged
+// at WARN by name and left. An added filter's subject is new to the stream, so no message it
+// stored before the addition is skipped. Two listeners that find it absent together each send the
+// create, and nats-server answers the second with the first's consumer when their configurations
+// agree. A failure is logged at WARN and returned, and the caller goes on: ClickHouse's reader is
+// no part of delivery, and the next start tries again. The listener that owns the stream and holds
+// the session consumers' calls (natsgrant.Listener) calls it once its start has ensured the
+// stream; its grant holds the stream's info and the durable's info, create and update. Each
+// request is bounded by ctx and RequestTimeout.
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
+	js, logger := c.JS(), c.log()
+	stream, err := js.StreamInfo(Stream, nats.Context(ctx))
+	if err != nil {
+		logger.Warn("ClickHouse's durable could not be ensured: the stream could not be read; the next start tries again", "stream", Stream, "durable", ClickHouseDurable, "error", err)
+		return err
+	}
+	want := ClickHouseDurableConfig()
+	want.FilterSubjects = carriedFilters(want.FilterSubjects, stream.Config.Subjects)
+	if len(want.FilterSubjects) == 0 {
+		err := fmt.Errorf("the stream %s carries none of ClickHouse's filters %v", Stream, clickHouseFilters)
+		logger.Warn("ClickHouse's durable could not be ensured: "+err.Error(), "stream", Stream, "durable", ClickHouseDurable)
+		return err
+	}
 	info, err := js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		if _, err = js.AddConsumer(Stream, &want, nats.Context(ctx)); err == nil {
@@ -76,7 +109,26 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		logger.Warn("ClickHouse's durable could not be read or created; the next start tries again", "stream", Stream, "durable", ClickHouseDurable, "error", err)
 		return err
 	}
-	if differs := clickHouseDurableDifferences(info.Config, want); len(differs) > 0 {
+	deployed := info.Config
+	have := configFilters(deployed)
+	var added []string
+	for _, filter := range want.FilterSubjects {
+		if !slices.Contains(have, filter) {
+			added = append(added, filter)
+		}
+	}
+	if len(added) > 0 {
+		updated := deployed
+		updated.FilterSubject, updated.FilterSubjects = "", slices.Concat(have, added)
+		changed, err := js.UpdateConsumer(Stream, &updated, nats.Context(ctx))
+		if err != nil {
+			logger.Warn("the filters the stream now carries could not be added to ClickHouse's durable; the next start tries again", "stream", Stream, "durable", ClickHouseDurable, "added", added, "error", err)
+			return err
+		}
+		logger.Info("added to ClickHouse's durable the filters the stream now carries", "stream", Stream, "durable", ClickHouseDurable, "added", added)
+		deployed = changed.Config
+	}
+	if differs := clickHouseDurableDifferences(deployed, want); len(differs) > 0 {
 		logger.Warn("ClickHouse's durable differs from this build's declaration and is left as it is", "stream", Stream, "durable", ClickHouseDurable, "differs", differs)
 	}
 	return nil
@@ -88,10 +140,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 // consumer is one with no deliver subject.
 func clickHouseDurableDifferences(deployed, want nats.ConsumerConfig) []string {
 	var differs []string
-	filters := slices.Clone(deployed.FilterSubjects)
-	if deployed.FilterSubject != "" {
-		filters = append(filters, deployed.FilterSubject)
-	}
+	filters := configFilters(deployed)
 	slices.Sort(filters)
 	wanted := slices.Sorted(slices.Values(want.FilterSubjects))
 	for _, setting := range []struct {

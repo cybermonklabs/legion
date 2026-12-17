@@ -3,6 +3,9 @@
 package natscallout
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +32,9 @@ func newIssuer(t *testing.T) (nkeys.KeyPair, string) {
 }
 
 // clickHouseJWT is a user JWT for a new user key, signed by issuer, issued at issued and expiring
-// at expires (none when zero), and that user key's public key.
+// at expires (none when zero), and that user key's public key. jwt's Encode stamps the time of the
+// encoding as the issue time, so the payload is written again with issued's and signed again, as a
+// holder of the issuer's seed could.
 func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time) (string, string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -38,13 +43,24 @@ func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time
 	require.NoError(t, err)
 	claims := jwt.NewUserClaims(public)
 	claims.Name = "clickhouse"
-	claims.IssuedAt = issued.Unix()
 	if !expires.IsZero() {
 		claims.Expires = expires.Unix()
 	}
 	encoded, err := claims.Encode(issuer)
 	require.NoError(t, err)
-	return encoded, public
+	chunks := strings.Split(encoded, ".")
+	require.Len(t, chunks, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(chunks[1])
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(payload, &fields))
+	fields["iat"] = issued.Unix()
+	payload, err = json.Marshal(fields)
+	require.NoError(t, err)
+	signed := chunks[0] + "." + base64.RawURLEncoding.EncodeToString(payload)
+	sig, err := issuer.Sign([]byte(signed))
+	require.NoError(t, err)
+	return signed + "." + base64.RawURLEncoding.EncodeToString(sig), public
 }
 
 // ClickHouse's reader presents the CONNECT user clickhouse and its user JWT as the password, and the
@@ -134,6 +150,8 @@ func TestClickHouseCredentialRefusals(t *testing.T) {
 		{"an expired JWT", issuerPublic, jwtOf(issuer, now.Add(-2*time.Hour), now.Add(-time.Minute)), labelTokenNotLive},
 		{"a JWT with no expiry", issuerPublic, jwtOf(issuer, now, time.Time{}), labelNoExpiry},
 		{"a JWT living over 30 days", issuerPublic, jwtOf(issuer, now, now.Add(31*24*time.Hour)), labelTokenTooLong},
+		{"a JWT issued a year ahead, expiring 30 days after that", issuerPublic, jwtOf(issuer, now.Add(365*24*time.Hour), now.Add(395*24*time.Hour)), labelTokenTooLong},
+		{"a JWT issued 20 days ago, expiring in 9 days", issuerPublic, jwtOf(issuer, now.Add(-20*24*time.Hour), now.Add(9*24*time.Hour)), ""},
 		{"a password that is no JWT", issuerPublic, "a-platform-token", labelUserJWTInvalid},
 		{"no issuer configured", "", jwtOf(issuer, now, now.Add(time.Hour)), labelNoCredential},
 	} {

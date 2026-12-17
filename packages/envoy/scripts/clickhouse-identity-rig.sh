@@ -28,8 +28,11 @@
 #   Two controls must each fail that count or stop the reads: a reload that also recreates the
 #   reader's durable, which hands it every message again, and a JWT left to expire in the
 #   collection, at whose expiry the servers close the reader's connection and refuse it again.
-#   (4) as ClickHouse, a pull from the second identity's durable draws nothing, and one from its own
-#       draws messages; the second identity's own pull of its durable draws messages too.
+#   (3) as ClickHouse, a pull from the second identity's durable draws nothing, and one from its own
+#       draws messages; the second identity's own pull of its durable draws messages too. The
+#       negative control is the one Verification writes: calloutd answers ClickHouse's identity with
+#       the second identity's grant (-clickhouse-grant), and the same pull from the second
+#       identity's durable then draws its messages, so the assertion fails.
 # Then it lists every subject ClickHouse's connections published and subscribed, read from the
 # servers' trace logs, and names any outside its grant.
 #
@@ -316,18 +319,32 @@ for n in 1 2 3; do start_nats "n$n" "$NATS_DIR/n$n.conf"; done
 for port in 8222 8223 8224; do
   await_healthz "$port" || { echo "clickhouse-identity-rig: the cluster member on monitoring port $port never came up" >&2; exit 2; }
 done
-"$CALLOUTD" -keys "$KEYS" -nats "$URLS" -clickhouse-issuer "$CLICKHOUSE_ISSUER_PUBLIC" >"$NATS_DIR/calloutd.log" 2>&1 &
-PIDS[calloutd]=$!
-tries=0
-until grep -q 'calloutd: ready' "$NATS_DIR/calloutd.log"; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 120 ]; then
-    echo "clickhouse-identity-rig: calloutd never reached the cluster" >&2
-    cat "$NATS_DIR/calloutd.log" >&2
-    exit 2
-  fi
-  sleep 0.5
-done
+# start_calloutd starts the auth service, logging to $NATS_DIR/$1.log, with the arguments after $1
+# added, and waits for its ready line.
+start_calloutd() {
+  local log="$NATS_DIR/$1.log" tries=0
+  shift
+  "$CALLOUTD" -keys "$KEYS" -nats "$URLS" -clickhouse-issuer "$CLICKHOUSE_ISSUER_PUBLIC" "$@" >"$log" 2>&1 &
+  PIDS[calloutd]=$!
+  until grep -q 'calloutd: ready' "$log"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 120 ]; then
+      echo "clickhouse-identity-rig: calloutd never reached the cluster" >&2
+      cat "$log" >&2
+      exit 2
+    fi
+    sleep 0.5
+  done
+}
+
+# stop_calloutd stops the auth service and waits for it.
+stop_calloutd() {
+  kill "${PIDS[calloutd]}" 2>/dev/null || true
+  wait "${PIDS[calloutd]}" 2>/dev/null || true
+  unset 'PIDS[calloutd]'
+}
+
+start_calloutd calloutd
 "$RIG" setup -urls "$URLS" -seed "$KEYS/admin.seed"
 
 # The table form: the named collection, with the durable and its subjects given beside it. The
@@ -483,7 +500,7 @@ reload_readers
 verdict="$(settle "$RIG_DIR/out/c3.tsv" c3-)"
 line "${verdict%% *}" "C2 control: once a live JWT was reloaded, reads resumed and lost nothing: ${verdict#* }"
 
-# (4) the durables. ClickHouse's own reads are paused, so its durable holds the new messages.
+# (3) the durables. ClickHouse's own reads are paused, so its durable holds the new messages.
 ch 'DETACH TABLE rig.notifications_mv' >/dev/null
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c4- -for 2s -every 50ms -out "$RIG_DIR/out/c4.tsv"
 foreign="$("$RIG" pull -urls "$URLS" -user clickhouse -password "$(cat "$JWT")" -durable other-durable)"
@@ -497,6 +514,20 @@ if [[ "$foreign" == *"drew 0 messages"* && "$owned" != *"drew 0 messages"* && "$
 else
   line FAIL "C4 foreign pull, own pull, owner's pull: $foreign | $owned | $owner"
 fi
+# The negative control as Verification writes it: ClickHouse's identity given the second
+# identity's grant. The same pull from the second identity's durable must then draw its messages,
+# and the assertion above must fail.
+stop_calloutd
+start_calloutd calloutd-control -clickhouse-grant "$NATS_DIR/second-grant.json"
+control="$("$RIG" pull -urls "$URLS" -user clickhouse -password "$(cat "$JWT")" -durable other-durable)"
+echo "  as ClickHouse with the second identity's grant: $control"
+if [[ "$control" != *"drew 0 messages"* && "$control" != *"Permissions Violation"* ]]; then
+  line PASS "C4 negative control: given the second identity's grant, ClickHouse's identity drew messages from the second identity's durable, so the C4 assertion fails there, as it must"
+else
+  line FAIL "C4 negative control did not fail the C4 assertion: $control"
+fi
+stop_calloutd
+start_calloutd calloutd-restored
 ch 'ATTACH TABLE rig.notifications_mv' >/dev/null
 verdict="$(settle "$RIG_DIR/out/c4.tsv" c4-)"
 line "${verdict%% *}" "C4 the messages given back after the pulls reached the store: ${verdict#* }"

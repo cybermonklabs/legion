@@ -13,7 +13,6 @@ import (
 //
 // It fails on a build with no ClickHouse issuer (main), where the setting has no reader.
 func TestParseNATSClickHouseIssuer(t *testing.T) {
-	t.Parallel()
 	account, err := nkeys.CreateAccount()
 	if err != nil {
 		t.Fatal(err)
