@@ -63,9 +63,9 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 
 ## The wrong builds
 
-`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
+`dispatch-upkeep-test --mode mutants --root <checkout> --output <dir>` writes Verification's twenty-one wrong builds of `cf-rebuild` (`cmd/dispatch-upkeep-test/mutants.go`), each a set of text substitutions whose every site must match exactly once, as a `go build -overlay` of the files it changes.
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
-The helper builds the server from each overlay and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
+The helper builds the server from each overlay, and the driver too where the table says so, and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.
 
 | Wrong build | What it changes | Case: predicate |
@@ -84,6 +84,7 @@ A run of every case also requires each wrong build the driver writes to have a c
 | `no-maintenance-key` | takes no key; case (k) cannot catch it, since a pass also starts nothing while the record holds an undecided start whose backend runs | (f): `orphan_holds_key` |
 | `no-leftover-check` | checks no pass for leftovers | (f), (g), (h), (i), (j), (o): `leftover_dropped` |
 | `watch-no-giveway` | the lock watch cancels no maintenance backend; only the server is built from it, so case (g) fails at the booted server's search-index build | (g): `release_first` |
+| `retries-lock-timeouts-only` | the runner tries no deadlock with a maintenance backend again, only lock timeouts (`pgmigrate/deadlock.go`'s `isMaintenanceDeadlock`); case (g)'s retired drop runs in the driver, so the driver is built from it too | (g): `release_after_deadlock` |
 | `cleanup-after-due-only` | counts every graph rebuilt once one is | (l): `all_rebuilt_first` |
 | `never-restart-stale` | starts no stale cycle again | (l): `stale_restarts` |
 | `rebuilds-btree` | takes every valid index of the table into the cycle | (l): `btree_untouched` |

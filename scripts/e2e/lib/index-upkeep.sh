@@ -244,6 +244,7 @@ case "$mode" in
       "no-maintenance-key f orphan_holds_key"
       "no-leftover-check f leftover_dropped"
       "watch-no-giveway g release_first"
+      "retries-lock-timeouts-only g release_after_deadlock driver"
       "no-leftover-check g leftover_dropped"
       "no-leftover-check h leftover_dropped"
       "no-leftover-check i leftover_dropped"
