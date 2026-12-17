@@ -1649,6 +1649,25 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
   })
 }
 
+// The mod's copy of an attachment the engine delivers goes out on its own when no follower reads
+// the transcript, and then it is the only copy a viewer sees: it carries no words of the
+// attachment (`isEngineAttachment`), so the raw attachment reaches no frame.
+test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
+  const live = running(undefined, SESSION, { now: () => 1_001 })
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(DELIVERIES["an engine attachment"]("mcp", 1_001).report)
+    await waitFor(
+      async () => placesById(live.frames(SESSION)).has("e:mcp"),
+      "the mod's copy of the attachment",
+    )
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("Claude projects native mention content once in live and JSON replay order", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
