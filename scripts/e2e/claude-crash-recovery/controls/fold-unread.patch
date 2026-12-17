@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 745962d91b..6ce0975a02 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -368,9 +368,6 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
+ 		}
+ 		clear(inputs)
+ 		row.addUserInputs(inputs)
+-		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
+-			inputs[row.Attachment.SourceUUID] = struct{}{}
+-		}
+ 		for uuid := range inputs {
+ 			r.taken[uuid] = struct{}{}
+ 			if _, seen := spans[uuid]; !seen {

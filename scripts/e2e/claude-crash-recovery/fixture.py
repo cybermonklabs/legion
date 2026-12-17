@@ -1068,10 +1068,10 @@ def unread(c):
     c.restore_projects(c.baseline)
     c.start()
     pending = c.assert_pending()
-    c.crash()
+    after_pending = c.crash()
     c.restore_projects(authentic)
     c.start()
-    settled = c.settle_once()
+    settled = taken_from_transcript(c)
     c.crash()
     c.start()
     # The acknowledged settled line is not owed again; a redelivery is answered from the journal's
@@ -1085,6 +1085,23 @@ def unread(c):
     require(c.idle(), 'the restart after the take started a native turn')
     c.quiet_receipts('after-restart-ack')
     c.fact(absent_context_answer=pending, settled=settled, after_restart_answer=again, after_restart_receipt=resettled)
+    c.crash()
+
+    c.restore_journal(after_pending)
+    c.restore_projects(authentic)
+    c.start(control='transcript-never-takes')
+    refuted(c, 'transcript-never-takes', 'a restart takes no attempt from a row of the restored transcript',
+            'an attempt whose own row the restored transcript holds is taken from it', lambda: taken_from_transcript(c),
+            lambda: dict(restart_log=c.restart_lines(), replay_handovers=len(c.appended_handovers())))
+
+
+def taken_from_transcript(c):
+    """The claim of a restart that takes the attempt from what the restored transcript holds: its
+    restart line says so, then settle_once."""
+    restart = first_restart_line(c, 'restart decision of the attempt')
+    require('takes attempt' in restart and 'the restored transcript holds it' in restart,
+            'the restart did not take the attempt from the restored transcript: ' + restart)
+    return c.settle_once()
 
 
 def unsynced(c):
@@ -1276,19 +1293,39 @@ def failed_read(c):
     authentic = c.snapshots('authentic-before-response')
     poison(c)
     c.start()
-    answer = c.answer(c.send())
-    require(answer.get('code') == 'transcript_unread' and not answer.get('ok'),
-            'failed native read did not retain obligation: ' + repr(answer))
-    wait_for(lambda: any(r.get('kind') == 'owed' and r.get('uuid') == c.uuid for r in records(c.journal)), 'durable owed record')
-    require(len(c.appended_handovers()) == 0, 'read failure replayed native frame')
-    require(not any(r.get('kind') in ('take', 'decided') and r.get('uuid') == c.uuid for r in records(c.journal)),
-            'read failure decided the attempt')
+
+    def keeps_owed():
+        first = first_restart_line(c, 'restart decision of the attempt')
+        # Checked before the redelivery, which waits while a frame the restart queued cannot be
+        # written for want of a native read.
+        require('keeps attempt' in first and 'read of the restored transcript failed' in first,
+                'the restart did not keep the attempt owed on its failed read: ' + first)
+        answer = c.answer(c.send())
+        c.last_answer = answer
+        require(answer.get('code') == 'transcript_unread' and not answer.get('ok'),
+                'failed native read did not retain obligation: ' + repr(answer))
+        wait_for(lambda: any(r.get('kind') == 'owed' and r.get('uuid') == c.uuid for r in records(c.journal)), 'durable owed record')
+        require(len(c.appended_handovers()) == 0, 'read failure replayed native frame')
+        require(not any(r.get('kind') in ('take', 'decided') and r.get('uuid') == c.uuid for r in records(c.journal)),
+                'read failure decided the attempt')
+        return answer
+    answer = keeps_owed()
     c.crash()
     c.restore_projects(authentic)
     c.start()
     settled = c.settle_once()
     require(c.effects() == 0, 'read reconciliation created a tool effect')
     c.fact(read_failure_answer=answer, restart_log=c.result['generations'][-2]['restart_log'], settled=settled)
+    c.crash()
+
+    c.restore_journal(durable)
+    c.restore_projects(authentic)
+    poison(c)
+    c.start(control='failed-read-as-empty')
+    c.last_answer = None
+    refuted(c, 'failed-read-as-empty', 'a restart whose read failed decides the attempt on that read as on the files it read before',
+            'a restart whose read of the transcript fails keeps the attempt owed and hands nothing over', keeps_owed,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
 
 
 def fold(c):
@@ -1320,11 +1357,19 @@ def fold(c):
     c.restore_projects(before_target)
     c.start()
     pending = c.assert_pending()
-    c.crash()
+    after_pending = c.crash()
     c.restore_projects(authentic)
     c.start()
-    settled = c.settle_once()
+    settled = taken_from_transcript(c)
     c.fact(fold_row=found['row'], absent_context_answer=pending, settled=settled)
+    c.crash()
+
+    c.restore_journal(after_pending)
+    c.restore_projects(authentic)
+    c.start(control='fold-unread')
+    refuted(c, 'fold-unread', "a restart's read of the transcript counts no queued_command attachment as a row of its source",
+            'an attempt folded into another turn is taken from the attachment that names it', lambda: taken_from_transcript(c),
+            lambda: dict(restart_log=c.restart_lines(), replay_handovers=len(c.appended_handovers())))
 
 
 def background_response(c):
@@ -2727,6 +2772,9 @@ ROWS = {
 }
 # The control binaries a row starts, each built from controls/<name>.patch.
 CONTROLS = {
+    'unread-own': ('transcript-never-takes',),
+    'native-read-failure': ('failed-read-as-empty',),
+    'fold-attachment': ('fold-unread',),
     'unsynced-effect': ('false-take-absent-context',),
     'capture-off-managed': ('replay-without-capture',),
     'capture-off-provider': ('replay-without-capture',),
