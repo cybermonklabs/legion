@@ -10,6 +10,9 @@ body: |-
   every reply inbox under `_INBOX.`, since ClickHouse's NATS engine takes no inbox prefix. A value of
   the setting that is not an account public key, or that is the public key of
   `BROKER_NATS_ISSUER_SEED_FILE`'s seed, refuses the start, naming the setting and never the value.
+  Changing the setting ends no connection already admitted: each lasts until its JWT expires, at most
+  30 days; to revoke, change it, then detach and attach ClickHouse's NATS tables, whose new
+  connections are refused.
   `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads ClickHouse's durables'
   infos and the two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`.
   A listener whose NATS user holds the session consumers' calls creates `clickhouse-notifications`
