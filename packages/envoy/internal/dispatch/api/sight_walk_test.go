@@ -291,10 +291,11 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 
 // sightKnownLeaks names, for each row, the fields of its answer that still name HIDDEN's rows to a
 // viewer that does not see HIDDEN: the links an issue of SEEN holds into HIDDEN, a parent's child,
-// a blocked_by target, and the events and maps that carry them. They are E2a's to hold, with its
-// clauses on issues, events and maps. E2a must empty this list, and A7, which makes the first
-// project private, requires it empty. The walk fails on a leak the list does not name, and on a
-// listed field it no longer sees leak, so the list only shrinks.
+// a blocked_by target, and the events and maps that carry them. They are INFRA-6168's to hold, by
+// its row policies on issues, events and maps (slices 2, 3 and 9). A7, which makes the first
+// project private, needs a release holding slice 11 and so this list empty. The walk fails on a
+// leak the list does not name, and on a listed field it no longer sees leak, so the list only
+// shrinks.
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
@@ -416,9 +417,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
 //     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
 //     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
-//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until E2a, E2b
-//     and E3 hold those rows to what their caller sees. The restricted member is refused there,
-//     and that refusal is checked;
+//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
+//     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
+//     their caller sees. The restricted member is refused there, and that refusal is checked;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
 //     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
 //     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
@@ -427,7 +428,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
 //     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
-//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it. Each of these
+//     reads resolves what its caller sees at most once (isViewerResolve): the gate's read, which
+//     every layer and the handler take (viewerAt); a row that reads no caller resolves none.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -481,7 +484,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					// No statement holds this row to a viewer yet, so the gate admits every full
 					// member and its answer may name HIDDEN, as main's answer to every caller
 					// does. The walk holds the row to that admission and counts it; the leak
-					// check speaks here once E2a, E2b or E3 holds the row to its caller.
+					// check speaks here once INFRA-6168's row policies or E3 hold the row to its caller.
 					if refusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
 							call.target, login, response.Code, response.Body.String())
@@ -516,7 +519,17 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seen := false
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
+			// The one read of what the caller sees that a request makes (requestViewerOf), which
+			// every layer and the handler take (viewerAt): counted between two waits for the
+			// server's detached work, so another request's resolve cannot land in the count.
+			awaitBackgroundWrites(t, tour.served)
+			since := tour.statements.mark()
 			response := f.serve(route, call, sightControl)
+			awaitBackgroundWrites(t, tour.served)
+			if resolves := tour.statements.countResolves(since); resolves > 1 {
+				t.Errorf("%s (%s) at %s as %s resolved what its caller sees %d times, want at most once (viewerAt)",
+					name, route.Sight, call.target, sightControl, resolves)
+			}
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightOwn, sightDeployment:

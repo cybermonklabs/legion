@@ -275,7 +275,7 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 // spec form of that SEEN spec answers sightControl, who sees HIDDEN, the root's term of HIDDEN's
 // issue and the finding that names it; it answers sightOutsider and sightRestricted no term, key
 // or word of HIDDEN, and the same finding with words that say a document they may not read is the
-// cause (specform.Finding.Withheld), so the refusal they are told still has its finding. The
+// cause (specform.Finding.WithheldFrom), so the refusal they are told still has its finding. The
 // approval request of that spec answers its 409 the same way (writeHandlerError), and the
 // approval request of a SEEN spec that breaks no rule names the root and counts its term only for
 // sightControl (requestApproval's summaryFor). The judgment's finding carries the issue of the
@@ -331,7 +331,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		if strings.Contains(finding.Where+finding.Detail, root) {
 			withheld = finding.Finding
 			withheld.Issue = root
-			withheld = withheld.Withheld()
+			withheld = withheld.WithheldFrom("you")
 		}
 	}
 	for _, login := range []string{sightOutsider, sightRestricted} {
@@ -435,7 +435,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		}
 		want := []specFormFinding{quiet(root), quiet(under)}
 		if !held.sees {
-			want[0].Finding = want[0].Withheld()
+			want[0].Finding = want[0].WithheldFrom("you")
 		}
 		if !slices.Equal(kept, want) {
 			t.Errorf("for %s, the findings whose words name no key are held as %+v, want %+v", held.what, kept, want)
@@ -828,7 +828,10 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 // reads as the gate held it. sightRestricted's token naming SEEN, the one project its person is
 // listed on, renames SEEN's issue and is refused OPEN's, a public project it does not list, as one
 // outside its scope (403 PROJECT_SCOPE, withinProjectScope), while sightOutsider's token naming
-// SEEN, a full member's, renames OPEN's issue by its list. And sightOutsider's token, whose person
+// SEEN, a full member's, renames OPEN's issue by its list. The same restricted token's question of
+// OPEN to the answerer (POST /api/v2/going-requests) is answered as a question of a project nobody
+// holds, one 404, where its question of SEEN and the full member's token's question of OPEN are
+// each recorded. And sightOutsider's token, whose person
 // does not see HIDDEN, is told no more of HIDDEN's rows by its write's own holds than of rows
 // nobody holds (the gate's read of its viewer, holdToSight): a rank neighbour naming HIDDEN's issue
 // answers as a key nobody holds; HIDDEN's check as a pointer's far end answers as an address
@@ -882,6 +885,24 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		}
 		if full := rename(outsider, open.issue); full.Code >= http.StatusMultipleChoices {
 			t.Errorf("%s renames OPEN's issue by its list (R-35): %d %s, want it renamed", outsider, full.Code, full.Body.String())
+		}
+	})
+
+	t.Run("a restricted member's token asks of the projects it lists alone", func(t *testing.T) {
+		ask := func(token, project string) *httptest.ResponseRecorder {
+			return send(token, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": project})
+		}
+		public, missing := ask(restricted, open.key), ask(restricted, "NOBODY")
+		if public.Code != http.StatusNotFound || public.Code != missing.Code ||
+			strings.ReplaceAll(public.Body.String(), open.key, "<key>") != strings.ReplaceAll(missing.Body.String(), "NOBODY", "<key>") {
+			t.Errorf("%s asks of OPEN, a public project it does not list: %d %s, and of a project nobody holds %d %s; want one 404",
+				restricted, public.Code, public.Body.String(), missing.Code, missing.Body.String())
+		}
+		if own := ask(restricted, sightSeen); own.Code != http.StatusCreated {
+			t.Errorf("%s asks of SEEN, the project it lists: %d %s, want it recorded", restricted, own.Code, own.Body.String())
+		}
+		if full := ask(outsider, open.key); full.Code != http.StatusCreated {
+			t.Errorf("%s asks of OPEN by its list: %d %s, want it recorded", outsider, full.Code, full.Body.String())
 		}
 	})
 

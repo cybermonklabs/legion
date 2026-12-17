@@ -87,12 +87,6 @@ func UnreadListFinding(document string, version int, issue, cause string) Findin
 	}
 }
 
-// Withheld is the finding as a reader is told it who may not read the other document it names
-// (Issue): WithheldFrom with that reader "you".
-func (f Finding) Withheld() Finding {
-	return f.WithheldFrom("you")
-}
-
 // WithheldFrom is the finding as it is told to reader, who may not read the other document it
 // names (Issue): "you", or "some readers of this request" for words every reader of a request
 // reads alike, which a full member who reads that document reads too. Its own text stays, so the

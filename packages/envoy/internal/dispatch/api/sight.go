@@ -158,21 +158,9 @@ func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
 // key reads it (access.ProjectClause), since the key names that project. Any other key no issue
 // holds, the empty key of a project's own observation among them, is hidden from no viewer.
 func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
-	return issueKeyHiddenSQLIn("", keyExpr, viewerParam)
-}
-
-// issueKeyHiddenSQLIn is issueKeyHiddenSQL over the issues and projects tables of schema ("" for
-// the search path's own, else a qualifier such as "public."), for a statement that runs at a cut
-// but must read the current tables. With a schema the issue's project is read from schema's issues
-// under access.ProjectClause, since access.IssueProjectClause names issues unqualified.
-func issueKeyHiddenSQLIn(schema, keyExpr, viewerParam string) string {
-	issueHidden := access.IssueProjectClause(keyExpr, viewerParam)
-	if schema != "" {
-		issueHidden = access.ProjectClause(`(select held_project.project_key from `+schema+`issues held_project where held_project.key = `+keyExpr+`)`, viewerParam)
-	}
-	return `(case when exists (select 1 from ` + schema + `issues held_issue where held_issue.key = ` + keyExpr + `)
-		then not ` + issueHidden + `
-		else exists (select 1 from ` + schema + `projects named
+	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
+		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
+		else exists (select 1 from projects named
 			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
 }
 
@@ -221,7 +209,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 // approved version Dispatch could not read, only where the caller may read the issue that holds
 // it, the root's own terms.md among them; a finding whose other issue (specform.Finding.Issue) the
 // caller may not read loses the words that name that issue's document, its name too where the
-// finding is that document's (specform.Finding.Withheld), and keeps any text of the caller's own,
+// finding is that document's (specform.Finding.WithheldFrom), and keeps any text of the caller's own,
 // so its author still learns which text breaks the form and why; and
 // a finding is kept only where its document is the one read or one the caller sees
 // (access.DocumentClause). Each issue is judged by seenIssueKeys. A viewer that sees every row is
