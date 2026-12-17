@@ -190,12 +190,14 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
   // Each request may wait as long as the row has left, in whole milliseconds and never below the
   // 1 ms nats.js accepts: its timeout is the floor of what the row had left when the send read it,
   // which is after the ask that sent read `stopped.error` and before the rig's request read the
-  // row's clock, however long the send took between the two.
+  // row's clock, however long the send took between the two. Each bound allows 1 ms more: with no
+  // row-deadline mark, what is left counts from each read (test-fixtures deadline.ts deadlineFor),
+  // one span give or take float noise, whose floor can flip between two whole milliseconds.
   for (const { timeout, left, leftAtAsk } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
     const read = `timeout ${timeout}, left at the ask ${leftAtAsk}, left at the request ${left}`;
-    expect(timeout ?? 0, read).toBeLessThanOrEqual(Math.floor(leftAtAsk));
-    expect(timeout ?? 0, read).toBeGreaterThanOrEqual(Math.floor(left));
+    expect(timeout ?? 0, read).toBeLessThanOrEqual(Math.floor(leftAtAsk) + 1);
+    expect(timeout ?? 0, read).toBeGreaterThanOrEqual(Math.floor(left) - 1);
   }
   expect(rig.headerSets.map((headers) => Object.fromEntries(headers))).toEqual(
     Array(3).fill({
