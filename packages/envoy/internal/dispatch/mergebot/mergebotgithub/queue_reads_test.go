@@ -150,3 +150,44 @@ func TestEntryRemovalReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
 		})
 	}
 }
+
+// The bot enters and removes queue entries with a token of the App WithWriterApp names, so where
+// that App is not the reads' own, an entry or a removal is the bot's when the writer App made it,
+// and not when the reads' own App did.
+func TestQueueReadsTakeTheWriterAppsEntriesAsTheBots(t *testing.T) {
+	const writer = `{"__typename":"Bot","login":"legion-implementer"}`
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		if strings.Contains(request.Query, "mergeQueue") {
+			_, _ = fmt.Fprintf(w, `{"data":{"repository":{"mergeQueue":{"entries":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[`+
+				`{"id":"MQE_7","enqueuedAt":"2026-01-02T00:00:02Z","position":1,"enqueuer":%s,"pullRequest":{"number":7,"headRefOid":%q}},`+
+				`{"id":"MQE_8","enqueuedAt":"2026-01-02T00:00:03Z","position":2,"enqueuer":%s,"pullRequest":{"number":8,"headRefOid":%q}}]}}}}}`, writer, head, appActor, other)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[%s,%s,%s,%s]}}}}}`,
+			queueAdded("2026-01-02T00:00:02Z", writer), queueRemoved("2026-01-02T00:00:05Z", "MANUAL", writer),
+			queueAdded("2026-01-02T00:00:06Z", writer), queueRemoved("2026-01-02T00:00:09Z", "MANUAL", appActor))
+	})
+	reads := mergebotgithub.New(client).WithWriterApp(5341240, "legion-implementer")
+	entries, err := reads.QueueSnapshot(t.Context(), repo)
+	if err != nil || len(entries) != 2 || !entries[0].ByApp || entries[1].ByApp {
+		t.Fatalf("queue = %+v, %v; want #7 the bot's entry and #8 not", entries, err)
+	}
+	for _, row := range []struct {
+		enqueuedAt time.Time
+		byApp      bool
+	}{
+		{time.Date(2026, 1, 2, 0, 0, 2, 0, time.UTC), true},
+		{time.Date(2026, 1, 2, 0, 0, 6, 0, time.UTC), false},
+	} {
+		removal, err := reads.EntryRemoval(t.Context(), repo, 7, row.enqueuedAt)
+		if err != nil || removal.State != "removed" || removal.ByApp != row.byApp {
+			t.Fatalf("removal of the entry enqueued at %s = %+v, %v; want removed by the bot: %t", row.enqueuedAt, removal, err, row.byApp)
+		}
+	}
+}

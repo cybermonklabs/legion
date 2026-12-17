@@ -90,10 +90,10 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	}
 }
 
-// The staging commits are pushed with the token of the client WithStagingPusher names, so the push
-// runs are that App's: where it is not the reads' own client, a run of the pushing App is kept,
-// and a run of the reads' own App or of any other account is not.
-func TestEventRunsKeepsThePushingAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
+// The bot's commits are pushed with a token of the App WithWriterApp names, so the push runs are
+// that App's: where it is not the reads' own App, a run of the writer App is kept, and a run of
+// the reads' own App or of any other account is not.
+func TestEventRunsKeepsTheWriterAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 	main := landClientForApp(t, "legion-envoy", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" {
 			t.Errorf("read %s", r.URL)
@@ -103,12 +103,9 @@ func TestEventRunsKeepsThePushingAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"legion-implementer[bot]"}},`+
 			`{"id":703,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head)
 	})
-	pusher := landClientForApp(t, "legion-implementer", func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("the pushing App's client read %s; it answers only who it is", r.URL)
-	})
-	runs, err := mergebotgithub.New(main).WithStagingPusher(pusher).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(main).WithWriterApp(5341240, "legion-implementer").EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 702 {
-		t.Fatalf("runs=%+v err=%v; want run 702 alone, the pushing App's", runs, err)
+		t.Fatalf("runs=%+v err=%v; want run 702 alone, the writer App's", runs, err)
 	}
 }
 
@@ -154,32 +151,44 @@ func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
 	}
 }
 
+// The merge-bot check runs are posted by the App WithWriterApp names, else by the reads' own App:
+// only that App's runs of the name and external id are the bot's, and a run of the same name and
+// external id by any other App, the reads' own included, is not.
 func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		t.Run(fmt.Sprintf("foreign_same_name_and_external_id_%t", foreign), func(t *testing.T) {
-			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/repos/acme/widgets/commits/"+head+"/check-runs" {
-					t.Errorf("unexpected %s", r.URL)
-					w.WriteHeader(404)
-					return
+	for _, writer := range []bool{false, true} {
+		for _, foreign := range []bool{false, true} {
+			t.Run(fmt.Sprintf("writer_app_%t/foreign_same_name_and_external_id_%t", writer, foreign), func(t *testing.T) {
+				owner, other := int64(42), int64(99)
+				if writer {
+					owner, other = 5341240, 42
 				}
-				runs := []map[string]any{{"id": 501, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 42}}}
-				if foreign {
-					runs = append(runs, map[string]any{"id": 502, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 99}},
-						map[string]any{"id": 503, "name": "merge-bot", "head_sha": head, "external_id": "another", "app": map[string]any{"id": 42}},
-						map[string]any{"id": 504, "name": "merge-bot", "head_sha": head, "external_id": "intent"})
+				client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/repos/acme/widgets/commits/"+head+"/check-runs" {
+						t.Errorf("unexpected %s", r.URL)
+						w.WriteHeader(404)
+						return
+					}
+					runs := []map[string]any{{"id": 501, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": owner}}}
+					if foreign {
+						runs = append(runs, map[string]any{"id": 502, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": other}},
+							map[string]any{"id": 503, "name": "merge-bot", "head_sha": head, "external_id": "another", "app": map[string]any{"id": owner}},
+							map[string]any{"id": 504, "name": "merge-bot", "head_sha": head, "external_id": "intent"})
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+				})
+				reads := mergebotgithub.New(client)
+				if writer {
+					reads = reads.WithWriterApp(5341240, "legion-implementer")
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+				runs, err := reads.TreeCheckRuns(t.Context(), repo, head, "merge-bot", "intent")
+				if err != nil || len(runs) != 1 || runs[0].ID != 501 {
+					t.Fatalf("owned check runs=%+v error=%v; want only 501", runs, err)
+				}
+				ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
+				if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
+					t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
+				}
 			})
-			reads := mergebotgithub.New(client)
-			runs, err := reads.TreeCheckRuns(t.Context(), repo, head, "merge-bot", "intent")
-			if err != nil || len(runs) != 1 || runs[0].ID != 501 {
-				t.Fatalf("owned check runs=%+v error=%v; want only 501", runs, err)
-			}
-			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
-			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
-				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
-			}
-		})
+		}
 	}
 }

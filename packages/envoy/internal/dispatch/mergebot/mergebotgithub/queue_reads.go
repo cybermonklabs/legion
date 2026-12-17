@@ -45,7 +45,7 @@ func (r Reads) QueueSnapshot(ctx context.Context, repo string) ([]mergebot.Queue
 	if err != nil {
 		return nil, err
 	}
-	_, slug, err := r.client.AppIdentity(ctx)
+	_, slug, err := r.writerApp(ctx)
 	if err != nil || slug == "" {
 		return nil, errors.New("cannot identify the queue-writing App")
 	}
@@ -157,7 +157,7 @@ func (r Reads) EntryRemoval(ctx context.Context, repo string, number int, enqueu
 	if err != nil {
 		return mergebot.EntryRemoval{}, err
 	}
-	_, slug, err := r.client.AppIdentity(ctx)
+	_, slug, err := r.writerApp(ctx)
 	if err != nil || slug == "" {
 		return mergebot.EntryRemoval{}, errors.New("cannot identify the queue-writing App")
 	}
