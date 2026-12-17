@@ -58,6 +58,20 @@ func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 	}
 }
 
+// TestAForwardMergeReadOfASHA256RepositoryIsRefusedBeforeAnyRead: the conflict worker's clones are
+// SHA-1 repositories, which cannot fetch a SHA-256 repository's commit, so a forward-merge read of
+// two 64-digit commits is refused at once, naming why, before Dispatch reads GitHub or the worker
+// clones anything.
+func TestAForwardMergeReadOfASHA256RepositoryIsRefusedBeforeAnyRead(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	response := dispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/repositories/acme/widgets/forward-merge?base=main&from="+sha256Commit+"&to="+strings.Repeat("d8", 32), nil, "alice")
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "SHA-1") {
+		t.Fatalf("the forward-merge read of two SHA-256 commits answered %d %s, want 400 naming the SHA-1 clones", response.Code, response.Body.String())
+	}
+}
+
 // TestADeployAtASHA256CommitIsRecorded: a program built from a SHA-256 repository is deployed at a
 // 64-digit commit, and the deploys read names that commit. It fails at main.
 func TestADeployAtASHA256CommitIsRecorded(t *testing.T) {

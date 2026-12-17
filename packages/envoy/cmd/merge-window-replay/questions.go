@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -82,19 +81,21 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 		return neededSet{}, 0, errors.New("questions file contains no bases")
 	}
 
+	// Each question goes to the conflict worker, whose clones are SHA-1 repositories, so every
+	// commit of a question is a whole SHA-1 commit id (conflicts.ReadsCommit).
 	for i, b := range needed.Bases {
-		if !commitid.Valid(b.Base) {
-			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a whole commit id", i)
+		if !conflicts.ReadsCommit(b.Base) {
+			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a whole SHA-1 commit id", i)
 		}
 		for j, q := range b.Questions {
-			if !commitid.Valid(q.Head) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a whole commit id", i, j)
+			if !conflicts.ReadsCommit(q.Head) {
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a whole SHA-1 commit id", i, j)
 			}
-			if !commitid.Valid(q.Protected) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a whole commit id", i, j)
+			if !conflicts.ReadsCommit(q.Protected) {
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a whole SHA-1 commit id", i, j)
 			}
-			if q.Below != "" && !commitid.Valid(q.Below) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a whole commit id", i, j)
+			if q.Below != "" && !conflicts.ReadsCommit(q.Below) {
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a whole SHA-1 commit id", i, j)
 			}
 		}
 	}

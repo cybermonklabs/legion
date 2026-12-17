@@ -18,8 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/sjawhar/envoy/commitid"
 )
 
 // MethodVersion names the method's steps. Raise it on any change to them: every answer carries
@@ -247,9 +245,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// A commit is its whole id in lowercase hex, 40 digits or a SHA-256 repository's 64: no ref name,
-// no abbreviation, nothing an option.
-var shaRule = regexp.MustCompile(commitid.Pattern)
+// A commit is its whole SHA-1 id in lowercase hex, 40 digits: no ref name, no abbreviation,
+// nothing an option. The worker's clones are SHA-1 repositories (gitrepo.go's create runs `git
+// init --bare` under no configuration, so in git's default object format), which cannot fetch a
+// SHA-256 repository's commit, so a commit of 64 digits is refused here rather than failing at the
+// fetch after a clone of the wrong format is left on disk.
+var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ReadsCommit reports whether the worker can read sha: a whole SHA-1 commit id (shaRule). A caller
+// that takes a SHA-256 repository's commit (commitid.Valid) asks it before it sends a pair.
+func ReadsCommit(sha string) bool { return shaRule.MatchString(sha) }
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
 // The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
@@ -272,11 +277,11 @@ func parseRepo(repo string) (string, error) {
 	return repo, nil
 }
 
-// parseCommit answers sha when it is a whole commit id, and an error naming field when it is not.
-// Every git argument the worker builds from a commit comes from its answer.
+// parseCommit answers sha when it is a whole SHA-1 commit id, and an error naming field when it is
+// not. Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
+		return "", fmt.Errorf("%s is not a whole SHA-1 commit id (40 lowercase hex digits): the conflict worker's clones are SHA-1 repositories, which cannot read a SHA-256 repository's commit", field)
 	}
 	return sha, nil
 }

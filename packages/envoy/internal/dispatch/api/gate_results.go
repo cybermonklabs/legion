@@ -122,6 +122,11 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if g.worker == nil || !commitid.Valid(base) {
 		return true, false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
 	}
+	if !conflicts.ReadsCommit(base) || slices.ContainsFunc(pairs, func(pair conflicts.ForwardMergePair) bool {
+		return !conflicts.ReadsCommit(pair.From) || !conflicts.ReadsCommit(pair.To)
+	}) {
+		return true, false, fmt.Errorf("read acceptance carry of %s: %s is a SHA-256 repository, whose commits the conflict worker cannot read (its clones are SHA-1 repositories)", issueKey, repo)
+	}
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return true, false, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
