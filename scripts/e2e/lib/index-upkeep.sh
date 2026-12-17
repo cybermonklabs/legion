@@ -240,7 +240,6 @@ case "$mode" in
       "no-leftover-check h leftover_dropped"
       "no-leftover-check i leftover_dropped"
       "no-leftover-check j leftover_dropped"
-      "no-maintenance-key k one_at_a_time"
       "cleanup-after-due-only l all_rebuilt_first"
       "never-restart-stale l stale_restarts"
       "rebuilds-btree l btree_untouched"

@@ -265,12 +265,14 @@ func (h Harness) holdSnapshot(ctx context.Context) (func() error, error) {
 }
 
 // backendOf waits for the backend running a maintenance statement named application whose query
-// names name, and returns its pid.
+// names name, and returns its pid. The leftover check's drops run under the same identity and name
+// the table's index, so a drop is never taken for the statement.
 func (h Harness) backendOf(ctx context.Context, application, name string) (int32, error) {
 	var pid int32
 	err := h.wait(ctx, "a "+application+" backend on "+name, func() (bool, error) {
 		err := h.DB.Pool.QueryRow(ctx, `select pid from pg_catalog.pg_stat_activity
-			where application_name = $1 and state = 'active' and query like '%' || $2 || '%' limit 1`, application, name).Scan(&pid)
+			where application_name = $1 and state = 'active' and query like '%' || $2 || '%'
+			and query !~* '^\s*drop\s' limit 1`, application, name).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}

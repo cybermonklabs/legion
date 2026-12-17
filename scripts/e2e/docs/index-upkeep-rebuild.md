@@ -81,7 +81,7 @@ A run of every case also requires each wrong build the driver writes to have a c
 | `cleanup-takes-rebuild-guards` | judges the cycle's cleanup with a rebuild's guards | (d): `cleanup_pause_only` |
 | `cleanup-parallel` | runs the cleanup vacuum without `PARALLEL 0` | (e): `cleanup_one_worker` |
 | `drops-during-build` | drops a leftover while another build runs on its table | (f): `foreign_build_kept` |
-| `no-maintenance-key` | takes no key | (f): `orphan_holds_key`; (k): `one_at_a_time` |
+| `no-maintenance-key` | takes no key; case (k) cannot catch it, since a pass also starts nothing while the record holds an undecided start whose backend runs | (f): `orphan_holds_key` |
 | `no-leftover-check` | checks no pass for leftovers | (f), (g), (h), (i), (j), (o): `leftover_dropped` |
 | `watch-no-giveway` | the lock watch cancels no maintenance backend; only the server is built from it, so case (g) fails at the booted server's search-index build | (g): `release_first` |
 | `cleanup-after-due-only` | counts every graph rebuilt once one is | (l): `all_rebuilt_first` |

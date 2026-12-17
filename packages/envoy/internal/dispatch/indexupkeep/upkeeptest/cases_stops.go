@@ -409,7 +409,12 @@ func (h Harness) caseI(ctx context.Context) (err error) {
 	if err = h.RestartPostgres(ctx); err != nil {
 		return err
 	}
+	// The restart ended the snapshot's transaction; its rollback, which then fails, still gives its
+	// connection back to the pool, whose close at the case's end waits for every connection. The
+	// restart also ended the pool's idle connections (dropIdle).
+	_ = release()
 	release = func() error { return nil }
+	h.dropIdle(ctx)
 	ended, err := h.endLine(ctx, p, mark, table, qualified(index))
 	if err != nil {
 		return failed("restart_logged", "%v", err)
@@ -438,6 +443,7 @@ func (h Harness) caseI(ctx context.Context) (err error) {
 	if err = h.RestartPostgres(ctx); err != nil {
 		return err
 	}
+	h.dropIdle(ctx)
 	ended, err = h.endLine(ctx, p, mark, table, "")
 	if err != nil {
 		return failed("restart_logged", "%v", err)

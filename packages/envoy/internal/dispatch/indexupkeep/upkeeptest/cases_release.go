@@ -52,7 +52,6 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		}
 	}
 	name := qualified(t.name)
-	first := t.name + "_h2" // partial, smaller than h1, so rebuilt first
 	retired := t.name + "_b1"
 	evidence := map[string]any{}
 	// The cycle's cleanup, after the rebuild arms, runs slowly enough for a release to meet it; a
@@ -68,7 +67,9 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	defer stopped(&err, p)
 	// releaseArm holds the rebuild at its old-snapshot wait, runs waiter, and judges that the rebuild
 	// ended cancelled within one watch interval, that waiter finished, that the canceller recorded
-	// the give-way, and that the next pass leaves no leftover.
+	// the give-way, and that the next pass leaves no leftover. The held rebuild is whichever graph
+	// the cycle runs then, read from its start line by its backend: after an earlier arm the cycle
+	// may have rebuilt one graph and gone on to the next.
 	releaseArm := func(label string, interval time.Duration, waiter func() (time.Duration, error)) error {
 		release, err := h.holdSnapshot(ctx)
 		if err != nil {
@@ -76,15 +77,22 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		}
 		defer func() { _ = ignoreDone(release()) }()
 		mark := from(p)
-		if _, err = h.backendOf(ctx, storeReindex, t.name); err != nil {
+		pid, err := h.backendOf(ctx, storeReindex, t.name)
+		if err != nil {
+			return err
+		}
+		index, err := h.startedIndex(ctx, p, name, pid)
+		if err != nil {
 			return err
 		}
 		waited, waiterErr := waiter()
-		ended, err := h.endLine(ctx, p, mark, name, qualified(first))
+		endCtx, cancel := bounded(ctx, interval+2*time.Minute)
+		defer cancel()
+		ended, err := h.endLine(endCtx, p, mark, name, index)
 		if err != nil {
-			return failed("release_first", "%s: %v", label, err)
+			return failed("release_first", "%s: %v; the waiter ended %v after %s", label, err, waiterErr, waited)
 		}
-		atEnd, err := h.leftovers(ctx, name, []string{first})
+		atEnd, err := h.leftovers(ctx, name, []string{unqualified(index)})
 		if err != nil {
 			return err
 		}
@@ -94,10 +102,10 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		if err = release(); err != nil {
 			return err
 		}
-		if err = h.waitNoLeftover(ctx, p, mark, name, []string{first}, atEnd); err != nil {
+		if err = h.waitNoLeftover(ctx, p, mark, name, []string{unqualified(index)}, atEnd); err != nil {
 			return err
 		}
-		evidence[label] = map[string]any{"waited_seconds": waited.Seconds(), "ended": ended}
+		evidence[label] = map[string]any{"index": index, "waited_seconds": waited.Seconds(), "ended": ended}
 		return nil
 	}
 	// A release's migration that alters the table, through the migration runner's watched path, while
@@ -125,7 +133,9 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 			migrated <- err
 		}()
 		// Once the rebuild has given way, the writer commits; the migration waited for both.
-		_, waitErr := h.waitLine(ctx, "the rebuild's end under the migration", p, 0, indexupkeep.LineRebuild, name,
+		cancelledCtx, cancel := bounded(ctx, 3*time.Minute)
+		defer cancel()
+		_, waitErr := h.waitLine(cancelledCtx, "the rebuild's end under the migration", p, 0, indexupkeep.LineRebuild, name,
 			field("outcome", string(indexupkeep.OutcomeCancelled)))
 		commitErr = writer.Commit(ctx)
 		err := <-migrated
@@ -148,8 +158,15 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if _, err = h.backendOf(ctx, storeCleanup, t.name); err != nil {
 		return err
 	}
+	// The running cleanup keeps the slow cost it started with; the one the next pass starts after
+	// the give-way runs at the database's ordinary cost.
+	if err = h.slowVacuums(ctx, false); err != nil {
+		return err
+	}
 	migrated, migrateErr := h.migrate(ctx, "g_alter_cleanup.up.sql", `alter table `+name+` add column g_cleanup integer`)
-	cleanupEnd, err := h.endLine(ctx, p, 0, name, "")
+	cleanupCtx, cancelCleanup := bounded(ctx, 5*time.Minute)
+	defer cancelCleanup()
+	cleanupEnd, err := h.endLine(cleanupCtx, p, 0, name, "")
 	if err != nil {
 		return failed("release_first", "cleanup: %v", err)
 	}
@@ -158,10 +175,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	}
 	evidence["cleanup"] = map[string]any{"waited_seconds": migrated.Seconds(), "ended": cleanupEnd}
 	// After three give-ways in a row and no further release, the cycle completes.
-	if err = h.slowVacuums(ctx, false); err != nil {
-		return err
-	}
-	if _, err = h.waitLine(ctx, "the cycle's cleanup completed", p, mark, indexupkeep.LineCleanup, name,
+	if _, err = h.waitLine(cleanupCtx, "the cycle's cleanup completed", p, mark, indexupkeep.LineCleanup, name,
 		field("outcome", string(indexupkeep.OutcomeCompleted))); err != nil {
 		return failed("completes_after_give_ways", "%v", err)
 	}
@@ -169,7 +183,11 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	// A rebuild whose server was killed gives way to a migration too: the watch reads the key and
-	// the name, never the process.
+	// the name, never the process. The table grows under the pause, before the snapshot is held, as
+	// in case l: grow's ANALYZE would otherwise wait for a rebuild the snapshot holds.
+	if err = h.SetPaused(ctx, true); err != nil {
+		return err
+	}
 	if err = h.grow(ctx, t.name, 3, ` where id % 2 = 0`); err != nil {
 		return err
 	}
@@ -178,7 +196,12 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { _ = ignoreDone(release()) }()
-	pid, err := h.backendOf(ctx, storeReindex, t.name)
+	if err = h.SetPaused(ctx, false); err != nil {
+		return err
+	}
+	orphanCtx, cancelOrphan := bounded(ctx, 2*time.Minute)
+	defer cancelOrphan()
+	pid, err := h.backendOf(orphanCtx, storeReindex, t.name)
 	if err != nil {
 		return err
 	}
@@ -211,7 +234,10 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 	if err = h.exec(ctx, `drop index if exists public.search_items_kind_written_at`); err != nil {
 		return err
 	}
-	p, err := h.start("g-search", name, nil)
+	// A build memory of 1 MB holds no graph, so the partial graph's rebuild inserts on disk and runs
+	// well past one 12 s watch interval of the booted server's build, which waits for it; at 64 MB it
+	// ended in less than that on a builds Job's server.
+	p, err := h.start("g-search", name, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "1MB"})
 	if err != nil {
 		return err
 	}
@@ -222,24 +248,27 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 	}
 	started := time.Now()
 	booted, bootErr := h.start("g-boot", "", nil)
-	waited := time.Since(started)
-	var bootLines []Line
 	if bootErr == nil {
-		bootLines = h.gaveWay(booted)
 		defer stopped(&err, booted)
 	}
-	ended, err := h.endLine(ctx, p, 0, name, qualified(partial))
+	// The booted server's build waits for the rebuild from its start, and its watch cancels it at
+	// its first reading, one interval later: the rebuild's end is timed from the boot.
+	endCtx, cancel := bounded(ctx, buildWatch+3*time.Minute)
+	defer cancel()
+	ended, err := h.endLine(endCtx, p, 0, name, qualified(partial))
 	if err != nil {
 		return failed("release_first", "search build: %v", err)
 	}
-	ready, readyErr := h.DB.SearchIndexesReady(ctx)
-	if readyErr == nil && !ready {
-		readyErr = errors.New("the booted server's search indexes are not all built")
+	waited := time.Since(started)
+	var bootLines []Line
+	if bootErr == nil {
+		bootLines = Lines(booted.Logs(), indexupkeep.LineGaveWay, "")
 	}
+	readyErr := h.wait(endCtx, "the booted server's search indexes built", func() (bool, error) { return h.DB.SearchIndexesReady(ctx) })
 	if err = judgeReleaseFirst(waited, buildWatch+20*time.Second, errors.Join(bootErr, readyErr), ended, bootLines); err != nil {
 		return err
 	}
-	evidence["search_build"] = map[string]any{"boot_seconds": waited.Seconds(), "ended": ended}
+	evidence["search_build"] = map[string]any{"seconds_to_end": waited.Seconds(), "ended": ended}
 	return nil
 }
 
@@ -313,17 +342,19 @@ func (h Harness) caseH(ctx context.Context) (err error) {
 	if err = release(); err != nil {
 		return err
 	}
+	if err = h.waitNoLeftover(ctx, p, mark, name, t.hnswNames(), atEnd); err != nil {
+		return err
+	}
 	var frozenAfter string
-	err = h.wait(ctx, "the freeze to advance "+past.Name, func() (bool, error) {
+	freezeCtx, cancel := bounded(ctx, 3*time.Minute)
+	defer cancel()
+	err = h.wait(freezeCtx, "the freeze to advance "+past.Name, func() (bool, error) {
 		var err error
 		frozenAfter, err = h.relfrozenxid(ctx, past.Name)
 		return frozenAfter != frozenBefore, err
 	})
 	if judged := judgeFreezingCancel(ended, h.gaveWay(p), frozenBefore, frozenAfter); judged != nil {
 		return errors.Join(judged, err)
-	}
-	if err = h.waitNoLeftover(ctx, p, mark, name, t.hnswNames(), atEnd); err != nil {
-		return err
 	}
 	return h.record("h", map[string]any{"bound": bound, "relation": past.Name, "ended": ended,
 		"relfrozenxid_before": frozenBefore, "relfrozenxid_after": frozenAfter})
