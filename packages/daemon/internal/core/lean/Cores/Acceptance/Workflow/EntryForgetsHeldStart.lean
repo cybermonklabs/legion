@@ -67,7 +67,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
 
 theorem rejected_c5 : ¬ Transport.AllC5 broken := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hkept, -, -⟩ := h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hkept, -, -⟩ := h
   exact not_heldStartsKept_of_empties (s := s0) (e := e0) (by simp only [broken, and_self, ↓reduceIte])
     (by unfold EndsStart; decide +kernel) hkept
 

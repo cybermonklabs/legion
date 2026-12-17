@@ -42,7 +42,7 @@ theorem unchanged : (Workflow.step overRun startingElsewhere).1.owed = [] := by
 theorem refutes : ¬ SettleStartLeavesNothingOwed step := by
   intro h
   exact h overRun startingElsewhere rfl ((step overRun startingElsewhere).2.getD 0 default) (by decide) (by decide)
-    (by decide) ((step overRun startingElsewhere).1.owed.getD 0 default) (by decide)
+    (by decide) (by unfold RerunAt; decide) ((step overRun startingElsewhere).1.owed.getD 0 default) (by decide)
     (by unfold OwedForRun; decide)
 
 /--

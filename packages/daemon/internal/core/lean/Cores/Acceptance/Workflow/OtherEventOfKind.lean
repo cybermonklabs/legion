@@ -121,15 +121,15 @@ theorem junk_ne (t : Core.Time) (task : String) (place : Int64) : NewSettleStart
 
 /-- The control: the copy answers `junk` exactly as `NewSettleStart 300 "a" 2`. -/
 theorem copy_same (s : State) : step s junk = step s (NewSettleStart 300 "a" 2) :=
-  (step_settleStart_kind (s := s) (e := junk) rfl).trans (step_settleStart_at s 300 ⟨"a", 2⟩).symm
+  (step_settleStart_kind (s := s) (e := junk) rfl).trans (step_settleStart_at s 300 "a" 2).symm
 
 /-- The plant meets `SettleStartRunsEnd` as it stood, read at `NewSettleStart t task place`: there it is the copy. -/
-theorem old_holds : ∀ (s : State) (t : Core.Time) (starting : StartPlace),
-    ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧
-      plant s (NewSettleStart t starting.task starting.place) = (B.s, B.effects) := by
-  intro s t starting
-  rw [plant_other fun h => junk_ne t starting.task starting.place h.2]
-  exact settle_start_runs_end_step.at_newSettleStart s t starting
+theorem old_holds : ∀ (s : State) (t : Core.Time) (task : String) (place : Int64),
+    ∃ B, RunsEnded (some { task, place }) { s, effects := [], «at» := t } B ∧
+      plant s (NewSettleStart t task place) = (B.s, B.effects) := by
+  intro s t task place
+  rw [plant_other fun h => junk_ne t task place h.2]
+  exact settle_start_runs_end_step.at_newSettleStart s t task place
 
 /-- `SettleStartRunsEnd` refuses the plant at `junk`: the run end moots the tester's owed task, as its run is over, and
 the plant keeps it owed. -/

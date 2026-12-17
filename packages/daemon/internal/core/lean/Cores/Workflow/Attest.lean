@@ -727,9 +727,14 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
+/-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
+role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
+fresh entry (LEGION, 2026-12-16 17:05Z, on INFRA-6532's finding that an owed start outlived the occupant this
+forgets), then forgets the task's occupant. -/
 def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if t.wait != WaitAttestation then
+    let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
     let st := forgetRunningAgent st t.id
     { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st

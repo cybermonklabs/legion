@@ -304,7 +304,20 @@ var revokeRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RevokeRules
 	"Workflow.RevokeRules.returnedInput_running",
 	"Workflow.RevokeRules.entry_keeps",
 	"Workflow.RevokeRules.entry_others",
-	"Workflow.RevokeRules.settle_keeps_pass")
+	"Workflow.RevokeRules.settle_keeps_pass",
+	"Workflow.RevokeRules.Started.not_revocable",
+	"Workflow.RevokeRules.Started.owed",
+	"Workflow.RevokeRules.retroHold_held",
+	"Workflow.RevokeRules.entry_owedAt_other",
+	"Workflow.RevokeRules.entry_started",
+	"Workflow.RevokeRules.waitAttestation_owed",
+	"Workflow.RevokeRules.revokeInv_base",
+	"Workflow.RevokeRules.revokeInv_step",
+	"Workflow.RevokeRules.returnAttested_meets",
+	"Workflow.RevokeRules.revoke_meets_wait",
+	"Workflow.RevokeRules.contract_of_eq",
+	"Workflow.RevokeRules.contract_of_set",
+	"Workflow.RevokeRules.contract_failBase")
 
 func TestLean_RevokeRules_revocable_iff(t *testing.T) {
 	revokeRules.Check(t, "Workflow.RevokeRules.revocable_iff")
@@ -340,6 +353,90 @@ func TestLean_RevokeRules_entry_others(t *testing.T) {
 
 func TestLean_RevokeRules_settle_keeps_pass(t *testing.T) {
 	revokeRules.Check(t, "Workflow.RevokeRules.settle_keeps_pass")
+}
+
+func TestLean_RevokeRules_Started_not_revocable(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.Started.not_revocable")
+}
+
+func TestLean_RevokeRules_Started_owed(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.Started.owed")
+}
+
+func TestLean_RevokeRules_retroHold_held(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.retroHold_held")
+}
+
+func TestLean_RevokeRules_entry_owedAt_other(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.entry_owedAt_other")
+}
+
+func TestLean_RevokeRules_entry_started(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.entry_started")
+}
+
+func TestLean_RevokeRules_waitAttestation_owed(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.waitAttestation_owed")
+}
+
+func TestLean_RevokeRules_revokeInv_base(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.revokeInv_base")
+}
+
+func TestLean_RevokeRules_revokeInv_step(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.revokeInv_step")
+}
+
+func TestLean_RevokeRules_returnAttested_meets(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.returnAttested_meets")
+}
+
+func TestLean_RevokeRules_revoke_meets_wait(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.revoke_meets_wait")
+}
+
+func TestLean_RevokeRules_contract_of_eq(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.contract_of_eq")
+}
+
+func TestLean_RevokeRules_contract_of_set(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.contract_of_set")
+}
+
+func TestLean_RevokeRules_contract_failBase(t *testing.T) {
+	revokeRules.Check(t, "Workflow.RevokeRules.contract_failBase")
+}
+
+var faultsRevokeWaitKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+	"Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws",
+	"Workflow.Faults.RevokeWaitKeepsOwed.base_facts",
+	"Workflow.Faults.RevokeWaitKeepsOwed.fires",
+	"Workflow.Faults.RevokeWaitKeepsOwed.refutes",
+	"Workflow.Faults.RevokeWaitKeepsOwed.control",
+	"Workflow.Faults.RevokeWaitKeepsOwed.control_here")
+
+func TestLean_Faults_RevokeWaitKeepsOwed_copy_withdraws(t *testing.T) {
+	faultsRevokeWaitKeepsOwed.Check(t, "Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws")
+}
+
+func TestLean_Faults_RevokeWaitKeepsOwed_base_facts(t *testing.T) {
+	faultsRevokeWaitKeepsOwed.Check(t, "Workflow.Faults.RevokeWaitKeepsOwed.base_facts")
+}
+
+func TestLean_Faults_RevokeWaitKeepsOwed_fires(t *testing.T) {
+	faultsRevokeWaitKeepsOwed.Check(t, "Workflow.Faults.RevokeWaitKeepsOwed.fires")
+}
+
+func TestLean_Faults_RevokeWaitKeepsOwed_refutes(t *testing.T) {
+	faultsRevokeWaitKeepsOwed.Check(t, "Workflow.Faults.RevokeWaitKeepsOwed.refutes")
+}
+
+func TestLean_Faults_RevokeWaitKeepsOwed_control(t *testing.T) {
+	faultsRevokeWaitKeepsOwed.Check(t, "Workflow.Faults.RevokeWaitKeepsOwed.control")
+}
+
+func TestLean_Faults_RevokeWaitKeepsOwed_control_here(t *testing.T) {
+	faultsRevokeWaitKeepsOwed.Check(t, "Workflow.Faults.RevokeWaitKeepsOwed.control_here")
 }
 
 var witnessesRevokeInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RevokeInputs",

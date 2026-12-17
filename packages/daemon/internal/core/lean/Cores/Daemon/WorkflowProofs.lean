@@ -395,7 +395,7 @@ theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effe
   obtain ⟨hstep, hstart⟩ := Workflow.workflow_moot_reason si ev f hf hk
   rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind
   · rcases hstep hkind with hb | hb <;> rw [hb] <;> decide
-  · rcases hstart hkind with hb | hb | hb | hb | hb | hb <;> rw [hb] <;> decide
+  · rcases hstart hkind with hb | hb | hb | hb <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -1812,7 +1812,7 @@ theorem coreEnds_ended {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Co
     obtain ⟨hstp, hstart⟩ := Workflow.workflow_moot_reason _ _ f hstep hk
     rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind
     · rcases hstp hkind with hb | hb <;> rw [hb] <;> decide
-    · rcases hstart hkind with hb | hb | hb | hb | hb | hb <;> rw [hb] <;> decide
+    · rcases hstart hkind with hb | hb | hb | hb <;> rw [hb] <;> decide
 
 theorem ended_coreEnds {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : EndedByCore s e id) :
     CoreEnds s e id := by

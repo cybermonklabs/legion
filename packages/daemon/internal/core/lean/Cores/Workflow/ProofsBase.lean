@@ -924,10 +924,12 @@ def staleOwe (s : State) (r : Report) : Owe :=
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if owes s.owed r.claim (Case.entry s r) then
-          (emit { s, effects := [], «at» := t } { (default : Effect) with
-            kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-        else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409 "HANDOFF_STALE_ENTRY" w := by
+      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+          if owes s.owed r.claim (Case.entry s r) then
+            (emit { s, effects := [], «at» := t } { (default : Effect) with
+              kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+          else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
+        else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w := by
   obtain ⟨hd, hra, hgt, hans⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hd.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1

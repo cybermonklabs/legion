@@ -47,7 +47,25 @@
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StartOutputCorrupted",
       "Cores.Acceptance.Workflow.OtherEventOfKind",
-      "Cores.Workflow.Witnesses.WorkStandsGap"
+      "Cores.Workflow.Witnesses.WorkStandsGap",
+      "Cores.Workflow.StartHandedOff",
+      "Cores.Workflow.StartOneDecider",
+      "Cores.Workflow.StartAgentExclusive",
+      "Cores.Workflow.Faults.StartAlwaysWaits",
+      "Cores.Workflow.Faults.StartWhileBusy",
+      "Cores.Workflow.StartAgentStep",
+      "Cores.Workflow.Faults.StaleEntryReowes",
+      "Cores.Workflow.StartAgentMove",
+      "Cores.Workflow.StartAgentSettle",
+      "Cores.Workflow.StartAgentRelease",
+      "Cores.Workflow.StartAgentReport",
+      "Cores.Workflow.StartAgentWhole",
+      "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "Cores.Workflow.StartRunFrame",
+      "Cores.Workflow.StartRunOnce",
+      "Cores.Workflow.Faults.HandOffOpensRun",
+      "Cores.Workflow.SettleRerun",
+      "Cores.Workflow.Faults.RerunWithdrawsOwe"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -133,11 +151,6 @@
       "name": "Workflow.good_agentAvailable",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_good_agentAvailable"
-    },
-    {
-      "name": "Workflow.good_agentWaitsWithdrawn",
-      "module": "Cores.Workflow.C5",
-      "test": "TestLean_good_agentWaitsWithdrawn"
     },
     {
       "name": "Workflow.start_open_coverage",
@@ -610,6 +623,91 @@
       "test": "TestLean_RevokeRules_settle_keeps_pass"
     },
     {
+      "name": "Workflow.RevokeRules.Started.not_revocable",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_Started_not_revocable"
+    },
+    {
+      "name": "Workflow.RevokeRules.Started.owed",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_Started_owed"
+    },
+    {
+      "name": "Workflow.RevokeRules.retroHold_held",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_retroHold_held"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_owedAt_other",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_owedAt_other"
+    },
+    {
+      "name": "Workflow.RevokeRules.entry_started",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_entry_started"
+    },
+    {
+      "name": "Workflow.RevokeRules.waitAttestation_owed",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_waitAttestation_owed"
+    },
+    {
+      "name": "Workflow.RevokeRules.revokeInv_base",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revokeInv_base"
+    },
+    {
+      "name": "Workflow.RevokeRules.revokeInv_step",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revokeInv_step"
+    },
+    {
+      "name": "Workflow.RevokeRules.returnAttested_meets",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_returnAttested_meets"
+    },
+    {
+      "name": "Workflow.RevokeRules.revoke_meets_wait",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_revoke_meets_wait"
+    },
+    {
+      "name": "Workflow.RevokeRules.contract_of_eq",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_contract_of_eq"
+    },
+    {
+      "name": "Workflow.RevokeRules.contract_of_set",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_contract_of_set"
+    },
+    {
+      "name": "Workflow.RevokeRules.contract_failBase",
+      "module": "Cores.Workflow.RevokeRules",
+      "test": "TestLean_RevokeRules_contract_failBase"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_copy_withdraws"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.base_facts",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_base_facts"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.fires",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_fires"
+    },
+    {
+      "name": "Workflow.Faults.RevokeWaitKeepsOwed.control_here",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_control_here"
+    },
+    {
       "name": "Workflow.Witnesses.RevokeInputs.done_input_revoked",
       "module": "Cores.Workflow.Witnesses.RevokeInputs",
       "test": "TestLean_Witnesses_RevokeInputs_done_input_revoked"
@@ -878,11 +976,6 @@
       "name": "Workflow.await_agent_holds_start",
       "module": "Cores.Workflow.C5Answers",
       "test": "TestLean_await_agent_holds_start"
-    },
-    {
-      "name": "Workflow.withdrawal_moots_starts",
-      "module": "Cores.Workflow.C5Answers",
-      "test": "TestLean_withdrawal_moots_starts"
     },
     {
       "name": "Workflow.stale_agent_available_is_quiet",
@@ -2173,11 +2266,6 @@
       "name": "AccWf.AttestingStillDropsMergerOwed.pre_settles",
       "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles"
-    },
-    {
-      "name": "Workflow.validReportAdvancesRule_iff",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_validReportAdvancesRule_iff"
     },
     {
       "name": "Workflow.settleMovesTo_iff",
@@ -4618,6 +4706,431 @@
       "name": "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id",
       "module": "Cores.Workflow.Faults.ResetAllocator",
       "test": "TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id"
+    },
+    {
+      "name": "Workflow.await_agent_owes_free_start",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_await_agent_owes_free_start"
+    },
+    {
+      "name": "Workflow.await_agent_opens_at_most_one",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_opens_at_most_one"
+    },
+    {
+      "name": "Workflow.await_agent_free_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_free_coverage"
+    },
+    {
+      "name": "Workflow.agentBusyUnder_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_agentBusyUnder_iff"
+    },
+    {
+      "name": "Workflow.startBusy_iff",
+      "module": "Cores.Workflow.AgentWaitRules",
+      "test": "TestLean_startBusy_iff"
+    },
+    {
+      "name": "Workflow.StartHandedOff.free_starts",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_free_starts"
+    },
+    {
+      "name": "Workflow.StartHandedOff.busy_waits",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_busy_waits"
+    },
+    {
+      "name": "Workflow.StartHandedOff.busy_twice_opens_one_wait",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_busy_twice_opens_one_wait"
+    },
+    {
+      "name": "Workflow.StartHandedOff.owed_not_checked_again",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_owed_not_checked_again"
+    },
+    {
+      "name": "Workflow.StartHandedOff.one_live_start",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_one_live_start"
+    },
+    {
+      "name": "Workflow.StartHandedOff.stored_claim_waits",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_stored_claim_waits"
+    },
+    {
+      "name": "Workflow.StartHandedOff.line_claim_starts",
+      "module": "Cores.Workflow.StartHandedOff",
+      "test": "TestLean_StartHandedOff_line_claim_starts"
+    },
+    {
+      "name": "Workflow.Faults.StartAlwaysWaits.fires",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "test": "TestLean_Faults_StartAlwaysWaits_fires"
+    },
+    {
+      "name": "Workflow.Faults.StartAlwaysWaits.control",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "test": "TestLean_Faults_StartAlwaysWaits_control"
+    },
+    {
+      "name": "Workflow.Faults.StartAlwaysWaits.refutes",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "test": "TestLean_Faults_StartAlwaysWaits_refutes"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.fires",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_fires"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.control",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_control"
+    },
+    {
+      "name": "Workflow.Faults.StartWhileBusy.refutes",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "test": "TestLean_Faults_StartWhileBusy_refutes"
+    },
+    {
+      "name": "Workflow.no_double_start",
+      "module": "Cores.Workflow.StartOneDecider",
+      "test": "TestLean_no_double_start"
+    },
+    {
+      "name": "Workflow.no_lost_start",
+      "module": "Cores.Workflow.StartOneDecider",
+      "test": "TestLean_no_lost_start"
+    },
+    {
+      "name": "Workflow.owed_start_not_checked_again",
+      "module": "Cores.Workflow.StartOneDecider",
+      "test": "TestLean_owed_start_not_checked_again"
+    },
+    {
+      "name": "Workflow.handoff_decides_one_live_start",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_handoff_decides_one_live_start"
+    },
+    {
+      "name": "Workflow.handoff_keeps_one_live_start",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_handoff_keeps_one_live_start"
+    },
+    {
+      "name": "Workflow.oneLiveStart_of",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_oneLiveStart_of"
+    },
+    {
+      "name": "Workflow.SnapshotFault.snapshot_with_y_holds",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_SnapshotFault_snapshot_with_y_holds"
+    },
+    {
+      "name": "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_SnapshotFault_snapshot_with_y_by_theorem"
+    },
+    {
+      "name": "Workflow.SnapshotFault.snapshot_without_y_breaks",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
+    },
+    {
+      "name": "Workflow.StartAgentStep.entered_quiet",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StartAgentStep_entered_quiet"
+    },
+    {
+      "name": "Workflow.StartAgentStep.entered_started",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StartAgentStep_entered_started"
+    },
+    {
+      "name": "Workflow.StartAgentStep.move_entry_keeps",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StartAgentStep_move_entry_keeps"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_waiting_refused",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_waiting_refused"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_attestation_refused",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_attestation_refused"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_children_refused",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_children_refused"
+    },
+    {
+      "name": "Workflow.StaleEntry.stale_entry_running_reowes",
+      "module": "Cores.Workflow.StartAgentStep",
+      "test": "TestLean_StaleEntry_stale_entry_running_reowes"
+    },
+    {
+      "name": "Workflow.Faults.StaleEntryReowes.fires",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "test": "TestLean_Faults_StaleEntryReowes_fires"
+    },
+    {
+      "name": "Workflow.Faults.StaleEntryReowes.refutes",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "test": "TestLean_Faults_StaleEntryReowes_refutes"
+    },
+    {
+      "name": "Workflow.Faults.StaleEntryReowes.control",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "name": "Workflow.waitAttestation_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_waitAttestation_keeps"
+    },
+    {
+      "name": "Workflow.moveOn_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_moveOn_keeps"
+    },
+    {
+      "name": "Workflow.returnInput_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnInput_keeps"
+    },
+    {
+      "name": "Workflow.returnInputs_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnInputs_keeps"
+    },
+    {
+      "name": "Workflow.returnAttested_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnAttested_keeps"
+    },
+    {
+      "name": "Workflow.returnWork_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnWork_keeps"
+    },
+    {
+      "name": "Workflow.settleRound_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_settleRound_keeps"
+    },
+    {
+      "name": "Workflow.settleAttestations_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_settleAttestations_keeps"
+    },
+    {
+      "name": "Workflow.settle_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_settle_keeps"
+    },
+    {
+      "name": "Workflow.settleStart_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_settleStart_keeps"
+    },
+    {
+      "name": "Workflow.delivered_keeps",
+      "module": "Cores.Workflow.StartAgentRelease",
+      "test": "TestLean_delivered_keeps"
+    },
+    {
+      "name": "Workflow.agentAvailable_keeps",
+      "module": "Cores.Workflow.StartAgentRelease",
+      "test": "TestLean_agentAvailable_keeps"
+    },
+    {
+      "name": "Workflow.pullRequest_keeps",
+      "module": "Cores.Workflow.StartAgentRelease",
+      "test": "TestLean_pullRequest_keeps"
+    },
+    {
+      "name": "Workflow.report_keeps",
+      "module": "Cores.Workflow.StartAgentReport",
+      "test": "TestLean_report_keeps"
+    },
+    {
+      "name": "Workflow.step_keeps_inv",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_step_keeps_inv"
+    },
+    {
+      "name": "Workflow.step_keeps_one_live_start",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_step_keeps_one_live_start"
+    },
+    {
+      "name": "Workflow.run_keeps_one_live_start",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_run_keeps_one_live_start"
+    },
+    {
+      "name": "Workflow.awaitAgent_keeps",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_awaitAgent_keeps"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.wait_refutes",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_wait_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_pullRequest_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_report_reaches_wait"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.wait_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_wait_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_pullRequest_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_fixed_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_pullRequest_fixed_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_report_fixed_control"
+    },
+    {
+      "name": "Workflow.step_runs_sublist",
+      "module": "Cores.Workflow.StartRunFrame",
+      "test": "TestLean_step_runs_sublist"
+    },
+    {
+      "name": "Workflow.step_keeps_open_runs_apart",
+      "module": "Cores.Workflow.StartRunFrame",
+      "test": "TestLean_step_keeps_open_runs_apart"
+    },
+    {
+      "name": "Workflow.run_keeps_open_runs_apart",
+      "module": "Cores.Workflow.StartRunFrame",
+      "test": "TestLean_run_keeps_open_runs_apart"
+    },
+    {
+      "name": "Workflow.handoff_opens_one_run",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_handoff_opens_one_run"
+    },
+    {
+      "name": "Workflow.settle_start_clears",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_settle_start_clears"
+    },
+    {
+      "name": "Workflow.settle_start_ends_none",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_settle_start_ends_none"
+    },
+    {
+      "name": "Workflow.handoff_one_run",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_handoff_one_run"
+    },
+    {
+      "name": "Workflow.PromotionStart.starts_once",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_PromotionStart_starts_once"
+    },
+    {
+      "name": "Workflow.CallerRunFault.caller_run_breaks",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_CallerRunFault_caller_run_breaks"
+    },
+    {
+      "name": "Workflow.CallerRunFault.handoff_needs_the_contract",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_CallerRunFault_handoff_needs_the_contract"
+    },
+    {
+      "name": "Workflow.CallerRunFault.unopened_holds",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_CallerRunFault_unopened_holds"
+    },
+    {
+      "name": "Workflow.CallerRunFault.unopened_by_theorem",
+      "module": "Cores.Workflow.StartRunOnce",
+      "test": "TestLean_CallerRunFault_unopened_by_theorem"
+    },
+    {
+      "name": "Workflow.Faults.HandOffOpensRun.fires",
+      "module": "Cores.Workflow.Faults.HandOffOpensRun",
+      "test": "TestLean_Faults_HandOffOpensRun_fires"
+    },
+    {
+      "name": "Workflow.Faults.HandOffOpensRun.control_here",
+      "module": "Cores.Workflow.Faults.HandOffOpensRun",
+      "test": "TestLean_Faults_HandOffOpensRun_control_here"
+    },
+    {
+      "name": "Workflow.settle_start_keeps_rerun_owed",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_settle_start_keeps_rerun_owed"
+    },
+    {
+      "name": "Workflow.settle_rerun_keeps_owe",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_settle_rerun_keeps_owe"
+    },
+    {
+      "name": "Workflow.RelaunchSplit.contract",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_RelaunchSplit_contract"
+    },
+    {
+      "name": "Workflow.RelaunchSplit.keeps_the_owed_start",
+      "module": "Cores.Workflow.SettleRerun",
+      "test": "TestLean_RelaunchSplit_keeps_the_owed_start"
+    },
+    {
+      "name": "Workflow.Faults.RerunWithdrawsOwe.fires",
+      "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "test": "TestLean_Faults_RerunWithdrawsOwe_fires"
+    },
+    {
+      "name": "Workflow.Faults.RerunWithdrawsOwe.control_here",
+      "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "test": "TestLean_Faults_RerunWithdrawsOwe_control_here"
     }
   ],
   "faults": [
@@ -4738,24 +5251,14 @@
       "valid_test": "TestLean_Faults_QueueReversed_unchanged"
     },
     {
-      "id": "c5-withdrawal-silent",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.WithdrawalSilent",
-      "refutes": "Workflow.withdrawal_moots_starts",
-      "witness": "Workflow.Faults.WithdrawalSilent.refutes_withdrawal",
-      "test": "TestLean_Faults_WithdrawalSilent_refutes_withdrawal",
-      "valid": "Workflow.Faults.WithdrawalSilent.unchanged",
-      "valid_test": "TestLean_Faults_WithdrawalSilent_unchanged"
-    },
-    {
       "id": "c5-stale-agent-available-moves",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.WithdrawalSilent",
+      "module": "Cores.Workflow.Faults.StaleDropsStarts",
       "refutes": "Workflow.stale_agent_available_is_quiet",
-      "witness": "Workflow.Faults.WithdrawalSilent.refutes_stale",
-      "test": "TestLean_Faults_WithdrawalSilent_refutes_stale",
-      "valid": "Workflow.Faults.WithdrawalSilent.unchanged",
-      "valid_test": "TestLean_Faults_WithdrawalSilent_unchanged"
+      "witness": "Workflow.Faults.StaleDropsStarts.refutes",
+      "test": "TestLean_Faults_StaleDropsStarts_refutes",
+      "valid": "Workflow.Faults.StaleDropsStarts.unchanged",
+      "valid_test": "TestLean_Faults_StaleDropsStarts_unchanged"
     },
     {
       "id": "c5-delivered-discards",
@@ -6019,6 +6522,46 @@
       "valid_test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
     },
     {
+      "id": "start-always-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartAlwaysWaits",
+      "refutes": "Workflow.AwaitAgentOwesFreeStart",
+      "witness": "Workflow.Faults.StartAlwaysWaits.refutes",
+      "test": "TestLean_Faults_StartAlwaysWaits_refutes",
+      "valid": "Workflow.Faults.StartAlwaysWaits.control",
+      "valid_test": "TestLean_Faults_StartAlwaysWaits_control"
+    },
+    {
+      "id": "start-while-busy",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartWhileBusy",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.StartWhileBusy.refutes",
+      "test": "TestLean_Faults_StartWhileBusy_refutes",
+      "valid": "Workflow.Faults.StartWhileBusy.control",
+      "valid_test": "TestLean_Faults_StartWhileBusy_control"
+    },
+    {
+      "id": "stale-entry-reowes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleEntryReowes",
+      "refutes": "Workflow.StepKeepsOneLiveStart",
+      "witness": "Workflow.Faults.StaleEntryReowes.refutes",
+      "test": "TestLean_Faults_StaleEntryReowes_refutes",
+      "valid": "Workflow.Faults.StaleEntryReowes.control",
+      "valid_test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "id": "attest-wait-keeps-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "refutes": "Workflow.Faults.AttestWaitKeepsOwed.MoveOnKeeps",
+      "witness": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes",
+      "valid": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control",
+      "valid_test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_control"
+    },
+    {
       "id": "mr-review-model-end-only",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ReviewModelSol",
@@ -6047,6 +6590,36 @@
       "test": "TestLean_Faults_ReviewModelSol_ignoreNonFix_refused",
       "valid": "Workflow.Rows.ReturnRule.return_rule",
       "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "revoke-wait-keeps-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+      "refutes": "Workflow.RevokeRules.RevokeMeetsWait",
+      "witness": "Workflow.Faults.RevokeWaitKeepsOwed.refutes",
+      "test": "TestLean_Faults_RevokeWaitKeepsOwed_refutes",
+      "valid": "Workflow.Faults.RevokeWaitKeepsOwed.control",
+      "valid_test": "TestLean_Faults_RevokeWaitKeepsOwed_control"
+    },
+    {
+      "id": "handoff-opens-run",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HandOffOpensRun",
+      "refutes": "Workflow.StepKeepsOpenRunsApart",
+      "witness": "Workflow.Faults.HandOffOpensRun.refutes",
+      "test": "TestLean_Faults_HandOffOpensRun_refutes",
+      "valid": "Workflow.Faults.HandOffOpensRun.control",
+      "valid_test": "TestLean_Faults_HandOffOpensRun_control"
+    },
+    {
+      "id": "rerun-withdraws-owe",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "refutes": "Workflow.SettleStartKeepsRerunOwed",
+      "witness": "Workflow.Faults.RerunWithdrawsOwe.refutes",
+      "test": "TestLean_Faults_RerunWithdrawsOwe_refutes",
+      "valid": "Workflow.Faults.RerunWithdrawsOwe.control",
+      "valid_test": "TestLean_Faults_RerunWithdrawsOwe_control"
     }
   ]
 }

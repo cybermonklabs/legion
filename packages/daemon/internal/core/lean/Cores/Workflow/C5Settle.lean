@@ -596,8 +596,7 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
         ∃ j h, i < j ∧ (stepFn s e).2[j]? = some h ∧ OwedBy [h] o
 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
-  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent]
+  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
@@ -627,7 +626,7 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
       List.getElem?_append_right (Nat.le_of_not_gt hi0)] at hg
     have hgm : g ∈ m := List.mem_of_getElem? hg
     rcases o2 o ho with hmid | hby
-    · exact absurd hfor (mc g hgm hk hpos o hmid)
+    · exact absurd hfor (mc g hgm hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o hmid)
     · obtain ⟨h, hh, rest⟩ := hby
       obtain ⟨k, hkk⟩ := List.mem_iff_getElem?.mp hh
       refine ⟨l0.length + m.length + k, h, by omega, ?_, ⟨h, List.mem_singleton_self _, rest⟩⟩
