@@ -338,6 +338,31 @@ func trunkOf(p PullRequest, defaultBranch string) (string, bool) {
 	return "", false
 }
 
+// Trunk is where a pull request lands as the window reads its stack now: Known is whether its
+// trunk was read (trunkOf), Branch is that trunk, and Run is its landing run of pull request
+// numbers, bottom first and ending at the pull request itself, where its stack shows the run now
+// (stackRun), nil where it shows none. A pull request based on its trunk is a run of itself.
+type Trunk struct {
+	Known  bool
+	Branch string
+	Run    []int
+}
+
+// Trunks is each pull request of s's Trunk, by number, read as the window reads it, so a reader
+// outside the window takes a stack as the verdict and the rank do.
+func Trunks(s Snapshot) map[int]Trunk {
+	w := newWindow(s)
+	trunks := make(map[int]Trunk, len(w.prs))
+	for i, p := range w.prs {
+		t := Trunk{Known: w.trunkKnown[i], Branch: w.trunk[i]}
+		for _, layer := range w.stackRun(i) {
+			t.Run = append(t.Run, w.prs[layer].Number)
+		}
+		trunks[p.Number] = t
+	}
+	return trunks
+}
+
 // walk follows pull request i's chain down by base branch to its trunk (the default branch
 // where its trunk is unknown), and answers its layers bottom first, or nil where a step finds
 // no open pull request or the chain passes maxChain, with every layer the walk reached.
