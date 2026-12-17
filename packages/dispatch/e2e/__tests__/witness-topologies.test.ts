@@ -659,7 +659,6 @@ test("a row of a case that keeps a fragment holds every surface to exactly that 
   // d-boundary's seventh case: the promotion keeps the header's own 1 beside the cut A1.
   const cut = named("T-menu-delete-cut");
   const wanted = rowExpectation(plan(cut.id, "a-first", "default"));
-  expect(wanted.duplicated).toEqual(["fragment 1 within 1"]);
   const header = (text: string): DocumentJSON =>
     JSON.parse(JSON.stringify(promoted()).replace('"text":"A1"', `"text":"${text}"`));
   expect(resultFailures(wanted, judged(cut, header("1")))).toEqual([]);

@@ -18,7 +18,7 @@
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
 import { KEPT, type MeasuredResult, type OrderId, type StepEdit, type WitnessCase } from "./cases";
-import { type ContentJudgement, type Judgement, netChange } from "./judge";
+import { type Judgement, netChange } from "./judge";
 import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
 import { type Topology, type TopologyName, topologyOf, typistOf } from "./run-plan";
@@ -420,20 +420,6 @@ function preservedWhy(witnessCase: WitnessCase): string {
   return "carried: every writer runs this release";
 }
 
-/** `read`'s duplicates, each `<surface>: <kind> <text> within <text>`, and the ones `wanted`
- *  names on every surface `read` judged, both sorted. */
-export function duplicatesOf(
-  read: ContentJudgement,
-  wanted: readonly string[]
-): { readonly named: string[]; readonly wanted: string[] } {
-  return {
-    named: read.duplicated
-      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
-      .sort(),
-    wanted: read.surfaces.flatMap((surface) => wanted.map((each) => `${surface}: ${each}`)).sort(),
-  };
-}
-
 /** Why a judgement does not meet its row's class. Placement is read separately on each recorded
  *  tree; these checks also cover rooms, whose frames but not trees are kept in the record. */
 export function resultFailures(want: RowExpectation, read: Judgement | null): string[] {
@@ -468,7 +454,12 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   // measured result names main's own duplicates, a kept fragment this release's, and every
   // surface must show exactly those.
   if (want.duplicated !== undefined) {
-    const { named, wanted: wantedDuplicates } = duplicatesOf(read, want.duplicated);
+    const named = read.duplicated
+      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
+      .sort();
+    const wantedDuplicates = read.surfaces
+      .flatMap((surface) => want.duplicated?.map((each) => `${surface}: ${each}`) ?? [])
+      .sort();
     if (JSON.stringify(named) !== JSON.stringify(wantedDuplicates)) {
       failures.push(
         `duplicated ${JSON.stringify(named)}, wanted ${JSON.stringify(wantedDuplicates)}`
