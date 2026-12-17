@@ -1,0 +1,332 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// The intake's lines for a merged head whose runs it could not keep: a hand-back, and an overflowed
+// record.
+const (
+	mergedHeadHandBackLine = "dispatch delivery: the CI runs of a merged pull request's final head were not kept; handing the envelope back"
+	mergedHeadOverflowLine = "dispatch delivery: the CI record of a merged pull request's final head overflowed, so Dispatch keeps none of its runs"
+)
+
+// keptAppID is the App id every run of these rows names, so a row that drops it reads as a change.
+const keptAppID = "15368"
+
+// keptRun is one row of ci_merged_head_runs. writtenAt is its written_at in microseconds, so two
+// reads of an unchanged row compare equal.
+type keptRun struct {
+	name, status, conclusion, url, appID, observedAt, source string
+	id                                                       int64
+	pullRequest                                              int
+	writtenAt                                                int64
+}
+
+// keptRuns is every row ci_merged_head_runs holds at sha, by check key.
+func keptRuns(t *testing.T, ctx context.Context, pool *store.Pool, sha string) map[string]keptRun {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source,
+		       (extract(epoch from written_at) * 1000000)::bigint
+		from ci_merged_head_runs where head_sha = $1`, sha)
+	if err != nil {
+		t.Fatalf("read the kept runs at %.7s: %v", sha, err)
+	}
+	defer rows.Close()
+	kept := map[string]keptRun{}
+	for rows.Next() {
+		var key string
+		var run keptRun
+		if err := rows.Scan(&key, &run.name, &run.id, &run.status, &run.conclusion, &run.url, &run.appID, &run.observedAt,
+			&run.pullRequest, &run.source, &run.writtenAt); err != nil {
+			t.Fatalf("read a kept run at %.7s: %v", sha, err)
+		}
+		kept[key] = run
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the kept runs at %.7s: %v", sha, err)
+	}
+	return kept
+}
+
+// wantKept fails unless kept holds one row for each check of record, and nothing else, each the
+// record's run as written by pull request number through source.
+func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore.State, number int, source string) {
+	t.Helper()
+	if len(kept) != len(record.Checks) {
+		t.Fatalf("%s: %d runs are kept, want the record's %d: %v", what, len(kept), len(record.Checks), kept)
+	}
+	for key, check := range record.Checks {
+		run, ok := kept[key]
+		want := keptRun{name: check.Name, id: int64(check.CheckRunID), status: check.Status, conclusion: check.Conclusion,
+			url: check.URL, appID: check.AppID, observedAt: check.ObservedAt, pullRequest: number, source: source, writtenAt: run.writtenAt}
+		if !ok || run != want {
+			t.Fatalf("%s: the kept run of %q is %+v (kept %t), want %+v", what, key, run, ok, want)
+		}
+	}
+}
+
+// recordRun writes a run of pull request number of owner/repo at sha as the listener's webhook
+// route does, naming keptAppID and completed (or started) at a time its id orders.
+func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
+	r.t.Helper()
+	observed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second).Format(time.RFC3339)
+	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
+		r.t.Fatalf("record run %d of %s/%s#%d at %.7s: %v", id, owner, repo, number, sha, err)
+	}
+}
+
+// settlerRecord is the record of acme/tools' pull request number at sha as Dispatch's check states
+// settler reads it: every key of the head, in any case of the repository's name, folded
+// (cistore.WithSettlerLookup).
+func (r *recordWatchRig) settlerRecord(number int, sha string) cistore.State {
+	r.t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatalf("jetstream: %v", err)
+	}
+	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup())
+	if err != nil {
+		r.t.Fatalf("open the settler's CI reader: %v", err)
+	}
+	record, held, err := reader.Head(testnats.Context(r.t), "acme", "tools", strconv.Itoa(number), sha)
+	if err != nil || !held {
+		r.t.Fatalf("read the record of acme/tools#%d at %.7s: held %t, %v", number, sha, held, err)
+	}
+	return record
+}
+
+// expireRecord removes the record of owner/repo's pull request number at sha from the bucket as the
+// bucket's MaxAge does: every message of its key leaves the stream with no marker.
+func (r *recordWatchRig) expireRecord(owner, repo string, number int, sha string) {
+	r.t.Helper()
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		r.t.Fatalf("jetstream: %v", err)
+	}
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+bus.CIStateBucket)
+	if err != nil {
+		r.t.Fatalf("bind the CI bucket's stream: %v", err)
+	}
+	subject := "$KV." + bus.CIStateBucket + "." + cistore.Key(owner, repo, strconv.Itoa(number), sha)
+	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
+		r.t.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+}
+
+// closeEnvelope is the `pull_request` envelope of acme/tools' pull request number closing at sha,
+// merged or not.
+func closeEnvelope(number int, sha string, merged bool) map[string]string {
+	return map[string]string{
+		"kind": "pr", "action": "closed", "repo": marksRepo, "number": strconv.Itoa(number), "author": "octocat",
+		"state": "closed", "merged": strconv.FormatBool(merged), "head_sha": sha, "head_ref": "topic", "base_ref": "main",
+		"title": "ACME-1: a change", "url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", number),
+		"updated_at": "2026-12-01T10:00:00Z",
+	}
+}
+
+// toolsPullRequest is the subject of acme/tools' pull request number's `pull_request` envelopes.
+func toolsPullRequest(number int) string {
+	return contracts.GithubResourceSubject("acme", "tools", "pr", strconv.Itoa(number))
+}
+
+// deliverClose publishes GitHub delivery delivery of acme/tools' pull request number closing at sha
+// (closeEnvelope) and waits for the intake to acknowledge it.
+func deliverClose(t *testing.T, client *bus.Client, number int, delivery, sha string, merged bool) {
+	t.Helper()
+	publishDelivery(t, client, toolsPullRequest(number), delivery, closeEnvelope(number, sha, merged))
+	awaitAcknowledged(t, client)
+}
+
+// settleChecks publishes the listener's settlement of acme/tools' pull request number at sha and
+// waits for the intake to acknowledge it.
+func settleChecks(t *testing.T, client *bus.Client, number int, sha string) {
+	t.Helper()
+	publishGitHubEnvelope(t, client, contracts.GithubSubject("acme", "tools", fmt.Sprintf("pr.%d.checks", number)),
+		settlementPayload(marksRepo, number, sha))
+	awaitAcknowledged(t, client)
+}
+
+// headState is the state of acme/tools' pull request number and the head it is stored at.
+func headState(t *testing.T, ctx context.Context, pool *store.Pool, number int) (state, head string) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `select state, head_sha from pull_request_heads where repo = $1 and number = $2`, marksRepo, number).
+		Scan(&state, &head); err != nil {
+		t.Fatalf("read the head row of acme/tools#%d: %v", number, err)
+	}
+	return state, head
+}
+
+// TestAMergeKeepsTheCIRunsOfItsFinalHead: a `closed` envelope of a merged pull request has the
+// intake keep, in ci_merged_head_runs, each run the listener's record holds of its final head under
+// any case spelling of the repository, folded as the settler folds them. The same delivery again
+// changes no row, and the close of a pull request that was not merged keeps nothing, though its head
+// has a record. It fails at main, which has no table and keeps nothing.
+func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	client := r.startKeyedIntake()
+	awaitBoundDurable(t, client)
+
+	merged := sha("a")
+	r.recordRun("Acme", "Tools", 101, merged, "unit", 1001, "completed", "success")
+	r.recordRun("acme", "tools", 101, merged, "lint", 1002, "completed", "failure")
+	r.recordRun("acme", "tools", 101, merged, "unit", 1003, "in_progress", "")
+	record := r.settlerRecord(101, merged)
+	if !record.MultiKey || len(record.Checks) != 2 || record.Checks["unit"].CheckRunID != 1003 {
+		t.Fatalf("the record of #101 holds %d checks under several keys %t, unit at run %d; want two, under two spellings, unit at the rerun",
+			len(record.Checks), record.MultiKey, record.Checks["unit"].CheckRunID)
+	}
+	delivery := testID(t)
+	deliverClose(t, client, 101, delivery, merged, true)
+	kept := keptRuns(t, r.ctx, r.pool, merged)
+	wantKept(t, "after the merge of #101", kept, record, 101, "merge")
+
+	deliverClose(t, client, 101, delivery, merged, true)
+	if again := keptRuns(t, r.ctx, r.pool, merged); fmt.Sprint(again) != fmt.Sprint(kept) {
+		t.Fatalf("the same delivery again changed the kept runs of #101:\n%v\nwant\n%v", again, kept)
+	}
+
+	closed := sha("b")
+	r.recordRun("acme", "tools", 102, closed, "unit", 1101, "completed", "success")
+	deliverClose(t, client, 102, testID(t), closed, false)
+	if state, head := headState(t, r.ctx, r.pool, 102); state != "closed" || head != closed {
+		t.Fatalf("the unmerged close stored #102 %s at %.7s, want closed at %.7s", state, head, closed)
+	}
+	if kept := keptRuns(t, r.ctx, r.pool, closed); len(kept) != 0 {
+		t.Fatalf("the close of #102, which was not merged, kept %v, want nothing", kept)
+	}
+}
+
+// TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing: the merge of a pull request whose final head
+// the bucket holds no record of keeps nothing and is acknowledged; so is one where NATS has no CI
+// bucket at all, which is no read that a redelivery mends. One whose record overflowed keeps
+// nothing, and the intake logs a WARN naming the head. It fails at main, which has no table.
+func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
+	t.Parallel()
+	t.Run("no CI bucket", func(t *testing.T) {
+		t.Parallel()
+		r := newRecordWatchRig(t, testnats.URL(t))
+		logs := captureIntakeLogs(t)
+		client := r.startKeyedIntake()
+		awaitBoundDurable(t, client)
+		head := sha("c")
+		deliverClose(t, client, 103, testID(t), head, true)
+		if state, _ := headState(t, r.ctx, r.pool, 103); state != "merged" {
+			t.Fatalf("#103 is %s, want merged", state)
+		}
+		if kept := keptRuns(t, r.ctx, r.pool, head); len(kept) != 0 {
+			t.Fatalf("the merge of #103 with no CI bucket kept %v, want nothing", kept)
+		}
+		for _, record := range logs() {
+			if record["msg"] == mergedHeadHandBackLine {
+				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
+			}
+		}
+	})
+	t.Run("no record, and an overflowed record", func(t *testing.T) {
+		t.Parallel()
+		r := newRecordWatchRig(t, testnats.URL(t))
+		logs := captureIntakeLogs(t)
+		r.openBucket()
+		client := r.startKeyedIntake()
+		awaitBoundDurable(t, client)
+
+		unrecorded := sha("c")
+		deliverClose(t, client, 103, testID(t), unrecorded, true)
+		if state, _ := headState(t, r.ctx, r.pool, 103); state != "merged" {
+			t.Fatalf("#103 is %s, want merged", state)
+		}
+		if kept := keptRuns(t, r.ctx, r.pool, unrecorded); len(kept) != 0 {
+			t.Fatalf("the merge of #103, whose head has no record, kept %v, want nothing", kept)
+		}
+
+		overflowed := sha("d")
+		r.overflow(104, overflowed)
+		deliverClose(t, client, 104, testID(t), overflowed, true)
+		if kept := keptRuns(t, r.ctx, r.pool, overflowed); len(kept) != 0 {
+			t.Fatalf("the merge of #104, whose record overflowed, kept %d runs, want none", len(kept))
+		}
+		warned := false
+		for _, record := range logs() {
+			if record["level"] == "WARN" && record["msg"] == mergedHeadOverflowLine &&
+				record["repo"] == marksRepo && record["number"] == float64(104) && record["sha"] == overflowed {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Fatalf("no WARN %q names acme/tools#104 at %.7s; the lines are %v", mergedHeadOverflowLine, overflowed, logs())
+		}
+	})
+}
+
+// TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead: once a pull request merged, the listener's
+// settlement of its final head folds the record into the kept runs, so a rerun that ends after the
+// merge replaces the run kept at the merge; a write of the record that brings no settlement changes
+// no row. A run older than the one kept never replaces it: a record written again after it expired,
+// holding the first attempt alone, leaves the rerun kept. A settlement of an open pull request keeps
+// nothing. It fails at main, which has no table.
+func TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	client := r.startKeyedIntake()
+	awaitBoundDurable(t, client)
+	r.awaitAttaches(1)
+
+	rerun := sha("e")
+	r.recordRun("acme", "tools", 106, rerun, "unit", 2001, "completed", "failure")
+	deliverClose(t, client, 106, testID(t), rerun, true)
+	atMerge := r.settlerRecord(106, rerun)
+	wantKept(t, "after the merge of #106", keptRuns(t, r.ctx, r.pool, rerun), atMerge, 106, "merge")
+	r.recordRun("acme", "tools", 106, rerun, "unit", 2002, "completed", "success")
+	r.barrier()
+	wantKept(t, "after the rerun of #106 was recorded, with no settlement", keptRuns(t, r.ctx, r.pool, rerun), atMerge, 106, "merge")
+	settleChecks(t, client, 106, rerun)
+	settled := r.settlerRecord(106, rerun)
+	if settled.Checks["unit"].CheckRunID != 2002 {
+		t.Fatalf("the record of #106 holds unit at run %d, want the rerun 2002", settled.Checks["unit"].CheckRunID)
+	}
+	wantKept(t, "after the settlement of #106", keptRuns(t, r.ctx, r.pool, rerun), settled, 106, "settlement")
+
+	older := sha("f")
+	r.recordRun("acme", "tools", 107, older, "unit", 3002, "completed", "success")
+	deliverClose(t, client, 107, testID(t), older, true)
+	newer := r.settlerRecord(107, older)
+	wantKept(t, "after the merge of #107", keptRuns(t, r.ctx, r.pool, older), newer, 107, "merge")
+	before := keptRuns(t, r.ctx, r.pool, older)
+	r.expireRecord("acme", "tools", 107, older)
+	r.recordRun("acme", "tools", 107, older, "unit", 3001, "completed", "failure")
+	if again := r.settlerRecord(107, older); again.Checks["unit"].CheckRunID != 3001 || len(again.Checks) != 1 {
+		t.Fatalf("the record of #107 written again holds %v, want unit at the first attempt 3001 alone", again.Checks)
+	}
+	settleChecks(t, client, 107, older)
+	if after := keptRuns(t, r.ctx, r.pool, older); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("a settlement of #107 whose record holds an older run changed the kept runs:\n%v\nwant\n%v", after, before)
+	}
+
+	open := sha("9")
+	storeMarksHead(t, r.ctx, r.pool, marksRepo, 108, open, "open", "")
+	r.recordRun("acme", "tools", 108, open, "unit", 4001, "completed", "success")
+	settleChecks(t, client, 108, open)
+	if kept := keptRuns(t, r.ctx, r.pool, open); len(kept) != 0 {
+		t.Fatalf("the settlement of #108, which is open, kept %v, want nothing", kept)
+	}
+}
