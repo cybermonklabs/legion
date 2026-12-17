@@ -360,7 +360,7 @@ It resolves the caller's viewer once a request (`access.Resolve`) and carries it
 Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
 `GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
-Such a write carries what its person reads unread: the project check and every hold of its handler that names another row read it when they ask, once a request, so such a write is told no more of a row its person does not see than of a row nobody holds.
+The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read; the project check and every hold of its handler that names another row take that one read, so such a write is told no more of a row its person does not see than of a row nobody holds.
 The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 

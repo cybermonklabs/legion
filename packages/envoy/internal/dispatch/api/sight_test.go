@@ -609,16 +609,17 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 }
 
 // TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates: a
-// project-scoped credential's write of a project's row (scopeProject) is the project check's alone
-// (F0's R-35), so the sight gate reads no viewer for it (holdToSight); every read by that
-// credential, and every write by a credential that names no project, stays under the gate. Each
-// request runs the route's own chain, its handler replaced by a counter (throughChain), and reads
-// what its caller reads of the projects at most once (projectReads):
+// project-scoped credential's write of a project's row (scopeProject) is the project check's
+// (F0's R-35), not the sight gate's class, though the gate reads its viewer in front of that check
+// for the handler's holds (holdToSight); every read by that credential, and every write by a
+// credential that names no project, stays under the gate. Each request runs the route's own chain,
+// its handler replaced by a counter (throughChain), and reads what its caller reads of the
+// projects exactly once (projectReads):
 //   - the unlisted person's token naming the private project renames the private issue through
-//     to its handler with no read, by its list, and is held at the project check, with one read, on
-//     a comment on the private project's document by id, which its person does not read;
+//     to its handler, by its list, and is held at the project check on a comment on the private
+//     project's document by id, which its person does not read;
 //   - the owner's token naming the private project comments on that document through to its
-//     handler with one read, the project check's, which the rest of the chain shares;
+//     handler, the project check and the rest of the chain sharing the gate's one read;
 //   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
 //     with one read, and the owner's token reads it;
 //   - the unlisted person's person-scoped token, which names no project, and the unlisted
@@ -652,7 +653,7 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		read        int64
 	}{
 		{"the unlisted person's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
-			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent, 0},
+			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent, 1},
 		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
 			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden, 1},
 		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",

@@ -592,11 +592,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 // and project is not on it: a restricted member's token, whose person reads the projects it is
 // listed on alone, writes no public project it does not list. A results token's credential is
 // restricted already, and its list is the token's one project (covers), so for it, and for a row of
-// that project, nothing is read; only a public project's row the token does not list asks whether
-// the person is restricted, which reads the caller's projects once a request (withRequestViewer),
-// the read the handler's holds share. No caller builds a restricted member's credential for
-// access.CredentialCovers until restricted member kinds are turned on for writes (E5), so this holds
-// the token to its person meanwhile.
+// that project, nothing is asked; only a public project's row the token does not list asks whether
+// the person is restricted, of the request's one read of the caller's projects (withRequestViewer),
+// which the sight gate made in front of this check (holdToSight) and the handler's holds share. No
+// caller builds a restricted member's credential for access.CredentialCovers until restricted
+// member kinds are turned on for writes (E5), so this holds the token to its person meanwhile.
 func (s *server) heldToItsList(r *http.Request, credential access.Credential, covers, project string) (*http.Request, bool, error) {
 	if credential.Restricted || project == covers {
 		return r, false, nil
