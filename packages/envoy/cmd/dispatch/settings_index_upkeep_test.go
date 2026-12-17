@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // hooks is overrides with DISPATCH_TEST_HOOKS=1 beside them.
@@ -235,5 +236,48 @@ func TestTheIndexUpkeepJudgesFreezingAtTheFreezesThreshold(t *testing.T) {
 	}
 	if got := resolveWith(t, hooks(nil)).IndexUpkeep.FreezeThreshold; got != 0 {
 		t.Errorf("unset: freezing guard's threshold = %d, want 0, the server's own", got)
+	}
+}
+
+// TestTheIndexUpkeepTakesEveryConfigurationTheBootTakes: startIndexUpkeep ends the process where
+// indexupkeep.New refuses the configuration resolveBootConfig took, after the boot has migrated and
+// started its other loops, so New must take every configuration the boot takes. Each row is one
+// the settings take, at the edges of what each takes: tables named by prefix, with a dot or a space
+// in the name, the build memory at the 44 GiB ceiling in both spellings and at every worker count,
+// past it with no workers, at a kB and at PostgreSQL's largest, and the bar and disk factor at
+// their bounds. The control is the one value past the ceiling: the boot refuses 46137345kB at 4
+// workers, and New refuses the configuration that value would make too, so the two refuse at the
+// same edge.
+func TestTheIndexUpkeepTakesEveryConfigurationTheBootTakes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, overrides := range []map[string]string{
+		nil,
+		{"DISPATCH_INDEX_UPKEEP_TABLES": " public.meaning_vectors_p_*, public.embeddings "},
+		{"DISPATCH_INDEX_UPKEEP_TABLES": "public.a.b,public. spaced,other.c*"},
+		{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "44GB"},
+		{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "46137344kB", "DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "2"},
+		{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "46137344kB", "DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "3"},
+		{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "60GB", "DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "0"},
+		{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "2147483647kB", "DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "0"},
+		{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "1kB"},
+		{"DISPATCH_INDEX_UPKEEP_CPU_BAR": "1", "DISPATCH_INDEX_UPKEEP_DISK_FACTOR": "1.0001"},
+		{"DISPATCH_INDEX_UPKEEP_CPU_BAR": "0.001", "DISPATCH_INDEX_UPKEEP_DISK_FACTOR": "1e6"},
+		hooks(map[string]string{"DISPATCH_TEST_INDEX_UPKEEP_RETIRED": "public.a_all", "DISPATCH_TEST_INDEX_UPKEEP_INTERVAL": "1ms",
+			"DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT": "1ms", "DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT": "30s",
+			"DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT": "1", "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": "1"}),
+	} {
+		boot := resolveWith(t, overrides)
+		if _, err := indexupkeep.New(indexupkeep.Options{Store: database, Gauge: boot.DatabaseGauge,
+			GaugeConfig: boot.DatabaseGaugeConfig, Config: boot.IndexUpkeep}); err != nil {
+			t.Errorf("the boot took %v as %+v, and indexupkeep.New refuses it: %v", overrides, boot.IndexUpkeep, err)
+		}
+	}
+	const past = "46137345kB"
+	refusedWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": past}, "DISPATCH_INDEX_UPKEEP_BUILD_MEMORY")
+	config := resolveWith(t, nil).IndexUpkeep
+	config.BuildMemory, config.BuildMemoryBytes = past, 0
+	if _, err := indexupkeep.New(indexupkeep.Options{Store: database, Config: config}); err == nil {
+		t.Errorf("indexupkeep.New takes the build memory %s at %d workers, which the boot refuses", past, config.BuildWorkers)
 	}
 }
