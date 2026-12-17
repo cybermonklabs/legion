@@ -88,6 +88,7 @@ import {
   call,
   caseReasons,
   caseSpelling,
+  caseStorage,
   catalogIndex,
   changedWindowMarkdown,
   chooseKeptList,
@@ -97,6 +98,8 @@ import {
   cohortBackends,
   cohortBoot,
   cohortChunks,
+  coldJudged,
+  coldProof,
   coldQualification,
   commentListFormPair,
   commentListKept,
@@ -159,6 +162,7 @@ import {
   MAIN_WAITS_TRY_SITES,
   MEANING_CASE_IDS,
   MEANING_ONLY_SITES,
+  MEANING_WINDOW_MIN_BLOCKS,
   type MeaningCatalog,
   type MeaningFigures,
   type MeaningVectorsRead,
@@ -227,7 +231,6 @@ import {
   refusedAfterMs,
   renewDriveSpec,
   repairArrivals,
-  requireCold,
   restageUntilStopped,
   restartAuxServer,
   retireCohort,
@@ -315,6 +318,7 @@ import {
   windowErrors,
   windowInvocations,
   windowOwnerId,
+  windowReads,
   windowRowAttempts,
   windowRowCase,
   withCommitTimes,
@@ -19407,7 +19411,7 @@ function meaningBatch(
 
 const MEANING_FILL = { size: 200, source: "the server's default" };
 
-test("R13 B1: the fill batch case needs 20 batches with copies inserted in each kind, each under the 5 s rule by its elapsed length and by its upper estimate; a refused batch counts apart, a failed one fails, a batch past the sized span or with no buffer count proves nothing", () => {
+test("R13 B1: the fill batch case needs 20 batches with copies inserted in each kind, each under the 5 s rule by its measured length, its upper estimate a figure only; a refused batch counts apart, a failed one fails, a batch past the sized span proves nothing", () => {
   const kinds = ["ask_part", "comment_block", "document_block", "issue", "message_block"];
   const fillKinds = kinds.map((kind) => ({
     kind,
@@ -19449,26 +19453,19 @@ test("R13 B1: the fill batch case needs 20 batches with copies inserted in each 
     ]),
     refused: 1,
   });
-  // Elapsed under the 5 s rule, the upper estimate over it: 8,000 pages at 0.687 ms is 5,496 ms.
+  // A batch past the 5 s rule by its upper estimate alone passes: 8,000 pages at 0.687 ms, 5,496
+  // ms, is a figure only.
   const costly = meaningBatch("issue", 5, 300, { blocks_touched: 8000 });
-  expect(judged([...fast, costly])).toMatchObject({
-    verdict: "fail",
-    reasons: [
-      `${costly.key}'s upper estimate, 8000 pages read or hit at 0.687 ms each, is 5496 ms, not under 5000 ms`,
-    ],
-  });
-  // Its control: the same batch with 7,000 pages (4,809 ms) passes.
-  expect(judged([...fast, { ...costly, blocks_touched: 7000 }]).verdict).toBe("pass");
+  const estimated = judged([...fast, costly]);
+  expect(estimated).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(estimated.witness).toMatchObject({ largest_estimate_ms: 5496 });
   // A batch of 3.1 s passes the 5 s rule; one of 5.1 s does not.
   expect(judged([...fast, meaningBatch("comment_block", 8, 3100)]).verdict).toBe("pass");
   const slow = meaningBatch("comment_block", 7, 5100);
   expect(judged([...fast, slow]).reasons).toEqual([`${slow.key} took 5100 ms, not under 5000 ms`]);
-  expect(judged([...fast, meaningBatch("issue", 6, 300, { blocks_touched: null })])).toMatchObject({
-    verdict: "unproven",
-    reasons: [
-      "1 successful batches have no buffer counts in the statement log, so no upper estimate",
-    ],
-  });
+  expect(judged([...fast, meaningBatch("issue", 6, 300, { blocks_touched: null })]).verdict).toBe(
+    "pass"
+  );
   expect(judged([...fast, meaningBatch("issue", 8, 300, { size: 400 })]).reasons).toEqual([
     "1 batches ran past the 200 rows (the server's default) the case sized its uncopied span for",
   ]);
@@ -19493,8 +19490,8 @@ test("R13 B1: the fill batch case needs 20 batches with copies inserted in each 
   ).toEqual([
     "issue: 0 successful batches with copies inserted, not one before the fill ended the kind",
   ]);
-  // fillBatchCase judges the batches alone; the resets' qualification is judged around it
-  // (requireCold, R16 6).
+  // fillBatchCase judges the batches alone; the resets' qualification and the windows' storage are
+  // judged around it (coldJudged, MH9).
   expect(
     judged(fast, { cold: { applied: false, qualified: false, detail: "no hint" } }).verdict
   ).toBe("pass");
@@ -19508,7 +19505,7 @@ test("R13 B1: meaning-cases sizes its uncopied span from the server's batch sett
     expect(() => meaningFillBatch(raw)).toThrow("is no positive whole number of sources");
 });
 
-test("R13 bounded: a meaning case judges each committed transaction by its elapsed length and its upper estimate, fails one its own timeout ended, and is unproven on one with no buffer count or no proven end", () => {
+test("R13 bounded: a meaning case judges each committed transaction by its measured length, its upper estimate a figure only, fails one its own timeout ended, and is unproven on one with no proven end", () => {
   const judged = (figures: MeaningFigures[]) =>
     meaningBoundedCase("meaning-repair-cold", "s", figures, 2500, 0.687, MEANING_INVOCATION, {});
   const quick = meaningFigures("7@1#3/1");
@@ -19518,13 +19515,10 @@ test("R13 bounded: a meaning case judges each committed transaction by its elaps
     largest_estimate_ms: 687,
     floor_ms: 0.687,
   });
-  // Elapsed 300 ms passes; 3,700 pages charged cold (2,541.9 ms) fail it.
-  expect(judged([meaningFigures("7@1#3/2", { blocks_touched: 3700 })])).toMatchObject({
-    verdict: "fail",
-    reasons: [
-      "7@1#3/2's upper estimate, 3700 pages read or hit at 0.687 ms each, is 2542 ms, not under 2500 ms",
-    ],
-  });
+  // Elapsed 300 ms passes; 3,700 pages charged cold, 2,541.9 ms, are a figure only.
+  const estimated = judged([meaningFigures("7@1#3/2", { blocks_touched: 3700 })]);
+  expect(estimated).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(estimated.witness).toMatchObject({ largest_estimate_ms: 2541.9 });
   expect(judged([meaningFigures("7@1#3/3", { length_ms: 2600 })]).reasons).toEqual([
     "7@1#3/3 took 2600 ms, not under 2500 ms",
   ]);
@@ -19534,10 +19528,7 @@ test("R13 bounded: a meaning case judges each committed transaction by its elaps
       meaningFigures("7@1#3/4", { error: "terminating connection due to transaction timeout" }),
     ]).verdict
   ).toBe("fail");
-  expect(judged([meaningFigures("7@1#3/5", { blocks_touched: null })])).toMatchObject({
-    verdict: "unproven",
-    reasons: ["1 transactions have no buffer counts in the statement log, so no upper estimate"],
-  });
+  expect(judged([meaningFigures("7@1#3/5", { blocks_touched: null })]).verdict).toBe("pass");
   expect(judged([meaningFigures("7@1#3/6", { length_ms: null })]).reasons).toEqual([
     "1 transactions have no end the statement log bounds",
   ]);
@@ -20054,7 +20045,7 @@ test("R14 4: a transaction's pages are its top plans', each holding its nested s
   expect(txFigures(probe as ServerTransaction, "a probe").blocks_touched).toBe(3);
 });
 
-test("R14 5: a utility statement is charged one full scan of every relation it names and their indexes, an attach also its parent's default partition; one the recipe cannot size leaves the estimate incomplete and the case unproven", () => {
+test("R14 5: a utility statement is charged one full scan of every relation it names and their indexes, an attach also its parent's default partition; one the recipe cannot size is listed unsized; the estimate is a figure only", () => {
   const attach = `alter table public.meaning_vectors attach partition "public"."meaning_vectors_beta" for values in ('BETA')`;
   const log = [
     witnessLine("05.000", 31, "9/4", "LOG", "statement: begin"),
@@ -20109,20 +20100,16 @@ test("R14 5: a utility statement is charged one full scan of every relation it n
       MEANING_INVOCATION,
       {}
     );
-  // 7,520 pages at 0.687 ms is 5,166 ms: the attach's validation scan of the default fails it.
-  expect(judged(pages, defaults)).toMatchObject({
-    verdict: "fail",
-    reasons: [
-      `${tx?.key}'s upper estimate, 7520 pages read or hit at 0.687 ms each, is 5166 ms, not under 5000 ms`,
-    ],
-  });
-  // The undo control: without the default partition's scan the attach passes.
-  expect(judged(pages, new Map()).verdict).toBe("pass");
-  expect(judged(new Map(), defaults)).toMatchObject({
-    verdict: "unproven",
-    reasons: [
-      `1 transactions have a utility statement whose relations the recipe could not size (${attach}), so their estimate is incomplete`,
-    ],
+  // 7,520 pages at 0.687 ms is 5,166 ms: the attach's validation scan of the default, a figure only.
+  const charged = judged(pages, defaults);
+  expect(charged).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(charged.witness).toMatchObject({ largest_estimate_ms: 5166.24 });
+  // Without the default partition's scan the estimate holds the attach's own pages alone.
+  expect(judged(pages, new Map()).witness).toMatchObject({ largest_estimate_ms: 82.44 });
+  const unsized = judged(new Map(), defaults);
+  expect(unsized.verdict).toBe("pass");
+  expect(unsized.witness).toMatchObject({
+    transactions: [expect.objectContaining({ unsized: [attach] })],
   });
 });
 
@@ -21566,13 +21553,18 @@ test("R16 6: a cold reset qualifies only where its hint applied to every file an
     verdict: "pass",
     reasons: [],
   };
-  expect(requireCold(passed, [reset(true)])).toBe(passed);
-  expect(requireCold(passed, [reset(true), reset(false)])).toMatchObject({
+  const slow = caseStorage([{ blocks_read: 2000, read_ms: 2000 }], 0.687);
+  expect(coldJudged(passed, [reset(true)], slow)).toMatchObject({
+    verdict: "pass",
+    reasons: [],
+    witness: { storage: slow },
+  });
+  expect(coldJudged(passed, [reset(true), reset(false)], slow)).toMatchObject({
     verdict: "unproven",
     reasons: ["its cold reset did not qualify: pg_class kept 3 of its 200 pages in shared buffers"],
   });
   expect(
-    requireCold({ ...passed, verdict: "fail", reasons: ["late"] }, [reset(false)]).verdict
+    coldJudged({ ...passed, verdict: "fail", reasons: ["late"] }, [reset(false)], slow).verdict
   ).toBe("fail");
 });
 
@@ -25980,4 +25972,118 @@ test("MH8: the project-key fill's drive waits for the first boot's logs as long 
   const shell = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
   expect(shell).toContain('  st_stop_pid "$st_key_fill_pid"\n');
   expect(shell).toContain('printf \'%s\\n\' "$baseline_work/logs" >"$key_fill.logs"');
+});
+
+test("MH9: a meaning case is judged by its measured lengths only on the cache a qualifying reset evicted and on its own windows' storage no faster per block than production's; a fast window, one of too few blocks, an unqualified reset or none leaves a pass unproven and a failure standing", () => {
+  expect(MEANING_WINDOW_MIN_BLOCKS).toBe(1000);
+  // Each transaction's own plans: a nested plan a top plan holds counts once, an AFTER trigger's
+  // plan, which no top plan holds, counts.
+  expect(
+    windowReads([
+      serverTx({
+        plans: [
+          serverPlan("a", { blocks_read: 600, read_ms: 600 }),
+          serverPlan("b", { nested: true, blocks_read: 400, read_ms: 400 }),
+          serverPlan("c", { nested: true, own_pages: true, blocks_read: 100, read_ms: 50 }),
+        ],
+      }),
+      serverTx({ plans: [serverPlan("d", { blocks_read: 300, read_ms: 300 })] }),
+    ])
+  ).toEqual({ blocks_read: 1000, read_ms: 950 });
+  const storage = caseStorage(
+    [
+      { blocks_read: 600, read_ms: 480 },
+      { blocks_read: 400, read_ms: 207 },
+    ],
+    0.687
+  );
+  expect(storage).toEqual({
+    blocks_read: 1000,
+    read_ms: 687,
+    ms_per_block_read: 0.687,
+    min_ms_per_block: 0.687,
+    min_blocks: 1000,
+  });
+  const qualified: ColdReset = {
+    applied: true,
+    qualified: true,
+    detail: "kept none",
+    record: null,
+  };
+  const unqualified: ColdReset = {
+    applied: true,
+    qualified: false,
+    detail: "pg_class kept 1 of its 9 pages in shared buffers",
+    record: null,
+  };
+  // At production's own time per block read, after a qualifying reset, the lengths are a cold cache's.
+  expect(coldProof([qualified], storage)).toEqual([]);
+  expect(coldProof([], storage)).toEqual(["no cold reset came before it"]);
+  expect(coldProof([qualified, unqualified], storage)).toEqual([
+    "its cold reset did not qualify: pg_class kept 1 of its 9 pages in shared buffers",
+  ]);
+  const fast = caseStorage([{ blocks_read: 1000, read_ms: 686 }], 0.687);
+  const fastWhy =
+    "its windows read 1000 blocks at 0.686 ms a block, faster than production's 0.687 ms, so its lengths understate a cold read";
+  expect(coldProof([qualified], fast)).toEqual([fastWhy]);
+  expect(coldProof([qualified], caseStorage([{ blocks_read: 999, read_ms: 9990 }], 0.687))).toEqual(
+    ["its windows read 999 blocks, under the 1000 that show its storage's time per block read"]
+  );
+  expect(coldProof([qualified], caseStorage([], 0.687))).toEqual([
+    "its windows read 0 blocks, under the 1000 that show its storage's time per block read",
+  ]);
+  const passed: SmallCase = {
+    id: "meaning-commit-graphs",
+    fixture_state: "",
+    invocation: MEANING_INVOCATION,
+    witness: { largest_estimate_ms: 9000 },
+    verdict: "pass",
+    reasons: [],
+  };
+  // An upper estimate past the bound fails nothing: it is a figure beside the storage.
+  expect(coldJudged(passed, [qualified], storage)).toMatchObject({
+    verdict: "pass",
+    reasons: [],
+    witness: { largest_estimate_ms: 9000, storage },
+  });
+  expect(coldJudged(passed, [qualified], fast)).toMatchObject({
+    verdict: "unproven",
+    reasons: [fastWhy],
+  });
+  expect(coldJudged(passed, [], storage)).toMatchObject({ verdict: "unproven" });
+  const late = "7@1#3/1 took 5100 ms, not under 5000 ms";
+  expect(
+    coldJudged({ ...passed, verdict: "fail", reasons: [late] }, [unqualified], fast)
+  ).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      late,
+      "its cold reset did not qualify: pg_class kept 1 of its 9 pages in shared buffers",
+      fastWhy,
+    ],
+  });
+});
+
+test("MH10: every meaning case with a bound is judged on its own cold reset and the storage of its own windows: B1 over every kind's, B2, B6 and B3 over their case log's, and B7 after a reset made before its writers start", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const cases = script.slice(script.indexOf("async function runMeaningCases("));
+  expect(cases).toContain("        b1Windows.push(windowReads(transactions));\n");
+  expect(cases).toMatch(
+    /coldJudged\(\s*\{[\s\S]*?\},\s*b1Colds,\s*caseStorage\(b1Windows, floorMs\)\s*\)/
+  );
+  for (const id of ["meaning-commit-graphs", "meaning-repair-cold", "meaning-attach-move"]) {
+    const own = cases.slice(cases.indexOf(`const judged = meaningBoundedCase(\n        "${id}"`));
+    expect(own.slice(0, own.indexOf("} catch (error) {"))).toMatch(
+      /coldJudged\(\s*judged,\s*\[cold\],\s*caseStorage\(\[windowReads\(transactions\)\], floorMs\)\s*\)/
+    );
+  }
+  expect(cases).not.toContain("requireCold");
+  const drive = script.slice(script.indexOf("async function attachLivenessDrive("));
+  const reset = drive.indexOf("const cold = await makeCold(\n      reader,");
+  // The undo control: round 19's B7 had no reset, so its lengths were a warm cache's.
+  expect(reset).toBeGreaterThan(0);
+  expect(reset).toBeLessThan(drive.indexOf("    writing = true;\n"));
+  expect(drive).toMatch(
+    /return coldJudged\(\s*\{ \.\.\.judged, witness: \{ \.\.\.\(judged\.witness as object\), cold: cold\.record \} \},\s*\[cold\],\s*caseStorage\(\[windowReads\(transactions\)\], floorMs\)\s*\);/
+  );
 });

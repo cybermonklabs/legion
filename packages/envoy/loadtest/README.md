@@ -5650,17 +5650,10 @@ Its upper end is the next line its backend logged, another transaction's or its 
 its lower end is the later of its own last line and its commit timestamp
 (`pg_xact_commit_timestamp`, read after the case: the diagnostic's PostgreSQL starts with
 `postgres-start --commit-timestamps on`, and `drive --diagnostic` refuses a server without it),
-since PostgreSQL stamps a commit before its WAL flush and its lock release. A bound is judged twice
-for every attempt: its length, and its upper estimate, every page its plans read or hit, shared or
-local, charged as one cold read at the storage floor (`--min-ms-per-block`, 0.687 ms). The pages
-are each top plan's (which hold its nested statements'), each nested plan no top node holds (an
-AFTER trigger's, its function read from `pg_trigger`, and a DO block's), and one full scan of each
-relation a utility statement names and of its indexes (an attach also scans its parent's default
-partition). auto_explain reports no planning buffers, so planning's reads are not in the estimate:
-the elapsed length, measured from the proven start after the case's qualifying cold reset, carries
-them. One whose lower end or estimate is at or past the bound fails; one passes only where its
-upper end came within the bound from a proven start; one whose upper end came later, with no end,
-no buffer count or a utility statement the recipe cannot size leaves the case unproven. A refusal
+since PostgreSQL stamps a commit before its WAL flush and its lock release. A bound is judged on
+every attempt's measured length, on the cache the case's cold reset evicted. One whose lower end is
+at or past the bound fails; one passes only where its upper end came within the bound from a
+proven start; one whose upper end came later, or with no end, leaves the case unproven. A refusal
 is exempt only where its upper end came within the bound from a proven start. A refusal's lock
 wait ends at its error line, which the try drives time it by, from a proven start only: a
 transaction the sampler did not cover is timed from its first logged message, a lower bound that
@@ -5670,20 +5663,43 @@ unproven. The lock-wait phase's sampled backstops are told the same way: a reque
 site unproven rather than passed. Before a measured operation
 the case makes the cache cold: it evicts every shared buffer (`pg_buffercache_evict_all`), drops
 the database's files from the page cache in PostgreSQL's own container (`postgres-act page-cache
---running true`), and right after, before the case starts, reads each target's buffers left and
-its pages left in the page cache. The targets are the relations the case names, with their
-indexes, and the catalogs planning reads (`pg_class`, `pg_attribute`, `pg_index`, `pg_statistic`
-and the rest of `PLANNING_CATALOGS`), with their indexes, their TOAST relations and those
-relations' indexes. The reset qualifies only where the hint applied to every file, each planning
-catalog's target kept no page and each other target at most 1% of its pages, in either; a case
-whose reset did not qualify is unproven. This is a qualification of the reset, as the record says
-(`qualification`), not proof that planning ran cold: a backend's own catalog caches stay warm, as
-in a running server, so the reset reaches the catalogs' pages and not the caches a backend already
-holds, and a page read back after the reading is not seen. The
-fill stays paused between the cases that resume it. In order: three try drives each arm a holder
-of, past 5 s, what the fill's batch tries (an owner's key, the fill's row, an uncommitted copy)
-before the server's fill resumes at a source row whose batch's copies the case removed (for the
-fill's row, the fill's duty lease holds the server's pass until the holder stands); a waiting
+--running true`), and right after, before the case starts, reads each target's buffers left
+(`pg_buffercache`) and its pages left in the page cache (`mincore`). The targets are the relations
+the case names, with their indexes, and the catalogs planning reads (`pg_class`, `pg_attribute`,
+`pg_index`, `pg_statistic` and the rest of `PLANNING_CATALOGS`), with their indexes, their TOAST
+relations and those relations' indexes. The reset qualifies only where the hint applied to every
+file, each planning catalog's target kept no page and each other target at most 1% of its pages,
+in either. The measured lengths are a cold cache's only where every reset of the case qualified
+and the case's own windows (every server transaction its statement logs hold, each top plan's
+blocks read and their I/O time, with each nested plan no top node holds) read at least 1,000
+blocks (the storage gate's least) at no less than production's 0.687 ms a block read
+(`--min-ms-per-block`): a case with no reset or a reset that did not qualify, or on a node whose
+windows read faster or too few blocks to show a speed, is unproven, never a pass, and a failure
+stays a failure, since a warmer cache or faster storage only shortens a length. The record keeps
+the windows' storage (`storage`) beside the reset. This is a qualification of the reset, as the
+record says (`qualification`), not proof that planning ran cold: a backend's own catalog caches
+stay warm, as in a running server, so the reset reaches the catalogs' pages and not the caches a
+backend already holds, and a page read back after the reading is not seen.
+
+The method changed: the cases used to judge each attempt twice, by its length and by an upper
+estimate that charged every page its plans read or hit as one cold read at 0.687 ms, so a page the
+cache held could not hide a cold cost. That estimate charges every hit as a read and every touch
+of a page again, so it is no length a cold cache can make: in the meaning smoke a fill batch that
+touched 20,376 buffers and read 240 of them was charged 14 s, and an operation that touches more
+than 7,277 pages fails it however few of them a cold run reads. A qualifying reset now shows the
+cache evicted, shared buffers by `pg_buffercache` and the page cache by `mincore`, as the cold
+takeover's evidence shows it, and the window's own time per block read shows the storage no faster
+than production's, so the measured length is the cold cost itself.
+The estimate stays in the record as a figure only (`largest_estimate_ms`, `estimate_ms`): the
+pages are each top plan's (which hold its nested statements'), each nested plan no top node holds
+(an AFTER trigger's, its function read from `pg_trigger`, and a DO block's), and one full scan of
+each relation a utility statement names and of its indexes (an attach also scans its parent's
+default partition); auto_explain reports no planning buffers, so planning's reads are not in it.
+
+The fill stays paused between the cases that resume it. In order: three try drives each arm a
+holder of, past 5 s, what the fill's batch tries (an owner's key, the fill's row, an uncommitted
+copy) before the server's fill resumes at a source row whose batch's copies the case removed (for
+the fill's row, the fill's duty lease holds the server's pass until the holder stands); a waiting
 sighting fails unless its own transaction refused
 within 1 s (the 1 ms backstop) of a proven start, the batch in the hold must refuse within 1 s of
 one (either unproven where only the first logged message came that soon), and the held row's
@@ -5692,7 +5708,7 @@ fill's cursor passing it is recorded and proves nothing). `meaning-fill-batch` (
 fill on each kind from its start, after removing the copies of its first 22 batches at the
 server's batch size (`DISPATCH_MEANING_FILL_BATCH`, else the server's 200, in the record) and a
 cold reset, and pauses it after 20 cursor advances, the kind's end or 240 s, within 1,200 s; each
-kind needs 20 batches that inserted copies, each under the 5 s rule both ways, with each kind's and each
+kind needs 20 batches that inserted copies, each under the 5 s rule by its measured length, with each kind's and each
 size's p50, p90 and max. `meaning-commit-graphs` (B2) copies the fixture project's vectors into
 its partition and builds its graph itself (the server builds a partition's graph only once the
 fill is done and unpaused), is unproven where that graph is not valid, makes the cache cold and
@@ -5713,8 +5729,10 @@ through the server (`POST /api/v1/projects`) with three issues and a canary issu
 the embedding commit's 200 s, for the canary's own embedding to settle (its vector and model
 written at its own text, not dead, no text owed, so no queue call of it is pending or claimed) and
 is unproven without it; only then does it write the canary's vector once, keeping the content hash
-and digest that write left (sha256 of the model and the vector as `halfvec(1536)`), and start a
-writer of each issue's vector, as the queue's commit writes one,
+and digest that write left (sha256 of the model and the vector as `halfvec(1536)`), make the cache
+cold (its targets the default partition the attach validates, the repair queue, `embeddings` and
+its primary key, before any writer runs, so no writer refills one before the reset's reading), and
+start a writer of each issue's vector, as the queue's commit writes one,
 each write answering the row it wrote: each write's transaction held 30 ms, the writers 10 ms
 apart, so one starts its write before another's commits and a write is always open. A write of a
 project with no partition copies nothing into the default partition and queues an owner repair,
@@ -5743,8 +5761,8 @@ since the release (a repair that never ran); where its
 repair backlog grew after the attach; where the read after the writes found an owner without
 exactly one copy of its final vector; where an attach transaction of the project (every attempt's,
 from its key try, one that rolled back included) or an owner repair batch of its owners, from the
-statement log, took longer than the 5 s rule by its own bounds or its estimate, as the other bounded
-cases judge one; and where an evidence line names such a transaction open longer than that, by its
+statement log, took longer than the 5 s rule by its own bounds, on the cache its reset evicted, as
+the other bounded cases judge one; and where an evidence line names such a transaction open longer than that, by its
 opening stack. It is
 unproven where an owner's writes never wrote its row, where the canary was not written exactly
 once, where the canary's embeddings row changed after staging, the debt's read included (its
@@ -6518,7 +6536,7 @@ base's statement waits on:
 
 | Lock | What the holder takes | Sites |
 | --- | --- | --- |
-| `owner` | `pg_advisory_lock(1331121746, hashtext('<kind>:<key>'))`, the owner lock (`store.LockOwner`) of an issue or a project | an edit, a comment, an ask, a message, a claim, a handoff, the design gates, a status change, an issue's patch and create, a constraint, a lens and its finding, state and pointer, a risk, a rebuild, an upload, a named version, a comment's resolve, edit, reopen, delete and follow, an ask's hand-on, follow, resolve and reword, a message's edit and delete, a document's and a version's review, an ask's snooze and its removal, an issue's state, a thread's read mark, five project settings (the default repository among them), an issue's role holders, a check result and its retraction, a plan, a step record, a plan review, a decision's Keep, a pre-mortem's conversion, and R25's parent status fix at a second boot |
+| `owner` | `pg_advisory_lock(1331121746, hashtext('<kind>:<key>'))`, the owner lock (`store.LockOwner`) of an issue or a project | an edit, a comment, an ask, a message, a claim, a handoff, the design gates, a status change, an issue's patch and create, a constraint, a lens and its finding, state and pointer, a risk, a rebuild, an upload, a named version, a comment's resolve, edit, reopen, delete and follow, an ask's hand-on, follow, resolve and reword, a message's edit and delete, a document's and a version's review, an ask's snooze and its removal, a person's agreement with an answer, an issue's state, a thread's read mark, five project settings (the default repository among them), an issue's role holders, a check result and its retraction, a plan, a step record, a plan review, a decision's Keep, a pre-mortem's conversion, and R25's parent status fix at a second boot |
 | `room` | `pg_advisory_lock(hashtext('<document id>'))`, a document's room lock (`docs.lockDocumentRoom`) | an edit, an anchored comment, a document's removal (which both builds, 605c67fb too, answer `500` once the request has waited 5 s behind the holder: the server's own room-wait bound, `lock_timeout` at the base and `removalRoomHold` before `BEGIN` at the head), the settlement an edit arms, a block ask's resolve, and a paused process's live room catching up after another process folded its history. A document's restore takes no lock at the head, which answers every restore `409 RESTORE_NOT_AVAILABLE`, so it has no drive |
 | `project-dependencies`, `deployment-dependencies` | the issue dependency locks (`api.lockProjectIssueDependencies`, `api.lockDeploymentIssueDependencies`) | an issue's patch and create with `blocked_by` |
 | `rank` | `pg_advisory_lock(hashtext('issue-rank:<project>'))` | an issue's patch with `rank` |
@@ -6534,14 +6552,14 @@ Each site:
 
 1. makes what its work needs through the API, on an issue of its own in the fixture's project
    (a second issue, a comment, a resolved comment, the person's thread with the agent's reply, an
-   ask, a snoozed ask, a message, a lens, a pre-mortem lens, an untouched document, a Verification
-   document of one check, the issue's implementer role held by the phase's session, a result of
-   that check, a `plan.md`, a `decisions.md` of one decision with its text sum as the issue's
-   decisions read it, a pre-mortem document of every section the conversion reads, or the issue
-   not started over a child of its own in work), and reads the newest event id and graph tuple,
-   then the holder takes its lock. The role holders, the plan and the step are written as the
-   issue's Legion daemon, `legion-daemon:<project>`, over the agent bearer, which acts for no
-   person (`api.isIssueDaemon`);
+   ask, a snoozed ask, an answered ask, a message, a lens, a pre-mortem lens, an untouched
+   document, a Verification document of one check, the issue's implementer role held by the
+   phase's session, a result of that check, a `plan.md`, a `decisions.md` of one decision with its
+   text sum as the issue's decisions read it, a pre-mortem document of every section the
+   conversion reads, or the issue not started over a child of its own in work), and reads the
+   newest event id and graph tuple, then the holder takes its lock. The role holders, the plan and
+   the step are written as the issue's Legion daemon, `legion-daemon:<project>`, over the agent
+   bearer, which acts for no person (`api.isIssueDaemon`);
 2. sends the real request, as the agent bearer with the phase's own session
    (`short-transactions-lock-waits`) as its actor, or as the fixture's person where the route
    needs the person; for the cursor it waits for the comment's answer, the event that wakes the
