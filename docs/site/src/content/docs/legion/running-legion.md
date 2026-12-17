@@ -190,7 +190,8 @@ state, again and again with waits of one, two, four and eight minutes and then t
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue.
+out of the merge queue, unless GitHub's reason is `MERGE`: the daemon then applies the merge that
+removal reports, or leaves the merge to the pull request's `closed` event where it reports none.
 For an issue in `merging`, or held from it but not for its children, a push to its base and the
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
@@ -1753,9 +1754,19 @@ rolling back the image. If you must roll back, do it in this order:
 1. Remove `controller`, `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` from `legion.yaml`: the
    earlier release refuses each as an unknown key, and without them this release runs
    `controller: operator`. Restart this release once with that file. Do not skip this boot: only
-   this release ends the stopped controller's registration. It is done when `legion claims list`
-   shows `legion-<project>-controller` `retired`. If the boot is refused,
-   stop and follow the refusal's entry in [Troubleshooting](/legion/legion/troubleshooting/).
+   this release ends the stopped controller's registration. An unfiltered `legion claims list`
+   does not show a retired controller, because that claim has no tree. With shell tracing off,
+   set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to its operator-token
+   file, and `PROJECT_TOKEN` to the project token, then read the controller claim by token:
+
+   ```sh
+   printf 'Authorization: Bearer %s' "$(cat "$OPERATOR_TOKEN_FILE")" |
+     curl -fsS -H @- "$DAEMON_URL/legion/v1/operator/claims?token=legion-$PROJECT_TOKEN-controller"
+   ```
+
+   The boot is done when the answer's `claims` array shows the controller as `retired`.
+   If the boot is refused, stop and follow the refusal's entry in
+   [Troubleshooting](/legion/legion/troubleshooting/).
 2. Stop that daemon: the earlier release must not run beside it for the same project, and while it
    runs it still holds the claim in memory, so any write of that claim would put the row back.
 3. `<project>` is your `project` lowercased with every character outside `a-z0-9` dropped

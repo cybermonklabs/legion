@@ -85,7 +85,7 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		t.Fatalf("take the fact lock: %v", err)
 	}
 
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	s := &supervision{
 		log:        quietLogger(),
 		supervisor: sup,
@@ -187,7 +187,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	t.Cleanup(st.Close)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger())
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	s := &supervision{log: quietLogger(), supervisor: sup, finalKept: engine.CountLateFinal}
 	agent, err := claim.NewToken("legion", "LEGION-208", claim.RolePlanner)
 	if err != nil {

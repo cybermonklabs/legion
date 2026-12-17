@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -253,16 +254,16 @@ const (
 // already suspended — in key order: the issues the idle tick decides. An issue whose claims are
 // all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
 // release to do with it. It reads the project's live claims through claims_live, planned as
-// LiveClaims plans (liveRead): under PostgreSQL's own random_page_cost, on a table whose pg_class
-// still counts the pages it had before autovacuum fell behind while its heap grew a hundred times
-// over, the planner read every page of claims each minute instead
+// LiveClaims plans (storetext.LiveRead): under PostgreSQL's own random_page_cost, on a table whose
+// pg_class still counts the pages it had before autovacuum fell behind while its heap grew a
+// hundred times over, the planner read every page of claims each minute instead
 // (TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape).
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issues, err = liveRead(ctx, tx, func() ([]string, error) {
+		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
 			rows, err := tx.Query(ctx, `select distinct issue from claims
 			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
 			if err != nil {

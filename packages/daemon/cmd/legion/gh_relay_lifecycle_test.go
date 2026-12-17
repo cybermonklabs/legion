@@ -539,13 +539,16 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 	}
 	for cycle := range 3 {
 		// These are the files a process death leaves after creating .writing and while
-		// ghReplaceFile is writing either temporary. Even a plausible .size must be recounted.
+		// ghReplaceFile is writing a temporary, the record of finished reads' among them. Even a
+		// plausible .size must be recounted.
 		entryTemp := filepath.Join(cache.dir, ".entry-"+strconv.Itoa(cycle))
 		sizeTemp := filepath.Join(cache.dir, ".size-"+strconv.Itoa(cycle))
+		readsTemp := filepath.Join(cache.dir, ghCacheReadsFile+"-"+strconv.Itoa(cycle))
 		for path, data := range map[string][]byte{
 			filepath.Join(cache.dir, ".writing"): nil,
 			entryTemp:                            []byte(strings.Repeat("x", 32<<10)),
 			sizeTemp:                             []byte("uncommitted total"),
+			readsTemp:                            []byte(strings.Repeat("r", 64)),
 			filepath.Join(cache.dir, ".size"):    []byte("0"),
 		} {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -554,13 +557,13 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 		}
 		// Negative control: an ordinary revalidated hit neither scans nor reclaims orphans.
 		ghCacheBoundaryHit(t, cache, "/keep", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp} {
 			if _, err := os.Stat(path); err != nil {
 				t.Fatalf("a normal hit reclaimed an orphan: %v", err)
 			}
 		}
 		ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp, filepath.Join(cache.dir, ".writing")} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp, filepath.Join(cache.dir, ".writing")} {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Errorf("interrupted write survived recovery: %s: %v", path, err)
 			}
@@ -582,7 +585,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile} {
 		if err := os.WriteFile(filepath.Join(cache.dir, name), []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -630,7 +633,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 			t.Errorf("orphan survived the writer's end: %s: %v", name, err)
 		}
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ".entry-901", ".size-902", ".entry-903"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile, ".entry-901", ".size-902", ".entry-903"} {
 		if _, err := os.Lstat(filepath.Join(cache.dir, name)); err != nil {
 			t.Errorf("recovery removed an unrelated or unsafe file: %s: %v", name, err)
 		}
@@ -670,6 +673,70 @@ func TestTheCacheMarksAWriteBeforeCreatingItsTemporaries(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cache.dir, ".writing")); !os.IsNotExist(err) {
 		t.Errorf("a completed write kept its recovery marker: %v", err)
+	}
+	ghCacheBoundaryTotal(t, cache)
+}
+
+// A `legion gh` killed while it writes the pod's record of finished reads leaves the record's
+// temporary and the cache's write marker, and the next store reclaims both. A write of the record
+// that finishes leaves no marker, so the store after it needs no scan.
+func TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	ghCacheBoundaryStore(t, cache, "/keep", ghRelayBody)
+	marker := filepath.Join(cache.dir, ".writing")
+	ghFinishedRead(t, ghCallInPod(t, cache.dir), "actions/jobs/6/logs", http.StatusFound)
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a finished write of the record kept a recovery marker: %v", err)
+	}
+	killed := ghCallInPod(t, cache.dir)
+	var leftover string
+	killed.relays.cache.replaceRecord = func(path, prefix string, data []byte) error {
+		temporary, err := os.CreateTemp(filepath.Dir(path), prefix)
+		if err != nil {
+			return err
+		}
+		leftover = temporary.Name()
+		_, err = temporary.Write(data)
+		return errors.Join(err, temporary.Close(), errors.New("killed before its rename"))
+	}
+	ghFinishedRead(t, killed, "actions/jobs/7/logs", http.StatusFound)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a killed write of the record left no recovery marker: %v", err)
+	}
+	ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
+	for _, path := range []string{leftover, marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the killed write's leftover survived the next store: %s: %v", path, err)
+		}
+	}
+	ghCacheBoundaryTotal(t, cache)
+}
+
+// A marker an earlier writer left is that writer's: a write of the record that finishes keeps it,
+// so the next store still reclaims that writer's temporary.
+func TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	ghCacheBoundaryStore(t, cache, "/keep", ghRelayBody)
+	marker := filepath.Join(cache.dir, ".writing")
+	orphan := filepath.Join(cache.dir, ".entry-7")
+	for _, path := range []string{marker, orphan} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := ghCallInPod(t, cache.dir)
+	ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+	wantRoute(t, ghReportLine(t, call, true), "actions/jobs/*/logs", map[string]int{"charged": 1, "first": 1})
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a write of the record removed an earlier writer's marker: %v", err)
+	}
+	ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
+	for _, path := range []string{orphan, marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the earlier writer's leftover survived the next store: %s: %v", path, err)
+		}
 	}
 	ghCacheBoundaryTotal(t, cache)
 }

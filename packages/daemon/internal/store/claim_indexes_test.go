@@ -101,9 +101,9 @@ func migrationsAtBase(t *testing.T) map[string]bool {
 // (Store.Migrate), so a create index there holds a share lock on claims, which stops every claim
 // write for as long as the build reads the table, and a drop, a reindex or a rewrite stops them
 // too. testdata/migrations-at-base.txt holds the file name of each migration of main at
-// 47db6179, one a line, written with
+// b6a63ec1, one a line, written with
 //
-//	git ls-tree --name-only 47db6179 -- packages/daemon/internal/store/migrations/ | sed 's|.*/||' | grep '\.up\.sql$'
+//	git ls-tree --name-only b6a63ec1 -- packages/daemon/internal/store/migrations/ | sed 's|.*/||' | grep '\.up\.sql$'
 //
 // Names mark the base, not versions, since a migration can merge after another of a higher
 // version. The test applies every embedded migration in version order to an empty database and,

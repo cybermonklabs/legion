@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -393,8 +394,9 @@ func claimsPages(t *testing.T, st *Store) int64 {
 	return pages
 }
 
-// liveReads are the reads of the project's live claims, each by its inventory line: the reads that
-// plan with liveReadPageCost (claims.go).
+// liveReads are the reads of the project's live claims this change measures on both seeds, each by
+// its inventory line: IdlePods, which it moved into storetext.LiveRead's planner setting, and
+// LiveClaimsTx and RecordClaimsTx, which plan with storetext.LiveReadPageCost at the merge base too.
 var liveReads = []string{"internal/store Store.IdlePods 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
 // liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
@@ -408,7 +410,7 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		"internal/store Store.IdlePods 1":     func() error { _, err := st.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := st.RecordClaimsTx(ctx, tx, "alpha", []string{"ALPHA-7", "ALPHA-1"})
+			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
 			return err
 		}),
 	}
@@ -605,7 +607,7 @@ func (meter *measuredRelationMeter) measure(t *testing.T, label string, statemen
 	settings := func(tx pgx.Tx) {
 		t.Helper()
 		if setting {
-			if _, err := tx.Exec(ctx, "set local random_page_cost = "+liveReadPageCost, simple); err != nil {
+			if _, err := tx.Exec(ctx, "set local random_page_cost = "+storetext.LiveReadPageCost, simple); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -977,7 +979,7 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 		"Each side is one cached execution after a warm execution, forced statistics flush and commit; a fresh sampling snapshot has track_counts off. "+
 		"Every null interval has zero changes and pg_stat_activity lists only those two connections. "+
 		"Each user table's heap, TOAST and index deltas equal its plan nodes less their children, workers included. "+
-		"Unlisted relations have zero block accesses.\n\n", seed.counts[0], seed.counts[1], liveReadPageCost)
+		"Unlisted relations have zero block accesses.\n\n", seed.counts[0], seed.counts[1], storetext.LiveReadPageCost)
 	table.WriteString("| Read | Plan | Side | Hits | Reads | Rows read | Heap rows fetched | Workers | ms | Heap physical / occupied / live pages | claims_live pages | Revisits | Walk page visits / excess | User tables matched | Nodes (inclusive hit+read) | Relation accesses (hit+read) |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- | ---: | --- | --- |\n")
 	for _, row := range seed.rows {
@@ -1016,7 +1018,7 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 //
 // The base has every migration except claims_without_deduplication. The head applies that
 // migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
-// Each liveRead uses claims_live on the first seed. The second seed, whose every occupied heap
+// Each of liveReads uses claims_live on the first seed. The second seed, whose every occupied heap
 // page holds a live claim, counts one execution per side and plan form, checks its four
 // per-relation bounds and rejects the token-ordered control's extra heap work.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
@@ -1215,7 +1217,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 
 	var table strings.Builder
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
-	fmt.Fprintf(&table, "Measured at commit %s, %s. Main is merge base 47db61791228a58a99b917bcb3a630bedf5d3ede. "+
+	fmt.Fprintf(&table, "Measured at commit %s, %s. Main is merge base b6a63ec1f8ec3d28a550ee95df190fa52daa007b. "+
 		"The seed holds %d claims, %d live; claims_without_deduplication took %s (under 30 s required), "+
 		"and the online build of claims_architect %s (recorded, no duration bound). Heap pages main → head: %d → %d, growth %d.\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took, buildTime, mainPages, migratedPages, growth)
