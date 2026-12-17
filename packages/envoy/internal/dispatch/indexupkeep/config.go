@@ -32,9 +32,11 @@ type Config struct {
 	// RestartWindow is how long after its last rebuild a cycle whose cleanup has not started starts
 	// again.
 	RestartWindow time.Duration
-	// OverdueAge and FailingAge are R11's ages, from a cycle's due time and from the gauge's last
-	// good reading.
-	OverdueAge time.Duration
+	// CycleDeadline is how long after it became due a cycle may run before it has failed: the pass
+	// past it logs the overdue warning, which R11's alert matches, once with the failure and its
+	// count of overruns in a row, and at each pass after; the cycle runs on to its cleanup.
+	CycleDeadline time.Duration
+	// FailingAge is R11's telemetry age, from the gauge's last good reading or its first pass.
 	FailingAge time.Duration
 	// Interval is a test override of the loop's cadence; 0 = Interval.
 	Interval time.Duration
@@ -81,7 +83,7 @@ const (
 	DefaultWALRatio        = 0.83
 	DefaultGrowthRatio     = 0.2
 	DefaultRestartWindow   = 12 * time.Hour
-	DefaultOverdueAge      = 48 * time.Hour
+	DefaultCycleDeadline   = 20 * time.Hour
 	DefaultFailingAge      = time.Hour
 )
 

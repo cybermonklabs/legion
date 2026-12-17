@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // indexUpkeepVersion is the migration that creates the index upkeep's record.
@@ -17,9 +18,10 @@ var indexUpkeepTables = []string{
 // TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow: none of the six tables is there before
 // the migration; after it each is, the state row is the one row of index_upkeep_state, unpaused and
 // with no gauge, and a second state row is refused; a table's build mode takes parallel or serial
-// alone; and the runs' index of undecided ends is there. Its down migration, run as an operator
-// runs it, leaves none of the six and no record of the version, and the next migrate applies it
-// again.
+// alone; a table's row starts with no deadline passed and no overruns, and a negative count of
+// overruns is refused; and the runs' index of undecided ends is there. Its down migration, run as an
+// operator runs it, leaves none of the six and no record of the version, and the next migrate
+// applies it again.
 func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,6 +62,18 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 		if code != "" && !isSQLState(err, code) {
 			t.Errorf("build mode %s: %v, want SQLSTATE %s from the build mode check", mode, err, code)
 		}
+	}
+	var overranAt *time.Time
+	var overruns int
+	if err := store.Pool.QueryRow(ctx, `select cycle_overran_at, cycle_overruns from index_upkeep_tables where table_name = 'public.t_parallel'`).
+		Scan(&overranAt, &overruns); err != nil {
+		t.Fatalf("read a table's overruns: %v", err)
+	}
+	if overranAt != nil || overruns != 0 {
+		t.Errorf("a new table's row has cycle_overran_at %v and cycle_overruns %d, want null and 0", overranAt, overruns)
+	}
+	if _, err := store.Pool.Exec(ctx, `update index_upkeep_tables set cycle_overruns = -1 where table_name = 'public.t_parallel'`); !isSQLState(err, "23514") {
+		t.Errorf("a negative count of overruns: %v, want SQLSTATE 23514 from its check", err)
 	}
 
 	down, err := migrationFiles.ReadFile("migrations/20261217050530_index_upkeep.down.sql")
