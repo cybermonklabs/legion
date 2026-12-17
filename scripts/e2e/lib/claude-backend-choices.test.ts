@@ -264,8 +264,9 @@ function roleApp(r: Run, role: string): Record<string, unknown> {
 // listener and start_dispatch's Dispatch, each started by a stand-in of lib/rig.sh's start_kept or
 // start_held that reads the command it is handed and starts nothing. A
 // service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
-// it would inherit; each prints as the fact <service>_path.
-const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
+// it would inherit; each prints as the fact <service>_path. state is the run's state directory,
+// whose bin/ is the launcher directory that leads the daemon's PATH (lib/rig.sh's legion_path).
+const services = `state=$work/state realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
 pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 nats_host=${natsHost} port_nats=2 port_listener=3 port_dispatch=4
 daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
 printf 'stand-in\\n' >"$work/envoy-token"
@@ -288,7 +289,7 @@ start_dispatch`;
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
-    const digest = "sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215";
+    const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
     const start = fn("start_postgres");
     const oldStart = start.replace(digest, oldDigest);
@@ -476,8 +477,9 @@ fact rig_path "$rig_path"`;
         expect(said[0]).toContain(named);
       }
       // The daemon, the listener and Dispatch are given the PATH from before, the daemon's behind
-      // its real binaries, so none of them, and no pane of the daemon's, finds that gh.
-      expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
+      // its launcher directory and its real binaries, so none of them, and no pane of the daemon's,
+      // finds that gh.
+      expect(r.facts.get("daemon_path")).toBe(`${work}/state/bin:${work}/realbin:${before}`);
       expect(r.facts.get("listener_path")).toBe(before);
       expect(r.facts.get("dispatch_path")).toBe(before);
       for (const service of ["daemon", "listener", "dispatch"]) {
@@ -535,77 +537,83 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
   const smoke = "sjawhar/legion-smoke";
 
   test(
-    "on the proxy route, each role's token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
+    "on the proxy route, the block names the implement App alone with one_app_for_both_roles, and its token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
     () => {
       const r = run(`${withApps}\n${writeConfig}`, proxyPath);
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
+      // The review role is left out, and the daemon's setting gives it the implement App
+      // (internal/config, readGitHubApps).
+      expect(legionYaml(r).github_apps).toMatchObject({ one_app_for_both_roles: true });
+      expect(Object.keys(legionYaml(r).github_apps ?? {}).sort()).toEqual([
+        "implement",
+        "one_app_for_both_roles",
+      ]);
       let mints = 0;
-      for (const role of ["implement", "review"]) {
-        const command = String(roleApp(r, role).token_command);
-        const field = `github_apps.${role}.token_command`;
-        // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
-        // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
-        // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
-        const mint = (owner: string, readOnly: string) => {
-          const kept = join(r.run, `mint-${++mints}`);
-          mkdirSync(kept);
-          const result = Bun.spawnSync([tool("sh"), "-c", command], {
-            env: {
-              PATH: [airlockBin, hostBin].join(":"),
-              RECORDS: kept,
-              LEGION_GITHUB_OWNER: owner,
-              LEGION_GITHUB_READ_ONLY: readOnly,
-            },
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "pipe",
-          });
-          return {
-            code: result.exitCode,
-            out: result.stdout.toString(),
-            err: result.stderr.toString(),
-            runs: airlockRuns(join(kept, "airlock")),
-          };
+      const role = "implement";
+      const command = String(roleApp(r, role).token_command);
+      const field = `github_apps.${role}.token_command`;
+      // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
+      // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
+      // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
+      const mint = (owner: string, readOnly: string) => {
+        const kept = join(r.run, `mint-${++mints}`);
+        mkdirSync(kept);
+        const result = Bun.spawnSync([tool("sh"), "-c", command], {
+          env: {
+            PATH: [airlockBin, hostBin].join(":"),
+            RECORDS: kept,
+            LEGION_GITHUB_OWNER: owner,
+            LEGION_GITHUB_READ_ONLY: readOnly,
+          },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        return {
+          code: result.exitCode,
+          out: result.stdout.toString(),
+          err: result.stderr.toString(),
+          runs: airlockRuns(join(kept, "airlock")),
         };
-        const cases: [string, string, string][] = [
-          ["sjawhar", "", "GITHUB_WRITE"],
-          ["sjawhar", "1", "GITHUB_READ"],
-          ["", "", "GITHUB_WRITE"],
-        ];
-        for (const [owner, readOnly, profile] of cases) {
-          const before = Date.now();
-          const minted = mint(owner, readOnly);
-          expect(minted.err).toBe("");
-          expect(minted.code).toBe(0);
-          // One nested run of the profile, narrowed to the smoke repository, for an hour.
-          expect(minted.runs).toHaveLength(1);
-          expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
-            profile,
-            "--target",
-            smoke,
-            "--ttl",
-            "1h",
-          ]);
-          // The release parses as the daemon reads one: its token is the run's placeholder.
-          expect(firstInstallationToken(minted.out, field, new Date())).toBe(placeholder(profile));
-          const release = JSON.parse(minted.out) as {
-            installations: Record<string, { installation_id: unknown; expires_at: string }>;
-          };
-          expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
-          const installation = release.installations.sjawhar;
-          const id = installation?.installation_id;
-          expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
-          // It expires in the future, inside the nested run's hour.
-          const expires = Date.parse(installation?.expires_at ?? "");
-          expect(expires).toBeGreaterThan(Date.now());
-          expect(expires).toBeLessThanOrEqual(before + 3_600_000);
-        }
-        const other = mint("another-owner", "");
-        expect(other.code).toBe(0);
-        expect(JSON.parse(other.out)).toEqual({ installations: {} });
-        expect(other.runs).toEqual([]);
+      };
+      const cases: [string, string, string][] = [
+        ["sjawhar", "", "GITHUB_WRITE"],
+        ["sjawhar", "1", "GITHUB_READ"],
+        ["", "", "GITHUB_WRITE"],
+      ];
+      for (const [owner, readOnly, profile] of cases) {
+        const before = Date.now();
+        const minted = mint(owner, readOnly);
+        expect(minted.err).toBe("");
+        expect(minted.code).toBe(0);
+        // One nested run of the profile, narrowed to the smoke repository, for an hour.
+        expect(minted.runs).toHaveLength(1);
+        expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
+          profile,
+          "--target",
+          smoke,
+          "--ttl",
+          "1h",
+        ]);
+        // The release parses as the daemon reads one: its token is the run's placeholder.
+        expect(firstInstallationToken(minted.out, field, new Date())).toBe(placeholder(profile));
+        const release = JSON.parse(minted.out) as {
+          installations: Record<string, { installation_id: unknown; expires_at: string }>;
+        };
+        expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
+        const installation = release.installations.sjawhar;
+        const id = installation?.installation_id;
+        expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
+        // It expires in the future, inside the nested run's hour.
+        const expires = Date.parse(installation?.expires_at ?? "");
+        expect(expires).toBeGreaterThan(Date.now());
+        expect(expires).toBeLessThanOrEqual(before + 3_600_000);
       }
+      const other = mint("another-owner", "");
+      expect(other.code).toBe(0);
+      expect(JSON.parse(other.out)).toEqual({ installations: {} });
+      expect(other.runs).toEqual([]);
     },
     slow
   );

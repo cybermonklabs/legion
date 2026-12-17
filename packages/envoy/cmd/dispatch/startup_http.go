@@ -71,7 +71,7 @@ func (state *startupState) prepareServer() {
 	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
-	serving := make(chan struct{})
+	serving := state.serving
 	fillStopped := make(chan struct{})
 	if boot.SearchFillOff {
 		close(fillStopped)
@@ -150,7 +150,6 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.exitAfterIntakes = exitAfterIntakes
-	state.serving = serving
 }
 
 func (state *startupState) serve() {
@@ -181,7 +180,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -211,13 +210,14 @@ func (state *startupState) serve() {
 		embedderIdentity = embedder.Identity()
 	}
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
+		Commit:             buildCommit,
+		DashboardBuild:     dashboardBuild.Build,
+		SigningKeys:        signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   embedderIdentity,
+		FileStore:          fileStore != nil,
+		MergeableReadSince: state.mergeableReadSince,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
@@ -256,7 +256,8 @@ func (state *startupState) serve() {
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin.
+	// loop, whose goroutines prepareServer started, begin, and so does the BM25 counts fill once
+	// the search items fill before it is done (startStoreLoops).
 	close(serving)
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still

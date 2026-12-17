@@ -568,7 +568,7 @@ if [ "$hosts" = plugins ]; then
 omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
 jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
-  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
 # Every client closes the ends this shell holds of every client's fifo (close_held_fifos), so it
@@ -623,7 +623,7 @@ else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
-    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"$omp_home/home/.config/legion/envoy.json"
   [ ! -d "$natives" ] || ln -sfT "$natives" "$omp_home/home/.omp/natives"
   mkfifo "$omp_home/stdin"
@@ -668,8 +668,14 @@ else
     --arg data "$claude_home/config/envoy-plugin-data" \
     '{mcpServers: {legion: {command: $bun, args: [$entry], env: {CLAUDE_PLUGIN_DATA: $data}}}}' \
     >"$claude_home/config/mcp.json"
+  # The implementer's generated plugins (claudelaunch.RolePluginDirs), as LEGION_ROLE below says,
+  # where the build holds them.
   plugin_dirs=(--plugin-dir "$claude_plugin")
-  [ ! -d "$claude_plugin/legion" ] || plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
+  if [ -d "$claude_plugin/legion/roles/implementer" ]; then
+    for plugin in legion superpowers compound-engineering; do
+      plugin_dirs+=(--plugin-dir "$claude_plugin/legion/roles/implementer/$plugin")
+    done
+  fi
   mkfifo "$claude_home/stdin"
   exec {claude_fd}<>"$claude_home/stdin"
   scenario_fds+=("$claude_fd")

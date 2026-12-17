@@ -108,8 +108,8 @@ func TestRanReadsServedAndRan(t *testing.T) {
 }
 
 // A browser row that failed and passed on its Playwright retry, inside one Bazel try that exited
-// 0 and that Bazel records as PASSED, is a failure to ran, as to the upload and the daily
-// comparison: failed, which outranks ran and is no served target.
+// 0 and that Bazel records as PASSED, is a failure to ran: failed outranks ran and is no served
+// target.
 func TestRanTakesAPlaywrightRetryAsAFailure(t *testing.T) {
 	r := runRan(t, testdata("uploads", "browser-retry", "results"))
 	r.require(t, 0)
@@ -191,5 +191,22 @@ func TestRanCompareNamesMissingAndUnexpected(t *testing.T) {
 	r.require(t, 1, "unexpected //:reports_test", "unexpected @@ext+//:ext_test")
 	if strings.Contains(r.out, "missing //:pass_test") {
 		t.Errorf("the comparison names //:pass_test, a local result, as missing")
+	}
+}
+
+// nativePair puts an invocation's two native files, copies of bep and log, in dir.
+func nativePair(t *testing.T, dir, bep, log string) {
+	t.Helper()
+	for src, name := range map[string]string{bep: "bep.json", log: "execution-log.binpb.zst"} {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

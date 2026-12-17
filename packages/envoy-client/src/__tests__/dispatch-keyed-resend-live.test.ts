@@ -67,8 +67,7 @@ async function refusalCode(response: Response): Promise<string | null> {
 }
 
 // Reserved at the file's module scope. Once the `describe` below has stopped the server, the
-// file's `afterAll` hands the directory to a removal it does not wait for
-// (`useDispatchStackDirectory`).
+// file's `afterAll` removes the directory and waits for the removal (`useDispatchStackDirectory`).
 const stackDirectory = useDispatchStackDirectory();
 
 describe.skipIf(!dispatchStackEnabled)(

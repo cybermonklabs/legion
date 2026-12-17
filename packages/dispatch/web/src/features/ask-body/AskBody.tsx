@@ -35,7 +35,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { clarificationFailure } from "../inbox/answer-failure";
@@ -49,7 +49,7 @@ import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -272,6 +272,7 @@ export function AskBody({
   // left. The body holds nothing of its own but its handles on the elements it draws.
   const {
     answerFailure,
+    answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal,
@@ -309,6 +310,7 @@ export function AskBody({
     sendClarification,
     setAnswerText,
     setQuestionChoice,
+    sharedDraft,
     startChanging,
     submit,
     takeChangeFocus,
@@ -323,12 +325,13 @@ export function AskBody({
   const inBlock = frame === "block";
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
-  const source = textSourceOf("ask", displayedAsk.id, displayedAsk.issue_key);
+  // The block's document, where the ask names one, is that scope's first answer, so its map is
+  // read with no read of the ask's own (`TextSource.document`).
+  const source = askTextSource(displayedAsk);
   // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
-  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // `b` has no button to describe why Ask back refuses what the box holds, so it says it under the
   // box through the area's own refusal press, which the area hands this body each render.
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
@@ -605,6 +608,7 @@ export function AskBody({
           pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
           placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
+          sharedDraft={sharedDraft}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}
         />
       )}
@@ -752,7 +756,8 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
-  // The options, and under them the answer box.
+  // The options, and under them the answer box. `data-ask-answer-form` is also how the reading
+  // column's answer keeper finds the form it holds still (`answer-place.ts`).
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
@@ -870,10 +875,15 @@ export function AskBody({
   );
   // The caller's thread, in a block of its own beside the form. The block hides while no element
   // in it holds anything (every one `:empty`), as an open ask's thread with no replies holds
-  // nothing, so the hidden block leaves no gap where it stands.
+  // nothing, so the hidden block leaves no gap where it stands. `data-ask-answer-thread` is how
+  // the reading column's answer keeper finds the thread it watches (`answer-place.ts`).
   const threadBlock =
     thread === undefined ? null : (
-      <div className="mt-3 [&:not(:has(:not(:empty)))]:hidden" key="thread">
+      <div
+        className="mt-3 [&:not(:has(:not(:empty)))]:hidden"
+        data-ask-answer-thread=""
+        key="thread"
+      >
         {thread}
       </div>
     );
@@ -948,15 +958,18 @@ export function AskBody({
         />
       )}
       {/* Whose turn it is where it is not the reader's own, and who last handed the question on
-          (`AskTurnLine`). */}
-      <AskTurnLine
-        agentNames={agentNames}
-        ask={displayedAsk}
-        handOn={menu.handOn}
-        marks={marks}
-        turnHolder={turnHolder}
-        viewer={viewer}
-      />
+          (`AskTurnLine`). The wrapper draws no box; `data-ask-turn-region` is how the reading
+          column's answer keeper finds the line, which a question back draws (`answer-place.ts`). */}
+      <div className="contents" data-ask-turn-region="">
+        <AskTurnLine
+          agentNames={agentNames}
+          ask={displayedAsk}
+          handOn={menu.handOn}
+          marks={marks}
+          turnHolder={turnHolder}
+          viewer={viewer}
+        />
+      </div>
       {askChanged ? (
         <p
           className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}

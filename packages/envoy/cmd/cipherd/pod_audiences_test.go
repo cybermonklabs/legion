@@ -197,7 +197,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
-	settings := rig.env(rig.access, nats, []string{
+	settings := rig.env(rig.access, rig.repositories, nats, []string{
 		// After the rig's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_SERVICE_LOGINS=" + registrarService + "=" + registrarAccount,

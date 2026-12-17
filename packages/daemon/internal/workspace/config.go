@@ -153,6 +153,9 @@ type Request struct {
 	CredentialHelper string
 	// Source is how FromGitHub or ForIssuePod reaches the repository.
 	Source Source
+	// Origin is where the clone and each of its fetches reach the repository, and what the clone's
+	// origin remote names (GitOrigin): the zero Origin is GitHub, as before the setting existed.
+	Origin GitOrigin
 	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
 	// issue's workspace at the default branch (createWorkspace).
 	Log func(line string)
@@ -181,9 +184,9 @@ type Request struct {
 	CheckoutBound time.Duration
 	// Steps, when set, is the step clock of the provision (Steps): Provision begins its own steps
 	// on it, and hands it to the issue pod's fill, which begins the fill's. workspace-init's
-	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it nil,
-	// which logs nothing, so a pane's provision gains no line.
-	Steps *Steps
+	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it
+	// unset, and nothing is timed or logged, so a pane's provision gains no step line.
+	Steps Steps
 }
 
 // checkoutPlace waits for one of request's checkout places (CheckoutSlot) and returns its release;
@@ -289,8 +292,11 @@ type execRunner struct {
 	// (os.Environ, read at each command).
 	environ []string
 	// enter, when set, is given each child's process attributes once its process group is set
-	// (procgroup.Configure), so the child starts in the namespaces it names (NewRunnerEntering).
+	// (procgroup.ConfigureOn), so the child starts in the namespaces it names (NewRunnerEntering).
 	enter func(*syscall.SysProcAttr)
+	// graceNow is the clock each command's stop reads its grace from (procgroup.ConfigureOn), or
+	// nil for the wall clock. Only a test sets it, to hold the grace.
+	graceNow func() time.Time
 }
 
 // NewRunner returns the production process runner, which starts each command with start
@@ -391,12 +397,16 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	// A command that reaches a remote over https can have git spawn git-remote-https, a helper
 	// holding the same stdout/stderr pipes: exec.CommandContext alone only kills the direct child
 	// when bounded expires, and that helper, now reparented, can keep the pipe open forever,
-	// leaving Wait (and so Run) never returning. procgroup.Configure's Setpgid plus Cancel stops
+	// leaving Wait (and so Run) never returning. procgroup.ConfigureOn's Setpgid plus Cancel stops
 	// the whole process group instead, helper and all: SIGTERM to the group, a grace in which a
 	// git that handles it removes the lock files it holds, then SIGKILL to whatever of the group
 	// outlived the grace. After that, Wait normally returns an ordinary *exec.ExitError for the
 	// signaled process.
-	killed := procgroup.Configure(child)
+	graceNow := r.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(child, graceNow)
 	if r.enter != nil {
 		r.enter(child.SysProcAttr)
 	}
@@ -975,7 +985,7 @@ func runCheckedOnClone(ctx context.Context, run Runner, cloneDir string, args ..
 // made, nothing more (issuePodClone fetched it); and for the tmux runtime's clone, the default
 // branch and the issue's.
 func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, source remote) error {
-	source.steps.Begin("jj-configuration")
+	source.steps().Begin("jj-configuration")
 	setting, err := runCheckedOnClone(ctx, run, cloneDir, "config", "get", "git.abandon-unreachable-commits")
 	if err != nil {
 		return err
@@ -996,11 +1006,11 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if err != nil {
 			return err
 		}
-		source.steps.Begin("jj-import")
+		source.steps().Begin("jj-import")
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "git", "import"); err != nil {
 			return err
 		}
-		source.steps.Begin("jj-track")
+		source.steps().Begin("jj-track")
 		for _, branch := range defaults {
 			if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(branch)); err != nil {
 				return err
@@ -1138,6 +1148,21 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 		if _, err := RunChecked(ctx, run, argv, nil, cloneDir); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// unsetCloneConfig removes every value of key from the shared clone's own configuration, whether or
+// not it holds one.
+func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--unset-all", key}
+	result, err := runCommand(ctx, run, argv, nil, cloneDir)
+	if err := answered(argv, result, err); err != nil {
+		return err
+	}
+	// git config exits 5 where the key it is to unset is not there.
+	if result.ExitCode != 0 && result.ExitCode != 5 {
+		return commandFailure(argv, result)
 	}
 	return nil
 }

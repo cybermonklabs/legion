@@ -53,8 +53,8 @@ func noGraphQL(record string) string {
 // GH_TOKEN, GITHUB_TOKEN, SSLKEYLOGFILE, proxies and trust stores it was given (readCalls reads
 // it), writes its standard input to stdin, and then does what then says.
 func curlStandIn(record, stdin, then string) string {
-	return `printf 'argv=%s\tghtoken=%s\tgithubtoken=%s\tsslkeylog=%s\thttpsproxy=%s\thttpsproxylower=%s\tallproxy=%s\tallproxylower=%s\tnoproxy=%s\tnoproxylower=%s\tcertfile=%s\tcertdir=%s\tcabundle=%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${SSLKEYLOGFILE-unset}" ` +
-		`"${HTTPS_PROXY-unset}" "${https_proxy-unset}" "${ALL_PROXY-unset}" "${all_proxy-unset}" "${NO_PROXY-unset}" "${no_proxy-unset}" "${SSL_CERT_FILE-unset}" "${SSL_CERT_DIR-unset}" "${CURL_CA_BUNDLE-unset}" >> ` +
+	return `printf 'argv=%s\tghtoken=%s\tgithubtoken=%s\tsslkeylog=%s\thttpsproxy=%s\thttpsproxylower=%s\thttpproxy=%s\thttpproxylower=%s\tallproxy=%s\tallproxylower=%s\tnoproxy=%s\tnoproxylower=%s\tcertfile=%s\tcertdir=%s\tcabundle=%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${SSLKEYLOGFILE-unset}" ` +
+		`"${HTTPS_PROXY-unset}" "${https_proxy-unset}" "${HTTP_PROXY-unset}" "${http_proxy-unset}" "${ALL_PROXY-unset}" "${all_proxy-unset}" "${NO_PROXY-unset}" "${no_proxy-unset}" "${SSL_CERT_FILE-unset}" "${SSL_CERT_DIR-unset}" "${CURL_CA_BUNDLE-unset}" >> ` +
 		shQuote(record) + "\n" + "cat > " + shQuote(stdin) + "\n" + then
 }
 
@@ -616,7 +616,8 @@ func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing
 // nor SSL_CERT_FILE, as the directory's row of
 // TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone does; a placeholder under a
 // proxy that is not the airlock keeps the caller's proxies and no trust store; and the caller's own
-// GH_TOKEN, a placeholder too here, keeps the airlock's proxy and ALL_PROXY and no trust store.
+// GH_TOKEN, a placeholder too here, is no token of the visibility read (VisibilityTokenOf), which
+// sends the directory's placeholder in its place, with the airlock's proxy and bundle.
 // Each keeps NO_PROXY and no_proxy as they are.
 func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *testing.T) {
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
@@ -661,8 +662,8 @@ func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *
 			want: proxies(other, "unset"),
 		},
 		{
-			name: "the caller's GH_TOKEN, a placeholder too", proxy: airlock, answer: placeholder, extra: []string{"GH_TOKEN=" + callers}, token: callers,
-			want: proxies(airlock, "unset"),
+			name: "the caller's GH_TOKEN, a placeholder too", proxy: airlock, answer: placeholder, extra: []string{"GH_TOKEN=" + callers}, token: placeholder,
+			want: proxies(airlock, bundle),
 		},
 	} {
 		want := maps.Clone(tc.want)
@@ -686,6 +687,162 @@ func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *
 				t.Errorf("curl's standard input held %q (%v), want the token's one header", stdin, err)
 			}
 		})
+	}
+}
+
+// curlOnThePodsPath is a curl under `agent-secrets NAME -- git push` whose airlock cannot serve and
+// whose airlock bundle verifies no GitHub certificate, as on a machine whose store lacks the
+// airlock's roots: a read through an https proxy, the airlock in these rows, fails as curl fails on
+// a proxy that drops its CONNECT, a read that names a trust store fails verifying GitHub, and only
+// a read with neither, the pod's own path, does what then says.
+func curlOnThePodsPath(then string) string {
+	return `if [ -n "${HTTPS_PROXY-}${https_proxy-}" ]; then` + "\n" + printsToStderr("curl: (56) Proxy CONNECT aborted") + "exit 56\nfi\n" +
+		`if [ -n "${SSL_CERT_FILE-}${SSL_CERT_DIR-}${CURL_CA_BUNDLE-}" ]; then` + "\n" +
+		printsToStderr("curl: (60) SSL certificate problem: self-signed certificate in certificate chain") + "exit 60\nfi\n" + then
+}
+
+// Under `agent-secrets NAME=GH_TOKEN -- git push`, HTTPS_PROXY and https_proxy name the secrets
+// broker's airlock, every trust-bundle variable names the airlock's bundle, and the caller's
+// GH_TOKEN is the airlock's placeholder (cipheraddr.PlaceholderPrefix). gh's REST read fails on its
+// connection, `EOF` as `legion gh`'s relay ends it, so the visibility is read through curl, which
+// reaches GitHub on the pod's own path alone (curlOnThePodsPath).
+//
+// A caller's placeholder under the airlock is no token of the visibility read (VisibilityTokenOf):
+// the read sends the token `gh auth git-credential get` answers, the pod's own, with no airlock
+// proxy, no ALL_PROXY or all_proxy and no trust store, no token variable and no placeholder reach
+// curl, and the read answers. So it does for a placeholder in GITHUB_TOKEN alone, and for one in
+// GH_TOKEN beside a token in GITHUB_TOKEN, since gh sends GH_TOKEN first; HTTP_PROXY and
+// http_proxy, which name no airlock, are kept. A caller's token that is no placeholder, in GH_TOKEN
+// alone or beside a placeholder in GITHUB_TOKEN, is the token the read sends, with the airlock's
+// proxy and no trust store, and that read fails here. Where the pod's path fails too the read is
+// refused, and so is the push: the guard falls back to no caller's placeholder.
+func TestUnderTheAirlockTheVisibilityReadSendsThePodsTokenInPlaceOfACallersPlaceholder(t *testing.T) {
+	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@127.0.0.1:13381"
+	const (
+		bundle      = "/invented/airlock-bundle.pem"
+		placeholder = cipheraddr.PlaceholderPrefix + "callers-not-a-secret"
+		callers     = "callers-token-not-a-secret"
+	)
+	env := []string{"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "NO_PROXY=localhost,.internal", "no_proxy=localhost,.svc",
+		"SSL_CERT_FILE=" + bundle, "SSL_CERT_DIR=/invented/airlock-certs", "CURL_CA_BUNDLE=" + bundle, "GIT_SSL_CAINFO=" + bundle}
+	// always is what curl gets on either path: the caller's NO_PROXY and no_proxy, no trust store
+	// and no token variable.
+	always := map[string]string{
+		"noproxy": "localhost,.internal", "noproxylower": "localhost,.svc",
+		"certfile": "unset", "certdir": "unset", "cabundle": "unset", "ghtoken": "unset", "githubtoken": "unset",
+	}
+	pods := map[string]string{"httpsproxy": "unset", "httpsproxylower": "unset"}
+	caller := map[string]string{"httpsproxy": airlock, "httpsproxylower": airlock}
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		// then is what curl does on the pod's path; token the token curl must send; asked whether
+		// gh auth git-credential get is asked; refused whether the read is refused.
+		then           string
+		token          string
+		want           map[string]string
+		asked, refused bool
+	}{
+		{name: "a placeholder in GH_TOKEN", extra: []string{"GH_TOKEN=" + placeholder}, token: theToken, want: pods, asked: true},
+		{name: "a placeholder in GITHUB_TOKEN alone", extra: []string{"GITHUB_TOKEN=" + placeholder}, token: theToken, want: pods, asked: true},
+		{
+			name: "a placeholder in GH_TOKEN and a token in GITHUB_TOKEN", extra: []string{"GH_TOKEN=" + placeholder, "GITHUB_TOKEN=" + callers},
+			token: theToken, want: pods, asked: true,
+		},
+		{
+			name:  "a placeholder in GH_TOKEN beside the caller's ALL_PROXY and HTTP_PROXY",
+			extra: []string{"GH_TOKEN=" + placeholder, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2", "HTTP_PROXY=http://127.0.0.1:3", "http_proxy=http://127.0.0.1:4"},
+			token: theToken, asked: true,
+			want: map[string]string{
+				"httpsproxy": "unset", "httpsproxylower": "unset", "allproxy": "unset", "allproxylower": "unset",
+				"httpproxy": "http://127.0.0.1:3", "httpproxylower": "http://127.0.0.1:4",
+			},
+		},
+		{name: "a token in GH_TOKEN that is no placeholder", extra: []string{"GH_TOKEN=" + callers}, token: callers, want: caller, refused: true},
+		{
+			name: "a token in GH_TOKEN and a placeholder in GITHUB_TOKEN", extra: []string{"GH_TOKEN=" + callers, "GITHUB_TOKEN=" + placeholder},
+			token: callers, want: caller, refused: true,
+		},
+		{
+			name: "a placeholder in GH_TOKEN where the pod's path fails too", extra: []string{"GH_TOKEN=" + placeholder}, then: curlTimesOut,
+			token: theToken, want: pods, asked: true, refused: true,
+		},
+	} {
+		want := maps.Clone(tc.want)
+		maps.Copy(want, always)
+		t.Run(tc.name, func(t *testing.T) {
+			then := tc.then
+			if then == "" {
+				then = curlAnswers("private")
+			}
+			rig := newTransportRig(t, ghFailsOn("EOF"), noGraphQL, curlOnThePodsPath(then), asksForACredential, append(slices.Clone(env), tc.extra...)...)
+			visibility, err := rig.guard.Visibility(bound(t), theRepo)
+			switch {
+			case tc.refused && err == nil:
+				t.Errorf("read %q, want the read refused", visibility)
+			case tc.refused && !strings.Contains(err.Error(), "git ls-remote could not answer"):
+				t.Errorf("the refusal %q does not say that ls-remote could not answer after curl", err)
+			case !tc.refused && (err != nil || visibility != Private):
+				t.Errorf("read %q, %v; want curl's private, read on the pod's path", visibility, err)
+			}
+			if _, err := os.Stat(rig.credential); (err == nil) != tc.asked {
+				t.Errorf("gh auth git-credential get was asked: %v; want %v", err == nil, tc.asked)
+			}
+			calls := readCalls(t, rig.curl)
+			if len(calls) != 1 {
+				t.Fatalf("curl ran %d times, want once", len(calls))
+			}
+			for key, want := range want {
+				if got := calls[0][key]; got != want {
+					t.Errorf("curl ran with %s=%q, want %q", key, got, want)
+				}
+			}
+			stdin, err := os.ReadFile(rig.curlStdin)
+			if err != nil || string(stdin) != "Authorization: Bearer "+tc.token+"\n" {
+				t.Errorf("curl's standard input held %q (%v), want the token's one header", stdin, err)
+			}
+			if record, err := os.ReadFile(rig.curl); err != nil || strings.Contains(string(record)+string(stdin), placeholder) {
+				t.Errorf("the caller's placeholder reached curl (%v)", err)
+			}
+		})
+	}
+}
+
+// The guard's fork-parent lookup (Guard.publicParentURL) takes TokenOf's answer, not
+// VisibilityTokenOf's: under the airlock a caller's placeholder in GH_TOKEN is the token it sends,
+// with the airlock's proxy and the caller's ALL_PROXY and no trust store, and `gh auth
+// git-credential get` is not asked. GitHub answers that the destination is no fork, so there is no
+// parent to read.
+func TestUnderTheAirlockTheForkLookupStillSendsTheCallersPlaceholder(t *testing.T) {
+	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@127.0.0.1:13381"
+	const (
+		bundle      = "/invented/airlock-bundle.pem"
+		placeholder = cipheraddr.PlaceholderPrefix + "callers-not-a-secret"
+	)
+	notAFork := curlPrints("HTTP/2 200", []string{"content-type: application/json; charset=utf-8"}, `{"full_name":"`+theRepo+`","fork":false}`)
+	rig := newTransportRig(t, ghFailsOn("EOF"), noGraphQL, notAFork, asksForACredential,
+		"HTTPS_PROXY="+airlock, "https_proxy="+airlock, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
+		"SSL_CERT_FILE="+bundle, "CURL_CA_BUNDLE="+bundle, "GIT_SSL_CAINFO="+bundle, "GH_TOKEN="+placeholder)
+	if parent, err := rig.guard.publicParentURL(bound(t), theRepo); err != nil || parent != "" {
+		t.Fatalf("the fork lookup answered %q, %v; want no parent", parent, err)
+	}
+	if _, err := os.Stat(rig.credential); err == nil {
+		t.Error("gh auth git-credential get was asked; want the caller's GH_TOKEN sent")
+	}
+	calls := readCalls(t, rig.curl)
+	if len(calls) != 1 {
+		t.Fatalf("curl ran %d times, want once", len(calls))
+	}
+	for key, want := range map[string]string{
+		"httpsproxy": airlock, "httpsproxylower": airlock, "allproxy": "http://127.0.0.1:1", "allproxylower": "http://127.0.0.1:2",
+		"certfile": "unset", "cabundle": "unset", "ghtoken": "unset", "githubtoken": "unset",
+	} {
+		if got := calls[0][key]; got != want {
+			t.Errorf("curl ran with %s=%q, want %q", key, got, want)
+		}
+	}
+	if stdin, err := os.ReadFile(rig.curlStdin); err != nil || string(stdin) != "Authorization: Bearer "+placeholder+"\n" {
+		t.Errorf("curl's standard input held %q (%v), want the caller's placeholder's one header", stdin, err)
 	}
 }
 

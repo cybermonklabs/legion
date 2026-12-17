@@ -96,11 +96,12 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
-	token, err := g.ghToken(ctx, slug)
+	source := TokenOf(g.base())
+	token, err := g.ghToken(ctx, slug, source)
 	if err != nil {
 		return "", fmt.Errorf("the token for the fork lookup could not be read: %w", err)
 	}
-	response, err := g.CurlGet(ctx, "repos/"+slug, token, TokenOf(g.base()))
+	response, err := g.CurlGet(ctx, "repos/"+slug, token, source)
 	if err != nil {
 		return "", fmt.Errorf("the fork lookup through curl: %w", err)
 	}

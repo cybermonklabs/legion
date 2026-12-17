@@ -21,5 +21,7 @@ go_test(
         "boot_test.go",
         "workspace_domains_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":oidc"],
+    race = "on",  # keep
 )
