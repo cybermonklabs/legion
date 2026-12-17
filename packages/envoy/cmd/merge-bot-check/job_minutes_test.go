@@ -12,8 +12,9 @@ import (
 )
 
 // jobMinutesBQ writes a stand-in for bq into a new directory and returns it, to go first on PATH: it
-// logs its arguments, answers the load query with loads and the job query with jobs (bq's own JSON,
-// every value a string), and exits with exit.
+// logs its arguments and answers the load query with loads and the job query with jobs (bq's own
+// JSON, every value a string). With exit set it fails as bq does: an error on stderr, nothing on
+// stdout, exit 1.
 func jobMinutesBQ(t *testing.T, loads, jobs string, exit int) (dir, log string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -26,7 +27,10 @@ func jobMinutesBQ(t *testing.T, loads, jobs string, exit int) (dir, log string) 
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + log + "'\ncase \"$*\" in\n" +
 		"*ci_time_loads*) cat '" + filepath.Join(dir, "loads.json") + "' ;;\n" +
 		"*ci_job_times*) cat '" + filepath.Join(dir, "jobs.json") + "' ;;\n" +
-		"*) echo 'unexpected query' >&2; exit 9 ;;\nesac\nexit " + map[bool]string{true: "1", false: "0"}[exit != 0] + "\n"
+		"*) echo 'unexpected query' >&2; exit 9 ;;\nesac\n"
+	if exit != 0 {
+		script = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + log + "'\necho 'BigQuery error in query operation: Access Denied' >&2\nexit 1\n"
+	}
 	if err := os.WriteFile(filepath.Join(dir, "bq"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
