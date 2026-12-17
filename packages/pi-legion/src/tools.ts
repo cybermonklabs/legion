@@ -1047,7 +1047,7 @@ export function createLegionTool(deps: {
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version " +
         "changes a running task's text, its steps that have not started, and who runs its running step's next attempt in the " +
         "same phase: the task goes on at its step, the attempt that runs is never interrupted, and every later start of it " +
-        "reads the new text. The answer is the " +
+        "reads the new text. The answer is the plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
