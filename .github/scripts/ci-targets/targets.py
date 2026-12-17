@@ -57,11 +57,16 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
-     names it; without the table, 60 seconds each. A class takes one leg for each LEG_SECONDS of
-     its estimated work, or of its longest test's where that is longer, since no leg ends before
-     its longest test: at least one, never more legs than tests, and never more than its job's
-     maximum in JOBS. Its tests pack onto those legs longest processing time first, which, with
-     every estimate equal, deals the sorted labels to the legs in turn. The listener image's
+     names it; without the table, 60 seconds each. Bazel runs a leg's tests at once up to its
+     runner (RUNNER_CPUS and RUNNER_MEMORY_MB), each holding what its tags reserve (needs: cpu:<n>,
+     resources:cpu:<n>, resources:memory:<MB>), and its exclusive tests one at a time after the
+     rest, so a leg's expected seconds (leg_seconds) are Bazel's admission played over its tests.
+     A class takes the fewest legs in which no leg's expected seconds run past LEG_SECONDS, or past
+     the leg's own longest test where that is longer (partition): at least one, never more legs
+     than tests, and never more than its job's maximum in JOBS. Its tests pack onto those legs
+     longest first, each onto the leg it would end soonest, which spreads the tests that cannot run
+     beside each other and, with every estimate equal, deals the sorted labels to the legs in turn.
+     The listener image's
      readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
      the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -82,19 +87,19 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
      the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
-     test's class where no leg of it has the fact already: the leg with the least estimated test
-     work, which is the class's one empty leg where it selected no test. The canary is such a test,
-     in no part, so a change to it alone, which reaches no requires-docker test, still runs it. And
-     env_inherit, every variable its public tests, or a rule their data reaches (a wrapper's inner,
-     a timed service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
-     decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
-     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
-     by declaring it.
+     test's class where no leg of it has the fact already: the leg with the least expected test
+     seconds, which is the class's one empty leg where it selected no test. The canary is such a
+     test, in no part, so a change to it alone, which reaches no requires-docker test, still runs
+     it. And env_inherit, every variable its public tests, or a rule their data reaches (a
+     wrapper's inner, a timed service test's service), declare in env_inherit, sorted, from which
+     ci-leg.sh restores decides which tools the leg installs. The leg's preparation
+     (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never the labels, so a
+     target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
      pair limit on a run that owes the daily pair), else its setup plus LEG_WORK_FACTOR times its
-     estimated test work plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline (its
-     tag deadline:<seconds>) plus the family's setup is longer, that. GitHub cancels a leg that runs
-     past it, and ci-ok fails a cancelled leg.
+     estimated serial test work plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline
+     (its tag deadline:<seconds>) plus the family's setup is longer, that. GitHub cancels a leg that
+     runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -115,6 +120,7 @@ Actions sets them, and CI_DAILY_PAIR. A refusal prints an
 """
 
 import argparse
+import heapq
 import json
 import math
 import os
@@ -127,15 +133,28 @@ from pathlib import Path
 
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
-# selection needs, never more than this: 12, 15 and 7, the fixed counts every run took before the
-# count followed the selection. .github/scripts/ci-route.test.sh counts the jobs each route starts
-# at them.
-JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 7)}
-# A leg's share of estimated test work: ten minutes, developing-ci's bar for a pull-request job,
-# so a leg's tests end near that bar while its setup (about four minutes, run 49459588372) stays a
-# small part of it. A class takes one leg for each such share of its work, or of its longest
-# test's where that is longer.
+# selection needs, never more than this. test-arm64's 12 and test-x86_64's 15 are the fixed counts
+# every run took before the count followed the selection. test-browser's is the 16 full-lane groups
+# of packages/dispatch, one a leg: each group runs four Playwright workers (cpu:4, exclusive), so
+# Bazel runs one at a time, and at 7 legs a merge group ran three back to back in one leg, its
+# slowest (test-browser 3 of run 49956005393: 1,738 s). .github/scripts/ci-route.test.sh counts the
+# jobs each route starts at these.
+JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browser": ("browser", 16)}
+# The most a leg's tests should take, its own longest test aside: ten minutes, developing-ci's bar
+# for a pull-request job. A class takes the fewest legs that keep each leg's expected seconds within
+# it, since each leg pays its setup (about four minutes before its first test: runs 49969365392 to
+# 49969380027) whatever its tests take. A 20-minute bound would start about a third as many legs on
+# the last 40 pull requests and lengthen a medium one's run by up to 10 minutes.
 LEG_SECONDS = 600
+# What Bazel hands a leg's local actions, which it runs at once up to these: every test job's
+# runner (ubuntu-24.04 and ubuntu-24.04-arm) has 4 CPUs, and .bazelrc's build:ci
+# --local_resources=memory=8000 caps memory. Bazel 8.9.0's ResourceManager starts an action when
+# nothing runs, or when the CPUs in use plus CPU_ADMISSION of its own fit and the memory in use plus
+# its own fits; a test that names no memory reserves TEST_MEMORY_MB, a medium test's.
+RUNNER_CPUS = 4
+RUNNER_MEMORY_MB = 8000
+CPU_ADMISSION = 0.6
+TEST_MEMORY_MB = 100
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -535,29 +554,90 @@ def estimates(labels, table, job):
     return times
 
 
-def leg_count(times, most):
-    """The legs the estimated tests need: one for each LEG_SECONDS of their work, or of the longest
-    test's where that is longer, since no leg ends before its longest test, so a leg more would
-    shorten no run; at least one, no more than the tests, and no more than most. None for no test.
-    A leg's share is at least the longest test, so the count is at most the number of tests with
-    work, and the longest-first packing below gives each leg one of them first: no leg is empty."""
+def needs(label, tags):
+    """What a test holds of its leg's runner while it runs, as Bazel 8.9.0's TestTargetProperties
+    reserves it: its CPUs (cpu:<n> or resources:cpu:<n>, else one) and its memory in MB
+    (resources:memory:<MB>, else TEST_MEMORY_MB)."""
+    cpus, memory = 1.0, TEST_MEMORY_MB
+    for tag in tags:
+        if not tag.startswith(("cpu:", "resources:cpu:", "resources:memory:")):
+            continue
+        try:
+            amount = float(tag.rpartition(":")[2])
+        except ValueError:
+            raise Refusal(f"{label} carries the tag {tag}, whose amount is not a number") from None
+        if tag.startswith("resources:memory:"):
+            memory = amount
+        else:
+            cpus = amount
+    return cpus, memory
+
+
+def share(held):
+    """The part of the runner a test holds: its CPUs' or its memory's, whichever is larger."""
+    cpus, memory = held
+    return min(1.0, max(cpus / RUNNER_CPUS, memory / RUNNER_MEMORY_MB))
+
+
+def leg_seconds(times, held, exclusive):
+    """A leg's expected test seconds, as Bazel's local resource manager would run its tests: the
+    longest first, each started as soon as it fits beside the tests running (nothing runs, or the
+    CPUs in use plus CPU_ADMISSION of its own fit RUNNER_CPUS and the memory in use plus its own
+    fits RUNNER_MEMORY_MB), then its exclusive tests one at a time after every other test has
+    ended."""
+    waiting = sorted((label for label in times if label not in exclusive), key=lambda label: (-times[label], label))
+    clock, running, cpus, memory = 0.0, [], 0.0, 0.0
+    while waiting or running:
+        for label in list(waiting):
+            cpu, mem = held[label]
+            if not running or (cpus + CPU_ADMISSION * cpu <= RUNNER_CPUS and memory + mem <= RUNNER_MEMORY_MB):
+                waiting.remove(label)
+                heapq.heappush(running, (clock + times[label], label))
+                cpus, memory = cpus + cpu, memory + mem
+        clock, label = heapq.heappop(running)
+        cpu, mem = held[label]
+        cpus, memory = (cpus - cpu, memory - mem) if running else (0.0, 0.0)
+    return clock + sum(times[label] for label in times if label in exclusive)
+
+
+def partition(times, held, exclusive, most, target=LEG_SECONDS):
+    """The tests on the fewest legs in which no leg's expected seconds (leg_seconds) run past the
+    target, or past the leg's own longest test where that is longer, since no leg ends before its
+    longest test. A leg's setup (checkout, restores, Bazel's start) is paid once a leg, so a small
+    selection takes a leg or two, not one for each LEG_SECONDS of its tests' summed seconds while
+    Bazel runs them several at a time; and two tests that each hold the whole runner for most of the
+    target take a leg each. Never more than most legs, or than the tests: at most legs, a leg may
+    run past the target. Returns the parts and their expected seconds, no part for no test."""
     if not times:
-        return 0
-    share = max(LEG_SECONDS, max(times.values()))
-    return max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
+        return [], []
+    work = sum(seconds * (1.0 if label in exclusive else share(held[label])) for label, seconds in times.items())
+    ceiling = min(most, len(times))
+    for legs in range(min(ceiling, max(1, math.ceil(work / max(target, max(times.values()))))), ceiling + 1):
+        parts, predicted = pack(times, held, exclusive, legs)
+        if all(seconds <= max(target, *(times[label] for label in part)) for part, seconds in zip(parts, predicted) if part):
+            break
+    kept = [(part, seconds) for part, seconds in zip(parts, predicted) if part]
+    return [part for part, _ in kept], [seconds for _, seconds in kept]
 
 
-def pack(times, legs):
-    """Longest processing time first: each test, the longest first, onto the leg with the least
-    time so far (the lower leg on a tie). With every estimate equal, as before a table exists, that
-    deals the sorted labels to the legs in turn. Returns the parts and their estimated serial test
-    work."""
-    parts, loads = [[] for _ in range(legs)], [0] * legs
+def pack(times, held, exclusive, legs):
+    """Longest processing time first: each test, the longest first, onto the leg whose expected
+    seconds (leg_seconds) would be least with it, on a tie the leg whose work (each test's seconds
+    times its share of the runner, an exclusive test's whole) would be least, then the lower leg.
+    So tests that cannot run beside each other spread across the legs, and the ones that fit fill
+    in beside them. With every estimate and reservation equal, as before a table exists, that deals
+    the sorted labels to the legs in turn. Returns the parts and their expected seconds."""
+    parts = [{} for _ in range(legs)]
+
+    def work(part):
+        return sum(seconds * (1.0 if label in exclusive else share(held[label])) for label, seconds in part.items())
+
     for label in sorted(times, key=lambda label: (-times[label], label)):
-        leg = min(range(legs), key=lambda leg: (loads[leg], leg))
-        parts[leg].append(label)
-        loads[leg] += times[label]
-    return [sorted(part) for part in parts], loads
+        def placed(leg):
+            part = {**parts[leg], label: times[label]}
+            return leg_seconds(part, held, exclusive), work(part), leg
+        parts[min(range(legs), key=placed)][label] = times[label]
+    return [sorted(part) for part in parts], [leg_seconds(part, held, exclusive) for part in parts]
 
 
 def data_reach(labels, rules):
@@ -618,11 +698,11 @@ def limit_minutes(table, job, pair):
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
 
 
-def leg_minutes(limit, setup, predicted_seconds):
-    """A leg's limit before its tests' own deadlines: the table's, else its estimated work's."""
+def leg_minutes(limit, setup, serial_seconds):
+    """A leg's limit before its tests' own deadlines: the table's, else its estimated serial work's."""
     if limit is not None:
         return limit
-    return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
+    return setup + math.ceil(LEG_WORK_FACTOR * serial_seconds / 60) + LEG_BUILD_MINUTES
 
 
 def select(args):
@@ -717,13 +797,15 @@ def select(args):
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
         times = estimates(chosen[job], table, job)
+        held = {label: needs(label, tests[label]["tags"]) for label in times}
+        exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+        parts, predicted = partition(others, held, exclusive, most - 1 if image else most)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
-            predicted.append(sum(times[label] for label in image))
+            predicted.append(leg_seconds({label: times[label] for label in image}, held, exclusive))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, predicted = [[]], [0]
@@ -752,7 +834,7 @@ def select(args):
                 "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
+            minutes = max([leg_minutes(limit, setup, sum(times[label] for label in part))]
                           + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
@@ -760,10 +842,10 @@ def select(args):
                 minutes = MAX_MINUTES
             timeouts[f"{job}-{number}"] = minutes
         # Each ci-step test the route keeps runs as a step of one leg of its class, on the fact its
-        # tags name: where no leg's part gives that fact already, the leg with the least estimated
-        # test work takes it (a class with a test has no empty leg; one with none has its one empty
-        # leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in no
-        # part, so a change to it alone would otherwise run it nowhere.
+        # tags name: where no leg's part gives that fact already, the leg with the least expected
+        # test seconds takes it (a class with a test has no empty leg; one with none has its one
+        # empty leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in
+        # no part, so a change to it alone would otherwise run it nowhere.
         named = {}
         for label in stepped[job]:
             for tag in steps[label]["tags"]:

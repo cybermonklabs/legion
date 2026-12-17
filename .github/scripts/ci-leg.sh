@@ -911,7 +911,7 @@ report_ordinary_work() {
   if [ -f "$legdir/ordinary/wall-seconds" ]; then
     wall=$(< "$legdir/ordinary/wall-seconds")
   fi
-  echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
+  echo "ci-leg: $job leg $leg: predicted test time $predicted s; actual executed test work $actual s; ordinary wall $wall s (the predicted time has the leg's tests at once up to its runner; test work is uncached execution summed across tests)"
 }
 
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
@@ -1065,7 +1065,7 @@ case "$command" in
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"
       if [ "$command" = ordinary ]; then
-        echo "ci-leg: $job leg $leg: predicted test work 0 s; actual executed test work 0 s; ordinary wall 0 s (empty part)"
+        echo "ci-leg: $job leg $leg: predicted test time 0 s; actual executed test work 0 s; ordinary wall 0 s (empty part)"
       fi
       exit 0
     fi

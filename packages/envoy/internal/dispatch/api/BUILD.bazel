@@ -2256,11 +2256,15 @@ go_test(
     ],
 )
 
-# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
-_API_PART_TAGS = ["resources:memory:7500"]
+# The memory api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test each
+# reserve, in place of api_test's 7,500 MB (they run at or under 600 s uncached, so none takes
+# api_test's slow): its peak resident memory, summed over the test and the Postgres it starts, plus
+# about 30%. Peaks over a CI leg's 2 s samples, the larger of test-arm64 (run 49977685670) and
+# test-x86_64 (run 49977702968): 1,166 MB, 1,530 MB, 2,479 MB and 1,870 MB. A summed resident size
+# counts a page that processes share once for each, so it is above what the part holds (its
+# proportional set size peaked at 618, 604, 2,019 and 1,631 MB). At 7,500 MB of the 8,000 a leg's
+# tests share, a part ran beside no test that reserves more than 500 MB, and api_dispatch_cli_test
+# waited 750 s for api_test (test-arm64 leg 1 of run 49969380027).
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
 # Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
@@ -2327,14 +2331,14 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     race = "on",
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:3200"],
 )
 
 # The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres: the
 # declared bun runs packages/envoy-client/bin/dispatch.ts from the tree of the files declared here
 # (source_tree), with the node_modules bun_checkout publishes into that tree. Its data is that
 # command's, so an edit to envoy-client reaches this part and no other part of api_test. It gives
-# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above 600 s.
+# its own tags, without api_test's slow: no test-times row measures it above 600 s.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
@@ -2352,7 +2356,7 @@ go_test_part(
     deadline = 900,
     env = {},
     race = "on",
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2500"],
     tools = [
         "bun",
         "bun_checkout",
@@ -2437,7 +2441,7 @@ go_test_part(
     deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
     services = ["postgres_pg_stat"],
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:1500"],
 )
 
 # Four of the six tests the race build cannot run, in the plain build, at full size and on the
@@ -2461,13 +2465,16 @@ go_test_part(
         ]),
     ],
     deadline = 480,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2000"],
 )
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
 # in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
-# the cipher-refgen api_test's env names (CIPHER_REFGEN).
+# the cipher-refgen api_test's env names (CIPHER_REFGEN). cpu:3: Bazel does not count the CPUs of
+# the go builds a test starts, and this part's processes held 2.93 cores at their 90th percentile
+# over the four CI legs that sampled it; beside it, workflow_test ran to its 900 s deadline (leg 7
+# of run 49981496383, against 200 to 470 s in other runs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2481,7 +2488,10 @@ go_test_part(
         "//packages/envoy/cmd/cipher-refgen",
     ],
     deadline = 480,
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",
@@ -2511,7 +2521,9 @@ go_test_part(
 # The source guards: the //go:build !race guards and the untagged module-wide source scans
 # (MODULE_SOURCE_GUARDS): they list and type-check packages with the declared go and module proxy
 # in the tree of the module's files (source_tree). Carrying //packages/envoy:tree here alone keeps
-# unrelated edits under packages/envoy/ off the other api_test parts.
+# unrelated edits under packages/envoy/ off the other api_test parts. cpu:3, as
+# api_norace_counted_test: its go lists and type-checks held 2.58 cores at their 90th percentile
+# over the four CI legs that sampled it.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2557,7 +2569,10 @@ go_test_part(
     deadline = 900,
     env = {},
     services = [],
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",

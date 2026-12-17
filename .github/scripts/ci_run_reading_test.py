@@ -124,7 +124,7 @@ def leg_lines(image_seconds, ordinary, work, daily=None):
              step("evidence")]
     if daily is not None:
         lines += [step("daily"), *daily]
-    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test work 100 s; actual executed test work "
+    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test time 100 s; actual executed test work "
                                      f"{work} s; ordinary wall 130 s (test work is uncached execution summed across tests)"]
 
 

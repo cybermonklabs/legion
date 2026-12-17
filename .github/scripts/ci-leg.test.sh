@@ -1020,7 +1020,7 @@ check "verdict asks the reader about exactly the part" \
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
-new_case "the ordinary run reports predicted and actual test work and wall time"
+new_case "the ordinary run reports predicted test time, actual test work and wall time"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].predicted_test_seconds = 12.5'
 leg service test-arm64 1
 jq -c 'if .id.testResult.label == "//:pass_test" then
@@ -1035,8 +1035,8 @@ leg ordinary test-arm64 1
 check "ordinary exits 0" "$(is "$status" 0)"
 check "ordinary runs no verdict reader" "$(is "$(count "$calls" "bazel-cache -- verdict")" 0)"
 leg verdict test-arm64 1
-check "compares predicted work with actual executed work and names wall time separately" \
-  "$(contains "$out" 'predicted test work 12\.5 s; actual executed test work 3\.75 s; ordinary wall [0-9][0-9]* s')"
+check "compares predicted time with actual executed work and names wall time separately" \
+  "$(contains "$out" 'predicted test time 12\.5 s; actual executed test work 3\.75 s; ordinary wall [0-9][0-9]* s')"
 check "the existing verdict reader runs once" "$(is "$(count "$calls" "bazel-cache -- verdict")" 1)"
 
 new_case "the verdict labels incomplete and missing work evidence"
