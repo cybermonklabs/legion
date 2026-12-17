@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,12 +23,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// launchCredential is the Dispatch credential the boot hands the Sandbox runtime for cfg
-// (readBoot): every launch's role trades its own under dispatch_token_broker, which every daemon
-// that configures dispatch_url is on. A rig that builds its runtime from sandboxOptions hands it
-// this, as the daemon's boot does.
-func launchCredential(cfg config.Config) sandbox.DispatchCredential {
-	return sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
+// rigSandboxOptions is sandboxOptions for a rig that builds the Sandbox runtime itself, with the
+// Dispatch credential the boot hands it (readBoot): every launch's role trades its own under
+// dispatch_token_broker. A rig whose kubernetes block names no exchange audience builds no
+// Dispatch into the runtime: Dispatch needs the broker, the broker needs the audience, and the
+// loader refuses a kubernetes daemon with the one and not the other, so such a rig exercises the
+// runtime alone.
+func rigSandboxOptions(cfg config.Config, k config.Kubernetes, project string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
+	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}, lookup, log)
+	if err == nil && (k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "") {
+		opts.DispatchURL, opts.Dispatch = "", sandbox.DispatchCredential{}
+	}
+	return opts, err
 }
 
 // scratchBrokerAccount is the bearer a Dispatch presents at the test broker's introspection

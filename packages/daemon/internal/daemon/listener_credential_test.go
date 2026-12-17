@@ -415,7 +415,7 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 			}
 			// The runtime is built from the same configuration: it hands no launch the bearer, and
 			// holds a launch into a kept pod that carries no exchange identity to that pod's round.
-			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", launchCredential(cfg), lookup, quietLogger())
+			opts, err := rigSandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", lookup, quietLogger())
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
 			}
