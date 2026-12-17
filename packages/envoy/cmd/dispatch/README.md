@@ -631,13 +631,15 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
-Six tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
+- Where the default branch's rules require a code owner's review, the App reads the CODEOWNERS file with Contents read and each team it names with the organization's Members read; a read it is refused leaves readiness unread.
+
+Eight tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base conflict observations.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
 Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
-`merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
+`merge_window_repositories` holds the default branch, its head, its required check names, what its pull_request rules require of reviews (migration `20261217222839`: the most approvals any rule requires, and whether any requires a code owner's review, an approval of the last push or every thread resolved), and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
 A queue read marks a group destroyed if no entry heads it and its record is more than an hour old.
 This has the same effect as GitHub's destroyed event.
@@ -645,7 +647,9 @@ A headless entry prevents this prune unless it is `QUEUED` or `UNMERGEABLE` with
 Other headless states, including unknown states, and headless incomplete entries still keep groups open.
 A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
-Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
+`merge_window_code_owners` holds, for a repository whose rules require a code owner's review, the complete read's last read of its CODEOWNERS file at the default branch's head, the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` that holds one, with the members of each team the file names, or why the read failed.
+`pull_request_window_files` holds, for each open pull request the window reads in such a repository, its changed files at the head and base they were read at, a renamed file's earlier path too, or why the read failed; the complete read reads them again only once that head or base changes, and forgets the files of a pull request that is no longer open.
+Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody, and neither do the last two, which a complete read writes before its write of `merge_window_repositories` wakes the evaluator.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
@@ -653,6 +657,10 @@ A standing approval counts only once a writers-only read of GitHub returns it (`
 GitHub counts no approval from an account that cannot write to the repository, but a public repository accepts reviews from any account.
 A review event proves no write access: its approval is kept without write access, counts for nothing, and wakes a refresh, which reads the pull request's reviews writers-only.
 A writer's approval therefore counts a refresh after its event: about two seconds, and up to four minutes while a complete pass holds the lease.
+
+Readiness also holds the pull_request rules of the base (`mergewindow.Ready`, which the merge bot shares): as many approvals proven at the head as the rules require, by distinct reviewers, and, where they require a code owner's review, an approval by an owner of each owned file the pull request changes, a user the CODEOWNERS file names or a member of a team it names.
+A CODEOWNERS file, team or file list the complete read could not read leaves readiness unread, so the pull request neither joins a group nor holds others; so does `require_last_push_approval` or `required_review_thread_resolution` turned on, which readiness does not enforce, and, in check mode, any review rule.
+A pull request approved between complete reads waits for the next one to read its files, at most `WindowReconcileInterval` later.
 
 An approval recorded by an event stays unconfirmed until Dispatch records a writers-only read of the pull request's reviews.
 During that interval, the window keeps the pull request in its snapshot with its reviews unread.
