@@ -2916,7 +2916,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			Rig:             h.Rig,
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
-				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": r4NativeOnePassInterval,
+				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 			},
 			Background: []string{"delivery-reconcile"},
 		})
