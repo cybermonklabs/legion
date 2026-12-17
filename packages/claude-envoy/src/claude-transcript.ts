@@ -746,18 +746,20 @@ function resumedLeaf(native: JsonlIndex<NativeRow>): string | undefined {
 }
 
 /** How far before a row Claude Code looks for the row its chain goes on from, where the row's
- *  parent is missing from its transcript (`rowBeforeMissingParent`). */
+ *  parent is missing from its transcript or already on the chain (`rowBeforeMissingParent`). */
 const MISSING_PARENT_WINDOW_MS = 5_000
 
 /**
- * The row the active chain goes on from where `row`'s parent is missing from the transcript, as
- * Claude Code 2.1.310 and 2.1.311 build the conversation they resume: of the rows the chain has not
- * walked, the one closest before `row` in time, at most `MISSING_PARENT_WINDOW_MS` before it, the
- * earlier in the file of two of one time; none where `row` has no time or no row is in that window.
- * A write Claude Code lost can take a row it never printed, such as a turn's closing
- * `stop_hook_summary`, which the Legion bridge's repair has no copy of, so a later row names a
- * parent no source keeps: stepping past it as Claude Code does draws the rows the resumed
- * conversation holds, the repaired ones among them.
+ * The row the active chain goes on from where `row`'s parent is missing from the transcript or is
+ * a row the chain already walked, as Claude Code 2.1.310 and 2.1.311 build the conversation they
+ * resume: of the rows the chain has not walked and that have a time, the one closest before `row`
+ * in time, at most `MISSING_PARENT_WINDOW_MS` before it, the earlier in the file of two of one
+ * time; none where `row` has no time or no row is in that window. Claude Code passes over a row of
+ * another chain than `row`'s, and a side chain's row is not in this index. A write Claude Code
+ * lost can take a row it never printed, such as a turn's closing `stop_hook_summary`, which the
+ * Legion bridge's repair has no copy of, so a later row names a parent no source keeps: stepping
+ * past it as Claude Code does draws the rows the resumed conversation holds, the repaired ones
+ * among them.
  */
 function rowBeforeMissingParent(
   native: JsonlIndex<NativeRow>,
@@ -786,12 +788,16 @@ function activeRows(
   const seenResults = new Set<string>()
   const leaf = resumedLeaf(native)
   let step = leaf === undefined ? undefined : native.rows.get(leaf)
-  while (step !== undefined && !visited.has(step.uuid)) {
+  while (step !== undefined) {
     visited.add(step.uuid)
     chain.push(step)
     for (const result of step.append?.results ?? []) seenResults.add(result.toolCallId)
     if (step.parent === undefined) break
-    step = native.rows.get(step.parent) ?? rowBeforeMissingParent(native, step, visited)
+    const parent = native.rows.get(step.parent)
+    step =
+      parent === undefined || visited.has(parent.uuid)
+        ? rowBeforeMissingParent(native, step, visited)
+        : parent
   }
   // Only results the active chain continued from can close a parallel batch.
   const lastBatchResult = new Map<string, number>()

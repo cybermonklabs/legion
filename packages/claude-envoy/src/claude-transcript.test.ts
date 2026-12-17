@@ -483,8 +483,9 @@ test("an answer the Legion bridge wrote back shows once by its display identity,
  * Send and its answer, with their own times and labelled as Legion's, after the later Send Claude
  * Code wrote, which names that missing row as its parent. The later Send comes `laterAfterMs` after
  * the repaired answer, and Claude Code's `last-prompt` row names it as where Claude Code resumes.
+ * `extra` rows follow at the file's end.
  */
-function lostTurnTranscript(laterAfterMs: number): string {
+function lostTurnTranscript(laterAfterMs: number, extra: readonly object[] = []): string {
   const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
   const lostRow = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
   const rows = [
@@ -503,6 +504,7 @@ function lostTurnTranscript(laterAfterMs: number): string {
       ...at(5_100),
       ...lostRow("assistant"),
     },
+    ...extra,
   ]
   return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`
 }
@@ -557,6 +559,69 @@ for (const [laterAfterMs, ids] of [
     expect(drawn.map(({ id }) => id)).toEqual([...ids])
   })
 }
+
+// Of rows Claude Code's step could take, it passes over one of another chain than the row's (a
+// side chain's row is not in the index at all) and one with no time, and of two of one time it
+// takes the earlier in the file. Each extra row here would be the closest otherwise, so the
+// chain still goes on from the repaired answer.
+for (const [what, extra] of [
+  [
+    "a side chain's row 1 ms before it",
+    {
+      ...user("side", "answer", "a side chain's row"),
+      isSidechain: true,
+      timestamp: new Date(AT + 9_899).toISOString(),
+    },
+  ],
+  [
+    "a row with no time, later in the file",
+    { ...user("timeless", "answer", "a row with no time"), timestamp: "not a time" },
+  ],
+  [
+    "a row of the repaired answer's time, later in the file",
+    {
+      ...user("tied", "answer", "a row of one time"),
+      timestamp: new Date(AT + 5_100).toISOString(),
+    },
+  ],
+] as const) {
+  test(`a row whose parent the transcript lacks goes on from the row Claude Code's step takes, past ${what}`, async () => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(4_800, [extra]))
+    const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+    expect(drawn.map(({ id }) => id)).toEqual(LOST_TURN)
+  })
+}
+
+// Claude Code takes the same step where a row's parent is one the walk already took, as in a
+// loop of parents: the chain goes on from the closest row before it in time, here the answer.
+test("a row whose parent the chain already walked goes on from the closest row before it in time, as Claude Code resumes", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const rows = [
+    user("question", null, "the question"),
+    { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
+    { ...user("loop-first", "loop-second", "the first row of a loop"), ...at(5_000) },
+    { ...user("loop-second", "loop-first", "the second row of a loop"), ...at(5_100) },
+    { ...user("after-loop", "loop-second", "the row after the loop"), ...at(9_900) },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ id }) => id)).toEqual([
+    "u:question",
+    "a:native:msg_1",
+    "u:loop-first",
+    "u:loop-second",
+    "u:after-loop",
+  ])
+})
 
 // A Send folded into a running turn is a queued_command attachment, as Claude Code 2.1.310 writes
 // one (`packages/daemon/internal/claudebridge/testdata/fold-attachment.jsonl`): its prompt, source
