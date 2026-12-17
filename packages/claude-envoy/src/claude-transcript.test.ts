@@ -398,7 +398,8 @@ test("a catch-up handed a transcript-only row a restore keeps sends it once to a
 
 // A row that a frame already put on the wire does not go out again when a catch-up reads it: the
 // viewer has it. The frame can be a reannounce of the replacement after a /clear
-// (`publishReplacement`), or an earlier catch-up of a follower that starts over.
+// (`publishReplacement`), or an earlier `backfill` of the same row; the second carrier checks
+// `backfill` itself, since the runner hands one conversation's catch-up over once.
 for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as const) {
   test(`a transcript-only row ${carrier} sent does not go out again on a catch-up`, async () => {
     const configDir = temp()
@@ -415,8 +416,8 @@ for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as 
     const subject = agentStreamFramesSubject(SESSION)
     const row = claudeTimelineRow(dated, SESSION)
     if (row?.event === undefined) throw new Error("Expected the row's own event")
-    const catchUp = () =>
-      view.publisher.backfill(subject, [{ event: row.event, position: { at: AT } }])
+    const { event } = row
+    const catchUp = () => view.publisher.backfill(subject, [{ event, position: { at: AT } }])
     if (carrier === "a reannounce after a /clear") {
       view.publisher.replaceConversation(subject, undefined, undefined, false)
       await view.restore()
