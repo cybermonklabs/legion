@@ -114,7 +114,11 @@ const (
 // route that answers no 404 at all for an id it does not hold, which names no NotFound: a prefix
 // that names nothing is left as written there, and the route answers what it always answers. Only
 // DELETE /api/v1/me/asks/{id}/snooze is one: un-snoozing a row nobody snoozed is the state the
-// caller asked for, and it answers 204 whatever ask the id names.
+// caller asked for, and it answers 204 whatever ask the id names. NotFoundMessage is the words of
+// that 404 where the route answers words of its own rather than the ones that name the prefix:
+// only the by-id text read has them, the words that say a browser's saved edits are kept
+// (textNotFoundMessage), which its handler answers a whole id with too, a document of a project
+// the caller does not read among them (loadArtifactRowByID).
 //
 // Reason is why a route looks up no prefix, written exactly where Kind is empty and Blocks is
 // false: an id of a kind refs.ResolvePrefix does not read, so nothing is looked for and the
@@ -123,13 +127,14 @@ const (
 // written another of uuid.Parse's ways, as it is on every route that takes an id
 // (canonicalizeUUIDPath).
 type idRoute struct {
-	Kind          string
-	WithinIssue   bool
-	Blocks        bool
-	NotFound      apicode.Code
-	NoNotFound    bool
-	BlockNotFound apicode.Code
-	Reason        string
+	Kind            string
+	WithinIssue     bool
+	Blocks          bool
+	NotFound        apicode.Code
+	NotFoundMessage string
+	NoNotFound      bool
+	BlockNotFound   apicode.Code
+	Reason          string
 }
 
 // resolves reports whether the route looks a prefix up at all, which is what makes Reason

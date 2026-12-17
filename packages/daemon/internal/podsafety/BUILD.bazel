@@ -17,7 +17,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":podsafety"],
     env_inherit = [
-        "LEGION_E2E_PG_DSN",
         # The pinned Oh My Pi its two real-binary tests run (testbin.OMP): the path names the bytes.
         "LEGION_TEST_OMP",
     ],  # keep
