@@ -101,6 +101,7 @@ export LEGION_E2E_RUN=$work
 
 applied='' databases=() driver_status=''
 launch_helper=$root/packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go launch_copied=''
+seam_helper=$root/packages/daemon/internal/claudebridge/servedrowsseams_test.go seam_copied=''
 cleanup() {
   local status=$? name pid
   trap - EXIT
@@ -114,6 +115,7 @@ cleanup() {
     psql_env LEGION_TEST_PG_DSN -X -q -c "drop database if exists \"$name\" with (force)" >>"$evidence/logs/psql.log" 2>&1
   done
   [[ -z $launch_copied ]] || rm -f -- "$launch_helper"
+  [[ -z $seam_copied ]] || rm -f -- "$seam_helper"
   if [[ -n $applied ]]; then
     git -C "$root" apply -R -- "$applied" || printf 'claude-served-rows: could not revert %s; the checkout keeps the control\n' "$applied" >&2
   fi
@@ -185,6 +187,17 @@ rm -f -- "$launch_helper"
 launch_copied=''
 [[ -s $work/launch.json ]] || fail "the launch builder's helper wrote no launch.json"
 jq '{role, configDir, generationDir, fresh, resumed, mcp, env: [.env[] | sub("=.*"; "=…")]}' "$work/launch.json" >"$evidence/launch-builder.json"
+# The seam bridge, for the rows whose fault is local to the bridge's own files (a failed or held
+# sync of the journal, of a rewrite of it, or of the transcript), which no outside act gives the
+# release bridge: the internal/claudebridge test binary with TestServedRowsSeamBridge copied in for
+# the build alone. Each row that runs on it names the seam in its record.
+[[ ! -e $seam_helper ]] || fail "$seam_helper exists; this script copies its helper there and removes it, and overwrites nothing"
+cp -- "$root/scripts/e2e/claude-served-rows/seams_test.go.txt" "$seam_helper"
+seam_copied=1
+(cd "$root/packages/daemon" && go test -c -vet=off -o "$work/bin/seam-bridge.test" ./internal/claudebridge) \
+  >"$evidence/logs/seam-bridge.log" 2>&1 || fail "the seam bridge did not build; see logs/seam-bridge.log"
+rm -f -- "$seam_helper"
+seam_copied=''
 python3 - "$work/claude" "${wanted_pins[@]}" >"$evidence/logs/claude-fetch.log" 2>&1 <<'PY' || fail "Claude Code was not fetched; see logs/claude-fetch.log"
 # The native builds Legion's coverage runs list, from the registry, each held to the registry's
 # integrity and to the binary's own sha256.
@@ -272,12 +285,12 @@ jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg hea
   --arg nats "$nats_url" --arg envoy "$envoy_url" --arg envoyToken "$work/envoy-token" \
   --arg dispatch "$dispatch_url" --arg agentToken "$work/dispatch-token" --arg storeDsn "$store_dsn" \
   --argjson heartbeatMs "$heartbeat_ms" --arg liveWindow "$live_window" --arg goneHorizon "$gone_horizon" \
-  --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" \
+  --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" --arg seamBridge "$work/bin/seam-bridge.test" \
   '{root: $root, work: $work, evidence: $evidence, head: $head, legion: $legion, claude: $claude,
     plugin: $plugin, pluginManifest: $pluginManifest, bun: $bun, nats: $nats, envoy: $envoy,
     envoyTokenFile: $envoyToken, dispatch: $dispatch, agentTokenFile: $agentToken, storeDsn: $storeDsn,
     heartbeatMs: $heartbeatMs, liveWindow: $liveWindow, goneHorizon: $goneHorizon, control: $control,
-    chromium: $chromium, launch: $launch}' \
+    chromium: $chromium, launch: $launch, seamBridge: $seamBridge}' \
   >"$work/stack.json"
 jq 'del(.storeDsn)' "$work/stack.json" >"$evidence/stack.json"
 driver_status=0

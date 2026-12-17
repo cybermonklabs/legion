@@ -28,6 +28,8 @@ export interface Stack {
   chromium: string;
   // What TestServedRowsLaunch wrote: the head's launch builder's command line and environment.
   launch: string;
+  // The internal/claudebridge test binary with TestServedRowsSeamBridge, for the seam rows.
+  seamBridge: string;
 }
 
 export function readStack(path: string): Stack {

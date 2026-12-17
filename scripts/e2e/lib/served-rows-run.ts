@@ -82,6 +82,9 @@ export class RowContext {
       60_000,
       250
     );
+    // Claude Code ends a turn only after its Stop hooks, seconds after the answer is written; a
+    // row that freezes it before then holds the bridge in that turn, and nothing is handed over.
+    await waitFor("the anchor's turn to end", () => session.turnsEnded() >= 1, 60_000, 100);
     return { session, view };
   }
 
@@ -129,6 +132,8 @@ export class RowContext {
       if (transcript) copyFileSync(transcript, join(keep, "transcript.jsonl"));
       if (existsSync(session.pluginData))
         cpSync(session.pluginData, join(keep, "plugin-data"), { recursive: true });
+      const seams = join(session.seamDir, "seams.jsonl");
+      if (existsSync(seams)) copyFileSync(seams, join(keep, "seams.jsonl"));
     }
     writeFileSync(join(this.dir, "facts.json"), `${JSON.stringify(this.facts, null, 2)}\n`);
   }

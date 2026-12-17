@@ -1,4 +1,6 @@
 // c-output-durability's served rows.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { BEHIND_LINE } from "./served-rows-held";
 import type { RowContext } from "./served-rows-run";
 import {
@@ -332,5 +334,128 @@ export async function clock(ctx: RowContext): Promise<void> {
     failures.length === 0,
     "every Clock sample is counted and each cohort's p90 is at most 1 s",
     { failures }
+  );
+}
+
+export const OUTPUT_HELD = "Output held: the session record cannot be saved yet";
+
+/** Whether any assistant row of the transcript carries `text`. */
+function assistantCarries(rows: Record<string, unknown>[], text: string): boolean {
+  return rows.some((row) => row.type === "assistant" && JSON.stringify(row).includes(text));
+}
+
+/**
+ * Holds, decision 7(c), with the session store as the fault. Before a handoff: the store is down
+ * when F is sent; the stand-in's first answer to F is a Bash tool call that leaves a marker file.
+ * During the fault that answer is not at Claude Code (no assistant row carries it), it is not
+ * drawn, the marker is absent (the bridge acted on no tool call of it), and the session line reads
+ * "Output held: the session record cannot be saved yet" within 30 s of the stand-in's answer.
+ * After the store returns, the tool runs and F's answer is drawn. After the first answer: G's first
+ * answer, a tool call that sleeps 6 s, reaches Claude Code with the store up; the store goes down
+ * while it runs, and the later answer, to the request that carries its result, is drawn during
+ * the fault, and the capture logs the outage and that answer as unrecorded.
+ */
+export async function holds(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const f = token("F");
+  const marker = join(ctx.dir, `holds-${f}`);
+  ctx.provider.plan(f, { kind: "tool", command: `touch ${marker} # ${f}` });
+  ctx.store.set("down");
+  const downAt = Date.now();
+  const sentF = await view.send(`Holds row F: reply with ${f}.`);
+  const answeredF = await waitFor(
+    "the stand-in to answer F's first request",
+    () => ctx.provider.carrying(f).find((r) => r.main && !r.toolResult && r.answeredAt)?.answeredAt,
+    60_000
+  );
+  const heldLineAt = await view
+    .until(
+      "the Output held line",
+      async () => ((await view.sessionLine())?.includes(OUTPUT_HELD) ? Date.now() : undefined),
+      40_000
+    )
+    .catch(() => undefined);
+  await sleep(Math.max(0, answeredF + 10_000 - Date.now()));
+  const during = {
+    drawn: await view.drawn(f),
+    atClaude: assistantCarries(session.transcript(), f),
+    ran: existsSync(marker),
+    line: await view.sessionLine(),
+    holding: session.lines(/holding the answer, since the journal did not record its batch/, downAt)
+      .length,
+  };
+  await view.shot("holds-before");
+  ctx.store.set("pass");
+  const returnedAt = Date.now();
+  const drawnF = await view
+    .until("F's answer to be drawn after the store returns", () => view.drawn(f), 60_000)
+    .catch(() => undefined);
+  ctx.facts.before = {
+    sent: sentF,
+    downAt,
+    answeredAt: answeredF,
+    heldLineAt,
+    heldLineAfterMs: heldLineAt === undefined ? undefined : heldLineAt - answeredF,
+    during,
+    returnedAt,
+    drawnAt: drawnF,
+    ranAfter: existsSync(marker),
+  };
+  check(
+    !during.atClaude && during.drawn === undefined,
+    "before a handoff: the first answer is not at Claude Code and not drawn during the fault",
+    during
+  );
+  check(
+    !during.ran,
+    "before a handoff: the bridge acts on no tool call of the held answer",
+    during
+  );
+  check(
+    heldLineAt !== undefined && heldLineAt - answeredF <= 30_000,
+    `before a handoff: the session line reads "${OUTPUT_HELD}" within 30 s`,
+    ctx.facts.before
+  );
+  check(
+    drawnF !== undefined && existsSync(marker),
+    "before a handoff: after the store returns the tool runs and F's answer is drawn",
+    ctx.facts.before
+  );
+  await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 60_000, 100);
+
+  const g = token("G");
+  ctx.provider.plan(g, { kind: "tool", command: `sleep 6 # ${g}` });
+  const sentG = await view.send(`Holds row G: reply with ${g}.`);
+  await waitFor(
+    "G's first answer at Claude Code",
+    () => assistantCarries(session.transcript(), `sleep 6 # ${g}`),
+    60_000,
+    100
+  );
+  ctx.store.set("down");
+  const downG = Date.now();
+  const drawnG = await view
+    .until("G's later answer to be drawn during the fault", () => view.drawn(g), 30_000)
+    .catch(() => undefined);
+  const stillDown = ctx.store.mode === "down";
+  await view.shot("holds-after");
+  await sleep(2000);
+  const logged = {
+    outage: session.lines(/journal outage started/, downG).map((l) => l.line),
+    unrecorded: session.lines(/answer unrecorded: request=/, downG).map((l) => l.line),
+    holding: session.lines(/holding the answer, since the journal did not record its batch/, downG)
+      .length,
+  };
+  ctx.store.set("pass");
+  ctx.facts.after = { sent: sentG, downAt: downG, drawnAt: drawnG, stillDown, logged };
+  check(
+    drawnG !== undefined && stillDown,
+    "after the first answer: the later answer is drawn during the fault",
+    ctx.facts.after
+  );
+  check(
+    logged.outage.length > 0 && logged.unrecorded.length > 0 && logged.holding === 0,
+    "after the first answer: the capture logs the fault and the answer it passed unrecorded",
+    logged
   );
 }

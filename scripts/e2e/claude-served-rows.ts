@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
 import { answerIdless } from "./lib/served-rows-answer";
-import { idleControls, sendToHandoff } from "./lib/served-rows-durability";
+import { clock, holds, idleControls, sendToHandoff } from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
@@ -51,6 +51,18 @@ const ROWS: Row[] = [
     check: "c-output-durability",
     procedure: "Idle controls",
     run: idleControls,
+  },
+  {
+    name: "clock",
+    check: "c-output-durability",
+    procedure: "Clock",
+    run: clock,
+  },
+  {
+    name: "holds",
+    check: "c-output-durability",
+    procedure: "Holds",
+    run: holds,
   },
   {
     name: "held-undecided-behind",
@@ -101,6 +113,9 @@ const CONTROLS: Record<string, string[]> = {
   "handoff-before-queue": ["gone-never-handed"],
   "idless-rejected": ["answer-idless"],
   "idle-stop-offered": ["idle-controls"],
+  "capture-delay": ["clock"],
+  "capture-never-holds": ["holds"],
+  "capture-holds-later": ["holds"],
 };
 
 function flag(args: string[], name: string): string | undefined {
@@ -233,7 +248,9 @@ try {
         facts: ctx.facts,
       };
       verdicts.push(result);
-      record.emit({ kind: "row-end", row: row.name, pin, verdict, assertion, error });
+      // A failed row's values, cut short, so the run's log alone says what it was judged on.
+      const detail = verdict === "fail" ? JSON.stringify(ctx.facts).slice(0, 4000) : undefined;
+      record.emit({ kind: "row-end", row: row.name, pin, verdict, assertion, error, detail });
     }
   }
 } finally {

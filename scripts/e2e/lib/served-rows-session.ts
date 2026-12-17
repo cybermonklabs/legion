@@ -38,6 +38,9 @@ export interface SessionOptions {
   // The capture on (the default), or off: a project setting that names ANTHROPIC_BASE_URL, which
   // the bridge's coverage check reads as a bypass, so Claude Code calls its model directly.
   capture?: boolean;
+  // The seam bridge (TestServedRowsSeamBridge) in place of the release one, naming the seam the row
+  // uses, for a fault local to the bridge's own files; with a rewrite every `rewriteEvery` appends.
+  seam?: { name: string; rewriteEvery?: number };
 }
 
 export interface StderrLine {
@@ -157,6 +160,51 @@ export class Session {
 
   get journalPath(): string {
     return join(this.config, "legion-bridge", `${this.id}.jsonl`);
+  }
+
+  /** Where the seam bridge keeps its control socket and seams.jsonl. */
+  get seamDir(): string {
+    return join(this.dir, "seams");
+  }
+
+  /** Sets the seam bridge's seam `seam` (journal, rewrite or transcript) to `mode`. */
+  async seamMode(
+    seam: "journal" | "rewrite" | "transcript",
+    mode: "pass" | "fail" | "hold"
+  ): Promise<void> {
+    if (!this.options.seam)
+      throw new Error("the session runs the release bridge, which has no seams");
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    let answered = "";
+    await Bun.connect({
+      unix: join(this.seamDir, "control.sock"),
+      socket: {
+        open: (socket) => {
+          socket.write(`${JSON.stringify({ seam, mode })}\n`);
+        },
+        data: (socket, chunk) => {
+          answered += chunk.toString();
+          if (answered.includes("\n")) {
+            socket.end();
+            resolve();
+          }
+        },
+        error: (_socket, error) => reject(error),
+        close: () => resolve(),
+      },
+    });
+    await promise;
+    this.record.emit({ kind: "seam", session: this.id, seam, mode, answered: answered.trim() });
+  }
+
+  /** The frames the bridge of the current generation wrote on its stdout (Oh My Pi's RPC). */
+  rpcFrames(): Record<string, unknown>[] {
+    return jsonLines(join(this.evidence, `rpc-${this.generation}.jsonl`));
+  }
+
+  /** How many turns the bridge of the current generation has reported ended (`agent_end`). */
+  turnsEnded(): number {
+    return this.rpcFrames().filter((frame) => frame.type === "agent_end").length;
   }
 
   /** The transcript Claude Code writes, `<config>/projects/<cwd>/<session>.jsonl`, once it exists. */
@@ -312,13 +360,28 @@ export class Session {
     this.generation++;
     const generation = this.generation;
     const plan = this.launchPlan(resume);
+    const seam = this.options.seam;
+    // The seam bridge takes the claude command line after `legion claude-bridge --` as its own
+    // SERVED_ROWS_ARGV, and everything else as the release bridge would.
+    const command = seam
+      ? [this.stack.seamBridge, "-test.run", "^TestServedRowsSeamBridge$", "-test.timeout", "0"]
+      : plan.argv;
+    const env = seam
+      ? {
+          ...plan.env,
+          SERVED_ROWS_ARGV: JSON.stringify(plan.argv.slice(plan.argv.indexOf("--") + 1)),
+          SERVED_ROWS_SEAMS: this.seamDir,
+          ...(seam.rewriteEvery ? { SERVED_ROWS_REWRITE_EVERY: String(seam.rewriteEvery) } : {}),
+        }
+      : plan.env;
+    if (seam) mkdirSync(this.seamDir, { recursive: true, mode: 0o700 });
     writeFileSync(
       join(this.evidence, `launch-${this.id.slice(0, 8)}-${generation}.json`),
-      `${JSON.stringify(plan.record, null, 2)}\n`
+      `${JSON.stringify({ ...plan.record, bridge: seam ? { binary: "seam", seam: seam.name, rewriteEvery: seam.rewriteEvery ?? null } : { binary: "release" } }, null, 2)}\n`
     );
-    const child = Bun.spawn(["setsid", ...plan.argv], {
+    const child = Bun.spawn(["setsid", ...command], {
       cwd: this.cwd,
-      env: plan.env,
+      env,
       stdin: "pipe",
       stdout: Bun.file(join(this.evidence, `rpc-${generation}.jsonl`)),
       stderr: "pipe",
