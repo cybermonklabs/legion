@@ -292,3 +292,45 @@ func TestTheManagingArchitectsTodoOnItsTriageChildEntersTheTree(t *testing.T) {
 			waitChild, architect.Phase, architect.Generation, architect.Status, person.Phase, person.Generation, person.Status)
 	}
 }
+
+// Dispatch judges a status write on a child only where the parent-status rule holds, so the daemon
+// takes a session's todo on a child it holds no record of only from the sessions Dispatch would
+// let write it: the project controller and an architect of the child's tree. A todo by another
+// session of the tree (its implementer here), which a Dispatch with the rule off takes, records
+// nothing and queues nothing.
+func TestAnotherSessionsTodoOnAnUnrecordedChildRecordsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.engine.cfg.Repositories = testRepositories
+	rig.seedRoot(phase.Implementing, "in_progress")
+	seedArchitectClaim(t, rig.pool, waitRoot)
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementer, err := claim.NewToken(project, waitRoot, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'LEGION', $2, $2, 'implementer', 1, 'session-implementer', '', 'working', 0, 0, 0, 0)`, string(implementer), waitRoot); err != nil {
+		t.Fatal(err)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: waitChild, Project: "LEGION", Seq: 1,
+			Status: record.Carry("triage"), Parent: record.Carry(waitRoot)})
+	})
+	rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+		StatusChanged: true, Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-implementer"})
+	if got := issueRecord(t, rig.pool, waitChild); got != nil {
+		t.Fatalf("%s after its tree's implementer's todo = %+v, want no record", waitChild, got)
+	}
+	var rows int
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1`, waitChild).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("the daemon queued %d rows for %s after its tree's implementer's todo, want none", rows, waitChild)
+	}
+}
