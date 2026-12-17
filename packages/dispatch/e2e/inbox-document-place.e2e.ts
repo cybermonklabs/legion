@@ -2311,9 +2311,9 @@ test("a far decision in a retired document opens placed in its current text with
  *  without waiting for the early form's reads. */
 const PAST_EARLY_GRACE_MS = 400;
 
-/** Longer than the settle timer and that grace together (`DOCUMENT_SETTLE_MS` and
- *  `EARLY_READ_GRACE_MS` of PaneDocument.tsx), by which a document whose early form's reads are
- *  still out is built. */
+/** Longer than the settle timer and that grace together (`DOCUMENT_SETTLE_MS` of column-limit.ts
+ *  and `EARLY_READ_GRACE_MS` of PaneDocument.tsx), by which a document whose early form's reads
+ *  are still out is built. */
 const PAST_SETTLE_AND_GRACE_MS = 1_000;
 
 /** What the column showed as the page sent an open's measured mark, and the row then selected. */

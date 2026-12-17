@@ -86,6 +86,7 @@ import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import { AskFactsUnknown } from "./AskCard";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
 import {
   type DocumentThreadPlacement,
@@ -93,13 +94,6 @@ import {
 } from "./document-thread-placement";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/**
- * How long the column waits after the last change of the selected question before it opens
- * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
- * holding `j` down a list of thirty questions opens one room, not thirty.
- */
-export const DOCUMENT_SETTLE_MS = 200;
 
 /**
  * How long the reads an item's early stage draws from - a thread's own read, or a decision's

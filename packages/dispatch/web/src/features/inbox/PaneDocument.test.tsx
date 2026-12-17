@@ -25,11 +25,10 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DWELL_MS } from "../shell/useDwell";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { COLUMN_LIMIT_MS } from "./column-limit";
+import { COLUMN_LIMIT_MS, DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
 import {
-  DOCUMENT_SETTLE_MS,
   DocumentOwner,
   DocumentPane,
   type DocumentPaneProps,

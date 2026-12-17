@@ -134,6 +134,7 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
   editorChangeDecorationsPlugin,
@@ -636,8 +637,10 @@ function cssEscapeAttrValue(value: string): string {
  * rebuilds its own closed-over parser from the schema and remark processor the broken one used,
  * keeps the fresh one for the next call, and rethrows the original error, so the one refused
  * parse still fails exactly as it did before and only the shared state is what recovers. Every
- * document it returns is read through `withoutLeafMarks` first, so no inline leaf of a paste or
- * an editor parse carries a mark (./editor/schema/leaf-marks.ts).
+ * document it returns is read through `withoutRefusedMarks`, so it holds no mark Go's reader
+ * refuses: one its textblock does not allow, or one whose attribute nests past the reader's bound
+ * (./editor/schema/refused-marks.ts); and then through `withoutLeafMarks`, so no inline leaf of a
+ * paste or an editor parse carries a mark (./editor/schema/leaf-marks.ts).
  */
 function installSelfHealingParser(ctx: Ctx): void {
   const schema = ctx.get(schemaCtx);
@@ -651,7 +654,7 @@ function installSelfHealingParser(ctx: Ctx): void {
       parse = ParserState.create(schema, remark);
       throw error;
     }
-    return withoutLeafMarks(parsed);
+    return withoutLeafMarks(withoutRefusedMarks(parsed));
   });
 }
 
@@ -1096,21 +1099,24 @@ async function theConstruction(
             : { mode: "none" },
         }) as never
       );
-      // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
-      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
-      const parsed = withoutLeafMarks(importParser(markdown));
+      // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
+      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
+      // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
+      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       loadDocument(editor.ctx, view, parsed.content, options);
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
-      // editor's own schema (./document-json.ts). It is an import all the same, so the rule
-      // every import seam applies holds here too: no inline leaf of the document carries a mark
-      // (./editor/schema/leaf-marks.ts). A table cell whose alignment the tree leaves `null` holds
-      // the "none" a Markdown load stores for it (./table-cell-alignment.ts).
+      // editor's own schema (./document-json.ts). It is an import all the same, so the rules
+      // every import seam applies hold here too: no inline leaf of the document carries a mark
+      // (./editor/schema/leaf-marks.ts), and it holds no mark Go's reader refuses
+      // (./editor/schema/refused-marks.ts), which a tree may name as freely as it names any mark.
+      // A table cell whose alignment the tree leaves `null` holds the "none" a Markdown load
+      // stores for it (./table-cell-alignment.ts).
       const document = withNullAlignmentsAsNone(
-        withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
+        withoutLeafMarks(withoutRefusedMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree)))
       );
       loadDocument(editor.ctx, view, document.content);
     },

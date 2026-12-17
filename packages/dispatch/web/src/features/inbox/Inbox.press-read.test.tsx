@@ -30,6 +30,7 @@ import { ReadTogether, useFirstWaveMounted } from "../refs/reference-reads-toget
 import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,
@@ -40,7 +41,6 @@ import {
   selectedIds,
   shortRow,
 } from "./inbox-page-fixture";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 beforeAll(warmMarkdownRenderer);
