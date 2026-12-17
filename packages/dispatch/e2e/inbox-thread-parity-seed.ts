@@ -1,19 +1,33 @@
 import { randomUUID } from "node:crypto";
-import type { BrowserContext } from "@playwright/test";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
+import type { BrowserContext, Page } from "@playwright/test";
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
+  answerAsk,
   createAgentMessage,
   createArtifactComment,
   createComment,
+  createIssue,
   createIssueArtifact,
   createMessage,
+  createProject,
+  editArtifact,
   getAsk,
   getComment,
   getInbox,
   getMessage,
   listAgentMessages,
   listMyReplies,
+  patchIssue,
   putAgentState,
 } from "./api";
+import {
+  connectedDot,
+  documentEditor,
+  documentTransport,
+  placeCaret,
+  selectTextIn,
+} from "./editor";
 import type { DispatchProcess } from "./harness-processes";
 import { PRESS_KINDS, type PressKind, type PressSeed } from "./inbox-open-press-record";
 import { seedInboxOpenPress } from "./inbox-open-press-seed";
@@ -35,11 +49,16 @@ export interface ParityThread {
   subtree: string[];
   legacyRow?: string;
   blocks: string[];
+  /** A decision's block in its document, which both builds draw the decision in. */
+  block?: string;
 }
-export interface ParitySeed {
+/** The stable names a recording gives the ids a seed made, which differ in each run. */
+export interface ParityAliases {
+  aliases: Record<string, string>;
+}
+export interface ParitySeed extends ParityAliases {
   press: PressSeed;
   threads: Record<SeedKind, ParityThread>;
-  aliases: Record<string, string>;
 }
 
 const PARITY_TIME = "2026-01-01T00:00:00Z";
@@ -51,12 +70,12 @@ const ASK_KINDS: Partial<Record<PressKind, true>> = {
   "decision-reply": true,
   "retired-decision": true,
 };
+/** The kinds whose base completes an open, so the comparison holds the candidate to it. */
 export const PARITY_KINDS = PRESS_KINDS.filter(
-  (kind): kind is Exclude<PressKind, "decision-reply" | "retired-decision"> =>
-    kind !== "decision-reply" && kind !== "retired-decision"
+  (kind): kind is Exclude<PressKind, "retired-decision"> => kind !== "retired-decision"
 );
-const SEED_KINDS = [...PARITY_KINDS, "decision-reply", "retired-decision"] as const;
-type SeedKind = (typeof SEED_KINDS)[number];
+export const SEED_KINDS = [...PARITY_KINDS, "retired-decision"] as const;
+export type SeedKind = (typeof SEED_KINDS)[number];
 function parityText(kind: PressKind, name: string): string {
   return `PARITY_${kind}_${name}.\n\n> Quoted ${name} words.\n\nThe ${name} passage stays in this thread.`;
 }
@@ -225,8 +244,16 @@ export async function seedThreadParity(
     await sql(
       `update ${table} set created_at = '2026-01-01T00:10:00Z' where id = ${sqlLiteral(block.id)}::uuid`
     );
+    // An open decision's asker reads its thread as any participant does: her row is written here
+    // whether or not her write of the document made one, so its session replies stand unread.
     await sql(
-      `update user_threads set read_through = '2026-01-01T00:06:00Z', replied_at = '2026-01-01T00:10:00Z', last_reply_id = ${sqlLiteral(block.id)}::uuid where thread_id = ${sqlLiteral(id)}::uuid and login = 'alice'`
+      kind === "decision"
+        ? `insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
+          values ('alice', ${sqlLiteral(id)}::uuid, 'ask', 'PRESS', ${sqlLiteral(press.issue)}, null,
+            '2026-01-01T00:06:00Z', '2026-01-01T00:10:00Z', ${sqlLiteral(block.id)}::uuid)
+          on conflict (login, thread_id) do update set read_through = excluded.read_through,
+            replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id`
+        : `update user_threads set read_through = '2026-01-01T00:06:00Z', replied_at = '2026-01-01T00:10:00Z', last_reply_id = ${sqlLiteral(block.id)}::uuid where thread_id = ${sqlLiteral(id)}::uuid and login = 'alice'`
     );
     if (kind === "agent") {
       await sql(
@@ -241,13 +268,16 @@ export async function seedThreadParity(
     }
     let legacyRow: string | undefined;
     if (storage === "comment") {
-      // The current writer climbs to the head; only SQL can retain a legacy Inbox row naming a reply.
-      await sql(`insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
-        values ('alice', ${sqlLiteral(selected)}::uuid, 'comment', 'PRESS', ${issue === null ? "null" : sqlLiteral(issue)},
-          ${artifact === null ? "null" : `${sqlLiteral(artifact)}::uuid`}, '2026-01-01T00:00:00Z', '2026-01-01T00:04:00Z', ${sqlLiteral(ids[3])}::uuid)
-        on conflict (login, thread_id) do update set replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id`);
+      await insertLegacyRow("alice", { issue, artifact }, selected, {
+        repliedAt: "2026-01-01T00:04:00Z",
+        lastReply: ids[3],
+      });
       legacyRow = replyRowId(selected);
     }
+    const blockOf =
+      kind === "decision" || kind === "decision-reply" || kind === "retired-decision"
+        ? (await getAsk(id)).ask.block_id
+        : null;
     threads[kind] = {
       kind,
       row,
@@ -260,6 +290,7 @@ export async function seedThreadParity(
       subtree,
       legacyRow,
       blocks: [block.id],
+      ...(blockOf === null ? {} : { block: blockOf }),
     };
   }
   await expect
@@ -271,6 +302,21 @@ export async function seedThreadParity(
     })
     .toBe(true);
   return { aliases, press, threads };
+}
+
+/** Lists `reply` for `login` as a legacy Inbox row, `reply:<reply>`, whose newest reply by
+ *  another is `lastReply` at `repliedAt`: the current writer climbs to the head, so only SQL can
+ *  keep a row that names a reply. */
+export async function insertLegacyRow(
+  login: string,
+  owner: Pick<ParityThread, "issue" | "artifact">,
+  reply: string,
+  { repliedAt, lastReply }: { repliedAt: string; lastReply: string }
+): Promise<void> {
+  await sql(`insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
+    values (${sqlLiteral(login)}, ${sqlLiteral(reply)}::uuid, 'comment', 'PRESS', ${owner.issue === null ? "null" : sqlLiteral(owner.issue)},
+      ${owner.artifact === null ? "null" : `${sqlLiteral(owner.artifact)}::uuid`}, '2026-01-01T00:00:00Z', ${sqlLiteral(repliedAt)}, ${sqlLiteral(lastReply)}::uuid)
+    on conflict (login, thread_id) do update set replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id`);
 }
 
 export async function focusedThread(thread: ParityThread) {
@@ -426,6 +472,7 @@ export async function seedRetiredTimingControl(seed: ParitySeed): Promise<{
       selected: mapped(thread.selected),
       subtree: thread.subtree.map(mapped),
       blocks: thread.blocks.map(mapped),
+      block: blockId,
     },
     matched: { reader: "alice", selected: selectedRead, control: controlRead, marks },
     selected: { artifact: ask.block_artifact.id, block: ask.block_id },
@@ -491,4 +538,236 @@ export async function seedConversationControl(
     subtree: thread.subtree.map(mapped),
     blocks: thread.blocks.map(mapped),
   };
+}
+
+/** The states a decision row is pressed in for its stages: from its question row, open and with
+ *  its block malformed four ways; from its Reply row, answered, with its issue closed, and with
+ *  the page's schema raised past the document's (`raiseDecisionSchema`), so it reads read-only. */
+export const DECISION_STATES = [
+  "open",
+  "answered",
+  "closed",
+  "schema-read-only",
+  "second-list",
+  "empty-question",
+  "empty-option",
+  "wording-bound",
+] as const;
+export type DecisionState = (typeof DECISION_STATES)[number];
+
+const STATE_BLOCK = "state-decision";
+const STATE_QUESTION = "Which service moves first?";
+const STATE_OPTIONS = ["Ledger first", "Mirrors first"] as const;
+
+function stateBlock(page: Page) {
+  return documentEditor(page).locator(`[data-dispatch-ask-block="${STATE_BLOCK}"]`);
+}
+
+/** An issue whose spec holds one decision in `state`, and the thread its row opens. */
+export async function seedDecisionState(
+  context: BrowserContext,
+  state: DecisionState
+): Promise<{ seed: ParityAliases; thread: ParityThread }> {
+  await createProject({ key: "DECIDE", name: "Decisions" });
+  const crossed = state === "second-list";
+  const issue = await createIssue({
+    project: "DECIDE",
+    spec: [
+      "# Rollout",
+      "",
+      "## Rollout order",
+      "",
+      "The ledger and the mirrors move in turn.",
+      "",
+      ...decisionBlock(STATE_BLOCK, STATE_QUESTION, crossed ? [] : STATE_OPTIONS),
+    ].join("\n"),
+    title: "Rollout order",
+  });
+  let askId: string | undefined;
+  let artifactId: string | undefined;
+  await expect
+    .poll(async () => {
+      const row = (await getInbox()).find((listed) => listed.block_id === STATE_BLOCK);
+      askId = row?.id;
+      artifactId = row?.block_artifact?.id;
+      return askId !== undefined && artifactId !== undefined;
+    })
+    .toBe(true);
+  if (askId === undefined || artifactId === undefined)
+    throw new Error("the decision block opened no ask");
+  const aliases: Record<string, string> = {
+    [askId]: "decision/state/root",
+    [artifactId]: "decision/state/document",
+  };
+  const answered = state === "answered" || state === "closed" || state === "schema-read-only";
+  if (answered) {
+    await answerAsk(askId, { expected_edited_at: null, selected: [STATE_OPTIONS[0]] });
+    const reply = await createComment(
+      issue.key,
+      { ask_id: askId, body: "Ledger first, I think." },
+      asSession()
+    );
+    aliases[reply.id] = "decision/state/reply";
+    if (state === "closed") await patchIssue(issue.key, { status: "done" });
+  } else if (state !== "open") {
+    await malformDecision(context, issue.key, state);
+    // Settlement marks a block it cannot read and leaves its ask as it was, still listed.
+    await expect
+      .poll(async () => (await getInbox()).some((listed) => listed.id === askId))
+      .toBe(true);
+  }
+  return {
+    seed: { aliases },
+    thread: {
+      kind: answered ? "decision-reply" : "decision",
+      row: answered ? replyRowId(askId) : askId,
+      id: askId,
+      issue: issue.key,
+      artifact: null,
+      storage: "ask",
+      members: [],
+      selected: askId,
+      subtree: [],
+      blocks: [],
+      block: STATE_BLOCK,
+    },
+  };
+}
+
+/** Edits the decision in the live document, where no write route's check runs, so the block
+ *  breaks a rule every write route refuses (`INVALID_ASK_BLOCK`), and waits until settlement has
+ *  marked it with the server's own reason, which opens with the block's id. */
+async function malformDecision(
+  context: BrowserContext,
+  issueKey: string,
+  state: Exclude<DecisionState, "open" | "answered" | "closed" | "schema-read-only">
+): Promise<void> {
+  const errors: string[] = [];
+  const pages =
+    state === "second-list"
+      ? await crossOptionLists(issueKey, context, ["Option A", "Option B"], errors)
+      : [await context.newPage()];
+  try {
+    const [page] = pages;
+    if (state !== "second-list") {
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(`/issues/${issueKey}`);
+      await expect(connectedDot(page)).toHaveText("connected");
+      const content = stateBlock(page).locator(":scope > [data-proof-block-content]");
+      await expect(content).toContainText(STATE_QUESTION);
+      if (state === "empty-question") {
+        await selectTextIn(page, content.locator(":scope > p").first(), STATE_QUESTION);
+        await page.keyboard.press("Backspace");
+      } else if (state === "empty-option") {
+        await selectTextIn(page, content.locator(":scope > ul li").first(), STATE_OPTIONS[0]);
+        await page.keyboard.press("Backspace");
+      } else {
+        await placeCaret(page, "after", STATE_QUESTION, content);
+        await page.keyboard.insertText(` ${"w".repeat(DISPATCH_EVENT_BODY_MAX)}`);
+      }
+    }
+    await expect(stateBlock(page)).toHaveAttribute("data-dispatch-ask-malformed", "true");
+    await expect(stateBlock(page).getByText(`ask block "${STATE_BLOCK}"`)).toBeVisible({
+      timeout: 30_000,
+    });
+    expect(errors).toEqual([]);
+  } finally {
+    for (const page of pages) await page.close();
+  }
+}
+
+/** Opens the decision in one page per option, all in `context`, has each add its own option list
+ *  under the question while neither edit reaches the server or the other page, then lets both
+ *  through at once, so the merged block holds two lists, as `ask-concurrent-edit.e2e.ts` crosses
+ *  them: no write route can make such a block. */
+async function crossOptionLists(
+  issueKey: string,
+  context: BrowserContext,
+  options: readonly string[],
+  errors: string[]
+): Promise<Page[]> {
+  const opened = [];
+  for (const option of options) {
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.clock.install();
+    const transport = await documentTransport(page);
+    await page.goto(`/issues/${issueKey}`);
+    opened.push({ option, page, transport });
+  }
+  for (const { page } of opened) {
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(stateBlock(page)).toContainText(STATE_QUESTION);
+  }
+  for (const { transport } of opened) {
+    transport.hold();
+    await transport.sever();
+  }
+  await Promise.all(
+    opened.map(async ({ option, page }) => {
+      // The option first, then the `- ` input rule before it: inserted into an empty item, the
+      // text lands in the question, since the block hides an empty option while it reads as
+      // malformed.
+      await placeCaret(page, "after", STATE_QUESTION);
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText(option);
+      await page.keyboard.press("Home");
+      await page.keyboard.type("- ");
+      await expect(stateBlock(page).getByRole("listitem")).toHaveText(option);
+    })
+  );
+  await Promise.all(opened.map(({ transport }) => transport.release()));
+  // The provider waits a reconnect delay drawn from [0, RECONNECT_SPREAD_MS), which the pages'
+  // own clocks spend.
+  await Promise.all(opened.map(({ page }) => page.clock.runFor(RECONNECT_SPREAD_MS)));
+  return opened.map(({ page }) => page);
+}
+
+/** A block no document of the seed holds. */
+export const MISSING_BLOCK = "parity-missing-block";
+
+/** Points `thread`'s anchor at a block its document does not hold, with its anchor not orphaned,
+ *  so its row names a block the drawn document lacks. */
+export async function anchorToMissingBlock(thread: ParityThread): Promise<void> {
+  await sql(
+    `update comments set anchor = jsonb_set(anchor, '{block_id}', to_jsonb(${sqlLiteral(MISSING_BLOCK)}::text)) where id = ${sqlLiteral(thread.id)}::uuid`
+  );
+  await expect
+    .poll(async () => {
+      const row = ((await listMyReplies({ state: "inbox", kind: ["reply"] })).rows ?? []).find(
+        (listed) => listed.thread_id === thread.id
+      );
+      return row?.kind === "comment"
+        ? { block: row.anchor?.block_id, orphaned: row.anchor?.orphaned }
+        : null;
+    })
+    .toEqual({ block: MISSING_BLOCK, orphaned: false });
+}
+
+/** Deletes the words `thread`'s anchor quotes from its document, which orphans the anchor. */
+export async function orphanAnchor(thread: ParityThread): Promise<void> {
+  const { anchor } = (await getComment(thread.id)).comment;
+  if (anchor === null || anchor === undefined) throw new Error(`${thread.kind} has no anchor`);
+  await editArtifact(
+    anchor.artifact_id,
+    { ops: [{ find: anchor.quote, op: "delete" }], summary: "The anchored words go" },
+    asSession()
+  );
+  await expect
+    .poll(async () => {
+      const row = ((await listMyReplies({ state: "inbox", kind: ["reply"] })).rows ?? []).find(
+        (listed) => listed.thread_id === thread.id
+      );
+      return row?.kind === "comment" ? row.anchor?.orphaned : undefined;
+    })
+    .toBe(true);
+}
+
+/** Points the decision `thread` at a block its document does not hold, with its ask still open
+ *  and listed, so its row names a block the drawn document lacks. */
+export async function moveDecisionBlock(thread: ParityThread): Promise<void> {
+  await sql(
+    `update asks set block_id = ${sqlLiteral(MISSING_BLOCK)} where id = ${sqlLiteral(thread.id)}::uuid`
+  );
+  await expect.poll(async () => (await getAsk(thread.id)).ask.block_id).toBe(MISSING_BLOCK);
 }

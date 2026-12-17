@@ -546,6 +546,7 @@ const CONTROLS = [
   "forbidden-action",
   "mount-read",
   "wrong-read-set",
+  "failed-read",
   "selected-blank",
   "selected-stale",
   "selected-withdrawn",
@@ -556,12 +557,15 @@ const CONTROLS = [
   "selected-reader",
   "selected-other-conversation",
   "selected-cross-reader",
+  "selected-deselected",
   "proof-oracle",
   "proof-extra-page",
   "proof-larger-limit",
   "proof-unrelated-read",
+  "proof-window-roots",
   "proof-stale-selected",
   "proof-stale-list",
+  "proof-lost-interaction",
   "proof-missing-reply-pair",
   "proof-retired-missing-content",
   "proof-retired-stale-content",
@@ -569,6 +573,13 @@ const CONTROLS = [
   "proof-retired-empty-control",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
+/** The controls that change one record, which a kind narrows to that kind's records. */
+const KIND_CONTROLS: readonly Control[] = [
+  "missing-action",
+  "forbidden-action",
+  "mount-read",
+  "wrong-read-set",
+];
 
 export const CONVERSATION_TEXT_BLOCKS: readonly string[] = [
   "paragraph",
@@ -1909,14 +1920,24 @@ export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnaps
   ];
 }
 
-export function negativeControl(snapshot: ParitySnapshot, control: Control): ParitySnapshot {
+/** The faulty candidate `control` makes of `snapshot`. A control that changes one record changes
+ *  the first that fits it; given `kind`, the first of that kind's records (`KIND_CONTROLS`). */
+export function negativeControl(
+  snapshot: ParitySnapshot,
+  control: Control,
+  kind?: string
+): ParitySnapshot {
+  if (kind !== undefined && !KIND_CONTROLS.includes(control))
+    throw new Error(`control ${control} takes no kind`);
   const copy = structuredClone(snapshot);
+  const ofKind = (record: ParityRecord) => kind === undefined || record.key.startsWith(`${kind}/`);
   const legacy = copy.records.find((record) => record.legacy !== undefined);
   const ordinary = copy.records.find(
-    (record) => record.surface !== undefined && record.legacy === undefined
+    (record) => record.surface !== undefined && record.legacy === undefined && ofKind(record)
   );
-  const need = <T>(value: T | undefined, what: string): T => {
-    if (value === undefined) throw new Error(`control ${control} needs ${what}`);
+  const what = (thing: string) => (kind === undefined ? thing : `${thing} of ${kind}`);
+  const need = <T>(value: T | undefined, thing: string): T => {
+    if (value === undefined) throw new Error(`control ${control} needs ${what(thing)}`);
     return value;
   };
   if (control.startsWith("proof-")) {
@@ -1999,9 +2020,34 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         roots: ["unrelated"],
         members: ["unrelated"],
       });
+    } else if (control === "proof-window-roots") {
+      const session = `/api/v1/agents/${retention.scope.session}/messages`;
+      const window = need(
+        retention.scope.requests.find((read) => {
+          const url = new URL(read.path, "http://fixture");
+          return url.pathname === session && url.search === "";
+        }),
+        "an ordinary window read"
+      );
+      window.roots = [...window.roots, "another-root"];
+    } else if (control === "proof-lost-interaction") {
+      const stale = need(
+        proofs.find((proof) => proof.kind === "stale-selected")?.stale,
+        "stale-selected"
+      );
+      const lost = { draft: null, focused: false, start: null, end: null };
+      stale.after = { ...lost };
+      for (const observation of stale.observations)
+        if (observation.at >= stale.releasedAt && observation.at <= stale.finishedAt)
+          observation.interaction = { ...lost };
     } else {
-      const kind = control === "proof-stale-list" ? "stale-list" : "stale-selected";
-      const stale = need(proofs.find((proof) => proof.kind === kind)?.stale, kind);
+      const stale = need(
+        proofs.find(
+          (proof) =>
+            proof.kind === (control === "proof-stale-list" ? "stale-list" : "stale-selected")
+        )?.stale,
+        control === "proof-stale-list" ? "stale-list" : "stale-selected"
+      );
       const observation = need(
         stale.observations.find(
           (entry) => entry.at >= stale.releasedAt && entry.at <= stale.finishedAt
@@ -2047,6 +2093,7 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         ...structuredClone(withdrawn.drawn),
         reader: stage("other-reader").authoritative.reader,
       };
+    else if (control === "selected-deselected") withdrawn.drawn.selected = false;
     else {
       const refused = {
         "selected-access": [403, "THREAD_FORBIDDEN"],
@@ -2094,12 +2141,18 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
     surface.actions.shift();
   } else if (control === "forbidden-action") {
     need(
-      copy.records.find((record) => record.key.endsWith("/closed"))?.surface,
+      copy.records.find((record) => record.key.endsWith("/closed") && ofKind(record))?.surface,
       "a closed surface"
     ).actions.push({ name: "Forbidden reply", disabled: false });
+  } else if (control === "failed-read") {
+    need(
+      copy.records.find((record) => record.key.includes("/failed/") && record.surface !== undefined)
+        ?.surface,
+      "a failed-read surface"
+    ).turns.push({ id: "unresolved", text: "Opening the document", unread: false });
   } else {
     const record = need(
-      copy.records.find((record) => record.key.endsWith("/read")),
+      copy.records.find((record) => record.key.endsWith("/read") && ofKind(record)),
       "a read-mark record"
     );
     const evidence = need(record.evidence, "read-mark evidence");
@@ -2146,7 +2199,7 @@ if (import.meta.main) {
     );
     if (basePath === undefined || candidatePath === undefined)
       throw new Error(
-        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--correction=selected-agent-current --selected-proof=<two-build-results>] [--base|--expected-candidate <output.json>|--control=<name> <output.json>]"
+        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--correction=selected-agent-current --selected-proof=<two-build-results>] [--base|--expected-candidate <output.json>|--control=<name>[:<kind>] <output.json>]"
       );
     const base = await snapshots(basePath);
     let candidate = await snapshots(candidatePath);
@@ -2159,10 +2212,13 @@ if (import.meta.main) {
       );
     }
     if (option?.startsWith("--control=")) {
-      const control = option.slice("--control=".length) as Control;
+      const [control, kind] = option.slice("--control=".length).split(":") as [
+        Control,
+        string | undefined,
+      ];
       if (!CONTROLS.includes(control) || output === undefined)
         throw new Error(`unknown control or missing output: ${option}`);
-      candidate = negativeControl(candidate, control);
+      candidate = negativeControl(candidate, control, kind);
       await writeFile(output, `${JSON.stringify(candidate, null, 2)}\n`);
     } else if (option === "--expected-candidate") {
       if (output === undefined) throw new Error("--expected-candidate requires an output path");

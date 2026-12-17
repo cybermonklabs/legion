@@ -72,6 +72,7 @@ import {
   pairState,
   summarizeBlock,
 } from "../acceptance/inbox-thread-parity-judge";
+import type { StagedParityRecord } from "../acceptance/inbox-thread-parity-stages";
 import {
   freshRegistryAnswer,
   observePairPage,
@@ -266,6 +267,87 @@ describe("the Inbox parity comparison", () => {
       if (field === "turns") surface.turns.reverse();
       expect(compareParity(base, changed).length).toBeGreaterThan(0);
     }
+  });
+
+  test("rejects a candidate whose failed-read outcome differs from the base's, naming only that outcome", () => {
+    const failed: StagedParityRecord = {
+      key: "spec-comment/failed/document-404",
+      stage: "placed",
+      surface: {
+        turns: [turn("spec-comment/root", "Root"), turn("fallback", "Selected thread")],
+        actions: [{ name: "Send", disabled: true }],
+        folds: [],
+        quotes: ["Quoted words"],
+      },
+    };
+    const recorded = structuredClone(base);
+    recorded.records.push(structuredClone(failed));
+    const clean = candidate();
+    clean.records.push(structuredClone(failed));
+    expect(compareParity(recorded, clean)).toEqual([]);
+    const failures = compareParity(recorded, negativeControl(clean, "failed-read"));
+    expect(failures.length).toBeGreaterThan(0);
+    for (const failure of failures) expect(failure).toStartWith(`${failed.key}.surface.`);
+  });
+});
+
+describe("the single-record controls applied to one kind's records", () => {
+  /** `snapshot` with a decision's Reply row recorded after every other record. */
+  const withDecisionReply = (snapshot: ParitySnapshot): ParitySnapshot => {
+    const question = turn("question", "Which list ships first?");
+    snapshot.records.push(
+      {
+        key: "decision-reply/open",
+        surface: {
+          turns: [question],
+          actions: [
+            { name: "Change answer", disabled: false },
+            { name: "Write a reply", disabled: false },
+          ],
+          folds: [],
+          quotes: [],
+        },
+      },
+      {
+        key: "decision-reply/closed",
+        surface: { turns: [question], actions: [], folds: [], quotes: [] },
+      },
+      {
+        key: "decision-reply/read",
+        evidence: {
+          mount: [],
+          short: [],
+          hidden: [],
+          sustained: [{ read_through: "2026-01-01T00:10:00Z" }],
+        },
+      }
+    );
+    return snapshot;
+  };
+
+  for (const [control, changed] of [
+    ["missing-action", "decision-reply/open.surface.actions"],
+    ["forbidden-action", "decision-reply/closed.surface.actions"],
+    ["mount-read", "decision-reply/read.evidence.mount"],
+    ["wrong-read-set", "decision-reply/read.evidence.sustained"],
+  ] as const) {
+    test(`the ${control} control given a kind changes that kind's record alone, and fails on it`, () => {
+      const recorded = withDecisionReply(structuredClone(base));
+      const clean = withDecisionReply(candidate());
+      expect(compareParity(recorded, clean)).toEqual([]);
+      const failures = compareParity(recorded, negativeControl(clean, control, "decision-reply"));
+      expect(failures.length).toBeGreaterThan(0);
+      for (const failure of failures) expect(failure).toStartWith(changed);
+    });
+  }
+
+  test("a kind with no record the control changes, or a kind given to a control that takes none, is refused", () => {
+    expect(() => negativeControl(candidate(), "missing-action", "decision-reply")).toThrow(
+      "control missing-action needs"
+    );
+    expect(() => negativeControl(candidate(), "drop-answer", "issue-comment")).toThrow(
+      "control drop-answer takes no kind"
+    );
   });
 });
 
@@ -2278,6 +2360,10 @@ const NAMED_DIFFERENCES = {
   "selected-other-conversation":
     'selected-agent-current:withdrawn.drawn.conversation: "agent/root" -> "another-conversation"',
   "selected-cross-reader": "selected-agent-current:other-reader.drawn.turns.length: 0 -> 2",
+  "selected-deselected": "selected-agent-current:withdrawn.drawn.selected: true -> false",
+  "proof-window-roots":
+    "selected-proof:reads.0: ordinary window membership differs from every frozen window",
+  "proof-lost-interaction": 'selected-proof:stale-selected.interaction.draft: "Kept draft" -> null',
 } satisfies Partial<Record<Control, string>>;
 
 /** Holds a control's failures to the difference it names. */
@@ -2301,6 +2387,40 @@ describe("the executable frozen proof bundle", () => {
   test("replaces the historical empty-pane record only with a complete frozen proof", () => {
     expect(compareFrozenParity(selectedBase(), bundle())).toEqual([]);
     expect(compareFrozenParity(selectedBase(), candidate()).length).toBeGreaterThan(0);
+  });
+
+  test("a changed list window, a lost draft, focus and selection, and a deselected conversation each fail naming only their own difference", () => {
+    const lost = ["draft", "focused", "start", "end"] as const;
+    const was = { draft: '"Kept draft"', focused: "true", start: "2", end: "5" };
+    const now = { draft: "null", focused: "false", start: "null", end: "null" };
+    const interaction = (path: string) =>
+      lost.map(
+        (field) => `selected-proof:stale-selected.${path}.${field}: ${was[field]} -> ${now[field]}`
+      );
+    for (const [control, failures] of [
+      ["proof-window-roots", [NAMED_DIFFERENCES["proof-window-roots"]]],
+      [
+        "proof-lost-interaction",
+        [...interaction("interaction"), ...interaction("interaction-after-delivery")],
+      ],
+      ["selected-deselected", [NAMED_DIFFERENCES["selected-deselected"]]],
+    ] as const) {
+      expect(
+        compareFrozenParity(selectedBase(), negativeControl(bundle(), control)),
+        control
+      ).toEqual(failures);
+    }
+  });
+
+  test("an ordinary read of an unchanged frozen window passes, however often the page reads it", () => {
+    const reread = bundle();
+    const retention = reread.records.find(
+      (record) => record.selectedProof?.kind === "retention"
+    )?.selectedProof;
+    if (retention === undefined) throw new Error("missing retention proof");
+    const [window] = retention.scope.requests;
+    retention.scope.requests.push(structuredClone(window), structuredClone(window));
+    expect(compareFrozenParity(selectedBase(), reread)).toEqual([]);
   });
 
   test("requires one equal-delivery reply pair for every compared reply key", () => {
@@ -2410,6 +2530,9 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
       "proof-unrelated-read",
       "proof-stale-selected",
       "proof-stale-list",
+      "proof-window-roots",
+      "proof-lost-interaction",
+      "selected-deselected",
       "proof-missing-reply-pair",
       "proof-retired-missing-content",
       "proof-retired-stale-content",
@@ -2430,6 +2553,24 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
           .map((line) => line.slice("FAIL: ".length))
       );
     }
+    const scoped = await run([
+      ...args,
+      "--control=missing-action:issue-comment",
+      join(directory, "missing-action-issue-comment.json"),
+    ]);
+    expect(scoped.code, `${scoped.stdout}\n${scoped.stderr}`).toBe(1);
+    const scopedFailures = scoped.stderr
+      .split("\n")
+      .filter((line) => line.startsWith("FAIL: "))
+      .map((line) => line.slice("FAIL: ".length));
+    expect(scopedFailures.length).toBeGreaterThan(0);
+    for (const failure of scopedFailures) expect(failure).toStartWith("issue-comment/");
+    const unknownKind = await run([
+      ...args,
+      "--control=missing-action:no-such-kind",
+      join(directory, "missing-action-no-such-kind.json"),
+    ]);
+    expect(unknownKind.code, unknownKind.stderr).toBe(2);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

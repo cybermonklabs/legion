@@ -50,6 +50,15 @@ describe("the candidate's two captures of an open", () => {
     expect(compareStages(base, candidate, "candidate").failures).toEqual([]);
   });
 
+  test("a decision's Reply row may lack Skip to the answer at its completed-result mark", () => {
+    const base = snapshot([placed("decision-reply/first", decision(completed))]);
+    const candidate = snapshot([
+      placed("decision-reply/first", decision(completed)),
+      marked("decision-reply/first", decision(without("Skip to the answer"))),
+    ]);
+    expect(compareStages(base, candidate, "candidate").failures).toEqual([]);
+  });
+
   test("a decision missing Skip to the answer after placement fails", () => {
     const base = snapshot([placed("decision/first", decision(completed))]);
     const candidate = snapshot([

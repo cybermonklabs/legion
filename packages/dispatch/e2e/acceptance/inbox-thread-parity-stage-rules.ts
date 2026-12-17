@@ -40,8 +40,8 @@ interface StagedRecording {
 /** A control both builds draw only while the open's document is shown, so it may be absent at the
  *  completed-result mark of a candidate that ends the press before the document places. */
 interface DocumentContextItem {
-  /** The parity kind whose records may lack the item at the mark. */
-  readonly kind: string;
+  /** The parity kinds whose records may lack the item at the mark. */
+  readonly kinds: readonly string[];
   /** The control's name in a surface's actions. */
   readonly action: string;
   readonly sources: { readonly base: string; readonly candidate: string };
@@ -50,7 +50,7 @@ interface DocumentContextItem {
 
 const DOCUMENT_CONTEXT_AT_MARK: readonly DocumentContextItem[] = [
   {
-    kind: "decision",
+    kinds: ["decision", "decision-reply"],
     action: "Skip to the answer",
     sources: {
       base: "packages/dispatch/web/src/features/inbox/ReadingPane.tsx at 310b7bc098d735ee1aba70b36bad34fbc11a08d8: onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}",
@@ -107,7 +107,8 @@ function expectedAtMark(
 ) {
   if (completed === undefined || mark === undefined) return completed;
   const absent = DOCUMENT_CONTEXT_AT_MARK.filter(
-    (item) => item.kind === kind && !mark.actions.some((action) => action.name === item.action)
+    (item) =>
+      item.kinds.includes(kind) && !mark.actions.some((action) => action.name === item.action)
   ).map((item) => item.action);
   return {
     ...completed,

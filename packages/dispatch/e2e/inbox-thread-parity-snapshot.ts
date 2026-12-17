@@ -66,13 +66,14 @@ import type {
   StageCapture,
   StagedParityRecord,
 } from "./acceptance/inbox-thread-parity-stages";
+import { nextFrames } from "./frames";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
 import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-pane";
 import type { PairReceiptReading } from "./inbox-thread-pair-observations";
-import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
+import type { ParityAliases, ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
 import { hasReadingPane } from "./reading-pane";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect } from "./test";
 
 /** Which build this run records. A base captures each open once, after its placement settles; a
@@ -93,13 +94,16 @@ const SETTLED_FRAMES = 5;
 
 interface SnapshotWindow extends Window {
   DD_RUM?: DatadogRum;
-  /** The GET reads of `/api/` the page has started and not yet received whole. */
-  __parityReads?: { out: number };
+  /** The GET reads of `/api/` the page has started and not yet received whole, and how many it
+   *  has started since they were first watched. */
+  __parityReads?: { out: number; started: number };
   __parityMarks?: true;
   __threadParity?: {
     selector: string;
     /** The row whose press this watch is armed for. */
     row: string | null;
+    /** How many reads the page had started when the watch was armed. */
+    armedReads: number;
     captured: Surface | null;
     mark: { surface: Surface } | { refused: string } | null;
     placed: Surface | null;
@@ -185,12 +189,17 @@ function readRumState(page: Page): Promise<PairRumState> {
  * shows no loading state (`aria-busy`) and no early stage before placement
  * (`data-inbox-pane-early`), every read of `/api/` the page started since the watch has
  * answered whole, and the surface did not change.
+ *
+ * With `stages.pane`, the press may end on an outcome that draws no result, as a failed read's
+ * can: the pane settles once the row is selected, the page has read since the watch, and it
+ * draws the result, a fall-back or a document, and the surface also holds the fall-back's own
+ * words and whether a document is drawn.
  */
 async function watchThreadSurface(
   page: Page,
-  seed: ParitySeed,
+  seed: ParityAliases,
   selector: string,
-  stages?: { row: string; marks: boolean; document: "thread" | "decision" | null }
+  stages?: { row: string; marks: boolean; document: "thread" | "decision" | null; pane?: true }
 ): Promise<void> {
   await page.evaluate(
     ({ aliases, mark, selector, settledFrames, stages }) => {
@@ -204,6 +213,20 @@ async function watchThreadSurface(
         const copy = element.cloneNode(true) as Element;
         for (const time of copy.querySelectorAll("time")) time.remove();
         return normalize(copy.textContent ?? "");
+      };
+      // What the reader sees of `root`: its text that is drawn, outside `skip` and times. A
+      // decision's question is the editor's text in its block at the base and the pane's own text
+      // before placement, and the block's source list is drawn only where the block reads as
+      // malformed, so only drawn text compares.
+      const shownText = (root: Element, skip: string): string => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let text = "";
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (parent === null || parent.closest(`time, ${skip}`) !== null) continue;
+          if (parent.checkVisibility({ visibilityProperty: true })) text += node.textContent ?? "";
+        }
+        return normalize(text);
       };
       const read = (): Surface => {
         const pane = document.querySelector('[data-testid="inbox-pane"]');
@@ -228,18 +251,61 @@ async function watchThreadSurface(
           for (const replies of root.querySelectorAll("[data-ask-thread]")) replies.remove();
           turns.unshift({ id: "question", text: textOf(root), unread: false });
         }
+        // A decision's header, malformed reason, question and footer, as its block or its early
+        // form draws them.
+        const decision = bodies.find((body) =>
+          body.matches("[data-inbox-decision], [data-dispatch-ask-block]")
+        );
+        if (decision !== undefined)
+          turns.unshift({
+            id: "block",
+            text: shownText(decision, "[data-ask-thread]"),
+            unread: false,
+          });
+        if (stages?.pane === true) {
+          const fallback = pane.querySelector("[data-inbox-pane-fallback]");
+          turns.push(
+            {
+              id: "pane:fallback",
+              text:
+                fallback === null
+                  ? "none"
+                  : shownText(fallback, "[data-inbox-thread-turn], [data-reply]") || "empty",
+              unread: false,
+            },
+            {
+              id: "pane:document",
+              text: pane.querySelector('[data-document-drawn="true"]') === null ? "none" : "drawn",
+              unread: false,
+            }
+          );
+        }
+        // A decision's answer and reply boxes are part of its footer's census; a box anywhere
+        // else is a composer the buttons beside it already name.
         const controls = [
           ...pane.querySelectorAll(
-            "button, [role=button], input[type=radio], input[type=checkbox]"
+            "button, [role=button], input[type=radio], input[type=checkbox], textarea"
           ),
         ].filter((node) => {
           if (!owns(node) && node.closest("header") === null) return false;
+          if (
+            node instanceof HTMLTextAreaElement &&
+            node.closest("[data-inbox-decision], [data-dispatch-ask-block]") === null
+          )
+            return false;
           return node.checkVisibility({ visibilityProperty: true });
         });
         const name = (node: Element) =>
-          normalize(
-            node.getAttribute("aria-label") ?? node.textContent ?? node.getAttribute("value") ?? ""
-          );
+          node instanceof HTMLTextAreaElement
+            ? normalize(
+                `textbox ${node.getAttribute("aria-label") ?? node.labels?.[0]?.textContent ?? ""}`
+              )
+            : normalize(
+                node.getAttribute("aria-label") ??
+                  node.textContent ??
+                  node.getAttribute("value") ??
+                  ""
+              );
         return {
           turns,
           actions: controls
@@ -258,6 +324,7 @@ async function watchThreadSurface(
         };
       };
       const state: NonNullable<SnapshotWindow["__threadParity"]> = {
+        armedReads: 0,
         captured: null,
         mark: null,
         placed: null,
@@ -296,13 +363,34 @@ async function watchThreadSurface(
             if (host.__threadParity !== state || state.placed !== null) return;
             const pane = document.querySelector('[data-testid="inbox-pane"]');
             const results = pane === null ? [] : [...pane.querySelectorAll(selector)];
+            const shown = results.some((result) =>
+              result.checkVisibility({ visibilityProperty: true })
+            );
+            const outcome =
+              stages?.pane === true
+                ? pane?.querySelector('[data-inbox-pane-fallback], [data-document-drawn="true"]')
+                : null;
             let surface: Surface | undefined;
             if (pane === null) state.waiting = "the Inbox pane is absent";
             else if (
-              !results.some((result) => result.checkVisibility({ visibilityProperty: true }))
+              stages?.pane === true &&
+              document
+                .querySelector('[data-inbox-selected="true"]')
+                ?.getAttribute("data-inbox-row") !== state.row
             )
-              state.waiting = "the selected result is not drawn";
-            else if (results.some((result) => result.querySelector("[data-markdown-pending]")))
+              state.waiting = "the pressed row is not selected";
+            else if (stages?.pane === true && reads.started <= state.armedReads)
+              state.waiting = "the page has read nothing since the press";
+            else if (!shown && (outcome === null || outcome === undefined))
+              state.waiting =
+                stages?.pane === true
+                  ? "the pane draws no result, fall-back or document"
+                  : "the selected result is not drawn";
+            else if (
+              (stages?.pane === true ? [pane] : results).some((result) =>
+                result.querySelector("[data-markdown-pending]")
+              )
+            )
               state.waiting = "the result's Markdown is still parsing";
             else if (pane.querySelector('[aria-busy="true"]') !== null)
               state.waiting = "the pane shows a loading state";
@@ -324,7 +412,10 @@ async function watchThreadSurface(
             else if (reads.out > 0) state.waiting = `${reads.out} reads have not answered`;
             else {
               surface = read();
-              if (surface.turns.length === 0 || surface.turns.some((turn) => turn.text === "")) {
+              if (
+                (stages?.pane !== true && surface.turns.length === 0) ||
+                surface.turns.some((turn) => turn.text === "")
+              ) {
                 state.waiting = "a turn of the result has no text";
                 surface = undefined;
               }
@@ -358,7 +449,7 @@ async function watchThreadSurface(
       };
       host.__threadParity = state;
       if (stages !== undefined && host.__parityReads === undefined) {
-        const reads = { out: 0 };
+        const reads = { out: 0, started: 0 };
         host.__parityReads = reads;
         const fetch = window.fetch.bind(window);
         window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
@@ -372,6 +463,7 @@ async function watchThreadSurface(
           )
             return answer;
           reads.out += 1;
+          reads.started += 1;
           let open = true;
           const done = () => {
             if (!open) return;
@@ -384,6 +476,7 @@ async function watchThreadSurface(
           return answer;
         }, window.fetch);
       }
+      state.armedReads = host.__parityReads?.started ?? 0;
       if (stages?.marks === true && host.__parityMarks === undefined) {
         const rum = host.DD_RUM;
         if (rum === undefined) throw new Error("the page's RUM has not loaded");
@@ -454,6 +547,36 @@ async function firstThreadSurface(page: Page): Promise<Surface> {
   });
 }
 
+/** The result a parity capture reads: the thread's (`threadSelector`), and for a decision opened
+ *  from its own row, the boundary each build draws it in: its block in the document
+ *  (`data-dispatch-ask-block`, which the base's node view stamps before the block is put in) and
+ *  the candidate's own early form (`data-inbox-decision`), as `pressBlockClause` reads it. */
+export function parityResultSelector(thread: ParityThread, id = thread.id): string {
+  return thread.block === undefined || id !== thread.id
+    ? threadSelector(thread, id)
+    : `${threadSelector(thread, id)}, [data-inbox-decision="${id}"], [data-dispatch-ask-block="${thread.block}"]`;
+}
+
+/** A press on the row already selected opens nothing, so once the automatic selection has
+ *  landed, any other settled listed row takes the selection off `row`. */
+async function leaveRow(page: Page, row: string): Promise<void> {
+  await expect(selectedRow(page)).toHaveCount(1);
+  if ((await selectedRow(page).getAttribute("data-inbox-row")) !== row) return;
+  const other = await inboxList(page)
+    .locator(`[data-inbox-row]:not([data-inbox-row="${row}"])`)
+    .first()
+    .getAttribute("data-inbox-row");
+  if (other === null) throw new Error("the Inbox lists no other row to leave the selection on");
+  await selectRow(page, other);
+}
+
+/** What a row does in a candidate's open between its press and its placement: before the
+ *  completed-result mark, with the press made, and once the mark has been captured. */
+export interface StageHooks {
+  beforeMark?: () => Promise<void>;
+  afterMark?: () => Promise<void>;
+}
+
 /**
  * Opens `thread` by a press on its row (`target.row`, a legacy row naming the reply `target.id`
  * where given) and captures its result: at the completed-result mark in a candidate, and after
@@ -462,33 +585,24 @@ async function firstThreadSurface(page: Page): Promise<Surface> {
  */
 export async function openThreadStages(
   page: Page,
-  seed: ParitySeed,
+  seed: ParityAliases,
   thread: ParityThread,
-  target: { row: string; id: string } = { row: thread.row, id: thread.id }
+  target: { row: string; id: string } = { row: thread.row, id: thread.id },
+  hooks: StageHooks = {}
 ): Promise<OpenStages> {
   const marks = PARITY_BUILD === "candidate";
   if (marks)
     await page.waitForFunction(
       () => (window as SnapshotWindow).DD_RUM?.getInitConfiguration() !== undefined
     );
-  await expect(selectedRow(page)).toHaveCount(1);
-  // The automatic selection has landed; which row it holds decides only whether to move it first.
-  if ((await selectedRow(page).getAttribute("data-inbox-row")) === target.row) {
-    // Any settled listed row other than the target serves to leave the selection on.
-    const other = await inboxList(page)
-      .locator(`[data-inbox-row]:not([data-inbox-row="${target.row}"])`)
-      .first()
-      .getAttribute("data-inbox-row");
-    if (other === null) throw new Error("the Inbox lists no other row to leave the selection on");
-    await selectRow(page, other);
-  }
-  await watchThreadSurface(page, seed, threadSelector(thread, target.id), {
+  await leaveRow(page, target.row);
+  await watchThreadSurface(page, seed, parityResultSelector(thread, target.id), {
     row: target.row,
     marks,
     document:
       target.id !== thread.id
         ? null
-        : thread.kind === "decision"
+        : thread.block !== undefined
           ? "decision"
           : thread.kind === "document-comment" || thread.kind === "spec-comment"
             ? "thread"
@@ -496,6 +610,7 @@ export async function openThreadStages(
   });
   await selectRow(page, target.row);
   if (!marks) return { placed: await placedThreadSurface(page) };
+  await hooks.beforeMark?.();
   // The page itself waits up to MARK_WAIT_MS for the mark, so this is that wait's outcome.
   const mark = await page.evaluate((limit) => {
     const state = (window as SnapshotWindow).__threadParity;
@@ -509,6 +624,7 @@ export async function openThreadStages(
     check();
     return promise;
   }, MARK_WAIT_MS);
+  await hooks.afterMark?.();
   return {
     mark:
       mark === null
@@ -523,6 +639,139 @@ export async function openThreadStages(
           : { failure: { kind: "no-mark", detail: mark.refused } },
     placed: await placedThreadSurface(page),
   };
+}
+
+/**
+ * Opens `thread` by a press on its row where a read its open needs fails, or what its row names
+ * is missing, and answers what the pane settles on (`watchThreadSurface` with `pane`), by the
+ * same rule in both builds: the base's outcome may draw no result at all, and an outcome that
+ * stays unresolved never settles, so a candidate's answers with its failure.
+ */
+export async function openFailureStage(
+  page: Page,
+  seed: ParityAliases,
+  thread: ParityThread
+): Promise<StageCapture> {
+  await leaveRow(page, thread.row);
+  await watchThreadSurface(page, seed, parityResultSelector(thread), {
+    row: thread.row,
+    marks: false,
+    document: null,
+    pane: true,
+  });
+  await selectRow(page, thread.row);
+  return placedThreadSurface(page);
+}
+
+/** A decision block's readiness read, which only the candidate makes. */
+export function isReadinessRead(url: URL): boolean {
+  return /^\/api\/v2\/artifacts\/[^/]+\/blocks\/[^/]+\/readiness$/.test(url.pathname);
+}
+
+/** Holds each GET `matches` takes until the returned `release`, as a slow server would; `seen`
+ *  counts the reads held. */
+async function holdReads(
+  page: Page,
+  matches: (url: URL) => boolean
+): Promise<{ release: () => void; seen: () => number }> {
+  const gate = Promise.withResolvers<void>();
+  let seen = 0;
+  await page.route(matches, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    seen += 1;
+    await gate.promise;
+    return route.fallback();
+  });
+  return { release: gate.resolve, seen: () => seen };
+}
+
+/**
+ * Holds, on a candidate's page before its load, a decision's readiness read and its document's
+ * read, so its press runs through the three stages one at a time: with readiness held it draws no
+ * early form and makes no mark (checked before the mark), with readiness let go and the document
+ * held its early form ends the press (captured at the mark, its menu read once the mark is in),
+ * and with the document let go it is placed. Answers the hooks and the early form's menu.
+ */
+export async function holdDecisionStages(
+  page: Page,
+  thread: ParityThread,
+  artifactId: string
+): Promise<{ hooks: StageHooks; earlyMenu: () => Json[] }> {
+  const readiness = await holdReads(page, isReadinessRead);
+  const documentRead = await holdReads(
+    page,
+    (url) => url.pathname === `/api/v1/artifacts/${artifactId}`
+  );
+  let menu: Json[] = [];
+  return {
+    earlyMenu: () => menu,
+    hooks: {
+      beforeMark: async () => {
+        await expect
+          .poll(readiness.seen, { message: "the press reads its decision's readiness" })
+          .toBeGreaterThan(0);
+        await nextFrames(page);
+        expect(
+          await page.evaluate(
+            (id) => ({
+              early: document.querySelector(`[data-inbox-decision="${id}"]`) !== null,
+              mark: (window as SnapshotWindow).__threadParity?.mark !== null,
+            }),
+            thread.id
+          ),
+          "while its readiness is held, a decision draws no early form and makes no mark"
+        ).toEqual({ early: false, mark: false });
+        readiness.release();
+      },
+      afterMark: async () => {
+        menu = await readDecisionMenu(
+          page,
+          inboxPane(page).locator(`[data-inbox-decision="${thread.id}"]`)
+        );
+        documentRead.release();
+      },
+    },
+  };
+}
+
+/** The items of the menu the decision `scope` offers, opened and closed again; none where it
+ *  offers no menu. */
+export async function readDecisionMenu(page: Page, scope: Locator): Promise<Json[]> {
+  const trigger = scope.locator("[data-ask-menu-button]");
+  if ((await settledValue("whether the decision offers a menu", () => trigger.count())) === 0)
+    return [];
+  return openedMenuItems(page, trigger.first());
+}
+
+/** Before the page's first navigation, raises the schema the page says it can create past the
+ *  document's, on the live room's address (both builds) and the readiness read (the candidate's),
+ *  so the decision's block reads as read-only on either build. */
+export async function raiseDecisionSchema(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        const raised = new URL(String(url), window.location.href);
+        if (raised.pathname.startsWith("/ws/doc/")) {
+          raised.searchParams.set(
+            "schema_creatable",
+            String(Number(raised.searchParams.get("schema_version")) + 1)
+          );
+        }
+        super(raised.toString(), protocols);
+      }
+    };
+  });
+  await page.route(isReadinessRead, async (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set(
+      "schema_creatable",
+      String(Number(url.searchParams.get("schema_version")) + 1)
+    );
+    const response = await route.fetch({ url: url.toString() });
+    expect((await response.json()).admission.state).toBe("read_only");
+    await route.fulfill({ response });
+  });
 }
 
 /**
@@ -571,23 +820,11 @@ export async function placedThreadSurface(page: Page): Promise<StageCapture> {
  */
 export async function openPlacedThread(
   page: Page,
-  seed: ParitySeed,
+  seed: ParityAliases,
   thread: ParityThread
 ): Promise<StageCapture> {
-  if (hasReadingPane(page)) {
-    await expect(selectedRow(page)).toHaveCount(1);
-    // The automatic selection has landed; which row it holds decides only whether to move it first.
-    if ((await selectedRow(page).getAttribute("data-inbox-row")) === thread.row) {
-      // Any settled listed row other than the target serves to leave the selection on.
-      const other = await inboxList(page)
-        .locator(`[data-inbox-row]:not([data-inbox-row="${thread.row}"])`)
-        .first()
-        .getAttribute("data-inbox-row");
-      if (other === null) throw new Error("the Inbox lists no other row to leave the selection on");
-      await selectRow(page, other);
-    }
-  }
-  await watchThreadSurface(page, seed, threadSelector(thread), {
+  if (hasReadingPane(page)) await leaveRow(page, thread.row);
+  await watchThreadSurface(page, seed, parityResultSelector(thread), {
     row: thread.row,
     marks: false,
     document:
@@ -937,6 +1174,11 @@ export async function readAskMenu(page: Page): Promise<Json[]> {
     ["settled", pane.locator("[data-ask-record], [data-inbox-approval-question]").first()],
   ]);
   if (state === "settled") return [];
+  return openedMenuItems(page, trigger);
+}
+
+/** The items of the ask menu `trigger` opens, opened and closed again. */
+async function openedMenuItems(page: Page, trigger: Locator): Promise<Json[]> {
   await trigger.click();
   const menu = page.locator("[data-ask-menu]");
   await expect(menu).toBeVisible();
@@ -1030,6 +1272,185 @@ export async function updateDelay(page: Page, answeredAt: number): Promise<numbe
   );
   if (drawnAt === null || drawnAt === undefined) throw new Error("the live change never appeared");
   return Math.max(0, drawnAt - answeredAt);
+}
+
+interface OwnSendWindow extends Window {
+  __fetchLog?: { method: string; path: string; calledAt: number; answeredAt: number | null }[];
+  __bodyShownAt?: number | null;
+}
+
+/** Before the page's first navigation, logs each of its fetches: its method, path with query,
+ *  when the app called it and when its answer came, on the page's clock. */
+export async function logFetches(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const host = window as OwnSendWindow;
+    const log: NonNullable<OwnSendWindow["__fetchLog"]> = [];
+    host.__fetchLog = log;
+    const fetch = window.fetch.bind(window);
+    window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      const entry = {
+        method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(),
+        path: `${url.pathname}${url.search}`,
+        calledAt: performance.now(),
+        answeredAt: null as number | null,
+      };
+      log.push(entry);
+      const answer = fetch(input, init);
+      const answered = () => {
+        entry.answeredAt = performance.now();
+      };
+      answer.then(answered, answered);
+      return answer;
+    }, window.fetch);
+  });
+}
+
+/** From now, notes on the page's clock when a turn of the pane first shows `text`. */
+export async function watchBodyShown(page: Page, text: string): Promise<void> {
+  await page.evaluate((text) => {
+    const host = window as OwnSendWindow;
+    host.__bodyShownAt = null;
+    const shown = () =>
+      [
+        ...document.querySelectorAll(
+          "#inbox-pane [data-inbox-thread-turn], #inbox-pane [data-reply]"
+        ),
+      ].some((node) => node.textContent?.includes(text));
+    const observer = new MutationObserver(() => {
+      if (!shown()) return;
+      host.__bodyShownAt = performance.now();
+      observer.disconnect();
+    });
+    observer.observe(document, { childList: true, subtree: true, characterData: true });
+  }, text);
+}
+
+/** The page's own send of a reply (`POST` of `/comments` or `/messages`), the reads it made after
+ *  that send was called, and when the sent body first showed (`watchBodyShown`). */
+export async function ownSendReads(page: Page): Promise<{
+  send: { path: string; calledAt: number; answeredAt: number | null } | null;
+  reads: { path: string; calledAt: number }[];
+  shownAt: number | null;
+}> {
+  return page.evaluate(() => {
+    const host = window as OwnSendWindow;
+    const log = host.__fetchLog ?? [];
+    const send =
+      log.findLast(
+        (entry) => entry.method === "POST" && /\/(comments|messages)$/.test(entry.path)
+      ) ?? null;
+    return {
+      send,
+      reads:
+        send === null
+          ? []
+          : log
+              .filter((entry) => entry.method === "GET" && entry.calledAt >= send.calledAt)
+              .map(({ calledAt, path }) => ({ calledAt, path })),
+      shownAt: host.__bodyShownAt ?? null,
+    };
+  });
+}
+
+/** One entry of the page's query cache: its key, its data and when that data was written, on
+ *  the wall clock. */
+export interface CacheEntry {
+  key: Json[];
+  data: Json;
+  updatedAt: number;
+}
+
+interface QueryCacheWindow extends Window {
+  __queryCache?: () => CacheEntry[];
+}
+
+/** Before the page's first navigation, installs a React DevTools hook
+ *  (`__REACT_DEVTOOLS_GLOBAL_HOOK__`, which production React calls at each commit, as the reply
+ *  pairs' commit census does) that keeps the page's last committed root, from which the query
+ *  client its provider holds (`client`) is read. It only reads: it writes no query and the app
+ *  carries no hook of its own for it. */
+export async function installQueryCacheReader(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    interface Fiber {
+      child: Fiber | null;
+      sibling: Fiber | null;
+      memoizedProps: unknown;
+    }
+    interface Client {
+      getQueryCache: () => {
+        getAll: () => {
+          queryKey: unknown[];
+          state: { data: unknown; dataUpdatedAt: number };
+        }[];
+      };
+    }
+    let root: { current: Fiber } | undefined;
+    const renderers = new Map<number, unknown>();
+    Object.defineProperty(window, "__REACT_DEVTOOLS_GLOBAL_HOOK__", {
+      configurable: true,
+      value: {
+        supportsFiber: true,
+        isDisabled: false,
+        renderers,
+        inject: (internals: unknown) => {
+          renderers.set(renderers.size + 1, internals);
+          return renderers.size;
+        },
+        onCommitFiberRoot: (_renderer: number, committed: { current: Fiber }) => {
+          root = committed;
+        },
+        onCommitFiberUnmount: () => undefined,
+        onPostCommitFiberRoot: () => undefined,
+        setStrictMode: () => undefined,
+        checkDCE: () => undefined,
+      },
+    });
+    const clientIn = (top: Fiber | undefined): Client | undefined => {
+      const stack = top === undefined ? [] : [top];
+      for (let fiber = stack.pop(); fiber !== undefined; fiber = stack.pop()) {
+        const props = fiber.memoizedProps;
+        const client =
+          props !== null && typeof props === "object" ? Reflect.get(props, "client") : undefined;
+        if (
+          client !== null &&
+          typeof client === "object" &&
+          typeof Reflect.get(client, "getQueryCache") === "function"
+        )
+          return client as Client;
+        if (fiber.sibling !== null) stack.push(fiber.sibling);
+        if (fiber.child !== null) stack.push(fiber.child);
+      }
+      return undefined;
+    };
+    Object.defineProperty(window, "__queryCache", {
+      value: (): CacheEntry[] => {
+        const client = clientIn(root?.current);
+        if (client === undefined) throw new Error("the page's query client is not mounted");
+        return JSON.parse(
+          JSON.stringify(
+            client
+              .getQueryCache()
+              .getAll()
+              .map((query) => ({
+                key: query.queryKey,
+                data: query.state.data ?? null,
+                updatedAt: query.state.dataUpdatedAt,
+              }))
+          )
+        );
+      },
+    });
+  });
+}
+
+/** The page's cached reads of comments by id (`["comment", id]`), each with its data. */
+export function cachedComments(page: Page): Promise<CacheEntry[]> {
+  return page.evaluate(() => {
+    const read = (window as QueryCacheWindow).__queryCache;
+    if (read === undefined) throw new Error("the query cache reader is not installed");
+    return read().filter((entry) => entry.key[0] === "comment");
+  });
 }
 
 interface ReadMessage {
