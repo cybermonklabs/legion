@@ -308,19 +308,36 @@ func relayWakes(ctx context.Context, deps Deps) {
 // through embeddings_issue_owed_due's leading next_attempt_at (20261209213003): a failed row's
 // retry, another process's claim that lapses unrenewed, or an issue owed its text. A pending row
 // no claim holds falls due at its next_attempt_at, which the first read takes from
-// embeddings_pending's head (0072), past the rows a claim holds; a row a claim holds falls due at
-// the claim's claimed_until, which the second read takes from the claims of rows still pending at
-// their text. least ignores a null, so it is null when nothing is pending or owed.
+// embeddings_pending (0072) from the pending head on (pendingHeadBound), past the rows a claim
+// holds; a row a claim holds falls due at the claim's claimed_until, which the second read takes
+// from the claims of rows still pending at their text, each at or past the pending head too. least
+// ignores a null, so it is null when nothing is pending or owed.
 var nextPendingDue = `
 	select least(
 		(select e.next_attempt_at from embeddings e
-		 where e.embedded_hash is distinct from e.content_hash and not e.dead and ` + unclaimed("e") + `
+		 where e.embedded_hash is distinct from e.content_hash and not e.dead and ` + pendingHeadBound("e") + `
+		   and ` + unclaimed("e") + `
 		 order by e.next_attempt_at, e.kind, e.id
 		 limit 1),
 		(select min(c.claimed_until) from embeddings_claims c
 		 join embeddings e on e.kind = c.kind and e.id = c.id and e.content_hash = c.content_hash
-		 where c.claimed_until > now() and e.embedded_hash is distinct from e.content_hash and not e.dead),
+		 where c.claimed_until > now() and e.embedded_hash is distinct from e.content_hash and not e.dead
+		   and ` + pendingHeadBound("e") + `),
 		(select min(next_attempt_at) from embeddings_issue_owed))`
+
+// pendingHeadBound renders, over the alias e of a row of embeddings, the start of a read of
+// embeddings_pending: the moment embeddings_pending_head holds (migration 20261217020002), below
+// which the index holds the entries of rows no longer pending alone, the rows the queue embedded
+// that a vacuum has not yet removed, so that no read walks them (claimBoundStatement moves it).
+func pendingHeadBound(e string) string {
+	return e + `.next_attempt_at >= (select next_attempt_at from embeddings_pending_head)`
+}
+
+// pendingHeadSlack is how far behind the first pending row, the oldest start of a transaction that
+// can write embeddings and its own now() the batch read leaves the pending head
+// (claimBoundStatement): 1 s, which covers the moment between a transaction's start, the now() its
+// writes stamp, and its report of xact_start, as store's textVersionsReachMargin does.
+const pendingHeadSlack = time.Second
 
 // unclaimed renders, over the alias e of a row of embeddings, the test that no claim holds the row
 // now (embeddings_claims, migration 20261217020000): no claim names it at its content_hash with a
@@ -333,11 +350,12 @@ func unclaimed(e string) string {
 
 // dueRead is the bound of nextPendingDue, its own implicit transaction (runWithin): statementBound
 // as its statement_timeout, which ends it on the server before the client's statementDeadline. The
-// read walks embeddings_pending from its head, where a draining queue leaves the entries of the
-// rows it claimed or committed until a vacuum removes them; on a cold cache under load it read
-// thousands of such index pages from storage, for seconds, to answer one row. A read the bound ends
-// costs the scan loop no row: the pass returns its floor, as for a failed read, and the pass then
-// reads again.
+// read walks embeddings_pending from the pending head (pendingHeadBound). From the index's head,
+// where a draining queue leaves the entries of the rows it embedded until a vacuum removes them, it
+// read 10,579 pages on the recipe's fixture with the shared buffers emptied and the files dropped
+// from the page cache (8.2 s at 0.687 ms a page) to answer one row; from the pending head, 18
+// (22 ms). A read the bound ends costs the scan loop no row: the pass returns its floor, as for a
+// failed read, and the pass then reads again.
 var dueRead = boundOf(statementBound, statementDeadline)
 
 // scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
@@ -877,16 +895,38 @@ func claimUpTo(ctx context.Context, deps Deps, end claimEnd) (pending []pendingR
 // embeddings_pending and embeddings_issue_owed_due. Each source's read takes its rows FOR UPDATE
 // SKIP LOCKED before its limit, so a row another claim statement or a write holds counts for
 // nothing and the next available row of its source takes its place, as the claims skip it; the
-// statement is its own implicit transaction, so it holds those locks only while it runs and writes
-// no column. It answers the batch's last row, with how many rows the batch holds and how many of
-// them are owed issues, and the key of the oldest due pending row no claim holds, locked or not,
-// where the claim of the pending rows starts (claimEnd.pendingFrom), and no row when nothing is
-// due.
+// statement is its own implicit transaction, so it holds those locks only while it runs. It answers
+// the batch's last row, with how many rows the batch holds and how many of them are owed issues,
+// and the key of the oldest due pending row no claim holds, locked or not, where the claim of the
+// pending rows starts (claimEnd.pendingFrom), and no row when nothing is due.
+//
+// Its reads of embeddings_pending start at the pending head (pendingHeadBound), and it moves the
+// head forward, so that no row a writer commits later lies below it. Every writer of a pending row
+// stamps its next_attempt_at with its own now(), its transaction's start, or later. The move goes
+// to the next_attempt_at of the first pending row, claimed, due or not, as the read's snapshot
+// finds it, but no later than writers_since, which the batch read before it stored, or its own
+// now(), each less pendingHeadSlack ($2). writers_since is the oldest start of a transaction open on
+// the database whose login can write embeddings, read from pg_stat_activity after that read's
+// snapshot, so before this read's: a writer open then lies past it, and one that had ended had
+// committed before this read's snapshot, which sees its row. A writer whose transaction start the
+// read cannot see (a login without pg_read_all_stats sees only its own sessions' starts), or a
+// prepared transaction, stores no writers_since, and the next read then leaves the head where it
+// is. The read writes the head's row only where it locks it at once (FOR UPDATE SKIP LOCKED), so it
+// waits for no other process's read.
+//
+// writers reads pg_stat_activity as store's textVersionsOpenWritersQuery does: the client backends
+// of other sessions on the database, and, to a login without pg_read_all_stats, another login's
+// backend, which Postgres shows with backend_type, state and xact_start null; one that holds its
+// virtual transaction id's lock and is not idle is in a transaction whose start it cannot read. A
+// login is a writer when it is a superuser, a member of a role that may insert into or update
+// embeddings, or a role this read cannot resolve. It reads pg_prepared_xacts after
+// pg_stat_activity, in the aggregate's result, so a transaction that prepares between the two
+// reads is in one of them.
 var claimBoundStatement = `
 	with pending as materialized (
 		select e.next_attempt_at, e.kind, e.id from embeddings e
 		where e.embedded_hash is distinct from e.content_hash and e.next_attempt_at <= now() and not e.dead
-		  and ` + unclaimed("e") + `
+		  and ` + pendingHeadBound("e") + ` and ` + unclaimed("e") + `
 		order by e.next_attempt_at, e.kind, e.id
 		limit $1
 		for update of e skip locked
@@ -906,6 +946,39 @@ var claimBoundStatement = `
 		) head
 		order by next_attempt_at, owed desc, kind, id
 		limit $1
+	),
+	embedding_writers as materialized (
+		select r.oid from pg_roles r
+		where has_table_privilege(r.oid, 'public.embeddings', 'INSERT') or has_table_privilege(r.oid, 'public.embeddings', 'UPDATE')
+	),
+	writers as materialized (
+		select case when coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false)
+		              or exists (select from pg_prepared_xacts p where p.database = current_database())
+		            then null
+		            else least(min(a.xact_start), now()) end as since
+		from pg_stat_activity a
+		left join pg_roles u on u.oid = a.usesysid
+		left join (select distinct l.pid from pg_locks l where l.locktype = 'virtualxid') x on x.pid = a.pid
+		where a.datname = current_database() and a.pid <> pg_backend_pid()
+		  and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+		  and (u.oid is null or u.rolsuper or exists (select from embedding_writers w where pg_has_role(a.usesysid, w.oid, 'MEMBER')))
+	),
+	next_head as materialized (
+		select least(
+			(select e.next_attempt_at from embeddings e
+			 where e.embedded_hash is distinct from e.content_hash and not e.dead and ` + pendingHeadBound("e") + `
+			 order by e.next_attempt_at, e.kind, e.id
+			 limit 1),
+			h.writers_since,
+			now()) - $2::interval as next_attempt_at
+		from embeddings_pending_head h
+		where h.writers_since is not null
+	),
+	advanced as (
+		update embeddings_pending_head h
+		set next_attempt_at = greatest(h.next_attempt_at, (select next_attempt_at from next_head)),
+		    writers_since = (select since from writers)
+		where h.one in (select one from embeddings_pending_head for update skip locked)
 	)
 	select b.owed, b.next_attempt_at, b.kind, b.id, b.batch_rows, b.owed_rows, f.next_attempt_at, f.kind, f.id
 	from (
@@ -917,7 +990,7 @@ var claimBoundStatement = `
 	left join (
 		select e.next_attempt_at, e.kind, e.id from embeddings e
 		where e.embedded_hash is distinct from e.content_hash and e.next_attempt_at <= now() and not e.dead
-		  and ` + unclaimed("e") + `
+		  and ` + pendingHeadBound("e") + ` and ` + unclaimed("e") + `
 		order by e.next_attempt_at, e.kind, e.id
 		limit 1
 	) f on true`
@@ -931,10 +1004,10 @@ var claimBoundStatement = `
 // holds, locked or not, so a row another transaction locked at the read and frees before the claim
 // keeps its place. Below it embeddings_pending holds the entries of the rows claims hold, and the
 // entries the queue's commits left, each pointing to a dead version of its row until a vacuum
-// removes it: a read from the index's head visits every such row, from storage on a cold cache. So
-// claimBound's read is the one that walks them in a scan (its second read of them, for the start,
-// finds their pages in memory), and the claim statement starts at that row. A row a transaction
-// commits due below it after the read is left for a later scan.
+// removes it; claimBound's read, which starts at the pending head (pendingHeadBound), is the one that
+// walks those past the head in a scan (its second read of them, for the start, finds their pages in
+// memory), and the claim statement starts at that row. A row a transaction commits due below it
+// after the read is left for a later scan.
 type claimEnd struct {
 	pendingFrom                    time.Time
 	pendingFromKind, pendingFromID string
@@ -951,12 +1024,13 @@ var claimFarEnd = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // claimBoundRead is the bound of the batch's read (claimBound), its whole implicit transaction:
 // statementBound as its statement_timeout, which ends it on the server before the client's
-// statementDeadline. The read walks embeddings_pending from its head, through the entries of the
-// rows claims hold and those of the rows the queue committed, which stay until a vacuum removes
-// them: on the recipe's fixture with the shared buffers emptied it read 10,586 pages to answer 96
-// rows, 7.3 s at 0.687 ms a page, when each claim and each renewal also left an entry there. A read
-// the bound ends claims nothing that pass, and the pages it read stay in memory for the next pass's
-// read.
+// statementDeadline. The read walks embeddings_pending from the pending head (pendingHeadBound),
+// past the entries of the rows claims hold and those of the rows the queue embedded since the head
+// last moved. From the index's head, where those entries stay until a vacuum removes them, it read
+// 10,586 pages on the recipe's fixture with the shared buffers emptied and the files dropped from
+// the page cache (8.2 to 8.4 s at 0.687 ms a page), and the bound ended it; from the pending head,
+// 29 (36 ms). A read the bound ends claims nothing that pass, and the pages it read stay in memory
+// for the next pass's read.
 var claimBoundRead = boundOf(statementBound, statementDeadline)
 
 // claimBound reads the batch of limit due rows (claimBoundStatement) under claimBoundRead and
@@ -982,7 +1056,7 @@ func claimBound(ctx context.Context, deps Deps, limit int) (claimEnd, error) {
 		}
 		found = err == nil
 		return err
-	}, claimBoundStatement, limit)
+	}, claimBoundStatement, limit, pendingHeadSlack)
 	switch {
 	case errors.Is(err, errPassedBound):
 		slog.Warn(batchReadPassedBound, "bound", statementBound, "error", err)
@@ -1749,11 +1823,13 @@ func clearOwed(ctx context.Context, deps Deps, rows []pendingRow) error {
 // holds the row until the retry falls due, with the retry's counts, in one statement for every such
 // row, which writes no row of embeddings and so makes no HNSW insert. The rows that die are marked
 // dead on their rows of embeddings in one statement (deadStatement), its own implicit transaction
-// under the server's bound (runBounded), which also clears the vector of an earlier text such a
-// row may still hold: that vector is of a text the item no longer has, so search should not rank by
-// it, and every HNSW index of embeddings holds only rows with a vector, so the row's new version
-// enters none of them. Each statement that fails leaves its rows under their claim, and the batch
-// blocked; no retry of the retry is written.
+// under the server's bound (runBounded). A dying row that is still pending holds no vector but the
+// vector of an earlier text (its embedded_hash is distinct from its content_hash), which ranks the
+// item by a text it no longer has, so the death clears that vector, and the item leaves search by
+// meaning until a later embedding; every HNSW index of embeddings holds only rows with a vector, so
+// the row's new version enters none of them. A row another claim embedded at its text after this
+// claim read it is no longer pending, and the death writes nothing to it. Each statement that fails
+// leaves its rows under their claim, and the batch blocked; no retry of the retry is written.
 // permanent distinguishes a row's own content failing (confirmed: a
 // commitEmbeddings non-finite-vector row, or a bisection row confirmSoloFailure confirmed with a
 // successful canary probe) from everything else a batch failure can mean - a whole-batch
@@ -1771,11 +1847,12 @@ func clearOwed(ctx context.Context, deps Deps, rows []pendingRow) error {
 // A dead row is still visible (`select * from embeddings where dead`) and still recoverable: a
 // future write to the same content (embeddings_enqueue clears both counters, dead and dead_model
 // the moment content_hash changes) or a manual `update embeddings set dead = false,
-// confirmed_failures = 0` re-admits it to the next scan. Each row's retry falls due its delay
+// confirmed_failures = 0, next_attempt_at = now()` re-admits it to the next scan, its
+// next_attempt_at at or past the pending head (pendingHeadBound). Each row's retry falls due its delay
 // (nextAttempt) after the moment the queue's clock (Deps.Clock) reads as the row is stamped. A
-// retry of a row whose claim its claimer no longer holds writes nothing: the claim another scan
-// made since is that scan's. It reports whether the batch is blocked, as the outbox's scanBatch
-// reports its own.
+// retry that does not die writes nothing where its claimer no longer holds the row's claim: the
+// claim another scan made since is that scan's. It reports whether the batch is blocked, as the
+// outbox's scanBatch reports its own.
 //
 // An owed issue (pendingRow.owed) has no row at its text to schedule: its retry writes the
 // issue's text and hash to its row with the retry's state (retryOwedStatement), and then deletes
@@ -1890,16 +1967,20 @@ const retryClaimStatement = `
 	where c.kind = v.kind and c.id = v.id`
 
 // deadStatement marks dead each row of unnest($1 kinds, $2 ids, $3 content_hashes, $4 attempts,
-// $5 confirmed failures) that still holds its content_hash, dead under the configured identity
-// ($6), clears the vector of an earlier text the row may still hold (retryRows says why), and
-// deletes its claim; it writes no next_attempt_at, which embeddings_pending no longer lists the row
-// by. locked takes the rows FOR UPDATE SKIP LOCKED, and the claims too, so it waits for no row
-// another transaction holds (an owner repair of a build before 20261215120225 holds an owner's rows
-// FOR SHARE). Clearing a vector runs the clear trigger, which takes the row's meaning vector owner
+// $5 confirmed failures) that is still pending at its content_hash, dead under the configured
+// identity ($6), clears the vector of an earlier text the row may still hold (retryRows says why),
+// and deletes its claim; it writes no next_attempt_at, which embeddings_pending no longer lists the
+// row by. A row embedded at its text since its claim read it, by another claim's commit once this
+// claim lapsed, holds the vector of its text and is done: the statement writes nothing to it, so it
+// stays alive with its vector, and no update re-inserts that vector into an HNSW index. locked
+// takes the rows FOR UPDATE SKIP LOCKED, and the claims too, so it waits for no row another
+// transaction holds (an owner repair of a build before 20261215120225 holds an owner's rows FOR
+// SHARE); the lock re-reads a row a commit changed since the statement began, and drops it once
+// embedded. Clearing a vector runs the clear trigger, which takes the row's meaning vector owner
 // key, so owned keeps a row holding a vector of a kind meaning_vectors copies only where the
 // statement holds that key too, tried without waiting (store.MeaningVectorOwnerTry). It answers, as
-// heldRows does, the rows still at their content_hash that another transaction held or whose key
-// it was refused, which it wrote nothing to.
+// heldRows does, the rows still pending at their content_hash that another transaction held or
+// whose key it was refused, which it wrote nothing to.
 var deadStatement = `
 	with v as (
 		select * from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[])
@@ -1908,6 +1989,7 @@ var deadStatement = `
 	locked as materialized (
 		select e.kind, e.id, e.embedding is not null as holds_vector
 		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		where e.embedded_hash is distinct from e.content_hash
 		for update of e skip locked
 	),
 	owned as materialized (
@@ -1930,7 +2012,8 @@ var deadStatement = `
 	)
 	select coalesce(array_agg(v.kind order by v.kind, v.id), '{}'), coalesce(array_agg(v.id order by v.kind, v.id), '{}') from v
 	where (v.kind, v.id) not in (select kind, id from owned)
-	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`
+	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+	    and e.embedded_hash is distinct from e.content_hash)`
 
 // heldRows ends a statement over v (kind, id, content_hash) that writes only the rows locked takes
 // FOR UPDATE SKIP LOCKED, so it waits for no row another transaction holds (an owner repair of a

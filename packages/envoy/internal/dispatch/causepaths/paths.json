@@ -713,6 +713,7 @@
         "embedqueue.commitEmbeddings",
         "embedqueue.coverStatement.apply",
         "embedqueue.retryOwed",
+        "embedqueue.retryPending",
         "embedqueue.writeOwed",
         "store.Store.FillMeaningVectorsBatch",
         "store.Store.fillEmbeddingProjectKeysBatch",
@@ -734,7 +735,7 @@
         "embedqueue.claimSome",
         "embedqueue.commitEmbeddings",
         "embedqueue.coverStatement.apply",
-        "embedqueue.writeOwed",
+        "embedqueue.retryPending",
         "store.Store.BuildMeaningVectorIndexes",
         "store.Store.attachMeaningVectorPartition",
         "store.repairMeaningVectorOwnerBatch"
@@ -952,6 +953,14 @@
       "kinds": [],
       "statements": ["\\bcheck_states_owe(?:d|_pull_request)?\\b"],
       "frames": []
+    },
+    {
+      "id": "embedding-claims",
+      "title": "the embedding queue's claim renewal (embedqueue.extendClaim), which writes the claims of embeddings_claims alone (migration 20261217020000) and no row of embeddings, each statement its own transaction under the claim statement's bounds",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+embeddings_claims\\b"],
+      "frames": ["embedqueue.extendClaim"]
     },
     {
       "id": "other",

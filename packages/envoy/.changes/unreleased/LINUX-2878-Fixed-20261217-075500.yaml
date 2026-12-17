@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  Dispatch's embedding queue no longer walks the dead head of embeddings_pending to find its due
+  rows. A row the queue embeds leaves its entry in that index until a vacuum removes it, and the
+  queue takes its rows oldest first, so those entries gather below every pending row. The batch
+  read before each claim and the scan loop's due read walked them from the index's head: on the
+  recipe's fixture with the shared buffers emptied and the files dropped from the page cache, they
+  read 10,586 and 10,579 pages (8.2 to 8.4 s at production's 0.687 ms a page), so the batch read's
+  3.5 s bound ended it and a cold queue claimed nothing. Both now start at a pending head that the
+  batch read moves forward (migration 20261217020002), never past the first pending row, its own
+  now() or the oldest start of an open transaction whose login can write embeddings, as the read
+  before it found it in pg_stat_activity, less a second; while a transaction whose start the
+  queue's login cannot read is open, or a transaction is prepared, the head stays where it is, so
+  no row a long transaction of any login commits falls below it. Cold, they read 29 and 18 pages
+  (under 40 ms), and after an hour of the queue at the recipe's four window writes a second, with
+  no vacuum in that hour, 8 and 7 pages (under 20 ms) where from the index's head they read 10,920.
+  The cache replay that follows a restart also loads embeddings_pending, after the search indexes
+  and before the primary keys: on the fixture the index is 167 MB, which the replay loaded in
+  0.87 s, 93 s after it began.
+time: 2026-12-17T07:55:00Z
+custom:
+  Issue: LINUX-2878

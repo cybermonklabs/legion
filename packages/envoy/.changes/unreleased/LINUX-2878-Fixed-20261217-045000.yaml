@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  Dispatch's embedding queue no longer rewrites a row of embeddings to claim it, renew its claim or
+  schedule its retry. Each such write moved the row's next_attempt_at, a key of embeddings_pending,
+  so a pending row that still held the vector of an earlier text was inserted into its HNSW indexes
+  again, which no timer ends: on the recipe's fixture with the shared buffers emptied and the files
+  dropped from the page cache, a claim of one such row read 12,654 to 13,547 pages (11.1 to 12.4 s
+  at production's 0.687 ms a page), and in a failover window one claim held its row 5,842 ms. Claims
+  now live in a table of their own, embeddings_claims (migration 20261217020000): a claim, its
+  renewal and the retry of a row that does not die write that table alone, and the claim statement
+  over a batch of 96 rows, 15 of them holding such a vector, reads 10 to 43 pages (25 to 74 ms)
+  after its batch's read. A crashed claimer's rows come back once its claims lapse, and a write that
+  changes a row's text makes it due at once. During the roll the release before still claims
+  through next_attempt_at: this release takes no row whose next_attempt_at is still to come, and
+  the trigger embeddings_claim_held keeps the release before off a row this release holds. The owed
+  issue write leaves the copy of the issue's vector into its project's partition of meaning_vectors
+  to the owner repair (migration 20261217020001), so its transaction makes two HNSW inserts, not
+  three: 2,285 to 2,470 pages cold (3.2 to 3.5 s), 1.6 to 3.0 s during the cache replay that
+  follows a restart and 0.8 to 1.8 s after it, where the probe's owed writes with the copy ran 5.0
+  to 6.05 s. The copy arrives at the next maintenance pass, 21 to 60 s after the write under the
+  one-minute sweep. A row the queue marks dead loses the vector of an earlier text it still held,
+  so the item leaves search by meaning until a later write embeds it again, and the death makes no
+  HNSW insert (43 to 582 ms cold for one such row); a row that another claim embedded at its
+  current text after this claim read it is left as it is.
+time: 2026-12-17T04:50:00Z
+custom:
+  Issue: LINUX-2878

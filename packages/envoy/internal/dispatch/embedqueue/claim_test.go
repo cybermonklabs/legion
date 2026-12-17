@@ -2,6 +2,8 @@ package embedqueue
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -85,8 +88,9 @@ func rowVersions(t *testing.T, database *store.Store, prefix string) map[string]
 }
 
 // requireNoRowOfEmbeddingsWritten fails the test unless what wrote nothing to embeddings: no
-// statement updated the table (recordQueueWrites), and every row of before, a rowVersions of
-// prefix, keeps its version.
+// statement updated a row of the table (recordQueueWrites; the claim statement's settle is an
+// update of embeddings that writes no row where nothing is to settle), and every row of before, a
+// rowVersions of prefix, keeps its version.
 func requireNoRowOfEmbeddingsWritten(t *testing.T, database *store.Store, what, prefix string, before map[string]string) {
 	t.Helper()
 	var statements, rows, vectors int
@@ -102,7 +106,7 @@ func requireNoRowOfEmbeddingsWritten(t *testing.T, database *store.Store, what, 
 		}
 	}
 	slices.Sort(rewritten)
-	if statements != 0 || len(rewritten) != 0 {
+	if rows != 0 || len(rewritten) != 0 {
 		t.Fatalf("%s updated embeddings in %d statements, %d rows, %d of them holding a vector, and gave %d rows a new version (%v); want no row of embeddings written",
 			what, statements, rows, vectors, len(rewritten), rewritten)
 	}
@@ -1330,5 +1334,485 @@ func TestACrashedClaimersRowsComeBackOnceItsClaimsLapse(t *testing.T) {
 	}
 	if pending := pendingCount(t, database); pending != 0 {
 		t.Errorf("%d rows are still pending after the other scan's commit, want none", pending)
+	}
+}
+
+// stalePendingIssue seeds the issue key of project, gives the project its partition of
+// meaning_vectors, and embeds the issue under deps' embedder, so its row holds a vector and the
+// partition a copy of it; then it changes the issue's title, which leaves the row pending at the new
+// text and holding the vector of the old one, as embeddings_enqueue leaves a row, and fills the
+// coverage counts.
+func stalePendingIssue(t *testing.T, database *store.Store, deps Deps, project, key string) {
+	t.Helper()
+	seedIssue(t, database, project, key, "The text its vector was made of")
+	if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, deps)
+	mustExec(t, database.Pool, `update issues set title = 'A text no vector was made of' where key = $1`, key)
+	fillCounts(t, database)
+	if copies := meaningCopies(t, database, key); copies != 1 {
+		t.Fatalf("%s has %d meaning copies before it dies, want its one", key, copies)
+	}
+}
+
+// meaningCopies is how many copies of the issue key's vector meaning_vectors holds, in any
+// partition.
+func meaningCopies(t *testing.T, database *store.Store, key string) int {
+	t.Helper()
+	var copies int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors where kind = 'issue' and id = $1`, key).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	return copies
+}
+
+// issueVector is what the issue's row of embeddings holds: whether it is dead, whether it holds a
+// vector, whether that vector is of its current text, and its model, "" where it names none.
+type issueVector struct {
+	dead, holdsVector, atItsText bool
+	model                        string
+}
+
+func issueVectorOf(t *testing.T, database *store.Store, key string) issueVector {
+	t.Helper()
+	var row issueVector
+	if err := database.Pool.QueryRow(context.Background(), `
+		select dead, embedding is not null, coalesce(embedded_hash = content_hash, false), coalesce(model, '')
+		from embeddings where kind = 'issue' and id = $1`, key).Scan(&row.dead, &row.holdsVector, &row.atItsText, &row.model); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// requireIssueCoverage fails t unless the coverage report for identity counts one issue, current of
+// it current and failed of it failed.
+func requireIssueCoverage(t *testing.T, database *store.Store, identity string, current, failed int64) {
+	t.Helper()
+	report, err := Coverage(context.Background(), database, identity)
+	if err != nil {
+		t.Fatalf("Coverage: %v", err)
+	}
+	if issues := report.Kinds.Issue; issues.Items != 1 || issues.Current != current || issues.Failed != failed {
+		t.Errorf("issue coverage %+v, want 1 item, %d current, %d failed", issues, current, failed)
+	}
+}
+
+// requireEveryHNSWIndexHoldsOnlyVectors fails t unless embeddings has HNSW indexes and each is
+// partial on embedding is not null, so a row version that holds no vector enters none of them.
+func requireEveryHNSWIndexHoldsOnlyVectors(t *testing.T, database *store.Store) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select c.relname, coalesce(pg_get_expr(i.indpred, i.indrelid), '')
+		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		where i.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	predicates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		return pair, row.Scan(&pair[0], &pair[1])
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(predicates) == 0 {
+		t.Fatal("embeddings has no HNSW index")
+	}
+	for _, index := range predicates {
+		if !strings.Contains(index[1], "embedding IS NOT NULL") {
+			t.Errorf("the HNSW index %s of embeddings holds rows where %q, want only rows with a vector", index[0], index[1])
+		}
+	}
+}
+
+// A row that dies while pending holds no vector but that of an earlier text, which ranks its item
+// by a text it no longer has. The death clears it: the row ends dead with no vector and no model,
+// and the death's one row version holds no vector, so it enters none of the HNSW indexes of
+// embeddings, each of which holds only rows with a vector. The row's copy in meaning_vectors goes
+// with its vector, its claim is deleted, and the coverage report counts the issue failed, as main's
+// statement does.
+func TestADyingRowLosesTheVectorOfAnEarlierTextAndEntersNoHNSWIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const key = "DVEC-1"
+	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
+	stalePendingIssue(t, database, deps, "DVEC", key)
+	dying, _, err := scanPending(ctx, deps)
+	if err != nil || len(dying) != 1 || dying[0].id != key {
+		t.Fatalf("scanPending = %v, %v; want %s", dying, err, key)
+	}
+	dying[0].confirmedFailures = retry.DeadLetterAttempts - 1
+	recordQueueWrites(t, database)
+	if retryRows(ctx, deps, dying, true) {
+		t.Fatal("the death is blocked")
+	}
+	if row := issueVectorOf(t, database, key); !row.dead || row.holdsVector || row.model != "" {
+		t.Fatalf("after its death %s is %+v, want dead with no vector and no model: its vector was of a text the issue no longer has", key, row)
+	}
+	var rows, vectors int
+	if err := database.Pool.QueryRow(ctx, `select coalesce(sum(rows), 0), coalesce(sum(vectors), 0) from queue_writes`).Scan(&rows, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || vectors != 0 {
+		t.Errorf("the death wrote %d row versions, %d of them holding a vector; want its one row's, holding none", rows, vectors)
+	}
+	requireEveryHNSWIndexHoldsOnlyVectors(t, database)
+	if copies := meaningCopies(t, database, key); copies != 0 {
+		t.Errorf("after its death %s has %d meaning copies, want none", key, copies)
+	}
+	var claims int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings_claims where kind = 'issue' and id = $1`, key).Scan(&claims); err != nil || claims != 0 {
+		t.Errorf("after its death %s has %d claims (%v), want none", key, claims, err)
+	}
+	requireIssueCoverage(t, database, configuredIdentity, 0, 1)
+	requireMainsAnswer(t, database, "after the death")
+}
+
+// A claim that lapses while its batch runs lets another scan claim the row and embed it at its
+// text. A death its first claimer decides after that finds the row no longer pending and writes
+// nothing to it: the row keeps its version, so no update inserts its vector into an HNSW index
+// again, and it stays alive with the vector of its current text and its meaning copy, which the
+// coverage report counts current.
+func TestADeathOfARowAnotherClaimEmbeddedAtItsTextWritesNothing(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const key = "DSAM-1"
+	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
+	stalePendingIssue(t, database, deps, "DSAM", key)
+	dying, _, err := scanPending(ctx, deps)
+	if err != nil || len(dying) != 1 || dying[0].id != key {
+		t.Fatalf("scanPending = %v, %v; want %s", dying, err, key)
+	}
+	mustExec(t, database.Pool, `update embeddings_claims set claimed_until = now() - interval '1 second' where kind = 'issue' and id = $1`, key)
+	other := Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}
+	taken, _, err := scanPending(ctx, other)
+	if err != nil || len(taken) != 1 {
+		t.Fatalf("once the first claim lapsed another scan claimed %v, %v; want %s", taken, err, key)
+	}
+	if written, _, err := commitEmbeddings(ctx, other, taken, fakeVectors(1), nil); err != nil || written != 1 {
+		t.Fatalf("the other scan's commit = %d written, %v; want %s", written, err, key)
+	}
+	before := rowVersions(t, database, key)
+	recordQueueWrites(t, database)
+	dying[0].confirmedFailures = retry.DeadLetterAttempts - 1
+	if retryRows(ctx, deps, dying, true) {
+		t.Fatal("the death is blocked")
+	}
+	requireNoRowOfEmbeddingsWritten(t, database, "the death of a row another claim embedded at its text", key, before)
+	if row := issueVectorOf(t, database, key); row.dead || !row.holdsVector || !row.atItsText || row.model != configuredIdentity {
+		t.Errorf("after the death %s is %+v, want alive with the vector of its text under %s", key, row, configuredIdentity)
+	}
+	if copies := meaningCopies(t, database, key); copies != 1 {
+		t.Errorf("after the death %s has %d meaning copies, want its one", key, copies)
+	}
+	requireIssueCoverage(t, database, configuredIdentity, 1, 0)
+}
+
+// planBuffers runs sql under EXPLAIN (ANALYZE, BUFFERS) in a transaction it rolls back and answers
+// the pages, shared hits and reads, the node named node touched, or where node is "" the most any
+// node of the plan touched, and the plan, which a failure names.
+func planBuffers(t *testing.T, database *store.Store, node, sql string, args ...any) (float64, string) {
+	t.Helper()
+	ctx := context.Background()
+	explained, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = explained.Rollback(ctx) }()
+	var plan []byte
+	if err := explained.QueryRow(ctx, `explain (analyze, buffers, format json) `+sql, args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	var parsed []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal(plan, &parsed); err != nil || len(parsed) != 1 {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	pages := func(n map[string]any) float64 {
+		hit, _ := n["Shared Hit Blocks"].(float64)
+		read, _ := n["Shared Read Blocks"].(float64)
+		return hit + read
+	}
+	var found map[string]any
+	most := 0.0
+	var walk func(map[string]any)
+	walk = func(n map[string]any) {
+		if node != "" && n["Subplan Name"] == node {
+			found = n
+		}
+		most = max(most, pages(n))
+		children, _ := n["Plans"].([]any)
+		for _, child := range children {
+			if c, ok := child.(map[string]any); ok {
+				walk(c)
+			}
+		}
+	}
+	walk(parsed[0].Plan)
+	if node == "" {
+		return most, string(plan)
+	}
+	if found == nil {
+		t.Fatalf("the plan has no %s: %s", node, plan)
+	}
+	return pages(found), string(plan)
+}
+
+// moveHead runs two batch reads (claimBound): the first stores the oldest start of the open
+// transactions that can write embeddings (claimBoundStatement's writers_since), and the second
+// moves the pending head no further than it.
+func moveHead(t *testing.T, deps Deps) {
+	t.Helper()
+	for range 2 {
+		if _, err := claimBound(context.Background(), deps, embed.BedrockMaxBatchTexts); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// pendingHead is the moment embeddings_pending_head holds (pendingHeadBound).
+func pendingHead(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	var head time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select next_attempt_at from embeddings_pending_head`).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	return head
+}
+
+// The queue's batch read and its due read start at the pending head (pendingHeadBound), not at
+// embeddings_pending's head, where the entries of the rows the queue embedded stay until a vacuum
+// removes them. 3,000 rows staged due before three live ones and then settled leave their entries
+// below them, and a transaction open since before the settle keeps each from being marked dead, so
+// a walk from the index's head visits every page the versions they point to are on, about 70. Both
+// tables are analyzed, as autovacuum keeps them where claims come and go each pass: a never
+// analyzed embeddings_claims, estimated at ten pages, makes the planner drive the due read's claims
+// from a scan of the whole of this small embeddings. The first two batch reads walk the settled
+// entries, from the head the migration left at -infinity, and the second moves the head to the
+// first live row less pendingHeadSlack (moveHead). Then the batch read's pending rows, and the
+// whole due read, touch fewer than 20 pages, and the batch is the three live rows.
+func TestTheQueuesReadsStartAtThePendingHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at)
+		select 'comment_block', 'settled-' || lpad(n::text, 4, '0'), 'Settled text', 'settled',
+		       '2020-01-01'::timestamptz + n * interval '1 millisecond'
+		from generate_series(1, 3000) n`)
+	live := seedCommitRows(t, database, "live-", 3)
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2021-01-01'::timestamptz + make_interval(secs => right(id, 3)::int)
+		where starts_with(id, 'live-')`)
+	snapshot, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapshot.Rollback(ctx) }()
+	mustExec(t, snapshot, `select 1`)
+	mustExec(t, database.Pool, `update embeddings set embedded_hash = content_hash where starts_with(id, 'settled-')`)
+	mustExec(t, database.Pool, `analyze embeddings, embeddings_claims`)
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	moveHead(t, deps)
+	if head, want := pendingHead(t, database), time.Date(2021, time.January, 1, 0, 0, 1, 0, time.UTC).Add(-pendingHeadSlack); !head.Equal(want) {
+		t.Fatalf("after two batch reads the pending head is %v, want %v: the first live row less pendingHeadSlack", head, want)
+	}
+	if pages, plan := planBuffers(t, database, "CTE pending", claimBoundStatement, embed.BedrockMaxBatchTexts, pendingHeadSlack); pages >= 20 {
+		t.Fatalf("the batch read's pending rows touched %.0f pages, want under 20: it read embeddings_pending from below the pending head: %s", pages, plan)
+	}
+	if pages, plan := planBuffers(t, database, "", nextPendingDue); pages >= 20 {
+		t.Fatalf("the due read touched %.0f pages, want under 20: it read embeddings_pending from below the pending head: %s", pages, plan)
+	}
+	end, err := claimBound(ctx, deps, embed.BedrockMaxBatchTexts)
+	if err != nil || end.pendingRows != len(live) || end.pendingFromID != live[0].id {
+		t.Fatalf("the batch = %+v, %v; want the three live rows, from %s", end, err, live[0].id)
+	}
+}
+
+// A row a retry holds keeps its next_attempt_at, below the rows staged after it, and the pending
+// head stays at or below it while its claim holds it: once the rows after it are embedded and two
+// batch reads have moved the head, the head is still at or below the held row, and once its retry
+// falls due the next scan claims it.
+func TestARowARetryHoldsIsClaimedPastAMovedPendingHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	seedCommitRows(t, database, "held-", 1)
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2020-01-01' where starts_with(id, 'held-')`)
+	held, _, err := scanPending(ctx, deps)
+	if err != nil || len(held) != 1 {
+		t.Fatalf("scanPending = %v, %v; want the held row", held, err)
+	}
+	if retryRows(ctx, deps, held, false) {
+		t.Fatal("the held row's retry is blocked")
+	}
+	seedCommitRows(t, database, "later-", 3)
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2021-01-01'::timestamptz + make_interval(secs => right(id, 3)::int)
+		where starts_with(id, 'later-')`)
+	later, _, err := scanPending(ctx, deps)
+	if err != nil || len(later) != 3 {
+		t.Fatalf("scanPending beside the retry = %v, %v; want the three later rows", later, err)
+	}
+	if written, _, err := commitEmbeddings(ctx, deps, later, fakeVectors(len(later)), nil); err != nil || written != len(later) {
+		t.Fatalf("the later rows' commit = %d written, %v", written, err)
+	}
+	moveHead(t, deps)
+	if head := pendingHead(t, database); head.After(time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("with the held row's retry holding it, a batch read moved the pending head to %v, past the held row's next_attempt_at", head)
+	}
+	mustExec(t, database.Pool, `update embeddings_claims set claimed_until = now() - interval '1 second' where starts_with(id, 'held-')`)
+	again, _, err := scanPending(ctx, deps)
+	if err != nil || len(again) != 1 || again[0].id != held[0].id {
+		t.Fatalf("once its retry fell due the scan claimed %v, %v; want the held row", again, err)
+	}
+}
+
+// A transaction open as a batch read moves the pending head holds the head at its start less
+// pendingHeadSlack, though every pending row the read sees lies later: a pending row it writes
+// after the read, stamped with its own now(), lies past the head, and the next scan claims it.
+func TestARowAWriteInFlightWritesIsClaimedPastAMovedPendingHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	var started time.Time
+	if err := writer.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	seedCommitRows(t, database, "later-", 3)
+	moveHead(t, deps)
+	if head := pendingHead(t, database); head.After(started.Add(-pendingHeadSlack)) {
+		t.Fatalf("with a transaction open since %v the batch read moved the pending head to %v, past its start less pendingHeadSlack", started, head)
+	}
+	mustExec(t, writer, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'inflight-1', 'Text in flight', 'in-flight')`)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claimed, _, err := scanPending(ctx, deps)
+	if err != nil || !slices.ContainsFunc(claimed, func(row pendingRow) bool { return row.id == "inflight-1" }) {
+		t.Fatalf("the scan after the write in flight committed claimed %v, %v; want inflight-1 among them", claimed, err)
+	}
+}
+
+// queueLogin is a store on database's own database that logs in as a login of the test's own, no
+// superuser and no member of pg_read_all_stats, granted what the batch read (claimBound) reads and
+// writes, so that in pg_stat_activity it reads the transaction starts of its own sessions alone.
+// The login and its grants are dropped when the test ends.
+func queueLogin(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:])
+	role := "queue_login_" + hex.EncodeToString(suffix[:])
+	password := hex.EncodeToString(suffix[:]) + "-pw"
+	mustExec(t, database.Pool, `create role `+role+` login password '`+password+`'`)
+	mustExec(t, database.Pool, `grant select, update on embeddings, embeddings_issue_owed, embeddings_pending_head to `+role)
+	mustExec(t, database.Pool, `grant select on embeddings_claims to `+role)
+	config := database.Pool.Config()
+	config.ConnConfig.User = role
+	config.ConnConfig.Password = password
+	opened, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		opened.Close()
+		if _, err := database.Pool.Exec(context.Background(), `drop owned by `+role); err != nil {
+			t.Errorf("drop the grants of %s: %v", role, err)
+		}
+		if _, err := database.Pool.Exec(context.Background(), `drop role `+role); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
+		}
+	})
+	queue := &store.Store{Pool: store.NewPool(opened)}
+	var superuser, stats bool
+	if err := queue.Pool.QueryRow(context.Background(),
+		`select rolsuper, pg_has_role(current_user, 'pg_read_all_stats', 'member') from pg_roles where rolname = current_user`).Scan(&superuser, &stats); err != nil || superuser || stats {
+		t.Fatalf("role %s: superuser %t, pg_read_all_stats %t, %v; want neither", role, superuser, stats, err)
+	}
+	return queue
+}
+
+// A row that a transaction of another login writes is embedded once it commits, however long that
+// transaction ran, though the queue's login cannot read its start. The queue's login, no member of
+// pg_read_all_stats, finds the other login's session in a transaction with no start it can read, so
+// its batch reads store no writers_since and leave the pending head where it is, though every row
+// they see was written more than pendingHeadSlack after the transaction began. The row the
+// transaction then commits, stamped with that start, lies past the head, and a drain embeds it.
+func TestARowAHiddenTransactionWritesIsEmbeddedPastAMovedPendingHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	var started time.Time
+	if err := writer.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * pendingHeadSlack)
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select 'comment_block', 'comment/later-' || n || '#b1', 'A later text ' || n, 'later-' || n from generate_series(1, 3) n`)
+	moveHead(t, Deps{Store: queueLogin(t, database), Embedder: &fakeEmbedder{}})
+	mustExec(t, writer, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		values ('comment_block', 'comment/hidden#b1', 'The text of a long transaction', 'hidden')`)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+	var embedded bool
+	var head string
+	if err := database.Pool.QueryRow(ctx, `select e.embedded_hash is not distinct from e.content_hash, h.next_attempt_at::text
+		from embeddings e, embeddings_pending_head h where e.kind = 'comment_block' and e.id = 'comment/hidden#b1'`).Scan(&embedded, &head); err != nil {
+		t.Fatal(err)
+	}
+	if !embedded {
+		t.Fatalf("the row a transaction open since %v committed is not embedded after a drain: the pending head is %s, past its next_attempt_at", started, head)
+	}
+}
+
+// A batch read moves the pending head no further than writers_since, the oldest start of a writer
+// that the batch read before it found, read after that read's snapshot and so before its own: a
+// writer that commits between a read's snapshot and its look at pg_stat_activity is in neither, and
+// only the look before the snapshot holds the head behind it. A writer opens, a batch read finds
+// it, and it ends; the next batch read, which finds no writer open, moves the head no further than
+// the writer's start less pendingHeadSlack.
+func TestABatchReadMovesTheHeadNoFurtherThanTheWritersTheReadBeforeItFound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	var started time.Time
+	if err := writer.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * pendingHeadSlack)
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select 'comment_block', 'comment/later-' || n || '#b1', 'A later text ' || n, 'later-' || n from generate_series(1, 3) n`)
+	if _, err := claimBound(ctx, deps, embed.BedrockMaxBatchTexts); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimBound(ctx, deps, embed.BedrockMaxBatchTexts); err != nil {
+		t.Fatal(err)
+	}
+	if head := pendingHead(t, database); head.After(started.Add(-pendingHeadSlack)) {
+		t.Fatalf("after a batch read found a writer open since %v, the next batch read moved the pending head to %v, past its start less pendingHeadSlack", started, head)
 	}
 }

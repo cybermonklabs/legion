@@ -179,6 +179,15 @@ func forceEligible(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
+// lowerPendingHead moves the pending head (pendingHeadBound) back to -infinity, where the migration
+// leaves it. A test that stamps a pending row with a next_attempt_at already past, as no writer of
+// Dispatch does (each stamps its own now()), calls it after, so the queue's reads start below the
+// row as they would had the row been written at that moment.
+func lowerPendingHead(t *testing.T, database *store.Store) {
+	t.Helper()
+	mustExec(t, database.Pool, `update embeddings_pending_head set next_attempt_at = '-infinity'`)
+}
+
 // heldClaim is the claim embeddings_claims holds on a row at its current text (claimOf): until
 // when, the retry counts it carries, and whether it holds the row now, its claimed_until still to
 // come on the database's clock.
@@ -633,15 +642,14 @@ func TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow(t *test
 		}
 	}
 
-	var attempts int
 	var dead bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select attempt_count, dead from embeddings where kind = 'issue' and id = 'BSCT-2'`,
-	).Scan(&attempts, &dead); err != nil {
+		`select dead from embeddings where kind = 'issue' and id = 'BSCT-2'`,
+	).Scan(&dead); err != nil {
 		t.Fatalf("read BSCT-2: %v", err)
 	}
-	if attempts != 1 {
-		t.Errorf("BSCT-2 attempt_count = %d, want 1 after a single ProcessBatch call", attempts)
+	if claim, found := claimOf(t, database, "issue", "BSCT-2"); !found || claim.attempts != 1 {
+		t.Errorf("BSCT-2's claim is %+v (found %t), want attempt 1 after a single ProcessBatch call", claim, found)
 	}
 	if dead {
 		t.Error("BSCT-2 dead = true after only 1 attempt, want false - dead-lettering still takes retry.DeadLetterAttempts")
