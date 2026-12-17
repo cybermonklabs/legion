@@ -565,8 +565,8 @@ def EventOK (s : State) (e : Event) : Prop :=
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
-  (e.kind = EventPullRequest → e.pullRequest.own = true → s.pullRequest.state = PullRequestMerged →
-    e.pullRequest.pullRequest.state = PullRequestMerged ∧
+  (e.kind = EventPullRequest → e.pullRequest.own = true →
+    e.pullRequest.pullRequest.state = s.pullRequest.state ∧
       e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
 
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
