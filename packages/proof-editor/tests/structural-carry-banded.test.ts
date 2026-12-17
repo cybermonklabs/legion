@@ -2,8 +2,9 @@
  * The band of the structural carry's alignment (src/structural-carry-alignment.ts): on seeded
  * pseudo-random units and targets whose whole table is within the size bound, `alignTokensBanded`
  * and `alignTokens` give the matches of the whole table as `alignTokens` filled it at 3c9dda41,
- * with the fewest wildcard matches ranked before the replacer's clocks and the fewest matches in
- * other marks after the matches of other clients, kept here as the oracle,
+ * with the fewest wildcard matches ranked before the replacer's clocks, the fewest matches in
+ * other marks after the matches of other clients, and a wildcard matching characters only, kept
+ * here as the oracle,
  * since the band and `alignTokens` now share one scoring step; and how long an element the band
  * aligns within the cell limit of `ALIGNMENT_BOUND`.
  */
@@ -26,6 +27,9 @@ const REPLACER = 4;
 
 /** The marks a token may have, as the planner writes them. */
 const MARKS = [undefined, "{}", '{"strong":{}}'] as const;
+
+/** The key of a hard break, an inline node, as the planner writes it. */
+const BREAK = '<hardbreak {"isInline":false}>';
 
 /** The seeds of the differential row, one case each. */
 const SEEDS = 3_000;
@@ -55,9 +59,12 @@ interface Case {
  * target's characters are the replacer's fresh copies, the unit's own items kept, another
  * writer's fresh characters, ghosts (deleted by the transaction that added them) and wildcards
  * (ghosts that arrived collected). Characters have marks, and a fresh copy sometimes other marks.
+ * Some of the unit's tokens are hard breaks, drawn from a source of their own, so the rest of each
+ * case does not depend on them.
  */
 function caseOf(seed: number): Case {
   const random = randomOf(seed);
+  const breaks = randomOf(seed + 0x5bd1e995);
   const below = (bound: number) => Math.floor(random() * bound);
   const alphabet = ["a", "ab", "abc", "abcd", "abcdefghijklmnopqrstuvwxyz"][below(5)];
   const key = () => alphabet[below(alphabet.length)];
@@ -68,7 +75,9 @@ function caseOf(seed: number): Case {
   const unitToken = (): UnitToken => {
     const own = random() < ownShare;
     const client = own ? PAGE : random() < 0.5 ? WRITER : OTHER;
-    return { client, clock: below(400), key: key(), length: 1, marks: MARKS[below(3)], own };
+    const drawn = key();
+    const token = { client, clock: below(400), length: 1, marks: MARKS[below(3)], own };
+    return { ...token, key: breaks() < 0.1 ? BREAK : drawn };
   };
   for (let at = 0; at < length; at++) unit.push(unitToken());
   const target: TargetToken[] = [];
@@ -156,12 +165,14 @@ const DIAGONAL = 3;
  * strictly outscores, then DIAGONAL where the tokens match and it strictly outscores, ranked by
  * the most matches, then the most of other clients, then the fewest in other marks, then the
  * lowest own clocks, then the fewest matched to a wildcard, then the lowest clocks of the
- * replacer; traced back from the corner.
+ * replacer; traced back from the corner. A wildcard matches a character, never a hard break,
+ * unless `wildcardTakesBreaks`, with which the row finds the cases that rule decides.
  */
 function wholeTable(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
-  replacer: number | undefined
+  replacer: number | undefined,
+  wildcardTakesBreaks = false
 ): number[] {
   const width = target.length + 1;
   const size = (unit.length + 1) * width;
@@ -218,7 +229,8 @@ function wholeTable(
       }
       const token = unit[i - 1];
       const matched = target[j - 1];
-      if (matched.key === WILDCARD || matched.key === token.key) {
+      const wildcard = matched.key === WILDCARD && (wildcardTakesBreaks || token.key !== BREAK);
+      if (wildcard || matched.key === token.key) {
         const c = count[diagonal] + 1;
         const o = others[diagonal] + (token.own ? 0 : 1);
         const otherMarks = matched.key !== WILDCARD && matched.marks !== token.marks;
@@ -270,6 +282,7 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     skewedExact: 0,
     skewedInside: 0,
     wildcard: 0,
+    wildcardBreak: 0,
     otherMarks: 0,
   };
   for (let seed = 1; seed <= SEEDS; seed++) {
@@ -290,6 +303,12 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     if (target.some(({ client, fresh }) => fresh && client === replacer)) kinds.replacerFresh += 1;
     if (target.some(({ key, live }) => !live && key !== WILDCARD)) kinds.ghost += 1;
     if (target.some(({ key }) => key === WILDCARD)) kinds.wildcard += 1;
+    // A hard break the alignment would match to a wildcard if a wildcard took breaks.
+    const breakBesideWildcard =
+      unit.some(({ key }) => key === BREAK) && target.some(({ key }) => key === WILDCARD);
+    if (breakBesideWildcard && !same(wholeTable(unit, target, replacer, true), expected)) {
+      kinds.wildcardBreak += 1;
+    }
     // A unit character with an equal one in the target in its marks and another in other marks,
     // where the marks decide which the alignment takes.
     const marksDecide = unit.some(({ key, marks }) => {
@@ -315,17 +334,18 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
   }
   expect(mismatched).toEqual([]);
   // The seeds hold each kind of token: a repeated character, the page's own beside other
-  // writers', the replacer's fresh characters, ghosts, wildcards, and a character whose marks
-  // decide its counterpart. They hold each kind the band can meet: a side with no token; and with
-  // both sides holding some, a best alignment that leaves exactly the first band's width
-  // unmatched, on the band's edge; one that needs a later band; and lengths more than 8 apart
-  // whose best alignment leaves only their difference unmatched, or more, though less than twice
-  // it.
+  // writers', the replacer's fresh characters, ghosts, wildcards, a hard break whose counterpart
+  // a wildcard would be if it took breaks, and a character whose marks decide its counterpart.
+  // They hold each kind the band can meet: a side with no token; and with both sides holding
+  // some, a best alignment that leaves exactly the first band's width unmatched, on the band's
+  // edge; one that needs a later band; and lengths more than 8 apart whose best alignment leaves
+  // only their difference unmatched, or more, though less than twice it.
   expect(kinds.repeated).toBeGreaterThanOrEqual(1_200);
   expect(kinds.ownAndOther).toBeGreaterThanOrEqual(600);
   expect(kinds.replacerFresh).toBeGreaterThanOrEqual(1_200);
   expect(kinds.ghost).toBeGreaterThanOrEqual(800);
   expect(kinds.wildcard).toBeGreaterThanOrEqual(800);
+  expect(kinds.wildcardBreak).toBeGreaterThanOrEqual(300);
   expect(kinds.otherMarks).toBeGreaterThanOrEqual(1_800);
   expect(kinds.empty).toBeGreaterThanOrEqual(200);
   expect(kinds.edge).toBeGreaterThanOrEqual(400);
