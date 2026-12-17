@@ -43,7 +43,7 @@ const trafficTail = time.Hour
 // rules is every rule a verdict can name, in the order the evaluation applies them. testdata's
 // README describes each.
 var rules = []string{
-	"missing:record", "missing:server-lines", "missing:cycle", "missing:ages", "missing:shared-ages",
+	"missing:record", "missing:server-lines", "missing:cycle", "missing:ages", "missing:activity", "missing:shared-ages",
 	"missing:transaction-ids", "missing:wraparound-vacuums", "missing:write-counts", "missing:search-records",
 	"missing:index-scans", "missing:releases", "missing:statement-times", "missing:plans", "missing:growth",
 	"missing:platform-factor",
@@ -79,6 +79,7 @@ type Reported struct {
 	NotCompleted           []ServerLine     `json:"not_completed"`
 	Freezes                int              `json:"freezes"`
 	OldestRelation         *ServerLine      `json:"oldest_relation"`
+	OldestSnapshot         *ActivityRow     `json:"oldest_snapshot"`
 	SharedCatalogs         ReportedShared   `json:"shared_catalogs"`
 	StatementsInsideWindow int              `json:"statements_inside_window"`
 	DiskGrowthBytes        *int64           `json:"disk_growth_bytes"`
@@ -176,6 +177,7 @@ func (e *evaluation) run() {
 	e.reported.Cycle.DueAt = meta.CycleDueAt
 	e.reported.Cycle.DeadlineAt = meta.CycleDueAt.Add(e.deadline)
 	e.ages()
+	e.activity()
 	e.wraparounds()
 	if r.ServerLines == nil {
 		e.fail("missing:server-lines", "%s is absent", fileServerLines)
@@ -348,6 +350,31 @@ func (e *evaluation) ages() {
 			if bound := earlier.Age + assigned; bound >= ageLimit {
 				e.fail("age-bound", "%s's age between %s and %s is bounded by %d + %d = %d, at or past %d",
 					relation, stamp(earlier.ReadAt), stamp(later.ReadAt), earlier.Age, assigned, bound, int64(ageLimit))
+			}
+		}
+	}
+}
+
+// activity fails a record without a read of legion_read.activity() on each UTC day of the
+// acceptance, and reports the session whose snapshot held the removable cutoff furthest back.
+func (e *evaluation) activity() {
+	r := e.record
+	if r.Activity == nil {
+		e.fail("missing:activity", "%s is absent", fileActivity)
+		return
+	}
+	for day := r.Meta.From.UTC().Truncate(24 * time.Hour); day.Before(r.Meta.CollectedAt); day = day.Add(24 * time.Hour) {
+		if !slices.ContainsFunc(r.Activity.Reads, func(read ActivityRead) bool {
+			return !read.ReadAt.Before(day) && read.ReadAt.Before(day.Add(24*time.Hour))
+		}) {
+			e.fail("missing:activity", "no read of legion_read.activity() on %s", day.Format(time.DateOnly))
+		}
+	}
+	for _, read := range r.Activity.Reads {
+		for _, row := range read.Rows {
+			if row.XminAge != nil && (e.reported.OldestSnapshot == nil || *row.XminAge > *e.reported.OldestSnapshot.XminAge) {
+				oldest := row
+				e.reported.OldestSnapshot = &oldest
 			}
 		}
 	}

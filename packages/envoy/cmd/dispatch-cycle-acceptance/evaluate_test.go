@@ -197,6 +197,7 @@ func TestARecordLackingAReadingFails(t *testing.T) {
 		fileSharedAges:  "missing:shared-ages",
 		fileXIDs:        "missing:transaction-ids",
 		fileWraparounds: "missing:wraparound-vacuums",
+		fileActivity:    "missing:activity",
 		fileWriteCounts: "missing:write-counts",
 		fileSearches:    "missing:search-records",
 		fileIndexScans:  "missing:index-scans",
@@ -226,22 +227,40 @@ func TestARecordLackingAReadingFails(t *testing.T) {
 	}
 }
 
-// TestADayWithoutItsCatalogReadIsMissing: the daily read of ages covers each UTC day of the
-// acceptance; a day with no read is a missing measurement, not a pass.
-func TestADayWithoutItsCatalogReadIsMissing(t *testing.T) {
+// TestADayWithoutItsDailyReadIsMissing: the daily reads of ages and of legion_read.activity()
+// cover each UTC day of the acceptance; a day with no read is a missing measurement, not a pass.
+func TestADayWithoutItsDailyReadIsMissing(t *testing.T) {
 	t.Parallel()
-	record, err := readRecord(recordPass)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := record.Ages.Readings[0].ReadAt.UTC().Truncate(24 * time.Hour)
-	record.Ages.Readings = slices.DeleteFunc(record.Ages.Readings, func(r AgeReading) bool {
-		return r.ReadAt.UTC().Truncate(24 * time.Hour).Equal(first)
+	t.Run("ages", func(t *testing.T) {
+		t.Parallel()
+		record, err := readRecord(recordPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := record.Ages.Readings[0].ReadAt.UTC().Truncate(24 * time.Hour)
+		record.Ages.Readings = slices.DeleteFunc(record.Ages.Readings, func(r AgeReading) bool {
+			return r.ReadAt.UTC().Truncate(24 * time.Hour).Equal(first)
+		})
+		verdict := evaluate(record, deadline)
+		if !slices.Contains(failedRules(verdict), "missing:ages") {
+			t.Fatalf("a record without the catalog read of %s gave %+v; want missing:ages", first.Format(time.DateOnly), verdict.Failures)
+		}
 	})
-	verdict := evaluate(record, deadline)
-	if !slices.Contains(failedRules(verdict), "missing:ages") {
-		t.Fatalf("a record without the catalog read of %s gave %+v; want missing:ages", first.Format(time.DateOnly), verdict.Failures)
-	}
+	t.Run("activity", func(t *testing.T) {
+		t.Parallel()
+		record, err := readRecord(recordPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := record.Activity.Reads[len(record.Activity.Reads)-1].ReadAt.UTC().Truncate(24 * time.Hour)
+		record.Activity.Reads = slices.DeleteFunc(record.Activity.Reads, func(r ActivityRead) bool {
+			return r.ReadAt.UTC().Truncate(24 * time.Hour).Equal(last)
+		})
+		verdict := evaluate(record, deadline)
+		if !slices.Contains(failedRules(verdict), "missing:activity") {
+			t.Fatalf("a record without the read of legion_read.activity() of %s gave %+v; want missing:activity", last.Format(time.DateOnly), verdict.Failures)
+		}
+	})
 }
 
 // TestAStatementMarkedWronglyIsStillCaught: the timing rule reads each statement's text as well as

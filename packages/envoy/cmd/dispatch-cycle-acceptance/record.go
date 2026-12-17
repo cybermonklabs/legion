@@ -21,6 +21,7 @@ const (
 	fileSharedAges  = "shared-ages.json"
 	fileXIDs        = "xids.json"
 	fileWraparounds = "wraparounds.json"
+	fileActivity    = "activity.json"
 	fileWriteCounts = "write-counts.json"
 	fileSearches    = "searches.json"
 	fileIndexScans  = "index-scans.json"
@@ -82,6 +83,30 @@ type XIDs struct {
 	Metric string     `json:"metric"`
 	Action string     `json:"action"`
 	Points []XIDPoint `json:"points"`
+}
+
+// ActivityRow is one session of legion_read.activity(), the read login's view of
+// pg_stat_activity, as the daily read keeps it: who it is, what it is doing, since when, and how
+// far back its snapshot holds the removable cutoff. The query text is not kept.
+type ActivityRow struct {
+	PID         int32      `json:"pid"`
+	Database    string     `json:"database"`
+	User        string     `json:"user"`
+	Application string     `json:"application"`
+	State       string     `json:"state"`
+	XactStart   *time.Time `json:"xact_start"`
+	XminAge     *int64     `json:"xmin_age"`
+}
+
+// ActivityRead is one daily read of legion_read.activity().
+type ActivityRead struct {
+	ReadAt time.Time     `json:"read_at"`
+	Rows   []ActivityRow `json:"rows"`
+}
+
+// Activity is the daily reads of legion_read.activity().
+type Activity struct {
+	Reads []ActivityRead `json:"reads"`
 }
 
 // Wraparound is one automatic vacuum to prevent wraparound that the instance log names.
@@ -291,6 +316,7 @@ type Record struct {
 	SharedAges  *Ages
 	XIDs        *XIDs
 	Wraparounds *Wraparounds
+	Activity    *Activity
 	WriteCounts *WriteCounts
 	Searches    *Searches
 	IndexScans  *IndexScans
@@ -313,7 +339,7 @@ type recordFile struct {
 func (r *Record) files() []recordFile {
 	return []recordFile{
 		{fileMeta, &r.Meta}, {fileAges, &r.Ages}, {fileSharedAges, &r.SharedAges}, {fileXIDs, &r.XIDs},
-		{fileWraparounds, &r.Wraparounds}, {fileWriteCounts, &r.WriteCounts}, {fileSearches, &r.Searches},
+		{fileWraparounds, &r.Wraparounds}, {fileActivity, &r.Activity}, {fileWriteCounts, &r.WriteCounts}, {fileSearches, &r.Searches},
 		{fileIndexScans, &r.IndexScans}, {fileServerLines, &r.ServerLines}, {fileReleases, &r.Releases},
 		{fileStatements, &r.Statements}, {filePlans, &r.Plans}, {fileGrowth, &r.Growth}, {filePlatform, &r.Platform},
 	}

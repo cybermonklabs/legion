@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-cycle-acceptance_lib",
+    srcs = [
+        "alter.go",
+        "collect.go",
+        "evaluate.go",
+        "main.go",
+        "probe.go",
+        "record.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-cycle-acceptance",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/hnswfreeze",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+    ],
+)
+
+go_binary(
+    name = "dispatch-cycle-acceptance",
+    embed = [":dispatch-cycle-acceptance_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-cycle-acceptance_test",
+    srcs = [
+        "alter_test.go",
+        "evaluate_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":dispatch-cycle-acceptance_lib"],
+)
