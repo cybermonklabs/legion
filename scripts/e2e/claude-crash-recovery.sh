@@ -78,7 +78,9 @@ cleanup() {
     git -C "$root" apply -R -- "$applied" || printf 'claude-crash-recovery: could not revert %s; the package keeps the control\n' "$applied" >&2
   fi
   if [[ -n $listener_pid ]]; then
+    # The listener writes its log in the evidence directory until it exits, which is packed next.
     kill "$listener_pid" 2>/dev/null || true
+    wait "$listener_pid" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT

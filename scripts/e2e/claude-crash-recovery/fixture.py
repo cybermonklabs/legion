@@ -2685,6 +2685,19 @@ def refused_fold(c):
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
                          decided_taken=[r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]))
     require(any('takes attempt' in l for l in c.restart_lines()), 'the control did not take D2: ' + repr(c.restart_lines()))
+    c.crash()
+
+    c.restore_journal(durable)
+    c.restore_projects(authentic)
+    c.start(control='hook-removal-decides-nothing')
+    c.last_answer = None
+    refuted(c, 'hook-removal-decides-nothing', "a restart decides nothing on a hook's removal of a Send from Claude Code's queue",
+            "a frame a hook removed, which nothing descends from, gets one safe handoff after the restart", safe_handoff,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
+                         decided=[r for _, r in c.committed('decided', uuid=c.uuid)]))
+    restart = c.restart_lines()
+    require(restart and 'leaves attempt' in restart[0] and 'undecided' in restart[0] and (c.last_answer or {}).get('code') == 'undecided'
+            and not c.committed('decided', uuid=c.uuid), 'the control did not leave D2 undecided: ' + repr(restart) + ' ' + repr(c.last_answer))
 
 
 def refused_fold_identical(c):
@@ -2868,6 +2881,286 @@ def taken_rows(c, at_answer):
             lambda: dict(restart_log=c.restart_lines(), replay_handovers=len(c.appended_handovers()), answer=c.last_answer))
 
 
+class Receipts:
+    """A receipts connection as claude-envoy opens one, reading transcript_unread and rehand lines.
+    It acknowledges each line as the plugin does: a rehand line at once, as the plugin does once it
+    has saved the row, and every other line once read. lines keeps them all."""
+
+    def __init__(self, c, label):
+        self.c, self.lines = c, []
+        self.wire = Wire(c.inbox, dict(kind='receipts', id=label, reads=['transcript_unread', 'rehand']))
+        wait_for(lambda: f'receipts connection {label} opened' in c.stderr(), 'receipts connection registered')
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                line = self.wire.read(3600)
+            except Exception:
+                return
+            self.c.event('receipt', line=line)
+            with LOCK:
+                self.lines.append(line)
+            ack = dict(kind='ack', id=line.get('id'), uuid=line.get('uuid'), of=line.get('kind'))
+            if line.get('kind') == 'refused':
+                ack['count'] = line.get('count')
+            try:
+                self.wire.send(ack)
+            except OSError:
+                return
+
+    def of(self, kind, attempt):
+        with LOCK:
+            return [line for line in self.lines if line.get('kind') == kind and line.get('uuid') == attempt]
+
+
+class Turns:
+    """The bridge's turns watch: the turn the bridge runs, as its inbox reports it."""
+
+    def __init__(self, c):
+        self.turn = None
+        self.wire = Wire(c.inbox, dict(kind='turns', id='fixture-turns'))
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                state = self.wire.read(3600)
+            except Exception:
+                return
+            self.turn = state.get('turn') if state.get('running') else None
+
+
+def stop(c, turn, wait_ms):
+    """Sends a person's Stop of turn, as the plugin writes it, and answers the bridge's answer."""
+    line = dict(kind='stop', id='fixture-stop-' + uuid.uuid4().hex[:8], turn=turn, wait_ms=wait_ms)
+    c.event('stop_request', line=line)
+    wire = Wire(c.inbox, line)
+    try:
+        answer = wire.read(wait_ms / 1000 + 30)
+    finally:
+        wire.close()
+    c.event('stop_answer', answer=answer)
+    return answer
+
+
+def enqueued(c):
+    """The queue-operation enqueue rows of Claude Code's transcript that carry the target's words."""
+    return [r for _, r in c.native_rows() if r.get('type') == 'queue-operation' and r.get('operation') == 'enqueue' and c.token in json.dumps(r)]
+
+
+def stop_native(c):
+    os.kill(c.native['pid'], signal.SIGSTOP)
+    wait_for(lambda: identity(c.native['pid'])['state'] == 'T', 'Claude Code stopped')
+    c.event('native_sigstop', identity=identity(c.native['pid']))
+
+
+def continue_native(c):
+    os.kill(c.native['pid'], signal.SIGCONT)
+    c.event('native_sigcont', identity=identity(c.native['pid']))
+
+
+def own_background_turn(c):
+    """Starts Claude Code's own turn after a background task and holds its first model request at
+    the provider: a frame handed over meanwhile waits in Claude Code's queue."""
+    c.background = True
+    bg = dict(id='bg-' + uuid.uuid4().hex[:8], uuid=str(uuid.uuid4()), content='CF_START_BG')
+    setup(taken(c.answer(c.send(bg))), 'background starter not taken')
+    wait_for(c.idle, 'background starter turn end')
+    c.background = False
+    before = len(c.requests)
+    c.response_gate = threading.Event()
+    return wait_for(lambda: next((r for r in c.requests[before:] if r['body'].get('tools')), None),
+                    "Claude Code's own turn asks its model", 60)
+
+
+def release_provider(c):
+    gate, c.response_gate = c.response_gate, None
+    if gate is not None:
+        gate.set()
+
+
+REOFFER_HOOK = '''import json, os, sys
+event = json.load(sys.stdin)
+prompt = event.get('prompt') or ''
+with open({runs!r}, 'a') as runs:
+    runs.write(json.dumps(dict(prompt=prompt[:300], pid=os.getpid())) + '\\n')
+for name in os.listdir({dir!r}):
+    if name.startswith('refuse-') and name[len('refuse-'):] in prompt:
+        os.unlink(os.path.join({dir!r}, name))
+        sys.stderr.write('CF_REFUSED_BY_HOOK\\n')
+        sys.exit(2)
+'''
+
+
+def install_refusing_hook(c):
+    """A UserPromptSubmit hook of the person's own settings that refuses, once, a prompt holding the
+    words of a file refuse-<words> in its directory, and removes that file."""
+    hooks = c.d / 'hooks'
+    hooks.mkdir()
+    (c.d / 'reoffer-hook.py').write_text(REOFFER_HOOK.format(runs=str(c.d / 'hook-runs.jsonl'), dir=str(hooks)))
+    dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [
+        {'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'reoffer-hook.py'))}]}]}})
+    return hooks
+
+
+def not_taken_first(c, wire, receipts):
+    """The first line's answer where Claude Code showed it left its queue unrun: not taken, or, for a
+    marked line answered undecided first, its refused receipt line. Answers the drop it names."""
+    first = c.answer(wire, 90)
+    if first.get('code') == 'undecided':
+        refused = wait_for(lambda: receipts.of('refused', c.uuid), 'the refused line of the undecided Send', 90)[0]
+        return dict(answer=first, refused=refused, drop=refused.get('drop'))
+    setup(not first.get('ok') and not first.get('code'), 'the first line was not answered not taken: ' + repr(first))
+    return dict(answer=first, drop=first.get('drop'))
+
+
+def sign_hook_block(c, receipts, hooks):
+    """A UserPromptSubmit hook blocks the frame at its own turn's start."""
+    refuse = hooks / ('refuse-' + c.token)
+    refuse.touch()
+    sign = not_taken_first(c, c.send(), receipts)
+    setup(not refuse.exists(), 'the hook did not refuse the frame')
+    return sign
+
+
+def sign_hook_drop(c, receipts, hooks):
+    """The frame waits in Claude Code's queue during its own turn, and a UserPromptSubmit hook drops it
+    at that turn's next fold point: a queue-operation removal, dropped_by_hook, names it."""
+    own_background_turn(c)
+    c.fold_tool = 1
+    refuse = hooks / ('refuse-' + c.token)
+    refuse.touch()
+    wire = c.send()
+    wait_for(c.appended_handovers, "the frame's handover during Claude Code's own turn")
+    wait_for(lambda: enqueued(c), 'Claude Code queues the frame')
+    release_provider(c)
+    sign = not_taken_first(c, wire, receipts)
+    removal = [r for _, r in c.native_rows() if r.get('type') == 'queue-operation' and r.get('operation') == 'remove'
+               and r.get('commandUuid') == c.uuid]
+    setup(removal and removal[0].get('reason') == 'dropped_by_hook', "the transcript holds no hook's removal of the frame: " + json.dumps(removal))
+    wait_for(c.idle, "Claude Code's own turn ends", 60)
+    return dict(sign, removal=removal[0])
+
+
+def sign_stop_cancel(c, receipts, hooks):
+    """The frame waits in Claude Code's queue during its own turn; a Stop's cancel and interrupt reach
+    a Claude Code stopped with SIGSTOP, so the Stop answers not_taken at its bound and gives back
+    what it took; then Claude Code reads the cancel and drops the frame unrun, cancelled true."""
+    own_background_turn(c)
+    turns = Turns(c)
+    wire = c.send()
+    wait_for(c.appended_handovers, "the frame's handover during Claude Code's own turn")
+    wait_for(lambda: enqueued(c), 'Claude Code queues the frame')
+    turn = wait_for(lambda: turns.turn, "the bridge's turn of the frame")
+    stop_native(c)
+    answer = stop(c, turn, 1500)
+    continue_native(c)
+    release_provider(c)
+    setup(answer.get('outcome') == 'not_taken', 'the Stop did not answer not_taken at its bound: ' + repr(answer))
+    cancelled = wait_for(lambda: [l for l in c.stderr().splitlines() if c.uuid in l and 'cancelled true' in l], 'Claude Code drops the frame at the cancel')
+    turns.wire.close()
+    return dict(stop=answer, cancel=cancelled[0], wire=wire)
+
+
+def sign_stop_interrupt(c, receipts, hooks):
+    """An agent's message goes into the stdin of a Claude Code stopped with SIGSTOP, then a Stop's
+    cancel and interrupt; once it continues, the interrupt ends the message's turn before its prompt
+    is checked, or the cancel drops it unrun."""
+    turns = Turns(c)
+    stop_native(c)
+    wire = c.send()
+    wait_for(c.appended_handovers, "the message's handover")
+    turn = wait_for(lambda: turns.turn, "the bridge's turn of the message")
+    answers = []
+    threading.Thread(target=lambda: answers.append(stop(c, turn, 4000)), daemon=True).start()
+    wait_for(lambda: 'stop fixture-stop-' in c.stderr() or answers, 'the Stop reaches the bridge', 10)
+    time.sleep(0.5)
+    continue_native(c)
+    sign = not_taken_first(c, wire, receipts)
+    wait_for(lambda: answers, 'the Stop answer', 30)
+    turns.wire.close()
+    return dict(sign, stop=answers[0])
+
+
+def reoffered_once(c, receipts, sign, redeliver):
+    """The claim of every reoffer- row: after Claude Code's sign that the frame left its queue unrun,
+    the frame goes to it once more under a row id of the bridge's own, after its client acknowledged
+    that row where the line is marked, and runs once, under that row; its take keeps the attempt's own
+    id and uuid, and the frame's own uuid is never written to that Claude Code again. redeliver is
+    whether Envoy delivers the line again, as after a not-taken answer, or the bridge gives it back."""
+    wire = c.send() if redeliver else sign.pop('wire')
+    try:
+        wait_for(lambda: len(c.appended_handovers()) >= 2, 'the frame handed over once more', 60)
+    except TimeoutError:
+        raise AssertionError('the frame was not handed over once more after the sign: ' + json.dumps(sign, default=str)) from None
+    first, again = c.appended_handovers()[:2]
+    first_uuid = json.loads(base64.b64decode(first['line']))['uuid']
+    again_uuid = json.loads(base64.b64decode(again['line']))['uuid']
+    require(first_uuid == c.uuid and not first.get('row_uuid'), 'the first handover was not under the attempt uuid: ' + first_uuid)
+    row = again.get('row_uuid')
+    require(row and row != c.uuid and again_uuid == row, f'the frame went again under {again_uuid}, not under a row id of the bridge own')
+    try:
+        answer = c.answer(wire, 90)
+    except (socket.timeout, TimeoutError):
+        raise AssertionError('the frame handed over again was never answered') from None
+    c.last_answer = answer
+    require(taken(answer) and answer.get('id') == c.frame['id'], 'the frame handed over again was not answered taken: ' + repr(answer))
+    if c.frame.get('take_receipts'):
+        rehand = receipts.of('rehand', c.uuid)
+        require(rehand and rehand[0].get('row_uuid') == row, 'no rehand line announced the row: ' + json.dumps(rehand))
+        if not answer.get('ok'):
+            wait_for(lambda: receipts.of('settled', c.uuid), 'the settled line of the take', 60)
+    else:
+        require(answer.get('row_uuid') == row, 'the take does not name the row: ' + repr(answer))
+    wait_for(c.idle, "the frame's turn ends", 90)
+    rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') in (c.uuid, row)]
+    require([r['uuid'] for r in rows] == [row] and c.token in json.dumps(rows[0].get('message')),
+            'the transcript does not hold one row of the frame under the row id alone: ' + json.dumps([r.get('uuid') for r in rows]))
+    # A hook's block notice may quote the words in another block; the frame's message is its own text block.
+    counts = [user_texts(r['body']).count(c.frame['content']) for r in c.requests if r['generation'] == c.gen]
+    require(counts and max(counts) == 1, f'a model request holds the frame {max(counts or [0])} times, not once')
+    require(len(c.appended_handovers()) == 2, f'the frame was handed over {len(c.appended_handovers())} times, not twice')
+    return dict(sign={k: v for k, v in sign.items() if k != 'wire'}, row=row, answer=answer, settled=receipts.of('settled', c.uuid),
+                handover_seqs=[first['seq'], again['seq']])
+
+
+REOFFER_SIGNS = {
+    'hook-block': (sign_hook_block, True, True),
+    'hook-drop': (sign_hook_drop, True, True),
+    'stop-cancel': (sign_stop_cancel, True, False),
+    'stop-interrupt': (sign_stop_interrupt, False, True),
+}
+REOFFER_REPEATS = 3
+
+
+def reoffer(c, kind):
+    """reoffer-<kind>: on real Claude Code, a sign that the frame left Claude Code's queue unrun, three
+    times in one session; each time the frame runs once more under a row id of the bridge's own and
+    never again under its own uuid. Then the same under rehand-same-uuid, which writes the frame again
+    under the uuid Claude Code read."""
+    make_sign, marked, redeliver = REOFFER_SIGNS[kind]
+    hooks = install_refusing_hook(c)
+    c.prepare()
+    receipts = Receipts(c, 'fixture-reoffer')
+    repeats = []
+    for _ in range(REOFFER_REPEATS):
+        c.new_attempt(marked=marked, rehand=marked)
+        sign = make_sign(c, receipts, hooks)
+        repeats.append(dict(attempt=c.uuid, **reoffered_once(c, receipts, sign, redeliver)))
+    c.fact(repeats=repeats)
+    c.crash()
+    c.start(control='rehand-same-uuid')
+    receipts = Receipts(c, 'fixture-reoffer-control')
+    c.new_attempt(marked=marked, rehand=marked)
+    sign = make_sign(c, receipts, hooks)
+    c.last_answer = None
+    refuted(c, 'rehand-same-uuid', 'the bridge writes a frame Claude Code dropped again under the uuid it read',
+            'the frame runs once more under a row id of its own', lambda: reoffered_once(c, receipts, sign, redeliver),
+            lambda: dict(sign={k: v for k, v in sign.items() if k != 'wire'}, answer=c.last_answer, handovers=len(c.appended_handovers()),
+                         own_rows=len(c.own_rows())))
+
+
 ROWS = {
     'healthy-replay': healthy,
     'unread-own': unread,
@@ -2900,6 +3193,10 @@ ROWS = {
     'aux-first': aux_first,
     'taken-before-answer': lambda c: taken_rows(c, at_answer=False),
     'taken-at-answer': lambda c: taken_rows(c, at_answer=True),
+    'reoffer-hook-block': lambda c: reoffer(c, 'hook-block'),
+    'reoffer-hook-drop': lambda c: reoffer(c, 'hook-drop'),
+    'reoffer-stop-cancel': lambda c: reoffer(c, 'stop-cancel'),
+    'reoffer-stop-interrupt': lambda c: reoffer(c, 'stop-interrupt'),
 }
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
@@ -2925,10 +3222,14 @@ CONTROLS = {
     'auxiliary-me': ('auxiliary-counted',),
     'auxiliary-oauth': ('auxiliary-counted',),
     'auxiliary-rewrite': ('first-response-kept',),
-    'refused-fold': ('output-takes',),
+    'refused-fold': ('output-takes', 'hook-removal-decides-nothing'),
     'abandoned-response-fresh': ('false-take-absent-context',),
     'taken-before-answer': ('answer-before-take',),
     'taken-at-answer': ('answer-before-take@seam',),
+    'reoffer-hook-block': ('rehand-same-uuid',),
+    'reoffer-hook-drop': ('rehand-same-uuid',),
+    'reoffer-stop-cancel': ('rehand-same-uuid',),
+    'reoffer-stop-interrupt': ('rehand-same-uuid',),
 }
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
