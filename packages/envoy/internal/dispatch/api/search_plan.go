@@ -101,9 +101,10 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		scan, plan.Statement, plan.Shape = searchKeywordScan, statements.keyword, searchShapeKeyword
 		plan.Arguments = searchQueryArguments(ctx, parameters)
 	} else {
-		// A search of every project, narrowed by no filter, reads no fill progress (runMeaningSearch).
+		// A search of every project, narrowed by no filter, reads no fill progress (runMeaningSearch),
+		// and with no residency walks no graph: it runs the set's own meaning forms.
 		scan = searchMeaningScan
-		plan.Statement, plan.Shape = meaningStatementFor(statements, "", false, false)
+		plan.Statement, plan.Shape = meaningStatementFor(&statements.searchMeaningForms, "", false, false)
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
 	}
 	// A search of the present's settings: its scan's, then its BM25 read's, after its bound
