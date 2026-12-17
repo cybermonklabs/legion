@@ -967,8 +967,10 @@ type searchStatements struct {
 	bm25ReadSeveral      [searchBM25Paths]string
 	bm25ReadUntil        [searchBM25Paths]string
 	bm25ReadSeveralUntil [searchBM25Paths]string
-	// bm25ReadNames says the generated reads use the optional name-query argument.
-	bm25ReadNames bool
+	// bm25ReadNames says whether the reads of each path bind the optional name-query argument
+	// (searchBM25ReadSQL's names), one flag a path: the wide read scans a kind whose own index is
+	// missing and the narrow read does not, so one search's two paths can differ.
+	bm25ReadNames [searchBM25Paths]bool
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -1035,7 +1037,7 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path)
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path)
 		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path)
 		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path)
 		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path)
@@ -3156,7 +3158,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
+		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3240,7 +3242,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
+		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}

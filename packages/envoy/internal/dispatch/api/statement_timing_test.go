@@ -255,7 +255,8 @@ func TestStatementTimings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %q: %v", afterParameters.text, err)
 	}
-	read := benchtime.Statement{SQL: bm25ReadOf(afterParameters), Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames),
+	afterRead, afterPath := bm25ReadOf(t, database, afterParameters)
+	read := benchtime.Statement{SQL: afterRead, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames[afterPath]),
 		Setup: []string{searchBM25ReadPlanSettings}}
 	readReset := []string{searchBM25ReadPlanReset}
 	runner.PairSeries(t, "searchQuery, keywords only",

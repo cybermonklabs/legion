@@ -920,8 +920,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			sets, len(texts), want)
 	}
 	// reads names every set's bm25 read on each path, set 0's for searchNoKind too, whose read is
-	// set 0's text. A search of every project reads wide and one of the fixture's project, which
-	// holds fewer items than searchBM25WideItems, narrow (searchBM25PathFor).
+	// set 0's text. A search of every project that names no other narrowing reads wide, and one
+	// narrowed by an author reads narrow, as does one of the fixture's project, which has no share:
+	// the test database's search_items has no statistics (searchBM25PathFor).
 	reads := map[string]string{}
 	for set := range searchKinds(sets) {
 		for path := range searchBM25Paths {
@@ -977,7 +978,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		{"meaning, one project with the fill done", over("/api/v1/search",
 			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, wide, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, narrow, false},
 		{"keyword, any word", over("/api/v1/search/results",
 			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"meaning, any word", over("/api/v1/search",
@@ -995,7 +996,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, wide, false},
 				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, wide, false},
 				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, narrow, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, wide, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, narrow, false},
 			)
 			continue
 		}
@@ -1013,7 +1014,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			searchShape{name + ", meaning, one project with the fill done",
 				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, wide, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, narrow, false},
 		)
 	}
 

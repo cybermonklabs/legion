@@ -56,8 +56,8 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, documen
 		statement = rankedTitleScansAlone(t, statement, parameters)
 	}
 	without := bm25ReadWithoutOwnerFilter(t, statement)
-	control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
-	got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)
+	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
+	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
 	for _, kind := range kinds {
 		private := map[string]bool{}
 		for _, item := range f.items["VAULT"] {
@@ -114,19 +114,21 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
 				parameters := searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
 				statement := parameters.kinds.statements().bm25Read[path]
-				requirePublicCommentKept(t, ctx, f, statement, parameters, publicComment)
+				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
 			})
 		}
 	}
 }
 
-// requirePublicCommentKept is one row of TestBM25PrivateCrowdTakesNoCandidatePlace: statement
-// without its owner filter loses publicComment to the private crowd, and with it keeps it.
-func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, parameters searchParameters, publicComment string) {
+// requirePublicCommentKept is one row of TestBM25PrivateCrowdTakesNoCandidatePlace: statement, a
+// read on path, without its owner filter loses publicComment to the private crowd, and with it
+// keeps it.
+func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, path searchBM25Path,
+	parameters searchParameters, publicComment string) {
 	t.Helper()
 	without := bm25ReadWithoutOwnerFilter(t, statement)
-	control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
-	got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)
+	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
+	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
 	contains := func(read searchBM25Read) bool {
 		for i, id := range read.ids {
 			if read.lists[i] == searchListKeyword && read.kinds[i] == "comment" && id == publicComment {

@@ -53,7 +53,8 @@ const (
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
 	searchStepEmbed = "embed"
-	// searchStepBM25Read is the candidate scoring read before the page statement.
+	// searchStepBM25Read is the candidate scoring read before the page statement, which names the
+	// path the read took (searchStep.Path).
 	searchStepBM25Read = "bm25_read"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
@@ -153,11 +154,17 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 // searchStep is one step of a search as its record lists it: its name (searchStepKeys and the
-// rest), how long it took in microseconds, and its outcome (searchOutcomeOK and the rest).
+// rest), how long it took in microseconds, its outcome (searchOutcomeOK and the rest), and for the
+// bm25_read step the path its read took.
 type searchStep struct {
 	Name    string `json:"name"`
 	US      int64  `json:"us"`
 	Outcome string `json:"outcome"`
+	// Path is the path the bm25_read step's read took, wide or narrow (searchBM25Path.String),
+	// which says which index each kind's candidates came from and how they were scored
+	// (searchBM25PathFor). Every other step, and a read that failed before it chose its path,
+	// leaves it out.
+	Path string `json:"path,omitempty"`
 }
 
 // searchRecordFilters is what a search narrowed by, as its record's filters hold it, each left
@@ -364,15 +371,17 @@ func (t *searchTrace) startBM25() searchStepClock {
 	return t.start(searchStepBM25Read)
 }
 
-// finishBM25 records the candidate read. Where the read answered, it moves the statement's start
+// finishBM25 records the candidate read, with path, the name of the path it took
+// (searchBM25Read.path), on its step. Where the read answered, it moves the statement's start
 // later by the read's recorded time, so the statement step is its whole time less the read's and
 // the two steps add up to the time the statement step spanned. Where the read failed, the page
 // statement never runs, and the statement step is dropped.
-func (c searchStepClock) finishBM25(ctx context.Context, err error) {
+func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
 	if c.trace == nil {
 		return
 	}
 	us := c.end(searchOutcome(ctx, err))
+	c.trace.steps[len(c.trace.steps)-1].Path = path
 	if err != nil {
 		c.trace.statement = searchStepClock{}
 		return
