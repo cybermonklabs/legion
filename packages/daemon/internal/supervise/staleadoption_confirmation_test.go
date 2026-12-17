@@ -40,11 +40,12 @@ import (
 //     from the take-back guard).
 //   - With a clean result of an earlier prompt already in hand while the later send's adoption
 //     runs, confirmationInDoubt is false: leftEdits keeps the confirmation and moves both ToldBy
-//     and ranTask to the new id. Subtest 5 verifies that the served task retires at the turn's end
-//     without being sent again, that the next task names only the stale commit, and that a false
-//     death before the turn's end still reads the earlier launch's end as told by the prompt that
-//     ran (negative controls: leftEdits dropping && m.confirmationInDoubt() from the take-back
-//     guard, and leftEdits without moving ranTask from the old id to the new id).
+//     and ranTask to the new id. The result answered the later send as well (sending.resulted), so
+//     that send writes no prompt (answeredBeforePrompt). Subtest 5 verifies that the served task
+//     retires at the turn's end without being sent again, that the next task names only the stale
+//     commit, and that a false death before the turn's end still reads the earlier launch's end as
+//     told by the prompt that ran (negative controls: leftEdits dropping && m.confirmationInDoubt()
+//     from the take-back guard, and leftEdits without moving ranTask from the old id to the new id).
 //   - With an earlier stale adoption's commit still untold, a foreign turn that starts during a
 //     second stale adoption confirms the task and marks that earlier LeftEdits told under the
 //     pending id. Because leftEdits runs its take-back and untelling before LeftEdits.with joins
@@ -447,13 +448,15 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 		if stored, ok := h.store.delivery(testToken); ok {
 			t.Fatalf("after the proved turn ended, store still holds delivery %+v, want none", stored)
 		}
-		h.wantPrompts(2) // prompt 1 and the in-flight send whose adoption ran; nothing sent again at turn end
+		// Prompt 1 alone: its clean result answered the in-flight send, which writes no prompt
+		// (answeredBeforePrompt), and nothing is sent again at turn end.
+		h.wantPrompts(1)
 		h.wantEndedTold(true, thirdID, "after the served task retired")
 		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the served task retired")
 
 		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
 		wantNext := nextTask + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
-		if got := h.wantPrompts(3)[2]; got.Message != wantNext {
+		if got := h.wantPrompts(2)[1]; got.Message != wantNext {
 			t.Fatalf("the next task was sent as %q, want\n%q", got.Message, wantNext)
 		}
 
@@ -466,7 +469,7 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 		h2.wantEndedTold(true, thirdID2, "after the false death's running read restored the earlier end")
 		h2.mustQuiet(StreamTurnEnd{Claim: testToken})
 		wantResend := sentAgainTask + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
-		if got := h2.wantPrompts(3)[2]; got.Message != wantResend {
+		if got := h2.wantPrompts(2)[1]; got.Message != wantResend {
 			t.Fatalf("after the false death and running read the task was sent as %q, want\n%q", got.Message, wantResend)
 		}
 	})
@@ -823,6 +826,9 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 			// next reaches the next prompt that runs, which names the commits named.
 			next  func(t *testing.T, h *harness, c cell) fake.Prompt
 			named []string
+			// answered is whether an answer of the task reached the moving send before its prompt
+			// was written, so that send writes none (answeredBeforePrompt).
+			answered bool
 		}{
 			{
 				name: "moves, turn during the adoption; the write lands", moves: true, write: lands,
@@ -869,7 +875,7 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 					return c
 				},
 				joined: []string{laterEditsCommit}, ended: endedByPending, confirmed: true,
-				next: turnEndsThenNextTask, named: []string{laterEditsCommit},
+				next: turnEndsThenNextTask, named: []string{laterEditsCommit}, answered: true,
 			},
 			{
 				name: "moves, untold", moves: true, write: lands,
@@ -1102,7 +1108,7 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 				}
 				prompts := h.prompts()
 				switch {
-				case row.moves && row.write != refused:
+				case row.moves && row.write != refused && !row.answered:
 					if len(prompts) != sent+1 || prompts[sent].DeliveryID != mem.Pending.ID || !strings.HasSuffix(prompts[sent].Message, staleEditsSentence(row.joined)) {
 						t.Fatalf("after the join the agent was sent %+v, want one more prompt under %s naming %v", prompts[sent:], mem.Pending.ID, row.joined)
 					}

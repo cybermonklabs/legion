@@ -41,6 +41,7 @@ var allowedPrivateTypes = map[string]string{
 	"*" + daemonModule + "internal/wakepace.keptToken": "a kept token is a runtime pacing handle",
 	"*" + daemonModule + "internal/wakepace.Pacer":     "a pacer is a runtime pacing handle",
 	"*" + daemonModule + "internal/supervise.Machine":  "the holder is a runtime machine identity, not stored text",
+	"*" + daemonModule + "internal/supervise.sending":  "a send's record in its machine's memory, which the send's own goroutine hands back with its outcome, not stored text",
 }
 
 type textWalker struct {

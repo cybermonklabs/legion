@@ -840,7 +840,7 @@ func (r *adoptionDeliveryLive) appIdentity(role claim.Role) appauth.GitIdentity 
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	lease, err := idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}.Token(context.Background(), app, "")
+	lease, err := idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}.Token(context.Background(), app, "", []string{"legion"})
 	if err != nil {
 		r.t.Fatalf("mint the %s App's lease: %v", app, err)
 	}

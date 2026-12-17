@@ -3930,12 +3930,15 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 // for the issue's architect (answeredFailure). read says whether the agent may have read it: a
 // result that ran no turn may have been, and a refusal never was. why is the far side's text. The
 // caller has already dropped from the task's outstanding prompts the one its answer names
-// (Machine.outstanding).
+// (Machine.outstanding). A confirmation the take-back clears was a turn's that is not the task's,
+// so that turn's end names no delivery (disownTurn), as after promptFailed.
 func (m *Machine) promptAnswered(ctx context.Context, read bool, why string) error {
 	p := m.claim.Pending
 	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
 	// The take-back's write carries the record, since the delivery it writes is this one.
-	return errors.Join(m.takeBackPending(ctx, read), m.answeredFailure(ctx, p.LastSendError))
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	return errors.Join(err, m.answeredFailure(ctx, p.LastSendError))
 }
 
 // failedSend records one more send of the task that came to nothing without reaching a turn, at

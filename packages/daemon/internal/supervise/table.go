@@ -2565,9 +2565,12 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	}
 	// The agent is in a turn this prompt did not start, so it never read this prompt: the delivery
 	// goes back to waiting, unread unless an earlier prompt of the task is the turn's, and nothing
-	// the worker reports from a turn of its own belongs to it. The turn is the agent's word
+	// the worker reports from a turn of its own belongs to it, so a turn whose start took the task
+	// for this prompt's names no delivery at its end (disownTurn). The turn is the agent's word
 	// whatever became of the take-back's write, so the record is made either way.
-	return errors.Join(m.takeBackPending(ctx, taskUnread), m.recordBusyTurn(ctx), m.answeredLive(ctx))
+	err := m.takeBackPending(ctx, taskUnread)
+	m.disownTurn()
+	return errors.Join(err, m.recordBusyTurn(ctx), m.answeredLive(ctx))
 }
 
 // recordBusyTurn records a ready or idle claim working on the agent's busy answer to a prompt of
@@ -3260,7 +3263,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			m.log.Warn("supervise: Oh My Pi ran no turn for the prompt; it is in a turn of its own, whose end sends the task again",
 				"delivery", r.DeliveryID, "error", r.Error)
 		}
-		return errors.Join(m.takeBackPending(ctx, taskUnread), m.recordBusyTurn(ctx), m.answeredLive(ctx))
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return errors.Join(err, m.recordBusyTurn(ctx), m.answeredLive(ctx))
 	}
 	prompt, acknowledged := m.awaited(r.DeliveryID)
 	ran, carried := prompt.news, prompt.carried
