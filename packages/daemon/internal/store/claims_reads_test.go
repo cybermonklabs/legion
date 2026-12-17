@@ -62,7 +62,9 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 		}
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion {
+		// The shown-claims indexes read issues.linger_until, which lingerAndPromotionDeletedVersion
+		// drops, so that migration waits for them, as it does on every database it reaches.
+		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion || migration.Version == lingerAndPromotionDeletedVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -74,7 +76,8 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 
 // migrateClaimsAtHead builds the head's schema from beforeClaimsReadIndexes' schema or the merge
 // base's: it applies claims_reads and the shown-claims indexes where missing, then
-// claims_without_deduplication and the online indexes (Store.BuildClaimIndexes).
+// claims_without_deduplication, the linger's deletion and the online indexes
+// (Store.BuildClaimIndexes).
 func migrateClaimsAtHead(t *testing.T, st *Store) {
 	t.Helper()
 	migrateThrough(t, st, shownClaimsVersion)
@@ -83,7 +86,7 @@ func migrateClaimsAtHead(t *testing.T, st *Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsWithoutDeduplicationVersion {
+		if migration.Version == claimsWithoutDeduplicationVersion || migration.Version == lingerAndPromotionDeletedVersion {
 			if _, err := st.apply(context.Background(), migration); err != nil {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}
