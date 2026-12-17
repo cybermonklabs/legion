@@ -1758,6 +1758,25 @@ push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
 pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
+# pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
+# reader can compare the branch's head with it.
+pin_commit() {
+  rm -rf "$pp/tmp" && mkdir "$pp/tmp"
+  set +e
+  out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA TMPDIR="$pp/tmp" "$release_push" pin-commit "$@" 2>&1)
+  rc=$?
+  set -e
+  left=$(find "$pp/tmp" -mindepth 1 | wc -l)
+}
+pin_commit legion-envoy-v9.9.9
+check "pin-commit: exits 0 printing the commit push-pin pushed for the release, leaving nothing in TMPDIR" \
+  "$(is "$rc|$out|$left" "0|$pinned|0")"
+pin_commit legion-envoy-v0.0.0
+check "pin-commit: a tag the clone lacks: exits non-zero with an ::error:: naming it" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: this clone has no tag legion-envoy-v0.0.0' || echo false)"
+pin_commit legion-envoy-v9.9.9 extra
+check "pin-commit: a second argument: exits non-zero with its usage" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
 push_pin legion-envoy-v0.0.0
 check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
@@ -1773,6 +1792,9 @@ git -C "$pp/a" tag legion-envoy-v9.9.11
 deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
 check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
+pin_commit legion-envoy-v9.9.11
+check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: .*gives PREVIOUS_RELEASE_COMMIT no single commit' || echo false)"
 push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
 check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
@@ -3565,4 +3587,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

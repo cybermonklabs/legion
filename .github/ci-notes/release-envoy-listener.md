@@ -478,10 +478,16 @@ every release nobody merged in time, and the pull requests from them would confl
 other. INFRA's controller opens or updates the one pull request from release-pin (INFRA-7803's
 spec, "Who moves the pins"); no workflow opens it, because GitHub starts no workflow run for a pull
 request opened with GITHUB_TOKEN, so such a pull request could never pass its own checks. The
-commit is written with the release commit's own dates and a fixed author, so the commit for a
-release is one value a reader can check the branch against, and a refused push is an ::error::
-naming the head the branch holds instead. The title's type is `ci`, which release-bump.sh does not
-count, so merging that pull request cuts no release of its own.
+commit is written with the release commit's own dates, a fixed author and no signature, so the
+commit for a release is one value, which `release-push.sh pin-commit <tag>` prints with no key, and
+a refused push is an ::error:: naming the head the branch holds instead. The title's type is `ci`,
+which release-bump.sh does not count, so merging that pull request cuts no release of its own.
+
+No ruleset protects release-pin, so anyone with push access can move it between releases. The
+rule for whoever opens or updates the release-pin pull request: do so only when release-pin's head
+equals `release-push.sh pin-commit <the newest legion-envoy-v* tag>` (the first of `git tag --list
+'legion-envoy-v*' --sort=-v:refname`), run in a clone that holds the tags; otherwise report the
+head and leave the pull request alone.
 
 The pin push shares the one step that holds the deploy key, so it adds no step with a credential.
 check-release-credentials.sh rule 1 names it beside push-tag as a push that step may make, and
