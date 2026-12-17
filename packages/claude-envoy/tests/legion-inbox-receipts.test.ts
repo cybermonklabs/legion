@@ -9,6 +9,7 @@ import type { ChannelHold, ChannelNotificationOutcome } from "../src/envoy-chann
 import {
   createInboxNotifier,
   InboxGiveUpError,
+  type InboxHeldLines,
   type InboxHold,
   type InboxReceiptsHost,
   type InboxTakenReport,
@@ -104,24 +105,29 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
   return outcome
 }
 
-/** A receipts host that records each list of holds the notifier saves, each hold whose take it is
- *  asked to save, each row a take names beside its line's own, each hold no frame holds that it
- *  reports settled or refused, each hold a `transcript_unread` line names, with the take report the
- *  line carries, and each hold whose handoff it is asked to record. `saveTake`, `save` and
- *  `handedOver` answer when a take, a list of holds and a handoff record are saved. */
+/** A receipts host that records each list of holds the notifier saves, with the held lines saved
+ *  beside it, each hold whose take it is asked to save, each row a take names beside its line's
+ *  own, each hold no frame holds that it reports settled or refused, each hold a
+ *  `transcript_unread` line names, with the take report the line carries, and each hold whose
+ *  handoff it is asked to record. `saveTake`, `save` and `handedOver` answer when a take, a list
+ *  of holds and a handoff record are saved; `savedHeld` is the held lines the saved turn state
+ *  gives. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
   {
     saveTake = async () => undefined,
     save = async () => undefined,
     handedOver = async () => undefined,
+    savedHeld,
   }: {
     readonly saveTake?: (hold: InboxHold) => Promise<void>
     readonly save?: () => Promise<void>
     readonly handedOver?: (hold: InboxHold) => Promise<void>
+    readonly savedHeld?: InboxHeldLines
   } = {},
 ) {
   const saves: (readonly InboxHold[])[] = []
+  const heldSaves: (InboxHeldLines | undefined)[] = []
   const takes: InboxHold[] = []
   const rows: [InboxHold, string][] = []
   const settles: InboxHold[] = []
@@ -130,8 +136,10 @@ function recordingHost(
   const handoffs: InboxHold[] = []
   const host: InboxReceiptsHost = {
     saved,
-    save: (holds) => {
+    savedHeld,
+    save: (holds, held) => {
       saves.push(holds)
+      heldSaves.push(held)
       return save()
     },
     saveTake: (hold) => {
@@ -155,7 +163,7 @@ function recordingHost(
       return handedOver(hold)
     },
   }
-  return { host, saves, takes, rows, settles, refusals, unreads, handoffs }
+  return { host, saves, heldSaves, takes, rows, settles, refusals, unreads, handoffs }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
@@ -729,4 +737,115 @@ test("a transcript_unread line hands the host the bridge's report of the take it
     [["evt-taken", "uuid-taken"], "no row", taken],
     [["evt-unread", "uuid-unread"], "no row", undefined],
   ])
+})
+
+// The bridge's hold of this session's lines runs from the first line it holds unanswered to the end
+// of the last one, and its start goes to the turn state with the held lines. A person's Send the
+// bridge answered taken is watched, and holds nothing. Once no line is held the span ends, though a
+// watch remains: the gap until the next hold is held by none, and the span that ended still covers
+// what it covered.
+test("the bridge's hold of this session's lines runs from the first line it holds to the end of the last, is saved with them, and a watched Send is none", async () => {
+  const answers: Record<string, object> = {
+    "evt-undecided": { ok: false, code: "undecided", error: "undecided" },
+    "evt-unrecorded": {
+      ok: false,
+      code: "frame_unrecorded",
+      error: "the journal cannot be opened",
+    },
+    "evt-later": { ok: false, code: "undecided", error: "undecided" },
+    "evt-send": { ok: true },
+  }
+  const inbox = await bridge(({ id }) => {
+    const answer = answers[id]
+    return answer === undefined ? undefined : { id, ...answer }
+  })
+  let clock = 1_000
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, {
+    signal: inbox.signal,
+    now: () => clock,
+  })
+  const { host, heldSaves } = recordingHost()
+  notifier.receipts?.bind(host)
+  expect(notifier.receipts?.heldThrough(1_000, 1_000)).toBe(false)
+
+  const undecided = held(await notifier.notification({ content: "a", eventId: "evt-undecided" }))
+  clock = 2_000
+  const unrecorded = held(await notifier.notification({ content: "b", eventId: "evt-unrecorded" }))
+  const uuidOf = (id: string) => inbox.deliveries(id)[0]?.uuid ?? ""
+  expect(notifier.receipts?.heldThrough(1_000, 2_000)).toBe(true)
+  expect(notifier.receipts?.heldThrough(999, 2_000)).toBe(false)
+  expect(heldSaves.at(-1)).toEqual({
+    since: 1_000,
+    lines: [
+      ["evt-undecided", uuidOf("evt-undecided")],
+      ["evt-unrecorded", uuidOf("evt-unrecorded")],
+    ],
+  })
+
+  clock = 2_500
+  expect(
+    await notifier.notification({
+      content: "the person's words",
+      eventId: "evt-send",
+      messageId: SEND.messageId,
+      nativeAttempt: SEND,
+    }),
+  ).toBe("taken")
+  expect(notifier.receipts?.heldThrough(1_000, 2_500)).toBe(true)
+  expect(heldSaves.at(-1)?.lines.map(([id]) => id)).toEqual(["evt-undecided", "evt-unrecorded"])
+
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  clock = 3_000
+  send(receipts, { kind: "settled", id: "evt-undecided", uuid: uuidOf("evt-undecided") })
+  await settled("the undecided line's take", undecided.decided)
+  expect(notifier.receipts?.heldThrough(1_000, 3_000)).toBe(true)
+  send(receipts, { kind: "settled", id: "evt-unrecorded", uuid: uuidOf("evt-unrecorded") })
+  await settled("the unrecorded line's take", unrecorded.decided)
+  clock = 4_000
+  expect(notifier.receipts?.heldThrough(1_000, 3_000)).toBe(true)
+  expect(notifier.receipts?.heldThrough(1_000, 4_000)).toBe(false)
+  expect(heldSaves.at(-1)).toBeUndefined()
+
+  clock = 5_000
+  held(await notifier.notification({ content: "c", eventId: "evt-later" }))
+  expect(notifier.receipts?.heldThrough(5_000, 5_000)).toBe(true)
+  expect(notifier.receipts?.heldThrough(3_000, 5_000)).toBe(false)
+  expect(notifier.receipts?.heldThrough(1_000, 3_000)).toBe(true)
+})
+
+// A restarted plugin restores its saved holds: those its record shows held keep the span's saved
+// start through the restart, and a restored watch is no hold. Once the last held line ends, the
+// span ends, whatever watch remains.
+test("a restarted plugin keeps the span its saved record gives for the lines it restores as held, and a restored watch holds none", async () => {
+  const inbox = await bridge(() => undefined)
+  let clock = 9_000
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, {
+    signal: inbox.signal,
+    now: () => clock,
+  })
+  const { host } = recordingHost(
+    [
+      ["evt-held", "uuid-held"],
+      ["evt-watched", "uuid-watched"],
+    ],
+    { savedHeld: { since: 100, lines: [["evt-held", "uuid-held"]] } },
+  )
+  notifier.receipts?.bind(host)
+  expect(notifier.receipts?.heldThrough(100, 9_000)).toBe(true)
+  expect(notifier.receipts?.heldThrough(99, 9_000)).toBe(false)
+  const receipts = await until("the reopened receipts connection", () => inbox.receipts[0])
+  clock = 9_500
+  send(receipts, { kind: "settled", id: "evt-held", uuid: "uuid-held" })
+  await until("the acknowledgement", () => inbox.acks().length === 1)
+  clock = 10_000
+  expect(notifier.receipts?.heldThrough(100, 9_500)).toBe(true)
+  expect(notifier.receipts?.heldThrough(100, 10_000)).toBe(false)
+
+  const watched = await bridge(() => undefined)
+  const restarted = createInboxNotifier(watched.path, watched.path, watched.path, {
+    signal: watched.signal,
+    now: () => 9_000,
+  })
+  restarted.receipts?.bind(recordingHost([["evt-watched", "uuid-watched"]]).host)
+  expect(restarted.receipts?.heldThrough(0, 9_000)).toBe(false)
 })

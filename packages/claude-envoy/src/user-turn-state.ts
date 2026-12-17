@@ -59,7 +59,10 @@
 //     reply, or this session posts the Stop's error reply (`confirmRefusal`).
 //   - the deliveries the Legion bridge holds for this session whose `settled` or `refused` line a
 //     receipts connection still waits for (`InboxHold`, `./legion-inbox`), so a restarted server
-//     opens that connection again by itself.
+//     opens that connection again by itself; and the lines among them the bridge holds unanswered,
+//     with since when one has been held without a break (`inbox_held`), so a restarted server's
+//     late accept of a frame that waited that whole span still says so
+//     (`InboxReceipts.heldThrough`).
 //   - the reservations accepted on a Legion bridge that takes receipts, or restored beside one
 //     (`leaveRowSyncToBridge`), whose bridge has not yet
 //     reported its durable take of their line (`take_pending`): their native write is recorded as
@@ -102,7 +105,7 @@ import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
-import type { InboxDrop, InboxHold } from "./legion-inbox"
+import type { InboxDrop, InboxHeldLines, InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -183,6 +186,10 @@ interface Withdrawal {
  * each attempt it holds handled is that release's. A reader of an earlier release ignores it and
  * writes none, so after a rollback and an upgrade back each attempt the file holds handled reads
  * as one a release before write receipts handled.
+ * `inbox_held` names the lines among `inbox_holds` the bridge holds unanswered and since when one
+ * has been; a reader of an earlier release ignores it and writes none, so after a rollback and an
+ * upgrade back no saved line counts as held, and a frame's late accept states no hold until the
+ * bridge holds a line again and a new span covers that frame's wait.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -202,6 +209,11 @@ export const UserTurnStateSchema = z.object({
   withdrawn_after_write: z.array(z.string()).optional(),
   /** The held deliveries a receipts connection waits on (`InboxHold`, `./legion-inbox`). */
   inbox_holds: z.array(z.tuple([z.string(), z.string()])).optional(),
+  /** The lines among them the bridge holds unanswered, and since when one has been
+   *  (`InboxHeldLines`). */
+  inbox_held: z
+    .object({ since: z.number(), lines: z.array(z.tuple([z.string(), z.string()])) })
+    .optional(),
   /** Reservations whose native write's receipt waits for the Legion bridge's durable take of their
    *  line (`UserTurnState.takePending`). */
   take_pending: z.array(z.string()).optional(),
@@ -549,8 +561,12 @@ export interface UserTurnState {
   withdrawalUnnamed(key: string): void
   /** The held deliveries a receipts connection waits on, as last saved (`inbox_holds`). */
   inboxHolds(): readonly InboxHold[]
-  /** Saves `holds` as those, behind the state's other writes. */
-  saveInboxHolds(holds: readonly InboxHold[]): Promise<void>
+  /** The lines among them the bridge held unanswered, with since when, as last saved
+   *  (`inbox_held`). */
+  inboxHeld(): InboxHeldLines | undefined
+  /** Saves `holds` as those, and `held` as the lines among them the bridge holds unanswered,
+   *  behind the state's other writes. */
+  saveInboxHolds(holds: readonly InboxHold[], held: InboxHeldLines | undefined): Promise<void>
   /** The watched Sends answered `transcript_unread`, as last saved (`late_writes`). */
   lateWrites(): readonly LateWrite[]
   /** Whether a read of Claude Code's transcript, the restore's or a later one (`readNativeWrites`),
@@ -809,6 +825,7 @@ export function userTurnState(
   const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
+  let inboxHeld: InboxHeldLines | undefined = restored.inbox_held
   let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
   const givenUp = new Map<string, InboxDrop>(savedReplies(restored.given_up, LASTING_DROPS))
   const cardReplies = new Map<string, CardReply>(savedReplies(restored.card_replies, CARD_REPLIES))
@@ -931,6 +948,14 @@ export function userTurnState(
       ...(inboxHolds.length === 0
         ? {}
         : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
+      ...(inboxHolds.length === 0 || inboxHeld === undefined
+        ? {}
+        : {
+            inbox_held: {
+              since: inboxHeld.since,
+              lines: inboxHeld.lines.map(([id, uuid]): [string, string] => [id, uuid]),
+            },
+          }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
@@ -1443,8 +1468,10 @@ export function userTurnState(
       return write()
     },
     inboxHolds: () => inboxHolds,
-    saveInboxHolds(holds) {
+    inboxHeld: () => inboxHeld,
+    saveInboxHolds(holds, held) {
       inboxHolds = holds
+      inboxHeld = held
       return write()
     },
     lateWrites: () => lateWrites,

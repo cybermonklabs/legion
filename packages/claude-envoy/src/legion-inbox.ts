@@ -190,6 +190,14 @@ export type InboxHoldCode = ChannelHold["code"]
 /** A held delivery as the session's turn state saves it: its inbox id and its line's row id. */
 export type InboxHold = readonly [id: string, uuid: string]
 
+/** The lines the bridge holds unanswered (`InboxHoldCode`), as the session's turn state saves them
+ *  beside its holds, and since when, in milliseconds since the epoch on this host's clock, its
+ *  record shows at least one such line held without a break (`InboxReceipts.heldThrough`). */
+export interface InboxHeldLines {
+  readonly since: number
+  readonly lines: readonly InboxHold[]
+}
+
 const InboxTakenReportSchema = z.object({
   reason: z.enum(["row_unsaved", "turn_incomplete"]),
   tools: z.array(z.string()).exactOptional(),
@@ -213,7 +221,11 @@ export type InboxTakenReport = z.output<typeof InboxTakenReportSchema>
 export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]
-  save(holds: readonly InboxHold[]): Promise<void>
+  /** The lines among them the bridge held unanswered as last saved, with since when. */
+  readonly savedHeld?: InboxHeldLines | undefined
+  /** Saves `holds`, and `held`, the lines among them the bridge holds unanswered, or undefined
+   *  where it holds none. */
+  save(holds: readonly InboxHold[], held: InboxHeldLines | undefined): Promise<void>
   /** Saves the take and the write-receipt retry before the bridge can retire its settled line. */
   saveTake(hold: InboxHold): Promise<void>
   /** Saves that Claude Code takes, or took, the line of a person's Send `hold` names under the row
@@ -259,6 +271,12 @@ export interface InboxReceipts {
   rowSeen(
     attempt: NonNullable<ChannelNotification["nativeAttempt"]>,
   ): Promise<ChannelNotificationOutcome>
+  /** Whether this session's record shows the bridge holding at least one of its lines unanswered
+   *  without a break from `from` to `to`, each in milliseconds since the epoch on this host's clock
+   *  and `to` no later than now: in the span that still runs, which a restart keeps, or in the
+   *  latest one that ended. A line the bridge answered taken or `transcript_unread`, which this
+   *  session only watches, is held no more. */
+  heldThrough(from: number, to: number): boolean
 }
 
 /** The bridge's third refusal of a held delivery: it drops the frame, and the session is told.
@@ -444,6 +462,9 @@ export interface InboxNotifierOptions {
   /** The value of `INBOX_WAITING_VARIABLE`: the notifier announces waiting frames only where it
    *  names the inbox socket itself. */
   readonly waiting?: string | undefined
+  /** This host's clock, in milliseconds since the epoch, which times the bridge's hold of this
+   *  session's lines (`InboxReceipts.heldThrough`): `Date.now` unless a test names another. */
+  readonly now?: () => number
 }
 
 function reopenWithTimer(reopen: () => void, ms: number): () => void {
@@ -477,7 +498,11 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * rejects as an inbox refusal does, and the relay sends the frame again. A third refusal rejects
  * with `InboxGiveUpError`. A new bridge may hold no `frame_unrecorded` frame at all, so each is
  * written again, byte for byte, whenever a receipts connection opens; a bridge that holds it
- * answers from what it holds and hands nothing over twice. A person's Send answered
+ * answers from what it holds and hands nothing over twice. While the bridge holds any line, the
+ * notifier keeps since when one has been held without a break, and saves that time with the held
+ * lines, so a restart that restores them keeps it; it also keeps the latest such span that ended
+ * (`InboxReceipts.heldThrough`). A frame whose wait such a span covers says so on its late accept
+ * (`waitedBehindBridge` in `@legion/pi-shared/accept-user-turn`). A person's Send answered
  * `frame_unrecorded` is held by neither side: it rejects with `InboxUnrecordedSendError`. A
  * person's Send answered `transcript_unread` rejects with `InboxLegacyConflictError` too, and is
  * watched: a hold with no `ChannelHold`, saved as any hold is, whose later `settled` or `refused`
@@ -529,6 +554,9 @@ export function createInboxNotifier(
     /** The save of the bridge's `transcript_unread` line of this hold, which its `settled` line
      *  waits for (`unread`). */
     unread: Promise<void> | undefined
+    /** The bridge holds this line unanswered (`InboxHoldCode`), or held it as the turn state last
+     *  saved it: the held span counts such a hold, and never a watch. */
+    held: boolean
   }
   let current: Connection | undefined
   const holds = new Map<string, Hold>()
@@ -554,10 +582,39 @@ export function createInboxNotifier(
   const unanswered = new Map<string, Promise<void>[]>()
   const receiptsNeeded = (): boolean => holds.size > 0 || unanswered.size > 0
   const holdKey = (id: string, uuid: string): string => `${id}\n${uuid}`
+  const now = options.now ?? Date.now
+  /** How many holds are `held`, since when at least one has been without a break, and the latest
+   *  such span that ended. */
+  let heldLines = 0
+  let heldSince: number | undefined
+  // Only the latest ended span is kept: a frame whose wait an earlier one covered, as where another
+  // span began and ended before its accept, states no hold, and keeps the outcome a plugin without
+  // this record gives.
+  let heldEnded: { readonly since: number; readonly until: number } | undefined
 
-  const save = (): Promise<void> =>
-    host?.save([...holds.values()].map(({ id, uuid }): InboxHold => [id, uuid])) ??
-    Promise.resolve()
+  /** Marks whether the bridge holds `hold`'s line unanswered, keeping the held span, and answers
+   *  whether that changed. */
+  const markHeld = (hold: Hold, held: boolean): boolean => {
+    if (hold.held === held) return false
+    hold.held = held
+    heldLines += held ? 1 : -1
+    if (heldLines > 0) heldSince ??= now()
+    else if (heldSince !== undefined) {
+      heldEnded = { since: heldSince, until: now() }
+      heldSince = undefined
+    }
+    return true
+  }
+
+  const save = (): Promise<void> => {
+    if (host === undefined) return Promise.resolve()
+    const all = [...holds.values()]
+    const lines = all.filter((hold) => hold.held).map(({ id, uuid }): InboxHold => [id, uuid])
+    return host.save(
+      all.map(({ id, uuid }): InboxHold => [id, uuid]),
+      heldSince === undefined ? undefined : { since: heldSince, lines },
+    )
+  }
 
   /** Saves a hold that begins, which no line waits on: the next save holds the hold again. */
   const saveUnawaited = (): void => {
@@ -582,6 +639,7 @@ export function createInboxNotifier(
   /** Ends `hold`: taken, or rejected with `error`, and resolves once the holds without it are
    *  saved. */
   const end = (hold: Hold, error?: Error): Promise<void> => {
+    markHeld(hold, false)
     holds.delete(holdKey(hold.id, hold.uuid))
     for (const decision of hold.decisions) {
       if (error === undefined) decision.resolve("taken")
@@ -729,6 +787,7 @@ export function createInboxNotifier(
     for (const decision of hold.decisions.splice(0)) decision.reject(error)
     hold.code = undefined
     hold.line = undefined
+    if (markHeld(hold, false)) saveUnawaited()
     await host?.unread([hold.id, hold.uuid], reason, line.taken)
   }
 
@@ -882,10 +941,10 @@ export function createInboxNotifier(
     const key = holdKey(id, uuid)
     let held = holds.get(key)
     if (held === undefined) {
-      held = { id, uuid, code, line: undefined, decisions: [], unread: undefined }
+      held = { id, uuid, code, line: undefined, decisions: [], unread: undefined, held: false }
       holds.set(key, held)
-      saveUnawaited()
     }
+    if (markHeld(held, true)) saveUnawaited()
     held.code = code
     held.line = code === "frame_unrecorded" ? text : undefined
     const decision = Promise.withResolvers<"taken">()
@@ -899,7 +958,15 @@ export function createInboxNotifier(
   const watch = (id: string, uuid: string): void => {
     const key = holdKey(id, uuid)
     if (holds.has(key)) return
-    holds.set(key, { id, uuid, code: undefined, line: undefined, decisions: [], unread: undefined })
+    holds.set(key, {
+      id,
+      uuid,
+      code: undefined,
+      line: undefined,
+      decisions: [],
+      unread: undefined,
+      held: false,
+    })
     saveUnawaited()
     openReceipts()
   }
@@ -1016,17 +1083,28 @@ export function createInboxNotifier(
       ? {
           bind(next) {
             host = next
+            const { savedHeld } = next
+            const savedLines = new Set(savedHeld?.lines.map(([id, uuid]) => holdKey(id, uuid)))
             for (const [id, uuid] of next.saved) {
               const key = holdKey(id, uuid)
               if (holds.has(key)) continue
-              holds.set(key, {
+              const restored: Hold = {
                 id,
                 uuid,
                 code: undefined,
                 line: undefined,
                 decisions: [],
                 unread: undefined,
-              })
+                held: false,
+              }
+              holds.set(key, restored)
+              if (savedLines.has(key)) markHeld(restored, true)
+            }
+            // The saved lines stayed held through the restart that restored them, so the span
+            // runs from the time the record gives.
+            if (savedHeld !== undefined && heldSince !== undefined) {
+              const resumed = [...savedLines].some((key) => holds.get(key)?.held === true)
+              if (resumed) heldSince = Math.min(heldSince, savedHeld.since)
             }
             if (holds.size !== next.saved.length) saveUnawaited()
             openReceipts()
@@ -1044,6 +1122,9 @@ export function createInboxNotifier(
             })}\n`
             return deliver(id, uuid, text, true, false)
           },
+          heldThrough: (from, to) =>
+            (heldSince !== undefined && heldSince <= from) ||
+            (heldEnded !== undefined && heldEnded.since <= from && to <= heldEnded.until),
         }
       : undefined,
     notification(notification) {

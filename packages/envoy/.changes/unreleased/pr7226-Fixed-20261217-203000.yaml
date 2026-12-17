@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's accept route takes a second stated reason for a late first accept of a person's Send: handled=behind_bridge_hold, beside write_receipt=required, states that the frame waited behind the hold of the session's bridge, which held the session's earlier lines unanswered. As with handled=before_receipts, such an accept is taken past the minute only from the attempt's own session, for an attempt never accepted, not withdrawn, not failed and unanswered: no stored reply and no error reply's reason. Every other late first accept stays 409 ACCEPT_STALE. handled=behind_bridge_hold without write_receipt=required is 400 MESSAGE_INPUT, as is any handled value other than the two reasons.
+time: 2026-12-17T20:30:00Z
+custom:
+  Issue: pr7226

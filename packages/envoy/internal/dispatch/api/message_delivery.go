@@ -115,12 +115,30 @@ const acceptFresh = `created_at >= statement_timestamp() - interval '1 minute'`
 // acceptUnanswered is the check that nothing has answered the attempt: no withdrawal, no stored
 // reply and no error reply's reason. A failed attempt is refused before it (AcceptFailed). With
 // acceptFresh's minute passed, only an attempt this check passes may still be accepted, and only
-// where the session states that its own earlier plugin recorded it handled (handled=before_receipts):
-// such a plugin, a release before write receipts, recorded a Send handled before it accepted it, so
-// a stop in between leaves the Send unaccepted and never shown, and the frame that brings it back to
-// that session's next plugin can come after the minute. Any other answer is one the person may have
-// read, so the attempt keeps the minute.
+// where the session states why its first accept comes late (handled=, acceptLateReason). Any other
+// answer is one the person may have read, so the attempt keeps the minute.
 const acceptUnanswered = `withdrawn_at is null and reply_id is null and reply_reason is null`
+
+// The reasons a session can state for its first accept of an attempt past acceptFresh's minute
+// (handled=…). Each names a frame of the attempt that the session never showed, for a cause that
+// keeps its first accept back past the minute through no choice of the person's.
+const (
+	// acceptHandledBeforeReceipts: the session's earlier plugin, a release before write receipts,
+	// recorded the Send handled before it accepted it, so a stop in between leaves the Send
+	// unaccepted and never shown, and the frame that brings it back to that session's next plugin
+	// can come after the minute.
+	acceptHandledBeforeReceipts = "before_receipts"
+	// acceptHeldBehindBridge: the frame waited behind the hold of the session's bridge, which held
+	// the session's earlier lines unanswered, from within the minute or from its store, and the
+	// accept comes only once that hold let the frame go.
+	acceptHeldBehindBridge = "behind_bridge_hold"
+)
+
+// acceptLateReason is whether handled names a reason the accept route takes for a late first
+// accept.
+func acceptLateReason(handled string) bool {
+	return handled == acceptHandledBeforeReceipts || handled == acceptHeldBehindBridge
+}
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
 // the person who wrote message $1, so a message becomes a session's turn only on its author's own
@@ -167,13 +185,13 @@ const (
 	recoverAcceptedDelivery
 )
 
-// acceptDeliveryQuery declares the optional v1 acceptance modes; handoff=required and
-// handled=before_receipts each need write_receipt=required. Recovery and positive confirmation
-// have separate endpoints so an old server cannot mistake either for a fresh accept.
+// acceptDeliveryQuery declares the optional v1 acceptance modes; handoff=required and either
+// handled reason each need write_receipt=required. Recovery and positive confirmation have
+// separate endpoints so an old server cannot mistake either for a fresh accept.
 type acceptDeliveryQuery struct {
 	WriteReceipt string `query:"write_receipt" enum:"required"`
 	Handoff      string `query:"handoff" enum:"required"`
-	Handled      string `query:"handled" enum:"before_receipts"`
+	Handled      string `query:"handled" enum:"before_receipts,behind_bridge_hold"`
 }
 
 // acceptDeliveryInput leaves the optional timing unparsed so a bad sample does not refuse an
@@ -225,13 +243,15 @@ const deliveryKeyedAuthText = "Without an Authorization header, the handler answ
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
 // row lock. A fresh acceptance succeeds only for a person's own direct Send or Aside to that
 // session (acceptDirect), of its latest attempt, requested by that author within the last minute,
-// which did not fail; past that minute, only for an attempt nothing answered (acceptUnanswered) that
-// the session states its earlier plugin recorded handled (handled=before_receipts).
+// which did not fail; past that minute, only for an attempt nothing answered (acceptUnanswered)
+// whose late first accept the session states a reason for: its earlier plugin recorded the attempt
+// handled (handled=before_receipts), or the frame waited behind its bridge's hold
+// (handled=behind_bridge_hold).
 // Without write_receipt, an existing acceptance is 409 ACCEPT_ALREADY_ACCEPTED.
 // With write_receipt=required, it reserves pending receipt evidence and a deadline only while
 // unanswered; a repeat of that session's acceptance answers 200 without upgrading a legacy accept.
 // Both answers include the stored body and answered=true for a reply, host failure or withdrawal.
-// Any other write_receipt is 400 MESSAGE_INPUT, and so is handled=before_receipts without
+// Any other write_receipt is 400 MESSAGE_INPUT, and so is either handled reason without
 // write_receipt=required or any other handled. Other refusals name the failed acceptance check.
 //
 // "That person wrote themselves" is two checks, because a person's own credential now reaches the
@@ -280,15 +300,15 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "handoff must be required or absent")
 		return
 	}
-	switch r.URL.Query().Get("handled") {
-	case "":
-	case "before_receipts":
+	switch handled := r.URL.Query().Get("handled"); {
+	case handled == "":
+	case acceptLateReason(handled):
 		if mode == acceptLegacy {
-			writeError(w, r, apicode.MessageInput, "handled=before_receipts needs write_receipt=required")
+			writeError(w, r, apicode.MessageInput, "handled="+handled+" needs write_receipt=required")
 			return
 		}
 	default:
-		writeError(w, r, apicode.MessageInput, "handled must be before_receipts or absent")
+		writeError(w, r, apicode.MessageInput, "handled must be before_receipts, behind_bridge_hold or absent")
 		return
 	}
 	var input acceptDeliveryInput
@@ -333,9 +353,9 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
 	}
-	// The v1 accept's statement that this session's earlier plugin recorded the attempt handled,
-	// which acceptDelivery admits only beside write_receipt=required, and which no other route reads.
-	handled := (mode == acceptWithWriteReceipt || mode == acceptWithHandoff) && r.URL.Query().Get("handled") == "before_receipts"
+	// The v1 accept's stated reason for a late first accept, which acceptDelivery admits only
+	// beside write_receipt=required, and which no other route reads.
+	handled := (mode == acceptWithWriteReceipt || mode == acceptWithHandoff) && acceptLateReason(r.URL.Query().Get("handled"))
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil {

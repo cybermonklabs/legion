@@ -1028,7 +1028,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 }
 
 // lateAccept is a session's accept of attempt `attempt` of a message with the query `query`, the
-// call claude-envoy makes for a Send its earlier plugin recorded handled and never accepted.
+// call claude-envoy makes for a frame whose first accept comes late for a reason it states.
 func lateAccept(t *testing.T, handler http.Handler, messageID string, attempt int, session, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept?%s", messageID, attempt, query), map[string]any{
@@ -1048,52 +1048,65 @@ func ageAttempt(t *testing.T, database *store.Store, messageID string, attempt i
 	}
 }
 
-// A session's earlier plugin, a release before write receipts, recorded a Send handled before it
-// accepted it, and a stop in between left the Send unaccepted and never shown. The frame that
-// brings it back to the session's next plugin can come after the accept's minute. Where that plugin
-// states so (handled=before_receipts) beside write_receipt=required, and nothing answered the
-// attempt, the accept is taken past the minute: the attempt is accepted as the session's turn, with
-// its write receipt pending and its handoff record asked, and one message.accepted event is
-// appended. The same accept without the statement is refused as stale, so only the statement makes
-// the late accept.
-func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledIsTaken(t *testing.T) {
+// lateAcceptReasons are the reasons a session states for a late first accept (handled=…), each
+// with what claude-envoy states it for.
+var lateAcceptReasons = []struct{ handled, why string }{
+	// The session's earlier plugin, a release before write receipts, recorded the Send handled
+	// before it accepted it, and a stop in between left it unaccepted and never shown.
+	{"before_receipts", "the earlier plugin recorded the attempt handled"},
+	// The frame waited behind the hold of the session's bridge, which held its earlier lines
+	// unanswered, from within the minute or from its store, and the accept followed that hold.
+	{"behind_bridge_hold", "the frame waited behind the bridge's hold"},
+}
+
+// A frame whose first accept comes after the accept's minute for a reason the session states
+// beside write_receipt=required, of an attempt nothing answered, is taken past the minute: the
+// attempt is accepted as the session's turn, with its write receipt pending and its handoff record
+// asked, and one message.accepted event is appended. The same accept without the statement is
+// refused as stale, so only the statement makes the late accept.
+func TestALateAcceptThatStatesWhyItIsLateIsTaken(t *testing.T) {
 	t.Parallel()
-	handler, database, root, _, _ := directConversationFrom(t, "alice")
-	ageAttempt(t, database, root.ID, 1)
+	for _, reason := range lateAcceptReasons {
+		t.Run(reason.handled, func(t *testing.T) {
+			handler, database, root, _, _ := directConversationFrom(t, "alice")
+			ageAttempt(t, database, root.ID, 1)
 
-	plain := lateAccept(t, handler, root.ID, 1, "s1", "write_receipt=required&handoff=required")
-	if plain.Code != http.StatusConflict || responseCode(t, plain) != "ACCEPT_STALE" {
-		t.Fatalf("the late accept with no statement: status=%d body=%s, want 409 ACCEPT_STALE", plain.Code, plain.Body.String())
-	}
-	assertNothingAccepted(t, database, root.ID, 1, 0)
+			plain := lateAccept(t, handler, root.ID, 1, "s1", "write_receipt=required&handoff=required")
+			if plain.Code != http.StatusConflict || responseCode(t, plain) != "ACCEPT_STALE" {
+				t.Fatalf("the late accept with no statement: status=%d body=%s, want 409 ACCEPT_STALE", plain.Code, plain.Body.String())
+			}
+			assertNothingAccepted(t, database, root.ID, 1, 0)
 
-	accepted := lateAccept(t, handler, root.ID, 1, "s1", "write_receipt=required&handoff=required&handled=before_receipts")
-	if accepted.Code != http.StatusOK {
-		t.Fatalf("the late accept that states the earlier plugin recorded the attempt handled: status=%d body=%s, want 200", accepted.Code, accepted.Body.String())
-	}
-	attempt := decodeBody[struct {
-		acceptedAttempt
-		WriteReceipt *string `json:"write_receipt"`
-		Handoff      *string `json:"handoff"`
-	}](t, accepted)
-	if attempt.AcceptedAs == nil || *attempt.AcceptedAs != "user_turn" || attempt.AcceptedAt == nil || attempt.Body != "Where is the dashboard?" {
-		t.Fatalf("the late accept answered %+v, want the attempt accepted as the session's turn with the stored body", attempt)
-	}
-	if attempt.WriteReceipt == nil || *attempt.WriteReceipt != "pending" || attempt.Handoff == nil || *attempt.Handoff != "pending" {
-		t.Fatalf("the late accept answered write_receipt=%v handoff=%v, want both pending", attempt.WriteReceipt, attempt.Handoff)
-	}
-	if events := acceptedEvents(t, database, root.ID); len(events) != 1 {
-		t.Fatalf("message.accepted events = %v, want one", events)
+			accepted := lateAccept(t, handler, root.ID, 1, "s1", "write_receipt=required&handoff=required&handled="+reason.handled)
+			if accepted.Code != http.StatusOK {
+				t.Fatalf("the late accept that states %s: status=%d body=%s, want 200", reason.why, accepted.Code, accepted.Body.String())
+			}
+			attempt := decodeBody[struct {
+				acceptedAttempt
+				WriteReceipt *string `json:"write_receipt"`
+				Handoff      *string `json:"handoff"`
+			}](t, accepted)
+			if attempt.AcceptedAs == nil || *attempt.AcceptedAs != "user_turn" || attempt.AcceptedAt == nil || attempt.Body != "Where is the dashboard?" {
+				t.Fatalf("the late accept answered %+v, want the attempt accepted as the session's turn with the stored body", attempt)
+			}
+			if attempt.WriteReceipt == nil || *attempt.WriteReceipt != "pending" || attempt.Handoff == nil || *attempt.Handoff != "pending" {
+				t.Fatalf("the late accept answered write_receipt=%v handoff=%v, want both pending", attempt.WriteReceipt, attempt.Handoff)
+			}
+			if events := acceptedEvents(t, database, root.ID); len(events) != 1 {
+				t.Fatalf("message.accepted events = %v, want one", events)
+			}
+		})
 	}
 }
 
-// The statement that the earlier plugin recorded the attempt handled lifts the minute alone, and
-// only for an attempt nothing answered: a withdrawal, a stored reply and an error reply's reason
-// each keep the minute, and every other check of the accept stands as for any accept. Each
-// refusal names its check, and nothing is recorded. The statement needs write_receipt=required.
-func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEveryOtherRefusal(t *testing.T) {
+// A statement of why the first accept is late lifts the minute alone, and only for an attempt
+// nothing answered: a withdrawal, a stored reply and an error reply's reason each keep the minute,
+// and every other check of the accept stands as for any accept. Each refusal names its check, and
+// nothing is recorded. Either statement needs write_receipt=required.
+func TestALateAcceptThatStatesWhyItIsLateKeepsEveryOtherRefusal(t *testing.T) {
 	t.Parallel()
-	const handled = "write_receipt=required&handled=before_receipts"
+	// REASON in a query is the statement's reason.
+	const stated = "write_receipt=required&handled=REASON"
 	for _, test := range []struct {
 		name string
 		// prepare readies the conversation and answers the attempt of root that `session` then
@@ -1114,7 +1127,7 @@ func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEver
 				}
 				return 1
 			},
-			session: "s1", query: handled, status: http.StatusConflict, code: "ACCEPT_STALE",
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_STALE",
 		},
 		{
 			name: "an attempt the session's reply answered",
@@ -1124,7 +1137,7 @@ func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEver
 				}
 				return 1
 			},
-			session: "s1", query: handled, status: http.StatusConflict, code: "ACCEPT_STALE",
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_STALE",
 		},
 		{
 			name: "an attempt the session's cannot-tell reply answered",
@@ -1138,7 +1151,7 @@ func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEver
 				}
 				return 1
 			},
-			session: "s1", query: handled, status: http.StatusConflict, code: "ACCEPT_STALE",
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_STALE",
 		},
 		{
 			name: "an attempt the session reported failed",
@@ -1151,14 +1164,14 @@ func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEver
 				}
 				return 1
 			},
-			session: "s1", query: handled, status: http.StatusConflict, code: "ACCEPT_FAILED",
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_FAILED",
 		},
 		{
 			name: "another session's attempt",
 			prepare: func(_ *testing.T, _ http.Handler, _ *store.Store, _ model.Message) int {
 				return 1
 			},
-			session: "s2", query: handled, status: http.StatusForbidden, code: "ACCEPT_FORBIDDEN",
+			session: "s2", query: stated, status: http.StatusForbidden, code: "ACCEPT_FORBIDDEN",
 		},
 		{
 			name: "a message the session already took",
@@ -1171,14 +1184,14 @@ func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEver
 				}
 				return 2
 			},
-			session: "s1", query: handled, status: http.StatusConflict, code: "ACCEPT_ALREADY_ACCEPTED",
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_ALREADY_ACCEPTED",
 		},
 		{
 			name: "the statement without write_receipt=required",
 			prepare: func(_ *testing.T, _ http.Handler, _ *store.Store, _ model.Message) int {
 				return 1
 			},
-			session: "s1", query: "handled=before_receipts", status: http.StatusBadRequest, code: "MESSAGE_INPUT",
+			session: "s1", query: "handled=REASON", status: http.StatusBadRequest, code: "MESSAGE_INPUT",
 		},
 		{
 			name: "another handled value",
@@ -1188,17 +1201,19 @@ func TestALateAcceptThatStatesTheEarlierPluginRecordedTheAttemptHandledKeepsEver
 			session: "s1", query: "write_receipt=required&handled=yes", status: http.StatusBadRequest, code: "MESSAGE_INPUT",
 		},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			handler, database, root, _, _ := directConversationFrom(t, "alice")
-			attempt := test.prepare(t, handler, database, root)
-			ageAttempt(t, database, root.ID, attempt)
-			before := len(acceptedEvents(t, database, root.ID))
+		for _, reason := range lateAcceptReasons {
+			t.Run(test.name+"/"+reason.handled, func(t *testing.T) {
+				handler, database, root, _, _ := directConversationFrom(t, "alice")
+				attempt := test.prepare(t, handler, database, root)
+				ageAttempt(t, database, root.ID, attempt)
+				before := len(acceptedEvents(t, database, root.ID))
 
-			refused := lateAccept(t, handler, root.ID, attempt, test.session, test.query)
-			if refused.Code != test.status || responseCode(t, refused) != test.code {
-				t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), test.status, test.code)
-			}
-			assertNothingAccepted(t, database, root.ID, attempt, before)
-		})
+				refused := lateAccept(t, handler, root.ID, attempt, test.session, strings.ReplaceAll(test.query, "REASON", reason.handled))
+				if refused.Code != test.status || responseCode(t, refused) != test.code {
+					t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), test.status, test.code)
+				}
+				assertNothingAccepted(t, database, root.ID, attempt, before)
+			})
+		}
 	}
 }

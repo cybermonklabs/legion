@@ -687,7 +687,8 @@ type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<Pe
 
 /** What the channel adds to a frame it prepares (`UserTurnRouter.prepare`). */
 interface PrepareOptions {
-  /** The relay frame, whose timing the accept reports (`UserTurnAcceptFrame`). */
+  /** The relay frame, whose timing the accept reports, and whose wait behind the bridge's hold
+   *  it states (`UserTurnAcceptFrame`). */
   readonly frame?: UserTurnAcceptFrame | undefined
   /** Waits for a Stop after picture reads and before the host write. */
   readonly guardWrite?: GuardPersonWrite
@@ -879,9 +880,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const takenReports = new Map<string, InboxTakenReport>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
-  options.inbox?.receipts?.bind({
+  const inboxReceipts = options.inbox?.receipts
+  inboxReceipts?.bind({
     saved: state.inboxHolds(),
-    save: (holds) => state.saveInboxHolds(holds),
+    savedHeld: state.inboxHeld(),
+    save: (holds, held) => state.saveInboxHolds(holds, held),
     saveTake: async (hold) => {
       const late = lateWrite(hold)
       if (late !== undefined) {
@@ -1527,6 +1530,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   ): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | undefined> =>
     acceptUserTurn({
       actorId,
+      ...(inboxReceipts === undefined
+        ? {}
+        : { bridgeHeld: (from: number, to: number) => inboxReceipts.heldThrough(from, to) }),
       canRecover: state.canRecover,
       checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),

@@ -4,7 +4,7 @@ import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
@@ -19,7 +19,7 @@ import {
 } from "../src/claude-transcript"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
-import { createInboxNotifier, INBOX_CAPABILITIES, type InboxHold } from "../src/legion-inbox"
+import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"
@@ -35,6 +35,7 @@ import {
   type LateWrite,
   readUserTurnState,
   type UserTurnState,
+  userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
 import {
@@ -269,7 +270,9 @@ const writtenAtDispatch = new Set<string>()
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
  *  Code's transcript finds, or the read itself; `rowSync`, where given, is the server's sync of a
  *  Send's transcript row (`nativeRowSync`). With `dispatchReplies`, the router posts each reply
- *  through the session's own reply route, to the Dispatch `DISPATCH_URL` names, and records none. */
+ *  through the session's own reply route, to the Dispatch `DISPATCH_URL` names, and records none.
+ *  With `staleAccepts`, Dispatch refuses `ACCEPT_STALE` each accept that states no reason it comes
+ *  late (`handled`), as for an attempt opened more than a minute before. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -282,6 +285,7 @@ async function pane(
     replyPosts,
     rowSync,
     dispatchReplies = false,
+    staleAccepts = false,
   }: {
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
@@ -293,6 +297,7 @@ async function pane(
     readonly replyPosts?: ReplyPosts
     readonly rowSync?: () => NativeRowSync
     readonly dispatchReplies?: boolean
+    readonly staleAccepts?: boolean
   } = {},
 ) {
   const lifetime = new AbortController()
@@ -321,10 +326,17 @@ async function pane(
       id: string,
       attempt: number,
       _input: unknown,
-      options?: unknown,
+      options?: { readonly handled?: string },
     ) => {
       dispatchCalls.push(["accept", id, attempt])
       acceptOptions.push(options)
+      if (staleAccepts && options?.handled === undefined) {
+        throw new DispatchServiceError(
+          "ACCEPT_STALE",
+          409,
+          "attempt 1 was requested more than a minute ago",
+        )
+      }
       acceptedAtDispatch.add(directory)
       return accepted(id)
     },
@@ -426,8 +438,8 @@ async function pane(
                     (takeSaves ?? new SaveGate()).run(() => state.confirmTake(key)),
                   recordNativeWrite: (key: string) =>
                     (writeSaves ?? new SaveGate()).run(() => state.recordNativeWrite(key)),
-                  saveInboxHolds: (holds: readonly InboxHold[]) =>
-                    (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(holds)),
+                  saveInboxHolds: (...args: Parameters<UserTurnState["saveInboxHolds"]>) =>
+                    (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(...args)),
                 }),
           reply: async (target, result, acceptingSessionId) => {
             if (dispatchReplies) return channelReply(target, result, acceptingSessionId)
@@ -2787,6 +2799,82 @@ test("a restarted server posts one write receipt at the settled line that ends t
     expect(second.replies).toEqual([])
   } finally {
     await second.close()
+  }
+})
+
+/**
+ * Starts a pane on a turn state that saves an agent's line the bridge holds unanswered since
+ * `heldFor` milliseconds ago, or no line held unanswered where that is undefined, as a plugin
+ * restarted behind that hold finds it, beside a Dispatch that refuses as stale each accept that
+ * states no reason it is late. The relay then hands it the person's Send, stored 90 s ago, on the
+ * Send's `delivered`th delivery. Answers the reason the accept stated ("none" for none), and how
+ * many of the Send's own lines and of its cards the bridge got.
+ */
+async function sendBehindSavedHold(delivered: number, heldFor: number | undefined) {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const agentLine = ["evt-agent", "uuid-agent"] as const
+  await userTurnState(userTurnStateFile(directory, SESSION), {
+    handled: [],
+    commands: [],
+    rows: [],
+  }).saveInboxHolds(
+    [agentLine],
+    heldFor === undefined ? undefined : { since: Date.now() - heldFor, lines: [agentLine] },
+  )
+  const session = await pane(directory, undefined, { staleAccepts: true })
+  try {
+    session.nats.emitRelay(SESSION, {
+      ...personSend(MESSAGE, 1),
+      seq: 1,
+      reply: "_INBOX.send",
+      delivered,
+      storedAt: new Date(Date.now() - 90_000).toISOString(),
+    })
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
+    const [options] = session.acceptOptions as ({ readonly handled?: string } | undefined)[]
+    return {
+      statement: options?.handled ?? "none",
+      sends: inbox.sends().length,
+      cards: inbox.cards().length,
+    }
+  } finally {
+    await session.close()
+    resetUserTurnAcceptsForTests()
+  }
+}
+
+// A person's Send the listener kept back behind the session's full window of frames, which lines
+// the bridge held unanswered from before Envoy stored the Send filled, reaches a plugin restarted
+// behind that hold on its first delivery, past Dispatch's minute. The turn state gives the hold's
+// start, so the accept states that the Send waited behind the bridge's hold, Dispatch takes it, and
+// the bridge gets the Send's own line and no card.
+test("a person's Send kept back behind lines the bridge held since before its store reaches a restarted plugin past the minute as the person's own turn", async () => {
+  expect(await sendBehindSavedHold(1, 120_000)).toEqual({
+    statement: "behind_bridge_hold",
+    sends: 1,
+    cards: 0,
+  })
+})
+
+// A copy delivered before, a turn state that saves no held line, and a hold that began after
+// Envoy stored the Send each leave the late accept with no reason, which Dispatch refuses stale,
+// so the Send keeps its card.
+test("a late copy, a turn state with no held line, or a hold that began after the store states nothing, and the Send keeps its card", async () => {
+  for (const [delivered, heldFor] of [
+    [2, 120_000],
+    [1, undefined],
+    [1, 60_000],
+  ] as const) {
+    expect({ delivered, heldFor, ...(await sendBehindSavedHold(delivered, heldFor)) }).toEqual({
+      delivered,
+      heldFor,
+      statement: "none",
+      sends: 0,
+      cards: 1,
+    })
   }
 })
 
