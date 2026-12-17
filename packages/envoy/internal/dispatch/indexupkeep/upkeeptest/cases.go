@@ -103,8 +103,11 @@ func (t table) hnswNames() []string {
 }
 
 // start starts a server that names tables (a comma-separated setting, empty for none) with the
-// case defaults: the fixed gauge, a one-second pass, builds with no workers and 64 MB, and a freeze
-// threshold no scratch table reaches. A value of extra replaces a default, and an empty one drops it.
+// case defaults: the fixed gauge, a one-second pass, builds with no workers and 64 MB, a freeze
+// threshold no scratch table reaches, and one signing key for every server of the run, as every
+// process of a deployment carries: a server refuses to start beside a live one whose key set it does
+// not share, and waits out a killed one's registry row (processes.Register). A value of extra
+// replaces a default, and an empty one drops it.
 func (h Harness) start(label, tables string, extra map[string]string) (Process, error) {
 	env := map[string]string{
 		"DISPATCH_TEST_DATABASE_GAUGE_FILE":   h.GaugeFile,
@@ -112,6 +115,7 @@ func (h Harness) start(label, tables string, extra map[string]string) (Process, 
 		"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "0",
 		"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY":  "64MB",
 		"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": "1000000000",
+		"DISPATCH_SIGNING_KEY":                "upkeep-proof-signing-key",
 	}
 	if tables != "" {
 		env["DISPATCH_INDEX_UPKEEP_TABLES"] = tables
@@ -700,14 +704,21 @@ func (h Harness) caseC(ctx context.Context) (err error) {
 		return err
 	}
 	// Inserts alone, 100 rows, a sixth of b's population after them, start nothing: counted as
-	// writes they would pass the 10% bound.
-	mark = from(p)
+	// writes they would pass the 10% bound. The passes are counted once pg_stat_user_tables holds
+	// all 600 of b's inserts, since a backend's counts reach it only when it flushes them.
 	if err = h.exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
 		select 'UPKEEPB', 'issue', 'UPKEEPB-new-' || i, 'owner', 'model',
 		(select array_agg(random())::real[] from generate_series(1, 1536) where i > 0)::halfvec(1536)
 		from generate_series(1, 100) i`, `analyze public.`+b); err != nil {
 		return err
 	}
+	if err = h.wait(ctx, b+"'s inserts counted", func() (bool, error) {
+		counters, err := h.TableCounters(ctx, "public."+b)
+		return counters.Ins >= 600, err
+	}); err != nil {
+		return err
+	}
+	mark = from(p)
 	if err = h.waitPasses(ctx, p, mark, 5); err != nil {
 		return err
 	}
