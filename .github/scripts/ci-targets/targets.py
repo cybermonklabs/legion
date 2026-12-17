@@ -108,10 +108,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
   No job's `if:` reads either.
 
-Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
-GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
-::error:: line and exits 1.
+Run from the repository's root. BAZEL names the Bazel command (default: bazel), and
+BAZEL_STARTUP_OPTIONS, which bazel/prepush.sh sets and CI does not, its space-separated startup
+options, which every query passes before its command. select reads GITHUB_RUN_ID,
+GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as Actions sets them,
+and CI_DAILY_PAIR. A refusal prints an ::error:: line and exits 1.
 """
 
 import argparse
@@ -213,7 +214,8 @@ def started_jobs(route, named):
 
 
 def bazel():
-    return os.environ.get("BAZEL", "bazel")
+    """The Bazel command and its startup options (BAZEL, BAZEL_STARTUP_OPTIONS), as a list."""
+    return [os.environ.get("BAZEL", "bazel"), *os.environ.get("BAZEL_STARTUP_OPTIONS", "").split()]
 
 
 def quoted_set(labels):
@@ -230,7 +232,7 @@ def run_query(expression, output=("--output=xml", "--noxml:default_values")):
         handle.write(expression + "\n")
         path = handle.name
     try:
-        return subprocess.run([bazel(), "query", "--keep_going", *output, f"--query_file={path}"],
+        return subprocess.run([*bazel(), "query", "--keep_going", *output, f"--query_file={path}"],
                               capture_output=True, text=True)
     finally:
         os.unlink(path)

@@ -26,8 +26,9 @@
 #
 # Usage: impacted.sh <base sha> <out file>   (run from the repository's root, HEAD checked out)
 # BAZEL names the Bazel command (default: the bazel on PATH); BAZEL_DIFF the bazel-diff command
-# (default: bazel-diff, which setup-bazel installs with `bazel-diff: true`). The out file holds one
-# label per line.
+# (default: bazel-diff, which setup-bazel installs with `bazel-diff: true`); BAZEL_STARTUP_OPTIONS,
+# which bazel/prepush.sh sets and CI does not, the space-separated startup options of every Bazel
+# command it and bazel-diff run. The out file holds one label per line.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -39,6 +40,9 @@ out=$2
 root=$(pwd)
 bazel=${BAZEL:-$(command -v bazel)}
 tool=${BAZEL_DIFF:-bazel-diff}
+startup=()
+read -r -a startup_words <<< "${BAZEL_STARTUP_OPTIONS:-}"
+[ "${#startup_words[@]}" -eq 0 ] || startup=(--bazelStartupOptions "${startup_words[*]}")
 
 git cat-file -e "$base^{commit}" 2>/dev/null || {
   echo "::error::impacted.sh: the base $base is not a commit the checkout holds; the targets job's step \"Fetch HEAD's and main's history, without their files\" (.github/scripts/fetch-main-history.sh) fetches the history it is in" >&2
@@ -56,7 +60,7 @@ scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/impacted.XXXXXX")
 worktree=$scratch/base
 cleanup() {
   if [ -d "$worktree" ] && [ -z "${IMPACTED_STATE:-}" ]; then
-    (cd "$worktree" && "$bazel" clean --expunge 1>&2) || true
+    (cd "$worktree" && "$bazel" ${startup_words[@]+"${startup_words[@]}"} clean --expunge 1>&2) || true
     git -C "$root" worktree remove --force "$worktree" 1>&2 || true
   fi
   rm -rf "$scratch"
@@ -85,10 +89,11 @@ else
     rm -rf "$worktree"
     git -C "$root" worktree add --quiet --force --detach "$worktree" "$base" >&2
   fi
-  "$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" --partialGraph "$scratch/base.json" >&2
+  "$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" ${startup[@]+"${startup[@]}"} \
+    --partialGraph "$scratch/base.json" >&2
   [ "$base_hashes" = "$scratch/base.json" ] || mv -f "$scratch/base.json" "$base_hashes"
 fi
-"$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" --partialGraph --baseHashes "$base_hashes" \
+"$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" ${startup[@]+"${startup[@]}"} --partialGraph --baseHashes "$base_hashes" \
   --partialGraphRebuildPattern go.mod --partialGraphRebuildPattern go.sum --partialGraphRebuildPattern go.work.sum \
   "$scratch/head.json" >&2
 "$tool" get-impacted-targets --startingHashes "$base_hashes" --finalHashes "$scratch/head.json" \

@@ -135,10 +135,14 @@ tool() { # <tool> -> its path
   printf '%s\n' "$path"
 }
 bazel_diff=$(tool bazel-diff) || incomplete "bazel-diff could not be fetched"
-real_bazel=$(command -v bazel) || incomplete "no bazel on PATH"
+BAZEL=$(command -v bazel) || incomplete "no bazel on PATH"
 
-# Every Bazel command of this check, impacted.sh's, bazel-diff's and targets.py's too, runs through
-# this wrapper: the state's output user root, and its rc file in place of the role's ~/.bazelrc.
+# Every Bazel command of this check, impacted.sh's, bazel-diff's and targets.py's too, takes the same
+# startup options, so all of them share one server per worktree: the state's output user root, and
+# its rc file in place of the role's ~/.bazelrc. impacted.sh and targets.py read them from
+# BAZEL_STARTUP_OPTIONS, space-separated, so the state's path holds no space. Each Bazel command gets
+# fd 9 closed, so no server it starts holds the lock.
+case $state in *[[:space:]]*) incomplete "the clone's path holds a space: $state" ;; esac
 rc=$state/bazelrc
 {
   echo "common --repository_cache=$state/repository-cache"
@@ -148,11 +152,8 @@ rc=$state/bazelrc
   echo "build --local_resources=memory=$memory_mb"
   echo "test --local_test_jobs=$cpus"
 } >"$rc"
-wrapper=$state/bin/bazel
-printf '#!/bin/sh\nexec 9>&-\nexec %q --output_user_root=%q --bazelrc=%q --max_idle_secs=%q "$@"\n' \
-  "$real_bazel" "$state/bazel" "$rc" "${PREPUSH_BAZEL_IDLE_SECONDS:-600}" >"$wrapper.new" &&
-  chmod +x "$wrapper.new" && mv -f "$wrapper.new" "$wrapper" || incomplete "cannot write $wrapper"
-export BAZEL=$wrapper BAZEL_DIFF=$bazel_diff
+startup=("--output_user_root=$state/bazel" "--bazelrc=$rc" "--max_idle_secs=${PREPUSH_BAZEL_IDLE_SECONDS:-600}")
+export BAZEL BAZEL_STARTUP_OPTIONS="${startup[*]}" BAZEL_DIFF=$bazel_diff
 
 # CI's remote cache, read-only, where the broker grants its key at once.
 remote=none
@@ -193,16 +194,16 @@ mark tools
 sel=$scratch/selection
 mkdir -p "$sel"
 bounded 30 env IMPACTED_STATE="$state/impacted-${bazel_diff##*/}" RUNNER_TEMP="$state/tmp" \
-  .github/scripts/ci-targets/impacted.sh "$base" "$sel/impacted.txt" 2>"$scratch/impacted.log"
+  .github/scripts/ci-targets/impacted.sh "$base" "$sel/impacted.txt" 2>"$scratch/impacted.log" 9>&-
 status=$?
 [ "$status" -eq 0 ] || { tail -n 20 "$scratch/impacted.log" >&2; incomplete "impacted.sh exited $status"; }
 mark impacted
-bounded 30 "$BAZEL" run //tools/bazelci/cmd/ci-executed -- --workspace "$head" >"$sel/ci-executed.json" 2>"$scratch/ci-executed.log"
+bounded 30 "$BAZEL" "${startup[@]}" run //tools/bazelci/cmd/ci-executed -- --workspace "$head" >"$sel/ci-executed.json" 2>"$scratch/ci-executed.log" 9>&-
 status=$?
 [ "$status" -eq 0 ] || { tail -n 20 "$scratch/ci-executed.log" >&2; incomplete "ci-executed exited $status"; }
 mark ci-executed
 bounded 30 python3 .github/scripts/ci-targets/targets.py select --route pull_request \
-  --execution "$sel/ci-executed.json" --impacted "$sel/impacted.txt" --base "$base" --out "$sel" 2>"$scratch/targets.log"
+  --execution "$sel/ci-executed.json" --impacted "$sel/impacted.txt" --base "$base" --out "$sel" 2>"$scratch/targets.log" 9>&-
 status=$?
 grep -E '^select:' "$scratch/targets.log" >&2
 [ "$status" -eq 0 ] || { tail -n 20 "$scratch/targets.log" >&2; incomplete "targets.py exited $status"; }
@@ -214,7 +215,7 @@ selected=$(wc -l <"$scratch/selected.txt")
 : >"$scratch/left-out.tsv"
 if [ "$selected" -gt 0 ]; then
   printf 'set(%s)\n' "$(sed 's/.*/"&"/' "$scratch/selected.txt" | paste -sd ' ')" >"$scratch/query"
-  bounded 30 "$BAZEL" query --query_file="$scratch/query" --output=xml --noxml:default_values \
+  bounded 30 "$BAZEL" "${startup[@]}" query --query_file="$scratch/query" --output=xml --noxml:default_values 9>&- \
     >"$scratch/selected.xml" 2>"$scratch/query.log" ||
     incomplete "the query of the selected tests' tags failed: $(tail -n 3 "$scratch/query.log")"
   python3 - "$scratch/selected.xml" >"$scratch/left-out.tsv" <<'PY' || incomplete "the selected tests' tags could not be read"
@@ -259,9 +260,9 @@ bep=$scratch/bep.json
 test_status=0
 if [ "$to_run" -gt 0 ]; then
   if [ "$(left)" -gt 15 ]; then
-    timeout -s INT -k 10 "$(($(left) - 10))" "$BAZEL" test --config=ci --keep_going \
+    timeout -s INT -k 10 "$(($(left) - 10))" "$BAZEL" "${startup[@]}" test --config=ci --keep_going \
       --local_resources=memory="$memory_mb" --build_event_json_file="$bep" \
-      --target_pattern_file="$scratch/run.txt" </dev/null >&2
+      --target_pattern_file="$scratch/run.txt" </dev/null >&2 9>&-
     test_status=$?
   else
     test_status=124

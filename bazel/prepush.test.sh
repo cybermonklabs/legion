@@ -45,7 +45,7 @@ EOF
 cat > "$clone/.github/scripts/ci-targets/impacted.sh" << 'EOF'
 #!/usr/bin/env bash
 [ -z "${FIXTURE_IMPACTED_FAILS:-}" ] || { echo "stand-in impacted.sh: failing as asked" >&2; exit 1; }
-echo "impacted $1 state=$IMPACTED_STATE bazel=$BAZEL diff=$BAZEL_DIFF" >> "$FIXTURE/calls"
+echo "impacted $1 state=$IMPACTED_STATE bazel=$BAZEL startup=$BAZEL_STARTUP_OPTIONS diff=$BAZEL_DIFF" >> "$FIXTURE/calls"
 cp "$FIXTURE/impacted.txt" "$2"
 EOF
 cat > "$clone/.github/scripts/ci-targets/targets.py" << 'EOF'
@@ -186,8 +186,13 @@ check "runs the selection less the tests a pod cannot run" "$(is "$(cat "$fixtur
 check "counts what it left out, each test under its first reason" "$(contains "$err" 'left out: browser=1 external=1 leg-variable=1)')"
 check "counts the passes and the one from a cache" "$(contains "$err" '2 passed (1 of them from a cache), 0 failed, 0 did not end')"
 check "runs bazel test --config=ci --keep_going with the pod's memory after the config" "$(contains "$(cat "$fixture/calls")" 'test --config=ci --keep_going --local_resources=memory=')"
-check "every Bazel command goes through the state's wrapper" "$(contains "$(cat "$fixture/calls")" "--output_user_root=$state/bazel --bazelrc=$state/bazelrc --max_idle_secs=600")"
-check "hands impacted.sh the merge base, its state and the wrapper" "$(contains "$(cat "$fixture/calls")" "impacted $main state=$state/impacted-bazel-diff-1.0.0 bazel=$state/bin/bazel diff=$state/bin/bazel-diff-1.0.0")"
+startup="--output_user_root=$state/bazel --bazelrc=$state/bazelrc --max_idle_secs=600"
+check "every Bazel command of its own takes the state's startup options" \
+  "$(is "$(grep '^bazel ' "$fixture/calls" | grep -vc -- "^bazel $startup ")" 0)"
+check "and it ran three: ci-executed, the tags query, the tests" "$(is "$(grep -c '^bazel ' "$fixture/calls")" 3)"
+check "hands impacted.sh the merge base, its state, Bazel and the same startup options" \
+  "$(contains "$(cat "$fixture/calls")" "impacted $main state=$state/impacted-bazel-diff-1.0.0 bazel=$bin/bazel startup=$startup diff=$state/bin/bazel-diff-1.0.0")"
+check "writes no stand-in program for bazel" "$( [ ! -e "$state/bin/bazel" ] && echo true || echo false)"
 check "checks the commit out in the state's worktree" "$(is "$(git -C "$state/head" rev-parse HEAD)" "$change")"
 check "the rc file allows the network to actions, which gVisor needs" "$(contains "$(cat "$state/bazelrc")" '^build --sandbox_default_allow_network$')"
 check "no remote cache without agent-secrets" "$(contains "$err" 'remote cache none (no agent-secrets)')"

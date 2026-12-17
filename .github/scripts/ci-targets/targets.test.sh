@@ -60,11 +60,18 @@ FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
     """A `bazel query --output=xml --query_file=<file>` over the fixture graph in FAKE_GRAPH,
     answering the shapes targets.py sends (and --output=label for the CI tools' dependencies), and
-    logging each query to FAKE_LOG. Where FAKE_STDERR names a file, it prints that file and exits
-    FAKE_EXIT, as a real job's query did."""
+    logging each query to FAKE_LOG, and the startup options before its command, one line a query,
+    to FAKE_STARTUP_LOG where that is set. Where FAKE_STDERR names a file, it prints that file and
+    exits FAKE_EXIT, as a real job's query did."""
     import json, os, re, sys
     from xml.sax.saxutils import quoteattr
     args = sys.argv[1:]
+    startup = []
+    while args and args[0].startswith("--"):
+        startup.append(args.pop(0))
+    if os.environ.get("FAKE_STARTUP_LOG"):
+        with open(os.environ["FAKE_STARTUP_LOG"], "a") as log:
+            log.write(" ".join(startup) + "\n")
     graph = json.load(open(os.environ["FAKE_GRAPH"]))
     if args[:1] != ["query"] or not {"--output=xml", "--output=label"} & set(args):
         sys.exit(f"fake bazel: unexpected command {args}")
@@ -661,6 +668,24 @@ class Routes(unittest.TestCase):
         refused = Graph(wrong)
         self.assertEqual(refused.select("release", event="workflow_dispatch").returncode, 1)
         self.assertIn("//a:arm_test is tagged release-comparison and runs in the arm64 class", refused.stderr)
+
+    def test_bazel_startup_options_precede_every_query(self):
+        # BAZEL_STARTUP_OPTIONS (bazel/prepush.sh's) goes before the command of every query
+        # targets.py makes, so they all reach one server; without it, as in CI, none takes one.
+        for options in ("--output_user_root=/state/bazel --max_idle_secs=600", ""):
+            graph = Graph()
+            startup_log = Path(graph.root) / "startup.log"
+            saved = dict(os.environ)
+            os.environ.update(BAZEL_STARTUP_OPTIONS=options, FAKE_STARTUP_LOG=str(startup_log))
+            try:
+                self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+            lines = startup_log.read_text().splitlines()
+            self.assertEqual(len(lines), len(graph.queries()))
+            self.assertGreater(len(lines), 0)
+            self.assertEqual(set(lines), {options})
 
     def test_refusals_and_missing_impacted(self):
         graph = Graph()
@@ -1732,6 +1757,7 @@ class Impacted(unittest.TestCase):
             env, log = self.fakes(root)
             state = root / "state"
             env["IMPACTED_STATE"] = str(state)
+            env["BAZEL_STARTUP_OPTIONS"] = "--output_user_root=/state/bazel --max_idle_secs=600"
             out = root / "impacted.txt"
 
             def run():
@@ -1748,6 +1774,9 @@ class Impacted(unittest.TestCase):
             calls = run()
             self.assertEqual(len(calls), 3, calls)
             self.assertRegex(calls[0], r"^bazel-diff generate-hashes --workspacePath " + str(state / "base") + " ")
+            # Both hashings take BAZEL_STARTUP_OPTIONS as bazel-diff's one --bazelStartupOptions.
+            for call in calls[:2]:
+                self.assertIn(" --bazelStartupOptions --output_user_root=/state/bazel --max_idle_secs=600 ", call)
             self.assertIn(f"--baseHashes {state}/hashes/{base}.json ", calls[1])
             self.assertIn(f"--startingHashes {state}/hashes/{base}.json ", calls[2])
             self.assertFalse(any(call.startswith("bazel clean") for call in calls), calls)
