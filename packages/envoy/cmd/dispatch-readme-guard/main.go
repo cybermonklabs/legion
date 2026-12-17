@@ -1,13 +1,20 @@
 // Command dispatch-readme-guard refuses an edit to the Dispatch server README
 // when the same change also adds a setting, a route, or a mounted path.
 //
-// A change is one first-parent entry of base..HEAD. A pull request's run checks
-// out one merge commit, so its whole tree is one change, judged as before. A
-// merge group's head holds one entry for each pull request the group lands, so
-// each entry is judged against the entry below it: a README edit is refused
-// only beside an identity that its own entry adds, not one that an entry ahead
-// of it in the queue adds. The last entry, or the only one, also holds the
-// working tree's edits.
+// On a run that checks a merged range, which the test leg marks with
+// REGISTRY_MODE=merged-range (a merge group, a dispatch of main, the merge bot's
+// group route: .github/scripts/ci-leg.sh), HEAD holds one commit for each pull
+// request the range lands, each on the entry ahead of it. There each
+// first-parent entry of base..HEAD is a change of its own, judged against the
+// entry below it: a README edit is refused only beside an identity that its own
+// entry adds, not one that an entry ahead of it adds, and an entry that changes
+// only the README is judged without a build, since it can add no identity. The
+// last entry also holds the working tree's edits. Every other run (a pull
+// request's merge commit, a train's dispatch, a branch tip that a dispatch or a
+// person checks) is one change, the working tree against base, since its
+// first-parent commits need not be changes of their own: a branch can add a
+// route in one commit and edit the README in the next, or merge a main that did
+// both.
 package main
 
 import (
@@ -75,18 +82,20 @@ func run(args []string, stdout, stderr io.Writer, command commandRunner, build b
 	return 1
 }
 
-// A refusal names the entry that edits the README and the identities it adds.
-// Its name is "" where the change is one entry, as a pull request's is.
+// A refusal names the entry that edits the README, by its commit and subject,
+// and the identities it adds. Its name is "" where the run judges one change.
 type refusal struct {
 	name  string
 	added []string
 }
 
-// A step is one entry of base..HEAD: the revision below it and its own, ""
-// for the working tree, and whether it edits the README.
+// A step is one change: the revision below it and its own, "" for the working
+// tree, its commit where it is an entry of a merged range, whether it edits the
+// README, and whether the README is all it changes.
 type step struct {
-	name, before, after string
-	editsREADME         bool
+	entry, before, after string
+	editsREADME          bool
+	onlyREADME           bool
 }
 
 func check(base string, stdout io.Writer, command commandRunner, build binaryBuilder) (_ []refusal, err error) {
@@ -105,7 +114,7 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		// Only a README edit needs server builds.
 		return nil, err
 	}
-	steps, err := changeSteps(root, commit, command)
+	steps, err := changeSteps(root, commit, command, os.Getenv("REGISTRY_MODE") == "merged-range")
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +154,7 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 
 	var refused []refusal
 	for _, s := range steps {
-		if !s.editsREADME {
+		if !s.editsREADME || s.onlyREADME {
 			continue
 		}
 		beforeBin, err := binary(s.before)
@@ -178,7 +187,15 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		}
 		if len(added) > 0 {
 			sort.Strings(added)
-			refused = append(refused, refusal{name: s.name, added: added})
+			name := ""
+			if s.entry != "" {
+				out, detail, code := command("", "git", "-C", root, "log", "-1", "--format=%s", s.entry)
+				if code != 0 {
+					return nil, commandError("read the subject of "+s.entry, detail, code)
+				}
+				name = s.entry + " (" + strings.TrimSpace(string(out)) + ")"
+			}
+			refused = append(refused, refusal{name: name, added: added})
 		}
 	}
 	return refused, nil
@@ -198,17 +215,25 @@ func readmeDiffers(root string, command commandRunner, from string, to ...string
 	return false, commandError("git diff for "+readme, detail, code)
 }
 
-// changeSteps lists the entries of commit..HEAD along the first parent, each
-// judged on its own. Where there is at most one, the change is the working
-// tree against commit, unnamed, which the caller has found edits the README.
-func changeSteps(root, commit string, command commandRunner) ([]step, error) {
+// changeSteps lists the changes to judge, which the caller has found edit the
+// README between commit and the working tree. Unless the run splits a merged
+// range (split), that is one change, unnamed: the working tree against commit.
+// A run that splits lists the entries of commit..HEAD along the first parent,
+// each against the one below it, with whether each edits the README and whether
+// that is all it changes; where commit..HEAD holds at most one entry, it judges
+// the one change too.
+func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
+	whole := []step{{before: commit, after: "", editsREADME: true}}
+	if !split {
+		return whole, nil
+	}
 	out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", commit+"..HEAD")
 	if code != 0 {
 		return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
 	}
 	entries := strings.Fields(string(out))
 	if len(entries) <= 1 {
-		return []step{{before: commit, after: "", editsREADME: true}}, nil
+		return whole, nil
 	}
 	steps := make([]step, 0, len(entries))
 	before := commit
@@ -217,11 +242,21 @@ func changeSteps(root, commit string, command commandRunner) ([]step, error) {
 		if i == len(entries)-1 {
 			after, to = "", nil
 		}
+		s := step{entry: entry, before: before, after: after}
 		edits, err := readmeDiffers(root, command, before, to...)
 		if err != nil {
 			return nil, err
 		}
-		steps = append(steps, step{name: entry, before: before, after: after, editsREADME: edits})
+		if edits {
+			s.editsREADME = true
+			args := append(append([]string{"-C", root, "diff", "--name-only", before}, to...), "--")
+			out, detail, code := command("", "git", args...)
+			if code != 0 {
+				return nil, commandError("list the files entry "+entry+" changes", detail, code)
+			}
+			s.onlyREADME = strings.TrimSpace(string(out)) == readme
+		}
+		steps = append(steps, s)
 		before = entry
 	}
 	return steps, nil
