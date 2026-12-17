@@ -1,0 +1,11 @@
+diff --git a/packages/claude-envoy/src/claude-transcript.ts b/packages/claude-envoy/src/claude-transcript.ts
+--- a/packages/claude-envoy/src/claude-transcript.ts
++++ b/packages/claude-envoy/src/claude-transcript.ts
+@@ -645,6 +645,7 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
+     }
+   }
+   const { id } = response
++  if (id === undefined) return undefined
+   const legion = data["legion"]
+   const displayId = isObject(legion) ? legion["display_id"] : undefined
+   return {

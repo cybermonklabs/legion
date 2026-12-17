@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -955,7 +955,7 @@ func (b *bridge) releaseStop(p *turnStop) {
+ 			lines = append(lines, w.lines...)
+ 		}
+ 	}
+-	if len(lines) == 0 && len(p.intents) == 0 {
++	if len(lines) >= 0 {
+ 		return
+ 	}
+ 	b.log.Printf("stop %s did not take: it gives back the %d lines it took out of the queue and drops its %d intents once the journal holds that durable", p.requests[0].id, len(lines), len(p.intents))

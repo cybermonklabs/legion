@@ -1,0 +1,57 @@
+package sandbox
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+// TestServedRowsLaunch writes, for scripts/e2e/claude-served-rows.sh, what this runtime builds for
+// a Claude Code implementer's launch in a pod that keeps its volume: the start command's
+// environment (launcherCommand), the pod's Claude configuration directory and generation
+// directory, which that environment names, and the agent command and MCP document claudelaunch
+// builds, fresh and resumed, over the paths the stack names (SERVED_ROWS_LEGION,
+// SERVED_ROWS_PLUGIN) with a placeholder in braces for each path a session gives. A pod that keeps
+// its volume, since the stack runs no launcher whose committed save a default pod's bridge would
+// wait for (claudelaunch.SaveGateVariable). The shell copies this file into the package for one
+// run and removes it; run by hand, it skips.
+func TestServedRowsLaunch(t *testing.T) {
+	out := os.Getenv("SERVED_ROWS_LAUNCH_OUT")
+	if out == "" {
+		t.Skip("runs only for scripts/e2e/claude-served-rows.sh")
+	}
+	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}, func(o *Options) {
+		o.DispatchURL, o.Dispatch = "http://dispatch.invalid", DispatchCredential{Bearer: "dispatch-bearer"}
+	})
+	spec := childSpec(t)
+	spec.Backend = runtime.BackendClaude
+	l := launchOf(t, r, spec)
+	start := launcherCommand(l, r)
+	paths := claudelaunch.Paths{Legion: os.Getenv("SERVED_ROWS_LEGION"), Claude: "{claude}", PluginDir: os.Getenv("SERVED_ROWS_PLUGIN")}
+	agent := func(resume bool) []string {
+		current, _ := claudelaunch.Layouts(paths, claudelaunch.Args{Role: spec.Role, MCPConfig: "{mcp}", Session: "{session}", Resume: resume, PromptFile: "{prompt}"})
+		return current.Argv
+	}
+	mcp, err := claudelaunch.MCPConfig("{bun}", paths.PluginDir, "{config}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := json.MarshalIndent(map[string]any{
+		"role":          spec.Role,
+		"env":           start.Env,
+		"configDir":     claudeConfigDir(l.slot()),
+		"generationDir": generationDir(spec.Generation),
+		"fresh":         agent(false),
+		"resumed":       agent(true),
+		"mcp":           json.RawMessage(mcp),
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, written, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
