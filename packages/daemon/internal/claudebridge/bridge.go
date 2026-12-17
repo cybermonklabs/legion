@@ -502,6 +502,9 @@ type bridge struct {
 	rowAttempts map[string]string
 	rowUUIDs    map[JournalAttempt]string
 	rehanding   *rehandWait
+	// takenReports is what this start's recovery found of each take whose turn it found
+	// incomplete (reportIncomplete), which the take's cannot-tell answer and line carry (takenOf).
+	takenReports map[JournalAttempt]takenReport
 	// hookBlocked is whether a UserPromptSubmit hook's block notice of a prompt not kept came since
 	// Claude Code's last result: the next result, a success naming one input alone with no turn,
 	// is that input's block at its turn's start (resultInputs.blocked).
