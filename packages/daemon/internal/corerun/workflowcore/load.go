@@ -511,14 +511,14 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 // place (record.Store.EntryRuns); each run of issue's generation whose start raised no entry (entry
 // 0, which R20 keeps) where it is the latest run (record.Store.Runs) of the place one of tasks
 // stands at, in place of a run of the same task, place and role EntryRuns gives, which is then an
-// earlier one (LEGION's loader contract of 2026-12-17 11:08Z: such a run is its place's current run
-// where it is the only run of that task, place and role in the generation, and where a later run
-// stands the later run is current; read at the task's own place alone, so a claim's entry-0 runs at
-// its task's earlier places do not stand beside it, which rule 9's run of a report would read); and,
-// for a report of claim, the claim's run as the engine's completion reads it
+// earlier one; and, for a report of claim, the claim's run as the engine's completion reads it
 // (record.Store.RunOfClaim: its open run, else its latest, whatever its entry, entry 0 of a run no
-// start raised among them), at a place of its task's line, in the order of task, place, role and
-// entry.
+// start raised among them), but where a run of the same task, place and role is already read and
+// either has entry 0: that one is the later run. So an entry-0 run is read at its task's place
+// alone, or as the report's own run, and never beside another run of its task, place and role
+// (LEGION's loader contract of 2026-12-17 11:08Z, ruled at 12:11Z: the later run of a task, place and
+// role is current, by the runs' start, and the loader gives it alone). All are at a place of their
+// task's line, in the order of task, place, role and entry.
 func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -550,7 +550,8 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 			return nil, err
 		}
 		if read, ok := c.runOf(issue, lines, run); ran && ok && !slices.ContainsFunc(runs, func(held workflow.Run) bool {
-			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role && held.Entry == read.Entry
+			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role &&
+				(held.Entry == read.Entry || held.Entry == 0 || read.Entry == 0)
 		}) {
 			runs = append(runs, read)
 		}
