@@ -177,8 +177,7 @@ func (p *PgVersioned) moveLandedBatch(ctx context.Context, conn *pgxpool.Conn, r
 		store.QueueExec(writes, "move a landed guarded part out of its stored row",
 			`update doc_updates set update = $3 where artifact_id = $1 and version = $2`, room, row, rewrites[row])
 	}
-	store.QueueExec(writes, "drop a moved guarded part's markers", dropLandedMarkersStatement,
-		room, clients, clocks, lengths, keyVersions, keyClients, keyClocks)
+	_, _, _ = clients, clocks, lengths
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin moving a landed guarded part: %w", err)
