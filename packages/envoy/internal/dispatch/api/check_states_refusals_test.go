@@ -1,0 +1,181 @@
+// check_states_refusals_test.go holds what the settler stores at a head of each commit form a pull
+// request row can hold (check_states.go): a SHA-256 repository's 64-digit commit is stored as a
+// SHA-1 repository's 40-digit one is, and a row Postgres refuses for good (a check_violation or a
+// data exception) drops the settle's marks, logged, while a refusal a race can cause (a
+// unique_violation or an exclusion_violation) keeps them for the next pass. The rig is
+// check_states_test.go's.
+package api
+
+import (
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+// sha256Head and sha256HeadOther are commits of a SHA-256 repository: 64 lowercase hex digits,
+// the head GitHub names for a pull request there.
+var (
+	sha256Head      = strings.Repeat("f6", 32)
+	sha256HeadOther = strings.Repeat("e7", 32)
+)
+
+// TestAHeadOfASHA256RepositoryIsStored: ACME-1 has the open pull requests #70 at a SHA-256
+// repository's commit and #71 at H1, and an issue with no Verification document has #80 at
+// another SHA-256 commit. One settle stores each check's state and each head's set of checks at
+// every head, the 64-digit ones as the 40-digit one, and leaves no mark. It fails at main, whose
+// check_states and check_state_sets refuse every head that is not 40 hex digits, so each settle of
+// either issue rolls back and keeps its marks.
+func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	bare := rig.fileIssue(t, "With no Verification document")
+	writeHead(t, rig.database, ciJobRepository, 70, sha256Head, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 80, sha256HeadOther, "open", bare)
+	settleOwed(t, rig)
+	noResult := map[string]string{"k1": "no/no_result", "k2": "no/no_result"}
+	wantStoredWithNoEvent(t, "the SHA-256 head", rig, rig.issue, sha256Head, noResult, []string{"k1", "k2"})
+	wantStoredWithNoEvent(t, "the SHA-1 head beside it", rig, rig.issue, eachHeadH1, noResult, []string{"k1", "k2"})
+	wantStoredWithNoEvent(t, "the SHA-256 head of the issue with no Verification document", rig, bare, sha256HeadOther,
+		map[string]string{}, []string{})
+}
+
+// TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo: ACME-1's pull request #70 is at a head no
+// commit form admits, upper-case hex, which pull_request_heads holds as it was written. The settle
+// that computes k1 there is refused by check_states_head_sha_check: it answers no failure and
+// nothing owed, stores nothing, deletes every mark it read, and logs at ERROR the issue, the head,
+// the check and the constraint. The next pass finds nothing due, so no write is tried again until
+// another write marks the issue. It fails at main, whose settle answers the refusal as a failure
+// and keeps the marks, so every later pass computes and is refused again.
+//
+// Not parallel: it reads the default logger's records, which the settler writes to.
+func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	settleOwed(t, rig)
+	refusedHead := strings.ToUpper(eachHeadH1)
+	writeHead(t, rig.database, ciJobRepository, 70, refusedHead, "open", rig.issue)
+	if marksOf(t, rig.database, rig.issue) == 0 {
+		t.Fatal("the head's write marked nothing, want the issue owed")
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+
+	ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	if !ran || failed || owed {
+		t.Fatalf("the refused settle answered ran=%v failed=%v owed=%v, want ran, no failure and nothing owed", ran, failed, owed)
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("%d marks of %s are left after the refused settle, want none", left, rig.issue)
+	}
+	if _, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, refusedHead, "k1"); held {
+		t.Fatal("the refused settle stored a state of k1, want nothing stored")
+	}
+	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, refusedHead) {
+		t.Fatal("the refused settle stored a set of checks, want nothing stored")
+	}
+	want := map[string]string{
+		"issue": rig.issue, "repo": ciJobRepository, "head": refusedHead, "check": "k1",
+		"constraint": "check_states_head_sha_check", "code": "23514",
+	}
+	if !loggedAtError(records, "dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped", want) {
+		t.Fatalf("no ERROR record names %v; the records are %v", want, recordLines(records))
+	}
+	settleOwed(t, rig)
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.issue)
+	}
+}
+
+// TestOnlyARefusalForGoodDropsTheMarks: a trigger on check_state_sets raises one SQLSTATE at the
+// insert of an issue's first set of checks. A check_violation (23514) and a data exception (class
+// 22, here 22P02) drop the marks the settle read, and the settle answers no failure; a
+// unique_violation (23505) and an exclusion_violation (23P01), which two writers racing can raise,
+// keep every mark and answer a failure, so a later pass tries again. The first half fails at main,
+// which keeps the marks on every refusal; the second half guards against dropping them on any
+// refusal.
+func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		code    string
+		dropped bool
+	}{
+		{"23514", true},
+		{"22P02", true},
+		{"23505", false},
+		{"23P01", false},
+	} {
+		t.Run(row.code, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			bare := rig.fileIssue(t, "With no Verification document")
+			settleOwed(t, rig)
+			rig.exec(t, fmt.Sprintf(`
+				create function refuse_check_state_sets() returns trigger language plpgsql as $$
+				begin
+					raise exception 'refused by the test' using errcode = '%s';
+				end $$`, row.code))
+			rig.exec(t, `create trigger refuse_check_state_sets before insert on check_state_sets
+				for each row execute function refuse_check_state_sets()`)
+			writeHead(t, rig.database, ciJobRepository, 80, eachHeadH4, "open", bare)
+			before := marksOf(t, rig.database, bare)
+			if before == 0 {
+				t.Fatal("the head's write marked nothing, want the issue owed")
+			}
+
+			ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), bare)
+			left := marksOf(t, rig.database, bare)
+			switch {
+			case !ran || owed:
+				t.Fatalf("the settle answered ran=%v owed=%v, want one that ran and left nothing due", ran, owed)
+			case row.dropped && (failed || left != 0):
+				t.Fatalf("after a refusal for good the settle answered failed=%v with %d marks left, want no failure and none left", failed, left)
+			case !row.dropped && (!failed || left != before):
+				t.Fatalf("after a refusal a race can cause the settle answered failed=%v with %d of %d marks left, want a failure and every mark kept", failed, left, before)
+			}
+			if holdsPublishedSet(t, rig.database, bare, ciJobRepository, eachHeadH4) {
+				t.Fatal("the refused settle stored a set of checks, want nothing stored")
+			}
+		})
+	}
+}
+
+// loggedAtError reports whether records hold an ERROR record of message whose attributes include
+// every key of want with its value.
+func loggedAtError(records *logtest.Recorder, message string, want map[string]string) bool {
+	for _, record := range records.Records() {
+		if record.Level != slog.LevelError || record.Message != message {
+			continue
+		}
+		got := map[string]string{}
+		record.Attrs(func(attr slog.Attr) bool {
+			got[attr.Key] = attr.Value.String()
+			return true
+		})
+		held := true
+		for key, value := range want {
+			held = held && got[key] == value
+		}
+		if held {
+			return true
+		}
+	}
+	return false
+}
+
+// recordLines is each record of records as its level, message and attributes, for a failure.
+func recordLines(records *logtest.Recorder) []string {
+	var lines []string
+	for _, record := range records.Records() {
+		line := record.Level.String() + " " + record.Message
+		record.Attrs(func(attr slog.Attr) bool {
+			line += " " + attr.String()
+			return true
+		})
+		lines = append(lines, line)
+	}
+	return lines
+}
