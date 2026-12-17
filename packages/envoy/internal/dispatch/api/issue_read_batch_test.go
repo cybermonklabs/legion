@@ -617,7 +617,7 @@ func issueReadStatementNames(statements []string) []string {
 // from the request rather than read again (viewerFrom). It is the gate's cost of a request, the
 // same for every route, and no read's own, as the sign-in lookup is.
 func isViewerResolve(statement string) bool {
-	return statement == access.VisibleProjectsSQL()
+	return statement == access.VisibleProjectsSQL
 }
 
 // withoutViewerResolve is statements without the sight gate's resolve of the caller's viewer
