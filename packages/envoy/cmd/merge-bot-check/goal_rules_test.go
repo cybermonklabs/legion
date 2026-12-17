@@ -18,7 +18,8 @@ import (
 //   - the top-ranked 10% rounds up;
 //   - two ranks mergewindow.CompareRank leaves equal are ordered by board rank, then project;
 //   - newly ready counts a first ready record inside the window only;
-//   - the floor scales the week before's merges a day to --days;
+//   - the floor scales the week before's merges a day to --days, and after a week before with no
+//     merges it is 0, the smaller of the two, and cannot fail;
 //   - the week before's merges not read, a ready pull request with no ready record from its
 //     creation or with no GitHub facts, a staging with members and no start, no group at or before
 //     the start and no group runs are each UNKNOWN.
@@ -84,17 +85,14 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 				group("ready", goalAt(10*m), goalIn(1), goalIn(2), goalIn(3)).group("dropped", goalAt(2*h), goalOut(3, "check_not_passed"))
 			b.r.Days, b.r.MergedBefore = 1, []int{90, 91, 92, 93, 94, 95, 96}
 			return b.record()
-		}, []string{"merges a day: 2.00; the week before's: 1.00; newly ready a day: 3.00"}, []string{"FAIL: merges a day"}},
-		{"a week before with no merges leaves newly ready a day as the floor", func() *goalRecord {
+		}, []string{"merges a day: 2.00; the week before's: 1.00; newly ready a day: 3.00; the floor: 1.00, the smaller of the week before's merges a day and the window's newly ready a day"},
+			[]string{"FAIL: merges a day", "cannot fail"}},
+		{"a week before with no merges gives a floor of 0, which cannot fail", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(2, 2, goalAt(-h), goalNotMerged).
 				group("ready", goalAt(h), goalIn(1), goalIn(2)).group("dropped", goalAt(3*h), goalOut(2, "check_not_passed")).record()
 		}, []string{
-			"merges a day: 0.14; the week before's: 0.00; newly ready a day: 0.29; the floor: 0.29, the window's newly ready a day, since the week before had no merges",
-			"FAIL: merges a day 0.14 fall below the floor 0.29, the window's newly ready a day, since the week before had no merges",
-		}, nil},
-		{"a week before with no merges and merges a day at newly ready a day", func() *goalRecord {
-			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
-		}, []string{"merges a day: 0.14; the week before's: 0.00; newly ready a day: 0.14; the floor: 0.14"}, []string{"FAIL: merges a day"}},
+			"merges a day: 0.14; the week before's: 0.00; newly ready a day: 0.29; the floor: 0.00, the smaller of the week before's merges a day and the window's newly ready a day, which cannot fail after a week before with no merges",
+		}, []string{"FAIL: merges a day"}},
 		{"the week before's merges not read", func() *goalRecord {
 			b := newGoalBuild()
 			b.r.MergedBefore = nil

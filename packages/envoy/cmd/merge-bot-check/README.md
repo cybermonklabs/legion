@@ -73,8 +73,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `mergewindow.CompareRank`) wait over 2 hours at the median; when, at any hourly reading, the
   oldest of them ready and not merged has waited over 4 hours; when merges a day fall below the
   floor, the smaller of the week before's merges a day and the window's newly ready pull requests
-  a day, or the newly ready a day alone when the week before had no merges, so the floor can
-  still fail; when more pull requests are ready and not merged at the end than at the start;
+  a day, which is 0 after a week before with no merges, so the floor cannot fail then; when more
+  pull requests are ready and not merged at the end than at the start;
   when 20% or more of group runs are cancelled; or when a landed tree adds a failed test not on
   `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
   median wait of the merged pull requests and the runner job-minutes of both weeks: every job of

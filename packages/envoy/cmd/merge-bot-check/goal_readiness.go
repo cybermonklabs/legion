@@ -440,17 +440,18 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		}
 	}
 	// The floor is the smaller of the week before's merges a day and the window's newly ready a day,
-	// and newly ready a day alone after a week before with no merges, so the floor can still fail.
-	// Below the smaller of the two is below both: merged/days < before/7 and merged/days < newly/days.
+	// as R10, c-goal and t-check-goal write it, so after a week before with no merges it is 0 and
+	// cannot fail. Below the smaller of the two is below both: merged/days < before/7 and
+	// merged/days < newly/days.
 	days := float64(r.Days)
 	mergesADay, beforeADay, newlyADay := float64(merged)/days, float64(len(r.MergedBefore))/7, float64(newly)/days
-	floor, which, below := min(beforeADay, newlyADay), "the smaller of the week before's merges a day and the window's newly ready a day", merged < newly && merged*7 < len(r.MergedBefore)*r.Days
+	floor := fmt.Sprintf("the floor: %.2f, the smaller of the week before's merges a day and the window's newly ready a day", min(beforeADay, newlyADay))
 	if len(r.MergedBefore) == 0 {
-		floor, which, below = newlyADay, "the window's newly ready a day, since the week before had no merges", merged < newly
+		floor += ", which cannot fail after a week before with no merges"
 	}
-	out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; the floor: %.2f, %s", mergesADay, beforeADay, newlyADay, floor, which))
-	if below {
-		out.fail("merges a day %.2f fall below the floor %.2f, %s", mergesADay, floor, which)
+	out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
+	if merged < newly && merged*7 < len(r.MergedBefore)*r.Days {
+		out.fail("merges a day %.2f fall below %s", mergesADay, floor)
 	}
 
 	// No more are ready and not merged at the end than at the start. Those of unknown readiness at
