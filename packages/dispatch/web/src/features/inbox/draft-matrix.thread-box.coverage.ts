@@ -414,9 +414,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | AnsweredCardRow | form | if (mode !== "cards") return …', {
     reason: REASONS[17],
   }),
-  ...answers("InboxBody | AnsweredCardRow | form | <section className>", {
-    reason: REASONS[17],
-  }),
   ...answers('InboxBody | AnsweredCardRow | form | (mode === "columns") ? …', {
     reason: REASONS[17],
   }),
