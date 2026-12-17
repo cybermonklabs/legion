@@ -130,7 +130,7 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
-  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+  ownPullRequest s p.pullRequest = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
 
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
