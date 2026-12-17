@@ -382,6 +382,7 @@ go_test(
         "removed_github_flags_test.go",
         "renew_outage_test.go",
         "renew_test.go",
+        "replaces_test.go",
         "request_detail_test.go",
         "resolver_test.go",
         "result_grant_test.go",
