@@ -1,0 +1,2 @@
+phone	HEAD	pass	bunx playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep "below 1280 px the placed comment's mark"
+reading	HEAD	pass	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-reading-pane.e2e.ts --grep 'shows a decision block in the reading pane and answers it in two taps'
