@@ -463,8 +463,8 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	}
 }
 
-// TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds: the scope's token is served while more
-// than five minutes of it are left, the margin within which the proxy reads a grant again, and
+// TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds: the scope's token is served while at
+// least five minutes of it are left, the margin within which the proxy reads a grant again, and
 // minted again once less is left, once for all the grants whose releases want it then: five
 // releases that arrive while the new token is being minted wait for that one mint.
 //

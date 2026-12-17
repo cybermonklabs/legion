@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -230,4 +230,4 @@
+@@ -241,4 +241,4 @@
  // name a reread moved (policy.Lookup.Moved). A new value is a new scope already, since a scope is
  // keyed by the value's own bytes; this forgets the tokens of the value the reread replaced, and
  // has the next release of a value a failed reread left as it was mint again.

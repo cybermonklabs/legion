@@ -160,7 +160,18 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, n
 		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return secrets.Minted{}, true, true, fmt.Errorf("%w: the release ended while it waited for its scope's token: %w", secrets.ErrMintUpstream, ctx.Err())
+			c.mu.Lock()
+			if c.fills[key] == fill {
+				// Still minting: this release takes no token, so it stops counting as one that
+				// holds it, and a mint nobody else holds is given back by the release that made it.
+				fill.waiters--
+				c.mu.Unlock()
+				return secrets.Minted{}, true, true, fmt.Errorf("%w: the release ended while it waited for its scope's token: %w", secrets.ErrMintUpstream, ctx.Err())
+			}
+			// The mint has settled and counted this release as holding its token, which it takes.
+			c.mu.Unlock()
+			<-fill.done
+			return fill.minted, true, true, fill.err
 		case <-fill.done:
 			return fill.minted, true, true, fill.err
 		}

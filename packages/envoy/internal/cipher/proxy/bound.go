@@ -553,12 +553,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
-		request.Method == http.MethodDelete && proxyrules.PathUnder("/installation/token", request) {
+		request.Method == http.MethodDelete && (request.Path == "/installation/token" || strings.HasPrefix(request.Path, "/installation/token/")) {
 		// A value-token profile's token is its scope's, which the broker serves every grant of
 		// that scope (requests' scope tokens), and a github-installations token is the stored
 		// value every release of it hands out: a revoke a grant sent through here would end the
-		// token other grants spend. The broker gives back what it minted for one release itself.
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and the broker revokes what it minted for one release itself")
+		// token other grants spend. The path is matched as it is, not through the allow checks'
+		// PathUnder, whose false for a method override or another ambiguous form would carry
+		// the revoke: GitHub revokes on a DELETE that carries an override header or a _method
+		// query word all the same.
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenRevokeRefused, "a GitHub installation token the broker serves is never revoked through the proxy: other grants may spend the same token, and one the command no longer needs lapses within its hour")
 		return
 	}
 	if secret.Limited && way != proxyrules.WaySwap {

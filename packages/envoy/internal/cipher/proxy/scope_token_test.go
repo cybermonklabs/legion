@@ -185,15 +185,17 @@ func TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken(t 
 
 // TestAGrantCannotRevokeItsScopesTokenThroughTheProxy: a grant of a scope whose token the broker
 // serves other grants too sends GitHub's revoke of the token it holds a placeholder for (DELETE
-// /installation/token), which its profile's own allow admits. The proxy refuses it 403
+// /installation/token), under a kind and a profile that name no allow, as the deployment's GitHub
+// profiles do, so no allow check refuses it: plain, with a method-override header, and with a
+// _method query word, each of which GitHub revokes on. The proxy refuses each 403
 // TOKEN_REVOKE_REFUSED and carries nothing, so the other grant's next call still carries the
 // scope's token and GitHub still honours it.
 //
-// The named revert: drop the refusal, and the revoke reaches GitHub, which revokes the token the
-// other grant's calls carry, so that call is answered 401.
+// The named reverts: drop the refusal, and the revoke reaches GitHub, which revokes the token the
+// other grant's calls carry; match the path through the allow checks' PathUnder, and the override
+// header and the _method word carry the revoke.
 func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
-	allow := `[{"method": "GET", "pathPrefix": "/repos/"}, {"method": "DELETE", "pathPrefix": "/installation/"}]`
-	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, allow), readWorld(), Options{})
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, "null"), readWorld(), Options{})
 	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
 	_, holding := pr.grant(t, profileName, profileTarget)
 	_, revoking := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
@@ -204,16 +206,27 @@ func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 	}
 	token := carriedToken(t, pr.upstream(0)[0])
 
-	sent, refusals := len(pr.requests()), len(pr.logs.refusals())
-	answer, body := pr.do(pr.client(revoking.ProxyPassword), http.MethodDelete, "https://"+boundHost+"/installation/token", "", "Authorization", "Bearer "+placeholderOf(t, revoking, profileName, requests.SlotValue))
-	if answer.StatusCode != http.StatusForbidden {
-		t.Fatalf("the other grant's DELETE /installation/token = %d %s; want 403 at the proxy", answer.StatusCode, body)
-	}
-	if lines := pr.logs.refusals()[refusals:]; len(lines) != 1 || lines[0].fields["code"] != codeTokenRevokeRefused {
-		t.Errorf("the refusal logged %+v; want one line, %s", lines, codeTokenRevokeRefused)
-	}
-	if got := pr.upstream(sent); len(got) != 0 {
-		t.Fatalf("the service was sent %+v; want nothing, the revoke refused at the proxy", got)
+	revoke := "https://" + boundHost + "/installation/token"
+	bearer := "Bearer " + placeholderOf(t, revoking, profileName, requests.SlotValue)
+	for _, row := range []struct {
+		form, target string
+		headers      []string
+	}{
+		{"plain", revoke, nil},
+		{"with X-HTTP-Method-Override", revoke, []string{"X-HTTP-Method-Override", http.MethodDelete}},
+		{"with a _method query word", revoke + "?_method=DELETE", nil},
+	} {
+		sent, refusals := len(pr.requests()), len(pr.logs.refusals())
+		answer, body := pr.do(pr.client(revoking.ProxyPassword), http.MethodDelete, row.target, "", append([]string{"Authorization", bearer}, row.headers...)...)
+		if answer.StatusCode != http.StatusForbidden {
+			t.Fatalf("the other grant's DELETE /installation/token %s = %d %s; want 403 at the proxy", row.form, answer.StatusCode, body)
+		}
+		if lines := pr.logs.refusals()[refusals:]; len(lines) != 1 || lines[0].fields["code"] != codeTokenRevokeRefused {
+			t.Errorf("the refusal of the revoke %s logged %+v; want one line, %s", row.form, lines, codeTokenRevokeRefused)
+		}
+		if got := pr.upstream(sent); len(got) != 0 {
+			t.Fatalf("the revoke %s reached the service as %+v; want nothing, refused at the proxy", row.form, got)
+		}
 	}
 	from := len(pr.requests())
 	if answer, body := pr.get(pr.client(holding.ProxyPassword), repository, "Authorization", "Bearer "+holdingPlaceholder); answer.StatusCode != http.StatusOK {

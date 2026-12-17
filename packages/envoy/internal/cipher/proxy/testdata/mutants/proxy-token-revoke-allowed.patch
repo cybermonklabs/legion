@@ -9,8 +9,8 @@
  		}
  	}
  	if holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
--		request.Method == http.MethodDelete && proxyrules.PathUnder("/installation/token", request) {
-+		request.Method == http.MethodDelete && proxyrules.PathUnder("/installation/token", request) && false { // MUTANT: a revoke is carried.
+-		request.Method == http.MethodDelete && (request.Path == "/installation/token" || strings.HasPrefix(request.Path, "/installation/token/")) {
++		request.Method == http.MethodDelete && (request.Path == "/installation/token" || strings.HasPrefix(request.Path, "/installation/token/")) && false { // MUTANT: a revoke is carried.
  		// A value-token profile's token is its scope's, which the broker serves every grant of
  		// that scope (requests' scope tokens), and a github-installations token is the stored
  		// value every release of it hands out: a revoke a grant sent through here would end the
