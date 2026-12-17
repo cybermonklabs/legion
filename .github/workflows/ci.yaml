@@ -610,6 +610,7 @@ jobs:
         run: .github/scripts/group-held.sh
       - &ordinary
         name: Run this leg's ordinary bazel test
+        id: ordinary
         env:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
@@ -643,9 +644,11 @@ jobs:
         name: Warn that this leg's evidence was not kept
         if: always() && steps.upload.outcome != 'success'
         run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
+      # Not after a step before the tests failed: that step already fails the leg, and a verdict that
+      # failed on the missing evidence would keep the merge bot from restarting a setup failure.
       - &verdict
         name: Judge this leg
-        if: always()
+        if: always() && steps.ordinary.outcome != 'skipped'
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
       - &failed-targets

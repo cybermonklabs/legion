@@ -1096,6 +1096,28 @@ class EmptyLegs(unittest.TestCase):
         ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
 
+    def verdict_runs(self, document, job, ordinary):
+        case = next(case for case in CASES if case.name == "pull request")
+        steps = document["jobs"][job]["steps"]
+        outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
+        outputs["ordinary"]["outcome"] = ordinary
+        evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1}, "steps": outputs})
+        verdict = next(step for step in steps if step.get("name") == "Judge this leg")
+        return runs(verdict, evaluator, f"{job} verdict")
+
+    def test_the_verdict_runs_after_the_tests_ran_and_not_after_a_failure_before_them(self):
+        # The merge bot restarts a leg whose only failed steps are setup; a verdict that failed on
+        # the evidence the skipped tests never wrote made every such failure count against the change.
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for ordinary, want in (("success", True), ("failure", True), ("cancelled", True), ("skipped", False)):
+                with self.subTest(job=job, ordinary=ordinary):
+                    self.assertEqual(self.verdict_runs(document, job, ordinary), want)
+        broken = load(CI_TEXT)
+        for job in TEST_JOBS:
+            next(step for step in broken["jobs"][job]["steps"] if step.get("name") == "Judge this leg")["if"] = "always()"
+            self.assertTrue(self.verdict_runs(broken, job, "skipped"), job)
+
 
 class MergeBotDispatch(unittest.TestCase):
     def test_the_run_title_carries_the_intent_alone(self):
