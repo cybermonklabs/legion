@@ -3,9 +3,8 @@
 -- reads of the registry (internal/dispatch/startup): the earliest heartbeat of a live process,
 -- which arms its timer, and whether a heartbeat it read live has lapsed since. Each is a range of
 -- the index, so a pass reads the rows in its range rather than every row the processes that died
--- without deregistering leave until their prune. The table holds a row a process, so the
--- heartbeat updates the index makes non-HOT, one a process every five seconds, cost nothing that
--- matters.
+-- without deregistering leave until their prune. Each heartbeat changes heartbeat_at, so with the
+-- index no heartbeat update is HOT: each writes an index entry, one a process every five seconds.
 --
 -- It is built concurrently, outside the runner's transaction, as an index on an existing table is
 -- (internal/dispatch/store/README.md): the build takes SHARE UPDATE EXCLUSIVE, which no heartbeat,

@@ -7,10 +7,15 @@
 -- processes itself. The loops that read who the members are wake on the channel.
 --
 -- Each trigger reads the rows its statement wrote through a transition table, which Postgres
--- takes for a trigger of one event alone, so there are two. The function and the triggers are
--- new, so the release before, which never listens on the channel, is unchanged by them. Creating
--- the triggers takes server_processes' SHARE ROW EXCLUSIVE for the catalog write, which the
--- heartbeats' updates queue behind for that moment, under the runner's lock timeout.
+-- takes for a trigger of one event alone, so there are two.
+--
+-- The migration only adds objects: the release before reads and writes server_processes as it
+-- did, and never listens on the channel. Its registrations, deregistrations and prunes still fire
+-- the triggers when they write a row, so each of those commits now carries a notification, and
+-- with it the lock a notifying commit holds through its commit (PreCommit_Notify in PostgreSQL's
+-- src/backend/commands/async.c). Creating the triggers takes server_processes' SHARE ROW
+-- EXCLUSIVE for the catalog write, which the heartbeats' updates queue behind for that moment,
+-- under the runner's lock timeout.
 create function server_processes_membership_notify() returns trigger
   language plpgsql as $$
 begin
