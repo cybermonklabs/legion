@@ -3226,3 +3226,55 @@ func TestARestartHandsOverAFrameSavedAfterItsNotTakenDecision(t *testing.T) {
 		t.Fatalf("Claude Code read %d frames of the agent's message, want its saved line once:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
 	}
 }
+
+// A Send that a UserPromptSubmit hook removed from Claude Code's queue, which the restored
+// transcript records as a queue-operation removal (dropped_by_hook) naming its uuid, never ran,
+// though the output of the turn it waited behind follows its handover. With nothing that descends
+// from it, the restart decides it not taken and leaves it to its client's next offer, which goes
+// to Claude Code once. A removal that names another input, whose words may be the Send's, is no
+// evidence of the Send: the output after its handover leaves it undecided, and its next offer is
+// answered undecided and not handed over.
+func TestARestartLeavesASendAHookDroppedToItsNextOffer(t *testing.T) {
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}
+	for _, row := range []struct {
+		name     string
+		command  string
+		notTaken bool
+	}{
+		{name: "a removal of the Send", command: dispatchUUID, notTaken: true},
+		{name: "a removal of another input", command: otherUUID},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, []JournalRecord{start}, []JournalRecord{output}, nil)
+			// The shape of a hook's removal in Claude Code 2.1.310's transcript.
+			removal := `{"type":"queue-operation","operation":"remove","reason":"dropped_by_hook","timestamp":"2026-12-13T18:46:40.512Z","sessionId":"s","commandUuid":"` + row.command + `"}` + "\n"
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, func(config string) {
+				writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), removal)
+			}, "-p", "--resume", sessionID)
+			offered := r.dialInbox()
+			if !row.notTaken {
+				loggedWithin(t, r, "the restart leaves attempt "+dispatchUUID+" undecided")
+				offered.writeLine(marked("send", dispatchUUID, sendScript))
+				offered.answeredUndecidedWithin("send")
+				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) != 0 }) {
+					t.Fatalf("the restart handed the Send over on another input's removal:\n%s\nthe bridge logged:\n%s", r.recorded(), r.log)
+				}
+				if record := r.journalHolds(JournalDecided, dispatchUUID); record != nil {
+					t.Fatalf("the journal holds %+v, which no evidence of the Send decided", record)
+				}
+				return
+			}
+			loggedWithin(t, r, "the restart leaves attempt "+dispatchUUID+" to its next offer")
+			within(t, r, "the restart's not-taken record of the Send", func() bool {
+				record := r.journalHolds(JournalDecided, dispatchUUID)
+				return record != nil && record.Outcome == JournalOutcomeNotTaken
+			})
+			offered.writeLine(marked("send", dispatchUUID, sendScript))
+			within(t, r, "Claude Code to read the Send", func() bool { return userWritesIn(r.recorded()) == 1 })
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
+				t.Fatalf("Claude Code read the Send %d times, want once:\n%s\nthe bridge logged:\n%s", userWritesIn(r.recorded()), r.recorded(), r.log)
+			}
+		})
+	}
+}
