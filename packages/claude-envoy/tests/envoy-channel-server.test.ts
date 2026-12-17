@@ -1,6 +1,6 @@
 import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
-import { type FileHandle, mkdir, open, readFile, writeFile } from "node:fs/promises"
+import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
@@ -22,6 +22,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import { z } from "zod"
@@ -1059,6 +1060,172 @@ for (const host of ["Claude Code", "Codex"] as const) {
   }
 }
 
+/** What a `held` row sees while the start is in progress (`paneSendHarness`). */
+type HeldSeen = { readonly nats: FakeNats; readonly registrations: readonly string[] }
+
+/** The turn record a released latch leaves: no handled attempts, commands or rows. */
+const EMPTY_TURN_RECORD = `${JSON.stringify({ handled: [], commands: [], rows: [] })}\n`
+
+/**
+ * The `held` of a `paneSendHarness` row whose session's turn record is a named pipe at `record`:
+ * the start's read of it waits until something writes the pipe and closes it, which makes it the
+ * row's latch. It waits until the start has the pipe open to read, runs `whileHeld` with the read
+ * still held, releases the read, runs `afterRelease`, and answers the started session. `openFile`
+ * opens the pipe; a row that tests the latch itself gives its own.
+ */
+function heldOnTurnRecord(
+  record: string,
+  steps: {
+    readonly whileHeld: (seen: HeldSeen) => void | Promise<void>
+    readonly afterRelease: (seen: HeldSeen) => void | Promise<void>
+  },
+  openFile: (path: string, flags: number) => Promise<FileHandle> = open,
+): (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession> {
+  return async (starting, seen) => {
+    let writer: FileHandle | undefined
+    let releasing: Promise<void> | undefined
+    // Lets the read go, once, however far the wait below got.
+    const release = (): Promise<void> =>
+      (releasing ??= (async () => {
+        // Linux opens a pipe for reading and writing at once, with no reader on it, so the pipe is
+        // held even where the wait never saw the read begin.
+        const pipe = writer ?? (await openFile(record, constants.O_RDWR | constants.O_NONBLOCK))
+        writer = undefined
+        try {
+          // A start that opens the record after this reads a file of the empty record, and one
+          // already on the pipe reads it from the pipe.
+          await writeFile(`${record}.released`, EMPTY_TURN_RECORD)
+          await rename(`${record}.released`, record)
+          await pipe.writeFile(EMPTY_TURN_RECORD)
+        } finally {
+          await pipe.close()
+        }
+      })())
+    try {
+      // A non-blocking open for writing succeeds only once a reader holds the pipe open.
+      await waitFor(async () => {
+        try {
+          writer = await openFile(record, constants.O_WRONLY | constants.O_NONBLOCK)
+          return true
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
+          throw error
+        }
+      }, "the start to begin reading the session's turn record")
+      await steps.whileHeld(seen)
+      await release()
+      await steps.afterRelease(seen)
+      return await starting
+    } catch (error) {
+      // The read is released, so the start goes on and ends, and a session it made is stopped. The
+      // wait for it ends at the row's deadline should the release not have reached the read.
+      const unreleased = await release().then(
+        () => undefined,
+        (failure: unknown) => failure,
+      )
+      await settled(
+        "the held start to end once its turn record is released",
+        starting.then(
+          (session) => session.shutdown(),
+          () => undefined,
+        ),
+      )
+      if (unreleased === undefined || unreleased === error) throw error
+      throw new AggregateError(
+        [error, unreleased],
+        "the row failed, and so did its latch's release",
+      )
+    }
+  }
+}
+
+/** A stand-in start that reads the turn record at `record` once `begin` settles, then answers a
+ *  session that counts its stops; `outcome` is how the held row it is given to ended. */
+function pipeReadingStart(record: string, begin: Promise<void>) {
+  let stops = 0
+  const read = begin.then(() => readFile(record, "utf8"))
+  const starting = read.then(
+    () =>
+      ({
+        shutdown: async () => {
+          stops += 1
+        },
+      }) as unknown as ChannelSession,
+  )
+  let outcome: { readonly error: unknown } | undefined
+  return {
+    read,
+    starting,
+    stops: () => stops,
+    async run(
+      held: (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession>,
+    ) {
+      void held(starting, { nats: new FakeNats(), registrations: [] }).then(
+        () => {
+          outcome = { error: undefined }
+        },
+        (error: unknown) => {
+          outcome = { error }
+        },
+      )
+      await waitFor(async () => outcome !== undefined, "the held row to end")
+      return outcome?.error
+    },
+  }
+}
+
+const NOTHING_HELD = { whileHeld: () => undefined, afterRelease: () => undefined }
+
+// The latch's wait can fail before it holds the pipe: an open refused for want of descriptors, or
+// a start that reaches its read only after the wait gave up. The row must still release the read,
+// so the start goes on and is stopped, and the row ends at once with that failure, never at the
+// test's guard.
+test("a held row whose latch fails before it holds the pipe still releases the start's read, stops the session, and fails with its own error", async () => {
+  const record = join(scratchState(), "turn-record.json")
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
+  const reading = Promise.withResolvers<void>()
+  const start = pipeReadingStart(record, reading.promise)
+  let opens = 0
+  const error = await start.run(
+    heldOnTurnRecord(record, NOTHING_HELD, async (path, flags) => {
+      opens += 1
+      if (opens > 1) return open(path, flags)
+      // The start reaches its read as the latch's first open is refused.
+      reading.resolve()
+      throw refused
+    }),
+  )
+  expect(error).toBe(refused)
+  expect(await start.read).toBe(EMPTY_TURN_RECORD)
+  expect(start.stops()).toBe(1)
+})
+
+test("a held row whose release cannot write the pipe still closes it, so the start reads to the end and is stopped, and the row fails with the write's error", async () => {
+  const record = join(scratchState(), "turn-record.json")
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const refused = new Error("the pipe refused the write")
+  const start = pipeReadingStart(record, Promise.resolve())
+  let closes = 0
+  const error = await start.run(
+    heldOnTurnRecord(record, NOTHING_HELD, async (path, flags) => {
+      const handle = await open(path, flags)
+      const close = handle.close.bind(handle)
+      handle.writeFile = (async () => {
+        throw refused
+      }) as FileHandle["writeFile"]
+      handle.close = async () => {
+        closes += 1
+        await close()
+      }
+      return handle
+    }),
+  )
+  expect(error).toBe(refused)
+  expect(closes).toBe(1)
+  expect(start.stops()).toBe(1)
+})
+
 // At startup the turn routing comes before the relay (INFRA-9094). A frame the relay took before
 // the routing was restored found none and became a card: a person's slash command to a Codex
 // session then got no accept and no refusal, and codex-real.test.ts:909 waited out its row for
@@ -1082,44 +1249,19 @@ test("a starting Codex session restores its turn routing before its relay subscr
     host: "Codex",
     acceptedBody: "/usage",
     stateDirectory,
-    held: async (starting, seen) => {
-      let writer: FileHandle | undefined
-      const release = async (): Promise<void> => {
-        const opened = writer
-        writer = undefined
-        await opened?.writeFile(`${JSON.stringify({ handled: [], commands: [], rows: [] })}\n`)
-        await opened?.close()
-      }
-      try {
-        // A non-blocking open for writing succeeds only once a reader holds the pipe open.
-        await waitFor(async () => {
-          try {
-            writer = await open(record, constants.O_WRONLY | constants.O_NONBLOCK)
-            return true
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
-            throw error
-          }
-        }, "the start to begin reading the session's turn record")
+    held: heldOnTurnRecord(record, {
+      whileHeld: (seen) => {
         expect(
           seen.nats.subscriptions.has(relay),
           "the relay subscribed while the turn record's read waits",
         ).toBe(false)
         expect(seen.registrations).toEqual([])
-        await release()
+      },
+      afterRelease: async (seen) => {
         await waitFor(async () => seen.nats.subscriptions.has(relay), "the relay to subscribe")
         relayed(seen.nats, 1, command)
-        return await starting
-      } catch (error) {
-        // No start is left waiting on the read: it is released, and the start that ends is stopped.
-        await release()
-        await starting.then(
-          (session) => session.shutdown(),
-          () => undefined,
-        )
-        throw error
-      }
-    },
+      },
+    }),
   })
   try {
     await waitFor(async () => replies.length === 1, "the command's refusal at Dispatch")
