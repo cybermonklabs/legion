@@ -1083,7 +1083,8 @@ func identifierBackfillWindows(step identifierReconcileStep, within identifierSa
 // identifierStepSamples is every sample in within for which step asks for f's window: for a
 // regular step, the window from stepSince's since to the sample, halved however a window of f's
 // bounds could be; for a runs backfill, the window it stopped at, or, where walked, any window it
-// asked for, which walkWindowed reads as [since, until - 1s] (backfillWindow).
+// asked for, which walkWindowed reads as [since, until - 1s] (backfillWindow), whole or halved
+// (identifierBackfillPrints).
 func identifierStepSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval, walked bool) (identifierSampleSet, error) {
 	if step.Backfill == nil {
 		return identifierRegularSamples(f, step, within)
@@ -1099,11 +1100,33 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 		}
 	}
 	for _, window := range windows {
-		if window.From.UTC().Format(time.RFC3339) == f.From && window.To.Add(-time.Second).UTC().Format(time.RFC3339) == f.To {
+		if identifierBackfillPrints(window, f, walked) {
 			return samples, nil
 		}
 	}
 	return nil, nil
+}
+
+// identifierBackfillPrints reports whether walkWindowed, reading a backfill window as [since,
+// until - 1s], asks for f's printed bounds: the window whole or, where halved is true, a window it
+// halves down to once the window's total passes githubResultCap (delivery/windowed.go
+// walkWindowed, :71 and :75 at W 6cece6d2, B b8d58194 and H): mid = lo + (hi - lo) / 2 in Go's
+// integer duration arithmetic, the first half [lo, mid] and the second [mid + 1s, hi], and a window
+// under two seconds wide halved no further.
+func identifierBackfillPrints(window identifierSampleInterval, f identifierWindowFragment, halved bool) bool {
+	printed := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+	var walk func(lo, hi time.Time) bool
+	walk = func(lo, hi time.Time) bool {
+		switch {
+		case printed(lo) == f.From && printed(hi) == f.To:
+			return true
+		case !halved || hi.Sub(lo) < 2*time.Second || printed(lo) > f.From || printed(hi) < f.To:
+			return false
+		}
+		mid := lo.Add(hi.Sub(lo) / 2)
+		return walk(lo, mid) || walk(mid.Add(time.Second), hi)
+	}
+	return walk(window.From, window.To.Add(-time.Second))
 }
 
 // identifierPassWithin is the interval pass's witness bounds its sample to, once that witness
@@ -2292,6 +2315,28 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			})
 		}
 	})
+	// The halvings walkWindowed makes of the window the pass stopped at, which a listing past
+	// githubResultCap asks for: [since, mid] and [mid + 1s, until - 1s], and so on down.
+	halfSince := leftRows.After.Through
+	halfTo := halfSince.Add(time.Hour - time.Second)
+	halfMid := halfSince.Add(halfTo.Sub(halfSince) / 2)
+	t.Run("halvings-of-a-backfill-window-bind", func(t *testing.T) {
+		quarterMid := halfSince.Add(halfMid.Sub(halfSince) / 2)
+		for name, window := range map[string][2]time.Time{
+			"first-half":               {halfSince, halfMid},
+			"second-half":              {halfMid.Add(time.Second), halfTo},
+			"second-half-of-the-first": {quarterMid.Add(time.Second), halfMid},
+		} {
+			t.Run(name, func(t *testing.T) {
+				left := runsObservation("B", leftSample, leftRows, func(columns map[string]map[string]any) {
+					columns["call=2"]["target"] = target(window[0], window[1], 1)
+				})
+				if result := compareRuns(left, rightObservation, runsPass(leftPID, leftSample, leftRows), rightRuns); !result.Equal {
+					t.Fatalf("a halving walkWindowed makes of the backfill window did not bind: %v", result.Differences)
+				}
+			})
+		}
+	})
 	for _, control := range []struct {
 		name    string
 		reasons []string
@@ -2319,6 +2364,15 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		{"backfill-row-started-outside-its-pass", []string{"no single sample", "began_at no sample of it gives"}, startedRows(leftSample.Add(2 * time.Millisecond)), nil},
 		{"backfill-through-no-walk-reaches", []string{"no single sample", "no walk of whole windows"}, &identifierBackfillRows{After: &identifierBackfillRow{
 			Through: leftRows.After.Through.Add(30 * time.Minute), BeganAt: leftRows.After.BeganAt}}, nil},
+		{"backfill-halved-at-a-bare-midpoint", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["call=2"]["target"] = target(halfMid, halfTo, 1)
+		}},
+		{"backfill-halving-shifted-by-a-second", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["call=2"]["target"] = target(halfSince.Add(time.Second), halfMid.Add(time.Second), 1)
+		}},
+		{"a-halving-of-a-window-its-pass-did-not-ask-for", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["call=2"]["target"] = target(halfSince.Add(time.Hour), halfMid.Add(time.Hour), 1)
+		}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			result := compareRuns(runsObservation("B", leftSample, control.rows, control.change), rightObservation, runsPass(leftPID, leftSample, control.rows), rightRuns)
