@@ -1835,47 +1835,6 @@ class Impacted(unittest.TestCase):
             self.assertIn("is not a commit the checkout holds", missing.stderr)
 
 
-class NoTests(unittest.TestCase):
-    """targets.py no-tests, after select on a pull request whose gate (gate.py, with its own harness
-    gate.test.sh) decided that the run tests nothing: the selection starts no test job, each job
-    keeps one leg emptied, and ci-ok's browser rows owe no target."""
-
-    def test_a_run_that_tests_nothing_starts_no_test_job(self):
-        graph = Graph()
-        result = graph.select("pull_request", impacted=EVERYTHING)
-        self.assertEqual(result.returncode, 0, graph.stderr)
-        before = graph.selection()
-        self.assertTrue(any(len(before["legs"][job]) > 1 for job in JOBS), before["legs"])
-        self.assertNotEqual(before["started"], [])
-        graph.output.unlink(missing_ok=True)
-        result = graph.run(["no-tests", "--out", str(graph.out)])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        after = graph.selection()
-        self.assertEqual((after["started"], after["complete"], after["route"]), ([], True, before["route"]))
-        self.assertEqual(set(after["legs"]), set(JOBS))
-        for job in JOBS:
-            self.assertEqual(list(after["legs"][job]), ["1"])
-            entry = after["legs"][job]["1"]
-            self.assertEqual(set(entry), set(before["legs"][job]["1"]))
-            self.assertEqual((entry["labels"], entry["env_inherit"]), ([], []))
-            self.assertEqual([key for key, value in entry.items() if value is True], [])
-            self.assertEqual(sorted(path.name for path in (graph.out / "parts").glob(f"{job}-*.txt")), [f"{job}-1.txt"])
-            self.assertEqual((graph.out / "parts" / f"{job}-1.txt").read_text(), "")
-        self.assertEqual(json.loads((graph.out / "browser-expected.json").read_text()), {"targets": []})
-        self.assertEqual(graph.outputs("legs"), {job: [1] for job in JOBS})
-        self.assertEqual(set(graph.outputs("timeouts")), {f"{job}-1" for job in JOBS})
-
-    def test_a_selection_with_no_first_leg_is_refused(self):
-        graph = Graph()
-        self.assertEqual(graph.select("pull_request", impacted=EVERYTHING).returncode, 0, graph.stderr)
-        selection = graph.selection()
-        selection["legs"].pop(JOBS[0])
-        (graph.out / "selection.json").write_text(json.dumps(selection))
-        result = graph.run(["no-tests", "--out", str(graph.out)])
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("holds no first leg", result.stderr)
-
-
 def tearDownModule():
     for made in Graph.made:
         shutil.rmtree(made, ignore_errors=True)

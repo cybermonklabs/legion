@@ -2,7 +2,7 @@
 """What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
 
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
-and .github/scripts/edited-migrations-base.sh its base. Its commands:
+and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
@@ -107,15 +107,6 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix, and
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
   No job's `if:` reads either.
-
-no-tests --out <dir>
-  On a pull request whose gate (.github/scripts/ci-targets/gate.py) decided that the run tests
-  nothing, after select: rewrites the selection under --out to say so. No test job starts (each
-  one's `if:` reads the gate's `tests` output), so `started` names none and no reader of the run's
-  evidence is owed a leg's artifact; each job keeps one leg, the entry select wrote for its first
-  leg with no label, every flag false and no inherited variable, as the manifest's shape; and
-  browser-expected.json lists no target, so ci-ok's browser rows owe none. It appends `legs` and
-  `timeouts` to $GITHUB_OUTPUT again, which the job's outputs then read.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
@@ -815,41 +806,6 @@ def is_seconds(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
-def read_json(path, what):
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError) as error:
-        raise Refusal(f"{what} ({path}) could not be read as JSON: {one_line(str(error))}")
-
-
-def no_tests(args):
-    out = Path(args.out)
-    manifest = out / "selection.json"
-    selection = read_json(manifest, "the selection")
-    table = read_table()
-    legs, timeouts = {}, {}
-    for job in JOBS:
-        first = ((selection.get("legs") or {}).get(job) or {}).get("1")
-        if not isinstance(first, dict):
-            raise Refusal(f"the selection ({manifest}) holds no first leg of {job} to empty")
-        legs[job] = {"1": {key: ([] if isinstance(value, list) else False if isinstance(value, bool)
-                                 else 0 if is_seconds(value) else value) for key, value in first.items()}}
-        for part in (out / "parts").glob(f"{job}-*.txt"):
-            part.unlink()
-        (out / "parts" / f"{job}-1.txt").write_text("")
-        limit, setup = limit_minutes(table, job, False)  # a pull request's run is never the daily pair
-        timeouts[f"{job}-1"] = leg_minutes(limit, setup, 0)
-    selection.update({"started": [], "complete": True, "legs": legs})
-    manifest.write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
-    (out / "browser-expected.json").write_text(json.dumps({"targets": []}, indent=2) + "\n")
-    output = os.environ.get("GITHUB_OUTPUT")
-    if output:
-        with open(output, "a") as handle:
-            handle.write(f"legs={json.dumps({job: [1] for job in JOBS}, sort_keys=True, separators=(',', ':'))}\n")
-            handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
-    print("no-tests: the gate tests nothing in this run, so the selection starts no test job", file=sys.stderr)
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -861,9 +817,6 @@ def main(argv):
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
-    emptier = commands.add_parser("no-tests")
-    emptier.add_argument("--out", required=True, help="the selection's directory, which select wrote")
-    emptier.set_defaults(run=no_tests)
     args = parser.parse_args(argv)
     try:
         args.run(args)

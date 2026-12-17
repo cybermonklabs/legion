@@ -21,7 +21,7 @@
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH, GITHUB_RUN_ID,
 # RUNNER_TEMP, JOB_TIMEOUT_MINUTES (gh-read.sh's wait), WAIT_MINUTES (default 60), WAIT_SECONDS
 # between rounds (default 60: a round reads three to five times) and END_SECONDS, how long a
-# cancelled run may take to end (default 300).
+# cancelled run may take to end (default: until WAIT_MINUTES ends; a measured cancel took 10m40s).
 #
 # Usage: start-approved-tests.sh
 set -euo pipefail
@@ -54,15 +54,16 @@ post() {
   exit 1
 }
 
-# ended <run>: waits up to END_SECONDS for the run to end; fails the job where it does not.
+# ended <run>: waits for the run to end, up to the job's deadline (or END_SECONDS); fails the job where it does not.
 ended() {
   local until status
-  until=$(($(date +%s) + ${END_SECONDS:-300}))
+  until=$deadline
+  if [ -n "${END_SECONDS:-}" ]; then until=$(($(date +%s) + END_SECONDS)); fi
   while :; do
     status=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .status) || status=unread
     [ "$status" = completed ] && return 0
     if [ "$(date +%s)" -ge "$until" ]; then
-      echo "::error::start-approved-tests.sh: run $1 did not end within ${END_SECONDS:-300} seconds of its cancel (status $status); re-run this job"
+      echo "::error::start-approved-tests.sh: run $1 did not end after its cancel (status $status); re-run this job"
       exit 1
     fi
     sleep 10

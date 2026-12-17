@@ -174,32 +174,34 @@ def needs_of(job):
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def targets_outputs(document, tests):
-    """targets' outputs as a job that needs it reads them: the gate's tests output, `none` where the
-    run tests nothing, and every other output unresolved, so a condition that read one fails here."""
-    outputs = {name: Unknown(f"needs.targets.outputs.{name} is no event field") for name in document["jobs"]["targets"]["outputs"]}
-    outputs["tests"] = tests
-    return outputs
+def targets_outputs(document):
+    """targets' outputs as a job that needs it reads them: every one unresolved, so a condition
+    that read one fails here."""
+    return {name: Unknown(f"needs.targets.outputs.{name} is no event field") for name in document["jobs"]["targets"]["outputs"]}
 
 
 def started(document, case, refused, tests=""):
     """Each job's result as the run would leave it: a job starts where its needs and its `if:` let
     it, and `targets` fails on a refused route; every other job that starts succeeds. tests is
-    targets' tests output: `none` where the pull request's gate tests nothing."""
-    results = {}
+    targets' tests output: `none` where the pull request's gate tests nothing. As GitHub does, a
+    job with no status function in its `if:` reads success() over every job up its needs chain, not
+    its direct needs alone, so a job skipped anywhere up the chain skips it too."""
+    results, ancestors = {}, {}
     for name, job in document["jobs"].items():
-        need_results = [results[need] for need in needs_of(job)]
-        needs = {need: {"result": results[need], "outputs": targets_outputs(document, tests) if need == "targets" else {}}
+        ancestors[name] = set(needs_of(job)).union(*(ancestors[need] for need in needs_of(job)))
+        chain = [results[ancestor] for ancestor in ancestors[name]]
+        needs = {need: {"result": results[need], "outputs": {"tests": tests} if need == "gate"
+                        else targets_outputs(document) if need == "targets" else {}}
                  for need in needs_of(job)}
         context = {**case.context(document), "needs": needs}
         text = job.get("if")
         expression = expression_of(text) if isinstance(text, str) else None
         condition = expression if expression is not None else (text if isinstance(text, str) else "")
         if text is None or not STATUS.search(condition):
-            go = all(result == "success" for result in need_results) and runs(job, Evaluator(context), name)
+            go = all(result == "success" for result in chain) and runs(job, Evaluator(context), name)
         else:
-            evaluator = Evaluator(context, failure=any(result == "failure" for result in need_results))
-            evaluator.status["success"] = all(result == "success" for result in need_results)
+            evaluator = Evaluator(context, failure=any(result == "failure" for result in chain))
+            evaluator.status["success"] = all(result == "success" for result in chain)
             go = runs(job, evaluator, name)
         results[name] = "skipped" if not go else ("failure" if name == "targets" and refused else "success")
     return results
@@ -440,7 +442,7 @@ class Routes(unittest.TestCase):
         results = started(document, case, case.refusal is not None, tests)
         # Each test job's matrix is the legs targets wrote; by default every job at its most legs.
         needs = legs_needs(counts)
-        needs["targets"]["outputs"]["tests"] = tests
+        needs["gate"] = {"result": "success", "outputs": {"tests": tests}}
         context = {**case.context(document), "needs": needs}
         validator = next(step for step in document["jobs"]["targets"]["steps"]
                          if "ci-route.sh" in str(step.get("run", "")))
@@ -505,8 +507,8 @@ class Routes(unittest.TestCase):
         self.assertEqual(started_jobs(document, group, MOST), Shape.STARTED["merge group"])
         # The control: test-arm64 without the gate starts its legs, and the graph checks, on a run
         # that tests nothing.
-        broken = mutate(("  test-arm64:\n    needs: targets\n    if: ${{ needs.targets.outputs.tests != 'none' && (",
-                         "  test-arm64:\n    needs: targets\n    if: ${{ ("))
+        broken = mutate(("  test-arm64:\n    needs: [gate, targets]\n    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (",
+                         "  test-arm64:\n    needs: [gate, targets]\n    if: ${{ !cancelled() && needs.targets.result == 'success' && ("))
         self.assertEqual(self.graph_check_invocations(broken, case, tiny, tests="none"), [("test-arm64", 1, GRAPH_COMMAND)])
 
     def test_missing_and_duplicate_graph_check_placements_are_caught(self):
@@ -636,25 +638,24 @@ class Routes(unittest.TestCase):
 
     def test_draft_targets_gate_is_required_without_excluding_other_routes(self):
         document = load(CI_TEXT)
-        # targets' condition without its draft clause; the gate's and the other label's stay.
-        document["jobs"]["targets"]["if"] = ("${{ !cancelled() && needs.gate.result != 'failure' && (github.event_name != "
-                                             "'pull_request' || !(github.event.label.name && github.event.label.name != "
-                                             "'merge-window:held')) }}")
+        document["jobs"]["targets"].pop("if", None)
         draft = next(case for case in CASES if case.name == "draft pull request")
         self.assertNotEqual(mismatches(document, draft), [])
         for name in ("pull request", "merge group", "schedule"):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
-    def test_browser_accounting_skips_drafts_but_runs_on_ready_group_and_schedule(self):
+    def test_browser_accounting_skips_drafts_and_untested_runs_but_runs_on_ready_group_and_schedule(self):
+        # A pull request's run whose gate tests nothing ran no browser leg, so it owes no row.
         document = load(CI_TEXT)
         step = next(step for step in document["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Account for every browser target's rows")
-        for name, expected in (("draft pull request", False), ("pull request", True),
-                               ("merge group", True), ("schedule", True)):
+        for name, tests, expected in (("draft pull request", "none", False), ("pull request", "", True),
+                                      ("pull request", "none", False), ("merge group", "", True), ("schedule", "", True)):
             case = next(case for case in CASES if case.name == name)
-            with self.subTest(case=name):
-                self.assertEqual(runs(step, Evaluator(case.context(document)), name), expected)
+            with self.subTest(case=name, tests=tests):
+                needs = {"gate": {"result": "success", "outputs": {"tests": tests}}}
+                self.assertEqual(runs(step, Evaluator({**case.context(document), "needs": needs}), name), expected)
 
 
 def quality_kind(job, step):
@@ -930,7 +931,28 @@ class Shape(unittest.TestCase):
                 for index, step in enumerate(job.get("steps") or []):
                     yield f"{file} job {job_name} step {index}", step.get("if"), False
 
-    GATE = "needs.targets.outputs.tests != 'none' && ("
+    GATE = "!cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && ("
+
+    def test_the_test_jobs_start_off_a_pull_request_where_the_gate_is_skipped(self):
+        # Off a pull request the gate job is skipped, and GitHub's implicit success() reads every
+        # job up the needs chain, so a test job starts after targets only through its own status
+        # function: !cancelled() and targets' own success.
+        document = load(CI_TEXT)
+        cases = [case for case in CASES if case.name in ("merge group", "schedule", "merge bot staging on its staging ref",
+                                                         "bypass check's dispatch of main")]
+        self.assertEqual(len(cases), 4)
+        for case in cases:
+            with self.subTest(case=case.name):
+                results = started(document, case, False)
+                self.assertEqual(results["gate"], "skipped")
+                self.assertEqual({job for job in WORK_JOBS if results[job] == "success"}, WORK_JOBS)
+        # The control: test-x86_64's condition without its status function starts it on no such run.
+        broken = load(CI_TEXT)
+        broken["jobs"]["test-x86_64"]["if"] = broken["jobs"]["test-x86_64"]["if"].replace(
+            "!cancelled() && needs.targets.result == 'success' && ", "")
+        for case in cases:
+            with self.subTest(control=case.name):
+                self.assertEqual(started(broken, case, False)["test-x86_64"], "skipped")
 
     def test_no_condition_reads_a_job_output_but_the_gates_tests(self):
         # A job's `if:` reads the event alone, since ci-ok counts a job its own `if:` skipped as
@@ -944,8 +966,8 @@ class Shape(unittest.TestCase):
             if is_job and job in TEST_JOBS:
                 self.assertTrue(text.startswith("${{ " + self.GATE) and text.endswith(") }}"), where)
                 text = text.replace(self.GATE, "(", 1)
-            if not is_job and job == "targets":
-                text = text.replace("needs.gate.outputs.tests == 'none'", "")
+            if not is_job and job == "ci-ok":
+                text = text.replace("needs.gate.outputs.tests != 'none'", "")
             self.assertNotRegex(text, r"needs\.[A-Za-z0-9_-]+\.outputs", where)
         self.assertLessEqual(set(TEST_JOBS), set(document["jobs"]))
 
@@ -959,9 +981,9 @@ class Shape(unittest.TestCase):
                         self.assertIn(key, ("timeout-minutes", "strategy", "if", "name", "steps", "outputs"),
                                       f"job {name}'s {key} reads {producer}' outputs")
                         readers[producer].add((name, key))
-        self.assertEqual(readers["targets"], {(job, key) for job in TEST_JOBS for key in ("timeout-minutes", "strategy", "if")})
-        self.assertEqual(readers["gate"], {("targets", "outputs"), ("targets", "steps"), ("ci-ok", "name"), ("ci-ok", "steps")})
-        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts", "tests"})
+        self.assertEqual(readers["targets"], {(job, key) for job in TEST_JOBS for key in ("timeout-minutes", "strategy")})
+        self.assertEqual(readers["gate"], {(job, "if") for job in TEST_JOBS} | {("ci-ok", "name"), ("ci-ok", "steps")})
+        self.assertEqual(set(document["jobs"]["targets"]["outputs"]), {"legs", "timeouts"})
 
     def image_faults(self, document):
         """What builds, ships or waits for the listener image outside the image leg's prepare step
@@ -983,7 +1005,7 @@ class Shape(unittest.TestCase):
         document = load(CI_TEXT)
         self.assertEqual(self.image_faults(document), set())
         for name in ("test-arm64", "test-x86_64", "test-browser"):
-            self.assertEqual(needs_of(document["jobs"][name]), ["targets"], name)
+            self.assertEqual(needs_of(document["jobs"][name]), ["gate", "targets"], name)
         # The controls: the layout this replaced, its job, a need on it and its download, each named.
         document["jobs"]["smoke-image"] = {"needs": "targets", "runs-on": "ubuntu-24.04",
                                            "steps": [{"run": "bash .github/scripts/ci-smoke-image.sh produce"}]}
@@ -1589,7 +1611,8 @@ class Gate(unittest.TestCase):
         self.assertEqual(list(jobs)[0], "gate")
         self.assertEqual(gate["permissions"], {"contents": "read", "pull-requests": "read", "actions": "write"})
         self.assertEqual(jobs["targets"]["permissions"], {"contents": "read"})
-        self.assertEqual(jobs["targets"]["needs"], "gate")
+        self.assertNotIn("needs", jobs["targets"])
+        self.assertEqual({job: jobs[job]["needs"] for job in TEST_JOBS}, {job: ["gate", "targets"] for job in TEST_JOBS})
         self.assertEqual([step.get("run") or step.get("uses", "").split("@")[0] for step in gate["steps"]],
                          ["actions/checkout", ".github/scripts/ci-targets/gate.sh", "actions/upload-artifact"])
         self.assertEqual(gate["steps"][2]["with"]["name"], "ci-gate")
@@ -1598,10 +1621,7 @@ class Gate(unittest.TestCase):
                    for step in job.get("steps") or [] if "GH_TOKEN" in (step.get("env") or {})]
         self.assertIn(("gate", "gate"), tokened)
         self.assertNotIn("targets", {name for name, _ in tokened})
-        empty = next(step for step in jobs["targets"]["steps"] if step.get("id") == "empty")
-        self.assertEqual(empty["if"], "needs.gate.outputs.tests == 'none'")
-        self.assertIn("targets.py no-tests", empty["run"])
-        self.assertEqual(jobs["targets"]["outputs"]["tests"], "${{ needs.gate.outputs.tests }}")
+        self.assertEqual([step for step in jobs["targets"]["steps"] if "no-tests" in str(step.get("run", ""))], [])
         # The gate starts on every pull_request run, a draft's too, and on no other route.
         for case in CASES:
             if case.refusal:
@@ -1614,6 +1634,23 @@ class Gate(unittest.TestCase):
         # gate, targets, pr-title and ci-ok, and no leg of a test job, whatever the selection.
         case = next(case for case in CASES if case.name == "pull request")
         self.assertEqual(started_jobs(load(CI_TEXT), case, MOST, "none"), 4)
+
+    def test_a_cancelled_pull_request_run_fails_its_ci_ok(self):
+        # ci-ok runs on always(), so after a newer head's or a hold's cancel it still judges; its
+        # last step fails a cancelled pull_request run, on that event alone, whatever the judge said.
+        steps = load(CI_TEXT)["jobs"]["ci-ok"]["steps"]
+        last = steps[-1]
+        self.assertEqual(last["if"], "cancelled() && github.event_name == 'pull_request'")
+        ran = subprocess.run(["bash", "-c", last["run"]], capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("::error title=Not tested: cancelled::", ran.stdout)
+        for event, cancelled, expected in (("pull_request", True, True), ("pull_request", False, False),
+                                           ("merge_group", True, False)):
+            with self.subTest(event=event, cancelled=cancelled):
+                case = next(case for case in CASES if case.event == event and not case.refusal)
+                evaluator = Evaluator({**case.context(load(CI_TEXT)), "needs": {}})
+                evaluator.status["cancelled"] = cancelled
+                self.assertEqual(truthy(evaluator.evaluate(last["if"])), expected)
 
     def test_the_trigger_starts_a_run_on_each_event_the_gate_decides(self):
         def types(document):
@@ -1688,7 +1725,7 @@ class Gate(unittest.TestCase):
                 continue
             needs = self.wired(document, outputs)
             context = {**case.context(document), "needs": needs}
-            begun = {name for name, outcome in started(document, case, False, needs["targets"]["outputs"]["tests"]).items()
+            begun = {name for name, outcome in started(document, case, False, needs["gate"]["outputs"]["tests"]).items()
                      if outcome != "skipped"}
             if begun & WORK_JOBS:
                 faults.append((outputs["decision"], "starts", sorted(begun & WORK_JOBS)))
@@ -1709,7 +1746,7 @@ class Gate(unittest.TestCase):
         # older head pass ci-ok; targets' tests wired to the selection starts every test job.
         verdictless = mutate(("decision: ${{ steps.gate.outputs.decision }}", "decision: ${{ steps.gate.outputs.verdict }}"))
         self.assertEqual(self.untested_passes(verdictless), [("stale", "passes ci-ok"), ("held", "passes ci-ok")])
-        selectless = mutate(("tests: ${{ needs.gate.outputs.tests }}", "tests: ${{ steps.select.outputs.tests }}"))
+        selectless = mutate(("tests: ${{ steps.gate.outputs.tests }}", "tests: ${{ steps.gate.outputs.test }}"))
         self.assertEqual({fault[0] for fault in self.untested_passes(selectless) if fault[1] == "starts"},
                          {"draft", "stale", "held", "testing-now", "unapproved"})
 

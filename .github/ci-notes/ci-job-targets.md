@@ -83,7 +83,8 @@ A pull request's run of ci.yaml runs its test jobs only on a head that asks to m
 `gate`, `targets`, `pr-title` and `ci-ok` run on every push; entering the merge queue still needs a full green run, and the merge group still runs every required test, so no check the merge relies on is weaker.
 It is two gates in one decision: the approval gate of INFRA-6469 (dispatch://INFRA-6469/ask/22e20d53-124b-4d57-930a-a5d3e84e8ab8, measured as 130,491 of the 330,821 runner-minutes a day of pull-request runs from 2026-12-10 to 12-16), and the merge window's hold of dispatch://INFRA-7964/spec#b-r-ci-gate, whose label `merge-window:held` Dispatch writes and whose switch it holds.
 
-The `gate` job runs first on each pull_request run, a draft's too, and on no other route; it holds the run's only `actions: write`, so `targets` keeps `contents: read` on every route.
+The `gate` job runs on each pull_request run, a draft's too, and on no other route, beside `targets`, which does not wait for it (a runner wait of six minutes for the gate would otherwise come before the selection's); the test jobs need both.
+It holds the run's only `actions: write`, so `targets` keeps `contents: read` on every route.
 Its one step, `.github/scripts/ci-targets/gate.sh`, reads the pull request as GitHub gives it then, not the copy in its event: `pr-state.sh` makes one GraphQL read of its head, labels and review decision, GitHub's reading of the ruleset's required review, which this repository keeps through later pushes (`dismiss_stale_reviews_on_push` is false), so a merge of main into an approved head still tests.
 `gate.py decide` then takes the first row that matches, and names the check `ci-ok` posts its verdict under:
 
@@ -93,6 +94,7 @@ Its one step, `.github/scripts/ci-targets/gate.sh`, reads the pull request as Gi
 | The state could not be read | `test` | `ci-ok` | Tests as if there were no gate, and cancels nothing: a fact that cannot be read runs CI in full, as INFRA-7964's R13 says. |
 | Its head is no longer the pull request's | `stale` | `ci-ok`, failing: a newer head exists | Tests nothing, cancels nothing. |
 | `merge-window:held` stands, over a head whose `ci-ok` passed | `held` | `ci-ok`, failing, naming that pass | Tests nothing, cancels the head's older runs. |
+| `merge-window:held` stands, over a head whose verdicts could not be read | `held` | `ci-ok`, failing | Tests nothing, cancels the head's older runs: a pass it could not read may stand. |
 | `merge-window:held` stands, over a head with no pass | `held` | `ci-ok (not tested: the merge window holds this pull request)`, passing | Tests nothing, cancels the head's older runs. |
 | A run of that label's event, at a head whose standing verdict passed | `tested-before` | `ci-ok`, judging its jobs | Tests nothing, re-posts the pass. |
 | A run of that label's event, at a head another run tests now | `testing-now` | `ci-ok (run <id> tests this head)`, passing | Tests nothing; that run's `ci-ok` is the head's. |
@@ -105,14 +107,16 @@ GitHub keeps the newest run of each check name, workflow and event on a head ([t
 
 A head's standing verdict is the newest plain `ci-ok` of this pull request's runs at the head, one for each run, the newest attempt's (`filter=latest`), leaving out each one the gate failed itself (`held`, `stale`); a test run older than the head's newest `held` run counts as cancelled, since that hold cancelled it, so `testing-now` never names it.
 
-A decision that tests nothing starts no test job: each test job's `if:` reads targets' `tests` output, which is the gate's, `none` for such a decision, so the run starts `gate`, `targets`, `pr-title` and `ci-ok` alone, no leg, no Postgres or NATS service and no graph check.
-`targets.py no-tests` rewrites the selection as no test job started (`started` is empty, so no reader of the run's evidence is owed a leg's artifact) and `browser-expected.json` lists no target; `ci-ok` accepts a test job its own `if:` skipped while `targets` succeeded, and judges the decision instead.
+A decision that tests nothing starts no test job: each test job needs `gate` and `targets` and its `if:` reads the gate's `tests` output, `none` for such a decision, so the run starts `gate`, `targets`, `pr-title` and `ci-ok` alone, no leg, no Postgres or NATS service and no graph check.
+Off a pull request the gate is skipped, and GitHub's implicit `success()` reads every job up the needs chain, so each test job's `if:` begins with `!cancelled() && needs.targets.result == 'success'`, its own status function.
+The selection in `ci-targets` stays the graph's, since `targets` decides before the gate does; `ci-ok`'s browser accounting skips a run that tests nothing, which ran no browser leg, and `ci-ok` accepts a test job its own `if:` skipped while `targets` succeeded, and judges the decision instead.
+The record of what such a run tested is `gate.json`'s decision and the skipped test jobs.
 
 `gate.json`, in the `ci-gate` artifact, records the decision for each run, the contract INFRA-7964's `ci-gate` checker reads: `decision` (one of `test`, `draft`, `stale`, `held`, `tested-before`, `testing-now` and `unapproved`), `check` (the name `ci-ok` posts under), `kind` (`push` or `held-label`), `head` (the pull request's head as read, or the event's where the read failed or the run is a draft's), `event_head`, `run` (the run that `held`, `tested-before` or `testing-now` names, else null), `read` (whether the state was read), `why`, `run_id` and `run_attempt`.
 The decision and why are also in the step summary.
 
 When an approving review of a pull request of this repository comes, `.github/workflows/ci-approved.yaml` re-runs the newest run of the pull request's current head whose gate tested nothing for want of an approval or for a hold (`.github/scripts/ci-targets/start-approved-tests.sh`, `gate.py approved`); its new attempt reads the approval and tests the head.
-Where that run has not ended, it cancels it first (it tests nothing, so its cancel loses nothing, and a run that has not ended cannot be re-run); it waits up to 60 minutes for a run of the head that has not decided, whose gate reads the approval; and it does nothing where a run of the head passed, tested or tests now.
+Where that run has not ended, it cancels it first (it tests nothing, so its cancel loses nothing, and a run that has not ended cannot be re-run) and waits for it to end, as long as its own 60 minutes allow, since a measured cancel took 10 minutes 40 seconds; it waits as long for a run of the head that has not decided, whose gate reads the approval; and it does nothing where a run of the head passed, tested or tests now.
 Where its job fails, a re-run of that one failed job starts the tests.
 Its concurrency is keyed by the pull request and never cancels, so two quick approvals, of one head or two, start one re-run: the second waits and then finds the head under test.
 It runs on `submitted` alone, and a dismissal re-runs nothing: a dismissed review removes an approval, and removing one cannot make an untested head testable (INFRA-7964's merge-bot session, 2026-12-17).
@@ -120,7 +124,7 @@ Where a dismissed request for changes leaves the required approvals standing, th
 The re-run keeps the event `pull_request`, so its `ci-ok` is the head's `ci-ok` under the same check name, workflow and event; the tests never run in the `pull_request_review` run, whose checks would be keyed apart from the push run's, and whose event the legs and the scripts they run would read through `GITHUB_EVENT_NAME`, which Bazel hands the tests through `env_inherit`.
 A fork's `pull_request_review` token cannot hold `actions: write`, so an approval of a fork's pull request re-runs nothing: its maintainer re-runs the head's run.
 
-A pull request's runs are grouped by the head their event carries ([concurrency](#concurrency-and-check-names)), so GitHub cancels no run of another head; `cancel-runs.sh` does, from the `gate` job, before any selection: a push run, a draft's too, cancels the pull request's older runs of other heads, and a `held` decision the head's older runs too.
+A pull request's runs are grouped by the head their event carries ([concurrency](#concurrency-and-check-names)), so GitHub cancels no run of another head; `cancel-runs.sh` does, from the `gate` job, beside the selection: a push run, a draft's too, cancels the pull request's older runs of other heads, and a `held` decision the head's older runs too.
 It cancels only runs older than its own (a lower run id; run ids rise and a re-run keeps its id), so a newer head's run that GitHub listed between the two reads stays.
 It cancels runs of its own pull request alone, as GitHub lists them: GitHub lists in a run's pull requests every open pull request whose head branch or commit matches, so two open pull requests on one head branch share runs, and a hold on one cancels the other's run of that head.
 A run of another label's event than `merge-window:held` starts no job, and posts no check named `ci-ok` or `pr-title`: GitHub posts a job its `if:` skipped under the literal text of its `name:` expression.
@@ -164,6 +168,12 @@ A measured family limit includes setup, and a longer target deadline plus setup 
 
 ## Legs from the selection
 
+The arm64 class, `test-arm64`, holds every test with neither the x86_64 nor the browser tag.
+Each leg's steps run in the order `.github/scripts/ci-leg.sh`'s header gives; its leg steps are shared with the other two test jobs, which name them by their anchors.
+Its matrix is the legs `targets` says the selection needs (at most 12, at least one).
+Step conditions read the part through `ci-leg.sh restores`, the job's own step: a leg whose part is empty and whose entry says no docker (empty=true, a class that selected nothing) skips every restore, install and setup and runs only the leg's validate and verdict; the go-envoy-infra restore runs only in a leg whose part holds one of that entry's two host-go readers.
+Where a leg's part needs nothing else a step provides, the script decides.
+
 Each test job's matrix is the leg numbers `targets` writes for it, 1 to the count its selection needs, so a run starts no leg beyond what its tests fill.
 A class takes one leg for each 600 seconds of estimated work (`LEG_SECONDS`, developing-ci's ten-minute bar), or for each of its longest test's where that is longer, since no leg ends before its longest test.
 It takes at least one leg, no more legs than tests, and no more than its job's maximum, 12, 15 and 7, the fixed counts every run took before.
@@ -171,8 +181,8 @@ A class that selected nothing still takes one leg: GitHub fails a job whose matr
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
-A tiny pull request starts 6 jobs: `targets`, `pr-title`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (37 on a pull request, 38 on a merge group's first attempt), so a change that starts more jobs is seen.
+A tiny pull request that an approving review asks to merge starts 7 jobs: `gate`, `targets`, `pr-title`, one leg a class and `ci-ok`.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
 
 ## Slow tests and placements
 
@@ -203,7 +213,7 @@ Each check-state test runs once in a run.
 
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
 The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
-On a pull request whose [gate](#the-pull-request-gate) tests nothing, targets' `tests` output is `none`, no test job starts, and so no graph check runs.
+On a pull request whose [gate](#the-pull-request-gate) tests nothing, the gate's `tests` output is `none`, no test job starts, and so no graph check runs.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
 On `release` and dispatches naming `test-x86_64` or `test-browser`, no arm64 leg is admitted, so `targets` runs the command after selection instead.
 The `targets` step reads the validator's route output and `inputs.job`, not another event selector.
@@ -280,7 +290,7 @@ They refuse any other value, or that fact together with an explicit base.
 ## Concurrency and check names
 
 A pull request's run keys on the pull request and the head its event carries: a push run on `ci-<number>-<head>`, a run of `merge-window:held`'s labeled or unlabeled event on `ci-<number>-<head>-held`, each cancelling the run before it in its own group, and a run of another label's event on `ci-<number>-label-<run id>`, which cancels nothing.
-So a run for one head never cancels a run for another, in whatever order GitHub starts them, and a label run never cancels a push run; the `gate` job cancels the pull request's older runs of other heads before any selection ([the gate](#the-pull-request-gate)), and `tests-closed.yaml` joins the closed head's push group when the pull request closes.
+So a run for one head never cancels a run for another, in whatever order GitHub starts them, and a label run never cancels a push run; the `gate` job cancels the pull request's older runs of other heads ([the gate](#the-pull-request-gate)), and `tests-closed.yaml` joins the closed head's push group when the pull request closes.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
@@ -317,6 +327,11 @@ The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native 
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
 
 ## The selection and the verdict
+
+The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`.
+It runs on every route that starts every job, and on no dispatch that names a job or a release.
+A re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
+On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and its last step fails a run that a newer head or a hold cancelled, since `ci-ok` runs on `always()` after the cancel.
 
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
