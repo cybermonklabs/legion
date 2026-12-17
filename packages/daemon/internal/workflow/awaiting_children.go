@@ -925,8 +925,8 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 // in one, and the parent stands in none, so none writes anything. The reason names the open
 // children as the daemon reads them now, the start the parent holds and where the return takes it
 // on w, the walk of its run, which the caller has read (goesBack). To the architect, whose
-// sign-off, move back and stop these are, it ends with the architect's lever, set_child_todo on a
-// child that should run, and the rule for ending a child (record.EndChildRule), as every refusal
+// sign-off, move back and stop these are, it ends with the architect's lever, its todo in Dispatch
+// on a child that should run, and the rule for ending a child (record.EndChildRule), as every refusal
 // over children still in the workflow does. A phase worker's move back is refused here before the
 // guard reads its role
 // (backward), and a worker acts on no child, so its refusal ends by naming the architect that does
@@ -949,7 +949,7 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	var ending string
 	if requester == claim.RoleArchitect {
-		ending = fmt.Sprintf("Act on the children: set each one that should run todo with set_child_todo. %s %s",
+		ending = fmt.Sprintf("Act on the children: set each one that should run todo in Dispatch. %s %s",
 			otherProjectChild, endChildWords)
 	} else {
 		ending = fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", issue.Key)

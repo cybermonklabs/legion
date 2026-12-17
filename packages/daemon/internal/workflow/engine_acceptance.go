@@ -35,9 +35,9 @@ const endRootWords = "A person closes the root issue. `close_root` refuses it on
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of open children: a child of another project is
-// not the architect's to start or end (otherProjectChild), a child that should run is set todo
-// with set_child_todo, and every child ends by the rule for ending a child (record.EndChildRule).
-const childrenLeave = otherProjectChild + " Set each child that should run todo with set_child_todo. " + record.EndChildRule
+// not the architect's to start or end (otherProjectChild), a child that should run is set todo in
+// Dispatch, and every child ends by the rule for ending a child (record.EndChildRule).
+const childrenLeave = otherProjectChild + " Set each child that should run todo in Dispatch. " + record.EndChildRule
 
 // otherProjectChild is what each text that tells a parent's architect to start and run each
 // open Dispatch child says of a child of another project, which counts as an open child of the
@@ -94,7 +94,7 @@ const (
 	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
 	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, setting todo with set_child_todo one that never ran. " + otherProjectChild
+	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, setting todo in Dispatch one that never ran. " + otherProjectChild
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 

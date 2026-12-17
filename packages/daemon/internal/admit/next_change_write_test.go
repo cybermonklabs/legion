@@ -469,9 +469,9 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 //     already, so the child keeps that change (keptChange): its generation, its change, its phase,
 //     its status, its hold, its gates and its phase rows, with one write of its status back over
 //     the todo and no re-entry;
-//   - the controller's set_status todo and an architect's rerun_child, each with the route's own
-//     fact before its event and with its event before the route's fact: whichever comes first keeps
-//     the change as the person's todo does, and the other finds its sequence applied;
+//   - the controller's set_status todo, with the route's own fact before its event and with its
+//     event before the route's fact: whichever comes first keeps the change as the person's todo
+//     does, and the other finds its sequence applied;
 //   - a person's hand-over (record.PersonHandoverStatusWrite) of a root whose work merged, which a
 //     person parked on its next change, which dropped the change's todo row after its identity was
 //     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
@@ -501,16 +501,6 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			move: func(r *ncwRig) {
 				r.apply("dispatch", childTodo(4, true))
 				r.apply("api", routeTodo(4, claim.RoleController))
-			}, kept: true},
-		{name: "rerun-child fact then event", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
-				r.apply("dispatch", childTodo(4, true))
-			}, kept: true},
-		{name: "rerun-child event then fact", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
 			}, kept: true},
 		{name: "person-handover", key: ncwRoot, setup: func(r *ncwRig) int64 {
 			r.rootOnChange()

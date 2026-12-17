@@ -49,9 +49,8 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The issue's own close answers before its tree's leave, as a closed parent does in
-	// rerun_child. A root parked at backlog, icebox or triage stands at done too, so only the
-	// status says closed.
+	// The issue's own close answers before its tree's leave. A root parked at backlog, icebox or
+	// triage stands at done too, so only the status says closed.
 	if treeLeft && issue.Status != record.DoneStatus {
 		return refusedTreeLeft(issue, "this report of a defect"), nil
 	}

@@ -269,26 +269,35 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-// rerunChild is rerun_child on pathsChild (ownTodoOnChild).
-func rerunChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+// controllersTodo is the controller's set_status todo on pathsChild (ownTodoOnChild).
+func controllersTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	ownTodoOnChild(t, pool, admission, "rerun")
+	ownTodoOnChild(t, pool, admission, "set-status")
 }
 
-// ownTodoOnChild is the daemon's own todo on pathsChild, which rerun_child and set_child_todo
-// make: the route writes todo on the child in Dispatch and applies the event its own write makes
-// in the request (api's recordOwnStatusWrite).
+// ownTodoOnChild is the daemon's own todo on pathsChild, which the controller's set_status makes:
+// the route writes todo on the child in Dispatch and applies the event its own write makes in the
+// request (api's recordOwnStatusWrite).
 func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
 	t.Helper()
 	parent := pathsRoot
 	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
 		LastSeq: 3, ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written, "", "")
+	event := intake.OwnStatusWrite(written, claim.RoleController, "")
 	fact := intake.ObservedIssue(written)
 	fact.Delivered = &event
 	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
 		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
 	}
+}
+
+// architectsTodo is the tree's architect setting pathsChild todo in Dispatch itself, from triage,
+// as its live event carries it (design row 14, R35).
+func architectsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	apply(t, pool, admission, "architect-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", StatusChanged: true, Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: "ses-root-architect"},
+		admission.engine)
 }
 
 // personsTodo is a person's move of pathsChild to todo in Dispatch, as its live event carries it.
@@ -404,11 +413,12 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 }
 
 // Each path that opens a generation of an issue says what happens to its plan, and each
-// subtest asserts the first step that starts. A rerun of a child (rerun_child), a person's move
-// of a done child to todo and the re-admission of a root that carries no run open a run whose
-// first step takes the newest plan its owner gave, of any generation, from its start: generation
-// 2 starts at implementing, the first step of `implementer reviewer`, with every count 0, and no
-// planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each one's
+// subtest asserts the first step that starts. The controller's set_status todo of a done child, a
+// person's move of a done child to todo and the re-admission of a root that carries no run open a
+// run whose first step takes the newest plan its owner gave, of any generation, from its start:
+// generation 2 starts at implementing, the first step of `implementer reviewer`, with every count
+// 0, and no planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each
+// one's
 // control is the same path for an issue whose last run took the default steps, because its owner
 // gave no plan: generation 2 starts planning on the default steps. A carried orphan, an unlinked
 // child admitted as a root of its own with its run, goes on at the step it stood at: generation 2
@@ -424,7 +434,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		name string
 		open func(*testing.T, *pgxpool.Pool, *Admission)
 	}{
-		{"a rerun of a child", rerunChild},
+		{"the controller's todo of a done child", controllersTodo},
 		{"a person's move of a done child to todo", personsTodo},
 	}
 	for _, path := range childPaths {
@@ -678,8 +688,8 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
 			}
 
-			// The architect's set_child_todo writes todo on the issue.
-			ownTodoOnChild(t, pool, admission, "release")
+			// The architect sets the child todo in Dispatch itself.
+			architectsTodo(t, pool, admission)
 
 			if !tc.given {
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)
