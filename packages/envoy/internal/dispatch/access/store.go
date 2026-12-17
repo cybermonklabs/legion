@@ -632,29 +632,25 @@ func groupFullMembersSQL(nameExpr string) string {
 // (session_reached_projects): the session reads under that list from the request that presented
 // it on, so what its transcript holds stays bounded by it, as route_roster's trigger keeps a
 // private project a listener record lists, and nothing removes it. A public project, and a key no
-// project holds, record nothing: a switch of a public project of the list to private records it
-// (RecordListedProjects, projectMadePrivateFunctionBody). A pair a row holds already is not
-// written again. A statement that writes a pair announces it on events.SessionAccessChannel. The
-// API sends it after RecordListedProjects, in a statement of its own, so it reads a project a
-// switch made private while the list insert waited for the switch as private.
+// project holds, record nothing; a pair a row holds already is not written again. A statement that
+// writes a pair announces it on events.SessionAccessChannel.
 func RecordListedReach(ctx context.Context, q store.Queryer, session string, projects []string) error {
 	if session == "" || len(projects) == 0 {
 		return nil
 	}
+	var written int
 	if err := q.QueryRow(ctx, `
-		with listed as (
-			select listed.key from projects listed
-			where listed.key = any($2::text[]) and listed.visibility = 'private'
-		), written as (
+		with written as (
 			insert into session_reached_projects (session_id, project_key)
-			select $1::text, listed.key from listed
-			where not exists (
-				select 1 from session_reached_projects recorded
-				where recorded.session_id = $1::text and recorded.project_key = listed.key)
+			select distinct $1::text, listed.key from projects listed
+			where listed.key = any($2::text[]) and listed.visibility = 'private'
+				and not exists (
+					select 1 from session_reached_projects recorded
+					where recorded.session_id = $1::text and recorded.project_key = listed.key)
 			returning 1
 		)
-		select (select `+events.AnnounceSessionAccess+` from written limit 1)
-	`, session, projects).Scan(nil); err != nil {
+		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
+	`, session, projects).Scan(&written, nil); err != nil {
 		return fmt.Errorf("record the private projects a session's token lists: %w", err)
 	}
 	return nil
@@ -663,9 +659,8 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 // projectMadePrivateFunctionBody is the body of record_project_made_private(), the function of
 // the projects table's trigger projects_made_private_reached (migration
 // 20261121173500_project_private_reached, its function replaced by
-// 20261121200500_project_private_listed and 20261216085345_session_listed_projects), which runs at
-// the commit of a transaction that switched a project from public to private, by SetVisibility or
-// by an SQL statement alone.
+// 20261121200500_project_private_listed), which runs at the commit of a transaction that switched
+// a project from public to private, by SetVisibility or by an SQL statement alone.
 //
 // A switch to private hides what is written in the project from the switch on; it does not
 // withdraw what sessions read while the project was public, which every full member could read
@@ -675,33 +670,17 @@ func RecordListedReach(ctx context.Context, q store.Queryer, session string, pro
 // because it was public lose it, whose sessions read no more of it than they did. What it records
 // is the project, in session_reached_projects, which the content rule reads as a project the
 // session acted in (SessionContentClause), for every session whose stored listener list names it
-// (route_roster_session_projects), whoever proved it, and for every session whose broker-issued
-// token listed it (session_listed_projects, RecordListedProjects): such a session's credential
-// may still read the project after the switch, so its transcript may carry the project's private
-// content from the switch on, as route_roster's trigger keeps a private project a list names. The
-// list is the session's history, so a token that has since expired or dropped the project is
-// recorded too, which hides no more than the session may have read.
+// (route_roster_session_projects), whoever proved it: such a session's credential still reads the
+// project after the switch, so its transcript carries the project's private content from the
+// switch on, as route_roster's trigger keeps a private project a list names.
 //
-// It runs only under READ COMMITTED, and refuses any other level (object_not_in_prerequisite_state),
-// as the repository's other lock-then-read triggers do (priority_members_recompute). It takes the
-// listed-projects lock, (hashtext('dispatch-session-listed'), 0), exclusive first, in a statement
-// of its own, so its read of session_listed_projects, a later statement with a snapshot of its
-// own, sees every list a request committed before it, and a request whose list insert waits for it
-// reads the project as private when it records its reach (RecordListedReach); under a fixed
-// snapshot that read would miss a list committed while it waited. One key for every project, so a
-// switch of several projects in one transaction cannot deadlock with a list that names them: lists
-// take the lock shared beside each other, and switches take it one at a time. It names every table
-// by its schema and sets no search_path, as session_content_visible does. The migration holds this
-// text: TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database
-// holds differs from it.
+// It takes no lock of its own. It names every table by its schema and sets no search_path, as
+// session_content_visible does. The migration holds this text:
+// TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database holds
+// differs from it.
 func projectMadePrivateFunctionBody() string {
 	return `
 begin
-	if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
-		raise exception 'record_project_made_private requires READ COMMITTED isolation (got %): under a fixed snapshot its read of the token lists would miss one committed while it waited on the listed-projects lock', pg_catalog.current_setting('transaction_isolation')
-			using errcode = 'object_not_in_prerequisite_state';
-	end if;
-	perform pg_advisory_xact_lock(hashtext('dispatch-session-listed'), 0);
 	insert into public.session_reached_projects (session_id, project_key)
 	select distinct held.session, new.key
 	from public.route_roster_session_projects listener
@@ -711,51 +690,9 @@ begin
 		and not exists (
 			select 1 from public.session_reached_projects recorded
 			where recorded.session_id = held.session and recorded.project_key = new.key);
-	insert into public.session_reached_projects (session_id, project_key)
-	select distinct listed.session_id, new.key
-	from public.session_listed_projects listed
-	where listed.project_key = new.key
-		and not exists (
-			select 1 from public.session_reached_projects recorded
-			where recorded.session_id = listed.session_id and recorded.project_key = new.key);
 	return null;
 end
 `
-}
-
-// RecordListedProjects records, in a statement of its own, each project of projects, the list of a
-// broker-issued token that proved session, in session_listed_projects, public and private alike,
-// where no row holds the pair: a switch of one of them to private records it as reached for
-// session (projectMadePrivateFunctionBody), so a session's list is recorded once, whatever later
-// turns private. It records only a key a project holds, and answers those keys, sorted: a key no
-// project holds now is recorded by the request that finds it held. It takes the listed-projects
-// lock, (hashtext('dispatch-session-listed'), 0), shared first, so a switch's trigger reads every
-// list committed before it and a list inserted after it waits for the switch to commit. It writes
-// nothing the session content rule reads, so it announces nothing.
-func RecordListedProjects(ctx context.Context, q store.Queryer, session string, projects []string) ([]string, error) {
-	if session == "" || len(projects) == 0 {
-		return nil, nil
-	}
-	var held []string
-	if err := q.QueryRow(ctx, `
-		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext('dispatch-session-listed'), 0)
-		), held as (
-			select distinct project.key from projects project, locked
-			where project.key = any($2::text[])
-		), written as (
-			insert into session_listed_projects (session_id, project_key)
-			select $1::text, held.key from held
-			where not exists (
-				select 1 from session_listed_projects recorded
-				where recorded.session_id = $1::text and recorded.project_key = held.key)
-			returning 1
-		)
-		select coalesce((select array_agg(held.key order by held.key) from held), '{}'), (select count(*) from written)
-	`, session, projects).Scan(&held, nil); err != nil {
-		return nil, fmt.Errorf("record the projects a session's token lists: %w", err)
-	}
-	return held, nil
 }
 
 // TieSession records, in a statement of its own, that session acts for the person login, the

@@ -6174,34 +6174,13 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
-### The projects each session acted in, and the person it acts for
+### The person a session acts for
 
-The session rule (`access.SessionClause`) reads the projects each session acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
-A pair decides who sees a session, so only an act a credential proved places one: an act whose session a request body or `?session=` named, a session a commit's author wrote, and an act stored before the proven mark existed place nothing.
-
-- The trigger `events_session_projects_inserted` (migration `20261215094052`) records, for each event inserted whose actor, or the act of whose actor, names a session a broker-issued token proved, that session in the project of the event's issue, document or project, whichever build inserts the event: the release before this one while a release rolls out, and after a rollback to it, too.
-
-- Each request under a broker-issued token ties its session to the token's person, records every project of the token's list that a project holds (`session_listed_projects`), and then records each private project of the list as one the session reached, before the request does anything else (`api`'s `recordSessionToken`).
-  A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
-  A switch of a project to private records it as reached for every session whose recorded list names it (`record_project_made_private`, migration `20261216085345`), so a project made private after a session's first request is recorded without another request.
-  A list's insert takes one advisory lock shared and a switch's trigger takes it exclusive, so under READ COMMITTED neither misses the other, and a transaction that switches several projects cannot deadlock with a list.
-  A switch to private runs only under READ COMMITTED: the trigger refuses a REPEATABLE READ or SERIALIZABLE transaction (`object_not_in_prerequisite_state`), whose fixed snapshot would miss a list committed while it waited on the lock.
-  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the projects of the list it recorded, so a session's later requests with the same person and list send none of these writes; another person, a project new to the list, a key no project holds yet, or a session the memory dropped costs the next request its writes again.
-  A write that fails answers the request 500.
-
-- A record of a project that names a session a credential proved places that session in the project, in the record's own transaction, through its own trigger (migration `20261216042556`).
-  The controller binding (`project_controllers`, its `session` and its `published_session`): only the project's own daemon, on a broker token that proves its session and holds `legion-status`, publishes one.
-  An issue's role holders (`issue_role_holders`, `issue_role_session_holders`): placed only where the writing daemon's credential proved its session, which the write records for its transaction in `legion.role_holders_proven`.
-  A check result and its retraction (`check_results`, `check_result_retractions`): placed only where the row's stored actor is that session and carries the proven mark.
-  A spec check (`spec_check_results`): its session is the results token's own, which the broker issued, or Dispatch's own read of a CI-results run (`dispatch:ci-results-read`).
-  The first boot's fill places the stored controller bindings, check results, retractions and spec checks by the same rule; it places no stored role holder, as no row records how it was written.
-  Without the pair, a reader of the project that is not an open member, such as a project-scoped credential, is told nothing of the session: the session rule passes a session to such a reader by its pairs, and only where it has none by the projects the listener record lists for it.
-  The records that name a session and place nothing are `issue_sessions`, which holds the sessions of unproven acts too; `writing_check_events`, whose session a personal token's `?session=` names (a Rewrite that starts appends `ask.rewriting`, which places its session where a credential proved it); `delivery_pull_requests`, whose sessions are the commits' `Omp-Session:` trailers; a session's own conversation artifact, which belongs to no project; and the delivery and subscription records, which record what was sent to a session rather than work it did.
-
-- The first boot fills `session_projects` from the proven acts of the events stored before the trigger and from the proven records above, beside serving and in one transaction under its own lock (`access.FillSessionProjects`), and writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
-  It removes no pair, so it keeps every pair a trigger placed before it ran.
-  It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded, and every later boot logs `dispatch: session_projects is filled already; the fill wrote nothing`.
-  A try that fails is logged at WARN and made again a minute later.
+The session content rule (`access.SessionContentClause`) reads the person a session acts for (`session_owners`).
+Each request under a broker-issued token ties its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`).
+A token that names a service and no person ties its session to nobody.
+Each process remembers, for the 4096 sessions it saw last, the person it tied each to, so a session's later requests with the same person send no write; another person, or a session the memory dropped, costs the next request the write again.
+A write that fails answers the request 500.
 
 ### Migration guardrails
 

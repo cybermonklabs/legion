@@ -137,11 +137,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211035406_agent_token_scopes_issue_create": {
 			"agent_tokens": {"AccessExclusiveLock"},
 		},
-		// The session_projects trigger's create trigger waits only for the transactions writing
-		// events; reads of events go on beside it.
-		"20261215094052_events_session_projects": {
-			"events": {"ShareRowExclusiveLock"},
-		},
 		// The delivery-rank revisions live in tables of their own, so the only locks above ACCESS
 		// SHARE are the trigger creations' SHARE ROW EXCLUSIVE, which no read waits on.
 		// project_rank_orders is this change's own table, so its trigger locks no existing one.
@@ -156,16 +151,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212070554_delivery_rank_setting_trigger": {},
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
-		},
-		// Each trigger of the project records that name a proven session takes SHARE ROW EXCLUSIVE
-		// on its own table while it is created; no read of those tables waits on it.
-		"20261216042556_project_records_session_projects": {
-			"project_controllers":        {"ShareRowExclusiveLock"},
-			"issue_role_holders":         {"ShareRowExclusiveLock"},
-			"issue_role_session_holders": {"ShareRowExclusiveLock"},
-			"check_results":              {"ShareRowExclusiveLock"},
-			"check_result_retractions":   {"ShareRowExclusiveLock"},
-			"spec_check_results":         {"ShareRowExclusiveLock"},
 		},
 	}
 

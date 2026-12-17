@@ -422,25 +422,19 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 const brokerResultsWriterPrefix = "ci-results:"
 
 // sessionRecordsLimit is how many sessions sessionRecords remembers, the least recently seen
-// leaving first. A session it no longer remembers costs its next request its tie, list and reach
-// writes again, each a statement that writes no row a table holds already, so the bound costs a
-// little work and never a wrong record. The sessions that present broker-issued tokens to one
-// process number a few hundred at once (the Legion pods and people's sessions), so 4096 holds every
-// live one several times over; an entry is a session id, a login and a few project keys, so the
-// bound keeps the memory to a few MiB.
+// leaving first. A session it no longer remembers costs its next request its tie write again, a
+// statement that writes no row the table holds already, so the bound costs a little work and never
+// a wrong record. The sessions that present broker-issued tokens to one process number a few
+// hundred at once (the Legion pods and people's sessions), so 4096 holds every live one several
+// times over; an entry is a session id and a login, so the bound keeps the memory to well under a
+// MiB.
 const sessionRecordsLimit = 4096
 
 // sessionRecord is what this process has recorded of one session: the person of the last tie
-// recordSessionToken wrote ("" before any), and each project of a list it recorded
-// (access.RecordListedProjects answered it, as one a project holds) and whose private projects it
-// recorded as reached after it. Rows of those tables are never removed, and a switch to private
-// records a listed project as reached itself, so neither goes stale. A key no project held is not
-// remembered, so a project made under it later, private from the start, is recorded by the next
-// request.
+// recordSessionToken wrote. No tie is removed, so it does not go stale.
 type sessionRecord struct {
 	session string
 	person  string
-	listed  map[string]struct{}
 }
 
 // sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
@@ -452,35 +446,24 @@ type sessionRecords struct {
 	items map[string]*list.Element
 }
 
-// recordSessionToken records what caller, a verified broker-issued token, says of the session it
-// names, before the request does anything else, as the server's own record of a credential it
-// verified, whatever the caller sees:
+// recordSessionToken records, before the request does anything else, the tie of the session caller
+// names, a verified broker-issued token, to the token's person (access.TieSession, session_owners),
+// as the server's own record of a credential it verified, whatever the caller sees. A token that
+// names a service and no person - a machine's, a read entry's, an account entry's naming no person,
+// a job's - ties its session to nobody.
 //
-//   - the tie of the session to the token's person (access.TieSession, session_owners), where the
-//     token names a person: a token that names a service and no person - a machine's, a read
-//     entry's, an account entry's naming no person, a job's - ties its session to nobody;
-//   - every project of the token's list (access.RecordListedProjects, session_listed_projects),
-//     public and private, which a later switch to private records as reached, and then, in a
-//     statement of its own, each private project of the list as one the session reached
-//     (access.RecordListedReach, session_reached_projects), for every such token but an
-//     approve-only one, whose grant drops the session's list.
-//
-// access.SessionContentClause reads the tie and the reach. Each is written where absent, once a
-// session: it writes the tie where the token names a person other than the one this process last
-// tied the session to, and the list and the reach where the list names a project this process has
-// not recorded for the session (sessionRecord), so a session's later requests, with the same person
-// and list, send none of these statements. Another person, a project new to the list, a key no
-// project holds, a session the memory dropped, and a write that failed each cost the next request
-// its writes again. It remembers what it wrote only once every write returned, and two concurrent
-// first requests of one session may both write. A server with no store has no database to record
-// them in.
+// The tie is written where absent, once a session: this process writes it where the token names a
+// person other than the one it last tied the session to (sessionRecord), so a session's later
+// requests with the same person send no statement. Another person, a session the memory dropped,
+// and a write that failed each cost the next request the write again. It remembers the tie only
+// once the write returned, and two concurrent first requests of one session may both write. A
+// server with no store has no database to record it in.
 //
 // A write that fails refuses the request, which every layer answers 500 as a caller that did not
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
-// that went on without its tie or its reach would leave what its session read unbounded by the
-// person it acts for, or by a private project its token lists.
+// that went on without its tie would act for a person the server holds no record of.
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
-	if s.deps.Store == nil {
+	if s.deps.Store == nil || caller.Person == "" {
 		return nil
 	}
 	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
@@ -489,54 +472,20 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	records := &s.sessionRecords
 	records.mu.Lock()
 	var tied string
-	var listed map[string]struct{}
 	if element, held := records.items[session]; held {
 		records.order.MoveToFront(element)
-		record := element.Value.(*sessionRecord)
-		tied, listed = record.person, record.listed
-	}
-	tie := person != "" && tied != person
-	listing := false
-	if !caller.ApproveOnly {
-		for _, project := range caller.Projects {
-			if _, recorded := listed[project]; !recorded {
-				listing = true
-				break
-			}
-		}
+		tied = element.Value.(*sessionRecord).person
 	}
 	records.mu.Unlock()
-	if !tie && !listing {
+	if tied == person {
 		return nil
 	}
-	pool := s.deps.Store.Pool
-	if tie {
-		if err := access.TieSession(ctx, pool, session, person); err != nil {
-			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
-		}
-	}
-	var held []string
-	if listing {
-		var err error
-		if held, err = access.RecordListedProjects(ctx, pool, session, caller.Projects); err != nil {
-			return fmt.Errorf("record the projects the broker-issued token that proved a session lists: %w", err)
-		}
-		if err := access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
-			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
-		}
+	if err := access.TieSession(ctx, s.deps.Store.Pool, session, person); err != nil {
+		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
-	record := records.remember(session)
-	if tie {
-		record.person = person
-	}
-	if len(held) > 0 && record.listed == nil {
-		record.listed = make(map[string]struct{}, len(held))
-	}
-	for _, project := range held {
-		record.listed[project] = struct{}{}
-	}
+	records.remember(session).person = person
 	return nil
 }
 

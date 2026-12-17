@@ -203,7 +203,6 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
-  "session_listed_projects",
   "route_roster",
   // Groups with their members (`on delete cascade`), and the debts and proofs of the people the
   // reset signs in again.
