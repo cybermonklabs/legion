@@ -802,27 +802,32 @@ func TestRefusals(t *testing.T) {
 // not_held_until), which an IAP deployment's Dispatch puts on every such answer: a connection
 // admitted before the deadline must not outlive it, as the airlock cuts a call it carries then. A
 // deadline after the token's expiry changes nothing, and an answer naming none expires with the
-// token. The token lives 8 minutes, inside the ten minutes a session's user lives at most, so the
-// token and the deadline decide. The decider's clock is the broker's: Dispatch's unavailable
-// answer, whose deadline is its own as_of, never reaches it as a not-held answer
+// token. In the first three rows the token lives 8 minutes, inside the ten minutes a session's user
+// lives at most, so the token and the deadline decide; in the last, the token and the deadline both
+// pass ten minutes, so the ten minutes decide. The decider's clock is the broker's: Dispatch's
+// unavailable answer, whose deadline is its own as_of, never reaches it as a not-held answer
 // (hold.Gate.Decide answers it uncheckable).
 func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	for name, row := range map[string]struct {
+		life         time.Duration
 		notHeldUntil int64
 		want         func(s *session) time.Time
 	}{
-		"no deadline": {0, func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
-		"a deadline before the token's expiry": {now.Add(5 * time.Minute).Unix(), func(*session) time.Time {
+		"no deadline": {8 * time.Minute, 0, func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+		"a deadline before the token's expiry": {8 * time.Minute, now.Add(5 * time.Minute).Unix(), func(*session) time.Time {
 			return time.Unix(now.Add(5*time.Minute).Unix(), 0)
 		}},
-		"a deadline after the token's expiry": {now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+		"a deadline after the token's expiry": {8 * time.Minute, now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
+		// An IAP deployment's answer: a deadline a day out (the last Directory answer plus 24
+		// hours) beside a token of an hour, so ten minutes from the decision decide.
+		"a deadline and a token both past ten minutes": {time.Hour, now.Add(24 * time.Hour).Unix(), func(*session) time.Time { return now.Add(10 * time.Minute) }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newSession(t, "ses_served", 8*time.Minute)
+			s := newSession(t, "ses_served", row.life)
 			s.answer.NotHeldUntil = row.notHeldUntil
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, s.request(t, "nonce"))
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, s.request(t, "nonce"))
 			require.NoError(t, err)
 			require.Equal(t, "session/ses_served", decision.Name)
 			require.Equal(t, row.want(s), decision.Expires)
