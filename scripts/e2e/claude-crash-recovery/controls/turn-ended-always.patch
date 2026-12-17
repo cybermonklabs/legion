@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -866,7 +866,7 @@
+ 	default:
+ 		r.ToolRecord = takenToolsUnknown
+ 	}
+-	r.TurnEnded = sealed && s.stopTarget == nil
++	r.TurnEnded = true
+ 	return r
+ }
+ 

@@ -418,7 +418,24 @@ class Provider(http.server.BaseHTTPRequestHandler):
         c.event('provider_response_begin', number=number, bytes=len(answer), sha256=sha(answer),
                 response_b64=base64.b64encode(answer).decode(), response_kind=kind, message_id=mid)
         try:
-            self.reply(answer, 'text/event-stream' if body.get('stream') else 'application/json')
+            stalled = c.stall and main and body.get('stream') and c.stall[0] in last and not tool_result
+            if stalled:
+                # The answer's headers and its message_start event reach Claude Code, then the rest
+                # waits: the capture has recorded a model answer after the hand-over, and Claude
+                # Code has shown no line of it.
+                first = answer[:answer.index(b'\n\n') + 2]
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Content-Length', str(len(answer)))
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                c.event('provider_stalled', number=number)
+                c.stall[1].wait(120)
+                self.wfile.write(answer[len(first):])
+                self.wfile.flush()
+            else:
+                self.reply(answer, 'text/event-stream' if body.get('stream') else 'application/json')
             c.event('provider_response_sent', number=number)
         except (BrokenPipeError, ConnectionResetError):
             c.event('provider_response_disconnected', number=number)
@@ -485,6 +502,9 @@ class Case:
         self.own_gate = None
         self.answer_words = False
         self.unnamed = None
+        # stall is (words, event): a main answer to a turn of those words sends its message_start and
+        # waits for event.
+        self.stall = None
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
         # leaving that variable out; capture is whether its capture must start.
         self.env = {}
@@ -1151,6 +1171,8 @@ class Case:
             self.response_gate.set()
         if self.own_gate is not None:
             self.own_gate.set()
+        if self.stall is not None:
+            self.stall[1].set()
         self.tool_gate.set()
         self.server.shutdown()
         shutil.rmtree(self.tmp)
@@ -4332,7 +4354,11 @@ def owned_restart(c, variant, control=None):
     if variant is not None:
         seam, why = OWNED_SEAMS[variant]
         held = 'sync_held' if variant == 'interrupted' else None
+        # Once the session table keeps the repair's record unanswered it refuses every append, the
+        # capture's start among them, so that start's Claude Code calls its model directly.
+        c.capture = variant != 'unanswered'
         c.start(mode='seam', env={'CF_FAULT': seam}, held=held)
+        c.capture = True
         c.seam(seam)
         c.result.setdefault('seam_generations', []).append(dict(generation=c.gen, seam=seam, why_no_release_path=why))
         if held:
@@ -4460,6 +4486,110 @@ def owned_unrecorded(c, fixture):
             'lost ' + '; '.join(f"{w['type']} {w.get('uuid')}" for w in missing))
 
 
+# The words of decision 1(a)'s report of a take a restart found with its turn incomplete, as
+# Dispatch shows them on a Send's card, its live row and its inbox thread.
+STOPPED_TURN_TEXT = ("Taken by the session; the session stopped before this turn finished. The session may have started tools that "
+                     "Legion could not record. The restarted session's history does not hold this message.")
+UNSAVED_TURN_TEXT = ("Taken by the session; its transcript record was not saved. It may have started these tools: Bash. The restarted "
+                     "session's history does not hold this message.")
+
+
+def taken_text(c, report):
+    """The words Dispatch shows of a take's report: takenText of packages/dispatch/web, run under
+    bun on the report the bridge gave. Dispatch's card, row and thread are not served here."""
+    root = Path(__file__).resolve().parents[3]
+    script = ('import {takenText} from ' + json.dumps(str(root / 'packages/dispatch/web/src/features/conversation/delivery.ts')) +
+              '; console.log(takenText(JSON.parse(process.env.CF_REPORT)))')
+    done = subprocess.run([str(c.args.bun), '-e', script], env=dict(os.environ, CF_REPORT=json.dumps(report)), cwd=root,
+                          capture_output=True, text=True, timeout=60)
+    setup(done.returncode == 0, 'takenText did not run: ' + done.stderr[-500:])
+    return done.stdout.strip()
+
+
+def taken_claim(c, expected, tools):
+    """The claim of a restart that takes the Send with its turn incomplete: the restart says so, no
+    hand-over, an offer of the Send again answered with the report of that take, whose words are
+    expected, never that it recorded no tool use, and the tool requests it recorded are tools."""
+    line = first_restart_line(c, 'the restart decision')
+    offer = c.answer(c.send())
+    report = offer.get('taken') or {}
+    text = taken_text(c, report) if report else None
+    c.fact(taken_claim=dict(restart=line, offer=offer, report=report, text=text, handovers=len(c.appended_handovers())))
+    require('with its turn incomplete' in line, 'the restart did not take the Send with its turn incomplete: ' + line)
+    require(not c.appended_handovers(), 'the restart handed the Send over again')
+    require(report.get('reason') == 'turn_incomplete' and (report.get('tools') or []) == tools,
+            f'the offer again carried no report of a take with its turn incomplete naming {tools}: {offer}')
+    require(text == expected and 'It recorded no tool use.' not in text, f'the report reads {text!r}, want {expected!r}')
+
+
+def taken_incomplete_cut(c, control=None):
+    """A person's Send Claude Code takes, whose first model answer reaches Claude Code as far as its
+    message_start, which the capture records, before the kill: no line of the answer, no output.
+    The restart, from a transcript restored without the Send, takes it with its turn incomplete."""
+    c.new_attempt()
+    c.stall = (c.token, threading.Event())
+    answer = c.answer(c.send())
+    setup(taken(answer), 'the Send was not taken: ' + repr(answer))
+    wait_for(lambda: any(e.get('event') == 'provider_stalled' for e in records(c.d / 'timeline.jsonl')[-80:]), "the answer's stall", 60)
+    handover = max(r['seq'] for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid)
+    wait_for(lambda: any(r.get('kind') == 'response' and not r.get('auxiliary') and r['seq'] > handover for r in records(c.journal)),
+             "the capture's record of the answer", 30)
+    c.restore_projects(c.baseline)
+    c.crash()
+    c.stall[1].set()
+    c.stall = None
+    c.start(control=control)
+    taken_claim(c, STOPPED_TURN_TEXT, [])
+
+
+def taken_incomplete(c):
+    """taken-incomplete: a take the journal holds, a model answer the capture forwarded after the
+    hand-over and no output of the turn: the restart replays nothing and takes the Send with its
+    turn incomplete, and Dispatch reads that the session stopped before the turn finished, that it
+    may have started tools Legion could not record, and that the restarted history lacks the Send.
+    Control turn-ended-always: a report that says the turn reached its own result."""
+    c.prepare()
+    taken_incomplete_cut(c)
+    c.crash()
+    refuted(c, 'turn-ended-always', 'a report of a take with its turn incomplete says the turn ended only where the journal holds '
+            "the turn's own result", 'Taken by the session; the session stopped before this turn finished',
+            lambda: taken_incomplete_cut(c, 'turn-ended-always'))
+
+
+def taken_unsaved_cut(c, control=None):
+    """A person's Send whose turn calls Bash and reaches its own result while every write of the turn
+    to the transcript fails (lose_writes), then a kill and a restart."""
+    c.new_attempt()
+    c.tool = True
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.tool = False
+    c.fact(unsaved_cut=dict(answer=answer, own_row=c.own(), takes=[r for r in records(c.journal) if r.get('kind') == 'take' and r.get('uuid') == c.uuid],
+                            sealed=[r for r in records(c.journal) if r.get('kind') == 'sealed' and any(a.get('uuid') == c.uuid for a in r.get('handovers') or [])]))
+    setup(not c.own(), "the Send's row reached the transcript")
+    c.crash()
+    c.start(control=control)
+    taken_claim(c, UNSAVED_TURN_TEXT, ['Bash'])
+
+
+def taken_unsaved(c):
+    """taken-unsaved: the Send's turn shows a tool call and reaches its own result, which proves the
+    take, and no row of the turn is written; the restart replays nothing, takes the Send with its
+    turn incomplete and names the tool, and Dispatch reads that its transcript record was not saved,
+    that it may have started Bash, and that the restarted history lacks the Send. Control
+    turn-ended-never: a report that never says the turn reached its own result."""
+    c.prepare(trace=True)
+    taken_unsaved_cut(c)
+    c.crash()
+    refuted(c, 'turn-ended-never', "a report of a take with its turn incomplete says the turn ended where the journal holds the turn's "
+            'own result', 'Taken by the session; its transcript record was not saved', lambda: taken_unsaved_cut(c, 'turn-ended-never'))
+
+
+
 ROWS = {
     'healthy-replay': healthy,
     'unread-own': unread,
@@ -4501,6 +4631,8 @@ ROWS = {
     'running-turn': running_turn,
     'steady-traffic': traffic,
     'lost-write-probe': lost_write_probe,
+    'taken-incomplete': taken_incomplete,
+    'taken-unsaved': taken_unsaved,
 }
 for _fixture in OWNED_FIXTURES:
     for _variant in (None, 'interrupted', 'unanswered'):
@@ -4528,7 +4660,7 @@ for _name, (_fixture, _variant, _control, _act, _claim, _rule) in OWNED_CONTROLS
         c, b or a, r, f'the R claim {k}', lambda: owned(c, f, v, control=b, claim=k, act=a))
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
 # lose_writes fails.
-TRACED_ROWS = {'lost-write-probe'} | {name for name in ROWS if name.startswith('owned-')}
+TRACED_ROWS = {'lost-write-probe', 'taken-unsaved'} | {name for name in ROWS if name.startswith('owned-')}
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
@@ -4567,6 +4699,7 @@ CONTROLS = {
     'steady-traffic': ('foreign-result-ends-step',),
 }
 CONTROLS.update({name: (spec[2],) for name, spec in OWNED_CONTROLS.items() if spec[2]})
+CONTROLS.update({'taken-incomplete': ('turn-ended-always',), 'taken-unsaved': ('turn-ended-never',)})
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
 # crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
