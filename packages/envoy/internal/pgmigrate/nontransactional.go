@@ -226,6 +226,14 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
 }
 
+type IndexDrop struct {
+	Name, Schema, Index string
+}
+
+func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return nil
+}
+
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)

@@ -1,0 +1,181 @@
+package hnswfreeze
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestTheFreezePopulationHoldsEveryVacuumableTableAndNoSharedCatalog: the population is every
+// relation this login may vacuum that holds rows of its own: a plain table, a materialized view, a
+// partition and a catalog of this database such as pg_type; never a shared catalog such as
+// pg_database, a partitioned parent, which holds no rows, or a temporary table, which belongs to
+// its session. The control reads HNSWIndexed over the same fixture: it leaves the plain table out
+// and holds the table with an HNSW index, so the population's answer is not the HNSW test's.
+func TestTheFreezePopulationHoldsEveryVacuumableTableAndNoSharedCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	for _, sql := range []string{
+		`create table pop_plain (id int)`,
+		`create materialized view pop_view as select 1 as one`,
+		`create table pop_parted (id int) partition by range (id)`,
+		`create table pop_part partition of pop_parted for values from (0) to (10)`,
+		`create table pop_hnsw (embedding vector(3))`,
+		`create index on pop_hnsw using hnsw (embedding vector_cosine_ops)`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	session, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close(context.Background()) })
+	if _, err := session.Exec(ctx, `create temporary table pop_temp (id int)`); err != nil {
+		t.Fatalf("create the temporary table: %v", err)
+	}
+	var temporary string
+	if err := session.QueryRow(ctx, `select 'pop_temp'::regclass::oid::text`).Scan(&temporary); err != nil {
+		t.Fatal(err)
+	}
+	read := func(condition string) map[string]bool {
+		t.Helper()
+		rows, err := db.Pool.Query(ctx, `select case when c.relpersistence = 't' then 'temporary '||c.relname else n.nspname||'.'||c.relname end, (`+condition+`)
+			from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+			where c.oid = any(array['public.pop_plain', 'public.pop_view', 'public.pop_part', 'public.pop_parted',
+				'public.pop_hnsw', 'pg_catalog.pg_type', 'pg_catalog.pg_database']::regclass[]::oid[]) or c.oid = $1::oid`, temporary)
+		if err != nil {
+			t.Fatalf("read the fixture through %s: %v", condition, err)
+		}
+		got := map[string]bool{}
+		for rows.Next() {
+			var name string
+			var in bool
+			if err := rows.Scan(&name, &in); err != nil {
+				t.Fatal(err)
+			}
+			got[name] = in
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 8 {
+			t.Fatalf("read %d of the fixture's 8 relations: %v", len(got), got)
+		}
+		return got
+	}
+	want := map[string]bool{
+		"public.pop_plain": true, "public.pop_view": true, "public.pop_part": true, "public.pop_hnsw": true,
+		"pg_catalog.pg_type": true, "pg_catalog.pg_database": false, "public.pop_parted": false, "temporary pop_temp": false,
+	}
+	for name, in := range read(FreezePopulation) {
+		if in != want[name] {
+			t.Errorf("FreezePopulation holds %s = %t, want %t", name, in, want[name])
+		}
+	}
+	hnsw := read(HNSWIndexed)
+	if hnsw["public.pop_plain"] || !hnsw["public.pop_hnsw"] {
+		t.Errorf("control: HNSWIndexed holds pop_plain = %t and pop_hnsw = %t, want false and true", hnsw["public.pop_plain"], hnsw["public.pop_hnsw"])
+	}
+}
+
+// TestOldestReadsTheOlderOfATableAndItsToast: once every relation of the database but one table's
+// TOAST table is frozen, that table is the oldest relation, at its TOAST table's age, which is
+// older than its own relfrozenxid; a read of the main table alone, the control, gives the smaller
+// age. Both reads run in one transaction, whose age() reads one stable transaction ID, since the
+// other tests' databases on the same server take transaction IDs meanwhile.
+func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	for _, sql := range []string{
+		`create table toasty (body text) with (autovacuum_enabled = false, toast.autovacuum_enabled = false)`,
+		`alter table toasty alter column body set storage external`,
+		`insert into toasty select string_agg(md5(g::text), '') from generate_series(1, 400) g`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	var toasted bool
+	if err := db.Pool.QueryRow(ctx, `select pg_relation_size(reltoastrelid) > 0 from pg_class where oid = 'toasty'::regclass`).Scan(&toasted); err != nil || !toasted {
+		t.Fatalf("the fixture's TOAST table holds data = %t, %v, want true", toasted, err)
+	}
+	for range 5 {
+		if _, err := db.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := db.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared and c.oid <> 'toasty'::regclass`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `vacuum (freeze) `+strings.Join(others, ", ")); err != nil {
+		t.Fatalf("freeze every other relation: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `vacuum (freeze, process_toast false) toasty`); err != nil {
+		t.Fatalf("freeze toasty's heap alone: %v", err)
+	}
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	oldest, err := Oldest(ctx, tx)
+	if err != nil {
+		t.Fatalf("Oldest = %v", err)
+	}
+	var mainAge, toastAge int64
+	if err := tx.QueryRow(ctx, `select age(c.relfrozenxid), age(t.relfrozenxid) from pg_class c join pg_class t on t.oid = c.reltoastrelid
+		where c.oid = 'toasty'::regclass`).Scan(&mainAge, &toastAge); err != nil {
+		t.Fatal(err)
+	}
+	if oldest.Name != "public.toasty" || oldest.Age != toastAge {
+		t.Errorf("Oldest = %s at %d, want public.toasty at its TOAST table's age %d", oldest.Name, oldest.Age, toastAge)
+	}
+	if mainAge >= toastAge {
+		t.Errorf("control: the main table alone reads age %d, want less than its TOAST table's %d", mainAge, toastAge)
+	}
+	if oldest.ReadAt.IsZero() {
+		t.Error("Oldest's ReadAt is zero, want the moment of the read")
+	}
+}
+
+// TestThresholdIsTheServerLimitLessTheMarginOrTheOverride: the threshold is the server's
+// autovacuum_freeze_max_age less Margin, read from the server, unless an override is given; and
+// FreezeMaxAge is that setting itself.
+func TestThresholdIsTheServerLimitLessTheMarginOrTheOverride(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	var setting int64
+	if err := db.Pool.QueryRow(ctx, `select current_setting('autovacuum_freeze_max_age')::bigint`).Scan(&setting); err != nil {
+		t.Fatal(err)
+	}
+	if setting <= Margin {
+		t.Fatalf("the server's autovacuum_freeze_max_age is %d, at most the margin %d: this row proves nothing", setting, Margin)
+	}
+	for _, row := range []struct {
+		override, want int64
+	}{{0, setting - Margin}, {12345, 12345}} {
+		got, err := Threshold(ctx, db.Pool, row.override)
+		if err != nil || got != row.want {
+			t.Errorf("Threshold(override %d) = %d, %v, want %d", row.override, got, err, row.want)
+		}
+	}
+	if got, err := FreezeMaxAge(ctx, db.Pool); err != nil || got != setting {
+		t.Errorf("FreezeMaxAge = %d, %v, want %d", got, err, setting)
+	}
+}
