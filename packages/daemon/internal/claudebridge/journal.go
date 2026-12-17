@@ -815,7 +815,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
 // where a read of the transcript found its row, a decided record says taken with row_found, a
-// decided record says not taken after the attempt's newest handover, or a withdrawn record that is
+// decided record says not taken after the attempt's newest handover or saved frame (JournalHeld),
+// or a withdrawn record that is
 // not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
 // withdrawn and released records themselves stay, and so do the refused records of an attempt
 // that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
@@ -859,9 +860,9 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				notTaken[a] = true
 			}
 		case JournalHandover, JournalHeld:
-			if r.Kind == JournalHandover {
-				notTaken[a] = false
-			}
+			// A frame saved behind undecided input after a not-taken decision came again, and
+			// the bridge owns it until a later decision of its own.
+			notTaken[a] = false
 			if r.DispatchMessageID != "" {
 				message[a] = r.DispatchMessageID
 			}
