@@ -166,7 +166,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local.
+      # The three binaries scripts/e2e-local.sh builds when it is run by hand.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -246,8 +246,11 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy-test builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
-      # The envoy job's build of the same name, so this entry holds those objects too.
+      # The envoy job's build of the same name, so this entry holds those objects too. x86_64
+      # alone: the pi-legion suite builds the listener and fixturebuckets with the host go there,
+      # and no arm64 reader builds any of the three.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
+        if: runner.arch == 'X64'
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
@@ -261,12 +264,12 @@ jobs:
         run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
-      # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'
-      # host go and formal-models' build commands of the module and test none of its packages.
-      # why: .github/ci-notes/ci-caches.md#why-the-arm64-go-envoy-test-fill-builds-no-test-binary
-      - name: Build every package of the envoy module
+      # arm64: the plain build of its two readers' commands, no test binary: readme_guard's
+      # Dispatch server in the test-arm64 legs and formal-models' spec-check in ci-results.yaml.
+      # why: .github/ci-notes/ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers
+      - name: Build the Dispatch server and spec-check of the envoy module
         if: runner.arch == 'ARM64'
-        run: go build -o /dev/null ./...
+        run: go build -o /dev/null ./cmd/dispatch ./cmd/spec-check
         working-directory: packages/envoy
 
       # The import closure of the skill scenarios' parser of Dispatch's blocks, under the

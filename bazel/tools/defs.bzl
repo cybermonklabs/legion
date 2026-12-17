@@ -52,6 +52,16 @@ TOOLS = {
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    # The programs gcp:ClusteredNatsHub's live tests run (packages/envoy/infra/gcp), each in its
+    # own variable: the helm its provider renders the NATS chart with, and the nats-server, config
+    # reloader and exporter releases chart 2.15.1 runs by default. The reloader is built from its
+    # pinned module (//bazel/tools:nats_server_config_reloader), since nack publishes no binary.
+    "clustered_hub": struct(files = {
+        "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
+        "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
+        "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_1",
+        "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
+    }),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "go": struct(
         path = ["//bazel/tools:go"],
@@ -65,6 +75,24 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
+    # The formal models' tools, as the models command reads them in place of running
+    # .github/actions/install-model-tools (tools/models/internal/modeltools, declaredTools): Quint
+    # first on PATH and in QUINT; QUINT_HOME, the evaluator and Apalache where Quint and the command
+    # look for them (//bazel/tools:model_quint_home); JAVA_HOME, Temurin's runtime; and the rows
+    # each was fetched by, whose versions the command reports and lays its paths out by. It sets
+    # QUINT_HOME as the quint tool does, so tool_attributes refuses a target that names both.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
     # The three nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {

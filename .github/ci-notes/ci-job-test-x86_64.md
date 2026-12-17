@@ -32,7 +32,7 @@ Restored with go-daemon alone, each of those compiled the envoy module's package
 In the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070, job 150566875388), the first open-records case in file order took 232.9 s and the other three 76.6, 58.1 and 56.9 s; T36 took 233.6 s and T37, which runs the same builds after it in the same worker, 23.4 s.
 That the difference is a cold compile of the envoy module is an inference from those times, not a timed breakdown.
 
-Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`, and with the parser's closure under `-trimpath`.
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`, and with the parser's closure under `-trimpath`; each leg whose part holds a label restores it (ci-leg.sh restores writes go-envoy-test=true).
 The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
 The restore reads an entry that already exists: it adds no fill and no job.
 
