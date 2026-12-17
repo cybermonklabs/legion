@@ -292,8 +292,12 @@ function describe(
       // (`attemptOutcome`) first, and never says the message was delivered.
       const outcome = attemptOutcome({
         ...(event.payload.error === undefined ? {} : { error: event.payload.error }),
-        heldReason: event.payload.held_reason,
-        replyReason: event.payload.reply_reason,
+        ...(event.payload.held_reason === undefined
+          ? {}
+          : { heldReason: event.payload.held_reason }),
+        ...(event.payload.reply_reason === undefined
+          ? {}
+          : { replyReason: event.payload.reply_reason }),
         state: deliveryOutcomeState(event.payload.state),
         writeReceipt: event.payload.write_receipt ?? undefined,
         writeReceiptExpiredAt: event.payload.write_receipt_expired_at ?? undefined,
