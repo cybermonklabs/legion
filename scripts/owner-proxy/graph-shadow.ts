@@ -10,7 +10,13 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { captureCommand, captureText, dispatchApiAnswer, ghAnswer } from "./graph/commands.ts";
+import {
+  captureCommand,
+  captureText,
+  dispatchApiAnswer,
+  dispatchDocInsert,
+  ghAnswer,
+} from "./graph/commands.ts";
 import { monitoringGet, monitoringToken } from "./graph/cost.ts";
 import { CTX_READ_TIMEOUT_MS, spawnCtx } from "./graph/ctx.ts";
 import { asObject } from "./graph/json.ts";
@@ -131,32 +137,7 @@ const code = await main(argv, {
       ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
       CTX_READ_TIMEOUT_MS
     ),
-  dispatchDocEdit: async ({ project, slug, after, markdown, token }) => {
-    // An entry can be longer than one command-line argument may be, so its insert goes on stdin.
-    const r = await captureCommand(
-      [
-        "dispatch",
-        "doc-edit",
-        "--project",
-        project,
-        "--artifact",
-        slug,
-        "--ops-json-file",
-        "-",
-        "--precondition-json",
-        JSON.stringify({ document: token }),
-      ],
-      {
-        timeoutMs: CTX_READ_TIMEOUT_MS,
-        stdin: JSON.stringify([{ op: "insert", after, markdown }]),
-      }
-    );
-    if (r.timedOut) {
-      return { ok: false, text: `dispatch doc-edit ran past ${CTX_READ_TIMEOUT_MS / 1000} s` };
-    }
-    // dispatch prints Dispatch's refusal on stdout; a warning on stderr must not hide it.
-    return { ok: r.code === 0, text: r.code === 0 ? r.stdout : `${r.stdout}\n${r.stderr}`.trim() };
-  },
+  dispatchDocEdit: (edit) => dispatchDocInsert(edit, CTX_READ_TIMEOUT_MS),
   gh: async (path) => {
     const r = await captureCommand(["gh", "api", "--include", path], {
       timeoutMs: CTX_READ_TIMEOUT_MS,

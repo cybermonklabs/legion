@@ -244,7 +244,9 @@ function codeSpan(text: string): string {
   let longest = 0;
   for (const run of flat.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   const ticks = "`".repeat(longest + 1);
-  // A span takes one space off each end, so text that starts or ends with a backtick gets one.
+  // A span takes one space off each end, so text that starts or ends with a backtick gets one, and
+  // empty text is one space: an empty pair of backticks would open a span a later one closes.
+  if (flat === "") return `${ticks} ${ticks}`;
   const pad = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
   return `${ticks}${pad}${flat}${pad}${ticks}`;
 }

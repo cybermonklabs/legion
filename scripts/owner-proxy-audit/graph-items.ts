@@ -164,7 +164,7 @@ async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise
 
   const runner = await runnerActors(state, since, until, findings);
   const events = await attempt(findings, () => windowEvents(deps.dispatchGet, since, until));
-  if (events !== null) checkEvents(events, runner, window, findings);
+  if (events !== null) checkEvents(events, runner, project, window, findings);
 
   await checkJudgeRuns(state, log, since, until, findings);
   return report("check-shadow", findings, deps.out);

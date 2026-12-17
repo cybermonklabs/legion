@@ -34,9 +34,9 @@ const CONFIG = {
   github: { orgs: ["acme"], teams: ["acme/infra"] },
 };
 
-/** A record's text; `more` is added to its body. */
-function recordText(path: string, more = ""): string {
-  return `---\ntype: question\ntitle: "About ${path}"\nstatus: open\nowner: unassigned\nwaiting_on:\n  - Ada Lovelace\nquotes:\n  - quote: "Can you decide?"\n    source: slack:C1/1\n    tier: 1\n---\n\nBody of ${path}.\n${more}`;
+/** A record's text; `more` is added to its body, `front` to its frontmatter. */
+function recordText(path: string, more = "", front = ""): string {
+  return `---\ntype: question\ntitle: "About ${path}"\nstatus: open\nowner: unassigned\nwaiting_on:\n  - Ada Lovelace\nquotes:\n  - quote: "Can you decide?"\n    source: slack:C1/1\n    tier: 1\n${front}---\n\nBody of ${path}.\n${more}`;
 }
 
 function openItem(path: string, opened: string, more = ""): Record<string, unknown> {
@@ -64,6 +64,8 @@ interface Harness {
   calls: string[];
   /** The ctx session each ctx call carried. */
   sessions: string[];
+  /** The directory each judge settings check ran in. */
+  judgeDirs: string[];
   judged: string[];
   output: string[];
   /** The records project's documents, which the runner appends its entries to. */
@@ -81,12 +83,15 @@ function harness(
     isolation?: string | null;
     /** What each record's body holds after its first paragraph. */
     bodies?: Record<string, string>;
+    /** Lines each record's frontmatter holds besides its own. */
+    fronts?: Record<string, string>;
     /** What `dispatch whoami` answers. */
     whoami?: { ok: boolean; text: string };
   } = {}
 ): Harness {
   const calls: string[] = [];
   const sessions: string[] = [];
+  const judgeDirs: string[] = [];
   const judged: string[] = [];
   const output: string[] = [];
   const docs = new DispatchDocuments();
@@ -107,7 +112,7 @@ function harness(
     }
     if (args[1] === "record" && args[2] === "show") {
       const path = args[3] as string;
-      const text = recordText(path, over.bodies?.[path]);
+      const text = recordText(path, over.bodies?.[path], over.fronts?.[path]);
       return ok(
         JSON.stringify({
           version: 1,
@@ -203,7 +208,10 @@ function harness(
         ? { ...base, text: "no answer" }
         : { ...base, ...answer(dir, prompt) };
     },
-    checkJudge: async () => over.isolation ?? null,
+    checkJudge: async (dir) => {
+      judgeDirs.push(dir);
+      return over.isolation ?? null;
+    },
     reference: async () => "# Judging a graph item\n",
     now: () => new Date("2026-12-10T12:00:00.000Z"),
     newId: (() => {
@@ -212,7 +220,7 @@ function harness(
     })(),
     out: (line) => output.push(line),
   };
-  return { deps, calls, sessions, judged, output, docs };
+  return { deps, calls, sessions, judgeDirs, judged, output, docs };
 }
 
 test("every ctx call of the runner carries the runner's own ctx session, so a graph commit by it is named", async () => {
@@ -752,9 +760,17 @@ test.each([
     "retry",
     NO_LINE,
   ],
-] as [string, string, EntryState, string][])(
+  [
+    // The record's frontmatter is the graph's, not the owner's words in the body.
+    "its line is only in the frontmatter",
+    "\nThe owner wrote again.\n",
+    "retry",
+    NO_LINE,
+    `${REVERSED_LINE}\n`,
+  ],
+] as [string, string, EntryState, string, string?][])(
   "a judge's reversal stands only when the record says so: %s",
-  async (_name, body, expected, reason) => {
+  async (_name, body, expected, reason, front = "") => {
     // The item's last act, judged yesterday on the record before its owner's edit.
     const act = parseGraphEntry({
       kind: "graph_items",
@@ -776,6 +792,7 @@ test.each([
       owner: [openItem(A, "2026-11-01", body)],
       waiting: [],
       bodies: { [A]: body },
+      fronts: { [A]: front },
       answers: {
         [A]: [
           () => ({
@@ -1561,6 +1578,14 @@ test("only issue keys of Dispatch's projects among the judge's needs are read or
   expect(h.calls.filter((c) => c.startsWith("dispatch read"))).toEqual(["dispatch read ACME-3"]);
   expect(entries().at(-1)?.verdict).toBe("close");
   expect(readdirSync(join(state, "judge-home"))).not.toContain("ACME-4.md");
+});
+
+test("the judge's settings are read in the directory its packets live in, under the judge's own home", async () => {
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.judgeDirs).toEqual([join(state, "judge-home", "packets")]);
 });
 
 test("the wake and the report print a judge's text with no terminal escape codes", async () => {

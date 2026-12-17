@@ -55,6 +55,70 @@ test("check-shadow fails naming each write of the runner's Dispatch actor in the
   expect(r.code).toBe(1);
 });
 
+/** A document event made inside the window by the runner's actor. */
+function documentEvent(type: string, project: string, name: string): EventRow {
+  return {
+    id: 57,
+    issue_key: null,
+    artifact_id: null,
+    project,
+    seq: 1,
+    type,
+    actor: { kind: "session", id: RUNNER_SESSION },
+    notify: false,
+    created_at: "2026-12-10T04:20:00.000000Z",
+    payload: { name, version: { number: 2 } },
+  };
+}
+
+test.each([
+  [
+    "an edit of the records project's record document",
+    "artifact.version",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    false,
+  ],
+  [
+    "the records project's record document made",
+    "artifact.created",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    false,
+  ],
+  ["an edit of another document", "artifact.version", "REC", "plan.md", true],
+  [
+    "a record document of another project",
+    "artifact.version",
+    "ACME",
+    "owner-proxy-record-2026-12-10.md",
+    true,
+  ],
+  [
+    "the record document renamed",
+    "artifact.renamed",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    true,
+  ],
+  [
+    "the record document deleted",
+    "artifact.deleted",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    true,
+  ],
+])(
+  "check-shadow reads %s by the runner's actor as a write: %p",
+  async (_name, type, project, name, write) => {
+    const events = [...EVENTS, documentEvent(type, project, name)].sort((a, b) => a.id - b.id);
+    const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { events, records: SHADOW });
+    const named = r.output.split("\n").some((line) => line.startsWith(`FAIL: event 57 ${type}`));
+    expect(named).toBe(write);
+    expect(r.code).toBe(write ? 1 : 0);
+  }
+);
+
 function withAskOpened(question: unknown): EventRow[] {
   const opened: EventRow = {
     id: 45,

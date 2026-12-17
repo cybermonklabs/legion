@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { captureCommand, dispatchApiAnswer, ghAnswer } from "../graph/commands.ts";
+import {
+  captureCommand,
+  dispatchApiAnswer,
+  dispatchDocInsert,
+  ghAnswer,
+} from "../graph/commands.ts";
 
 test("gh api --include gives its status and JSON body, after any line a wrapper printed first", () => {
   expect(
@@ -65,4 +70,49 @@ test("a command that is not installed is a failed read, never a crash", async ()
   const result = await captureCommand([join(dir, "no-such-command")], { timeoutMs: 5_000 });
   expect(result).toMatchObject({ code: 127, timedOut: false });
   expect(result.stderr).toContain("could not start");
+});
+
+/** A stand-in `dispatch` that prints `out` on stdout and `err` on stderr and exits `code`. */
+function dispatchThat(name: string, out: string, err: string, code: number): string {
+  const bin = join(dir, name);
+  writeFileSync(
+    bin,
+    `#!/bin/sh\ncat > "${bin}.stdin"\nprintf '%s\\n' "$*" > "${bin}.args"\nprintf '${out}'\nprintf '${err}' >&2\nexit ${code}\n`
+  );
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+const EDIT = {
+  project: "REC",
+  slug: "owner-proxy-record-2026-12-10-md",
+  after: "block:b4",
+  markdown: "**graph_items** `x`",
+  token: "sha256:ab",
+};
+
+test("a refused doc-edit answers its stdout with its stderr, so a refusal behind a warning still reads", async () => {
+  const bin = dispatchThat(
+    "doc-edit-full",
+    "CAP_EXCEEDED: document too large to store\\n",
+    "warning: client is old\\n",
+    1
+  );
+  const r = await dispatchDocInsert(EDIT, 5_000, bin);
+  expect(r.ok).toBe(false);
+  expect(r.text.split("\n")).toContain("CAP_EXCEEDED: document too large to store");
+  expect(r.text).toContain("warning: client is old");
+});
+
+test("doc-edit sends the insert on stdin with the document token as its precondition", async () => {
+  const bin = dispatchThat("doc-edit-ok", "edited\\n", "", 0);
+  expect(await dispatchDocInsert(EDIT, 5_000, bin)).toEqual({ ok: true, text: "edited\n" });
+  expect(JSON.parse(readFileSync(`${bin}.stdin`, "utf8"))).toEqual([
+    { op: "insert", after: "block:b4", markdown: "**graph_items** `x`" },
+  ]);
+  const args = readFileSync(`${bin}.args`, "utf8");
+  expect(args).toContain(
+    "doc-edit --project REC --artifact owner-proxy-record-2026-12-10-md --ops-json-file -"
+  );
+  expect(args).toContain('--precondition-json {"document":"sha256:ab"}');
 });

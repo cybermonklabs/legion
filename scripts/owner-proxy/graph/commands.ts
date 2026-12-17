@@ -80,6 +80,39 @@ export async function captureText(
   return { ok: r.code === 0, text: r.code === 0 ? r.stdout : (r.stderr || r.stdout).trim() };
 }
 
+/**
+ * One guarded insert into a document through `dispatch doc-edit` (`bin`, the dispatch command).
+ * The insert goes on stdin, since an entry can be longer than one argument may be. A refused edit
+ * answers stdout and stderr together: dispatch prints Dispatch's refusal on stdout, and a warning
+ * on stderr must not hide it.
+ */
+export async function dispatchDocInsert(
+  edit: { project: string; slug: string; after: string; markdown: string; token: string },
+  timeoutMs: number,
+  bin = "dispatch"
+): Promise<{ ok: boolean; text: string }> {
+  const r = await captureCommand(
+    [
+      bin,
+      "doc-edit",
+      "--project",
+      edit.project,
+      "--artifact",
+      edit.slug,
+      "--ops-json-file",
+      "-",
+      "--precondition-json",
+      JSON.stringify({ document: edit.token }),
+    ],
+    {
+      timeoutMs,
+      stdin: JSON.stringify([{ op: "insert", after: edit.after, markdown: edit.markdown }]),
+    }
+  );
+  if (r.timedOut) return { ok: false, text: `dispatch doc-edit ran past ${timeoutMs / 1000} s` };
+  return { ok: r.code === 0, text: r.code === 0 ? r.stdout : `${r.stdout}\n${r.stderr}`.trim() };
+}
+
 /** How the readers of the runner turn a command's output into an HTTP-like answer. */
 interface Answer {
   status: number;

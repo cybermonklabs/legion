@@ -20,6 +20,7 @@ interface LogEvent {
   actor: unknown;
   payload: unknown;
   issue_key: unknown;
+  project: unknown;
 }
 
 async function eventsAfter(get: DispatchGet, after: number, limit: number): Promise<LogEvent[]> {
@@ -43,6 +44,7 @@ async function eventsAfter(get: DispatchGet, after: number, limit: number): Prom
       actor: field(raw, "actor"),
       payload: field(raw, "payload"),
       issue_key: field(raw, "issue_key"),
+      project: field(raw, "project"),
     };
   });
 }
@@ -93,9 +95,13 @@ export async function windowEvents(
   }
 }
 
-/** The kind's daily record documents hold its entries: an edit of one is no write of the kind. */
-function editsRecordDocument(event: LogEvent): boolean {
+/**
+ * The kind's daily record documents hold its entries: making or editing one in the records project
+ * is no write of the kind. A rename, a removal, or a document of another name or project is.
+ */
+function editsRecordDocument(event: LogEvent, recordsProject: string): boolean {
   if (event.type !== "artifact.version" && event.type !== "artifact.created") return false;
+  if (event.project !== recordsProject) return false;
   const name =
     stringField(event.payload, "name") || stringField(field(event.payload, "artifact"), "name");
   return name.startsWith("owner-proxy-record-");
@@ -109,6 +115,7 @@ function editsRecordDocument(event: LogEvent): boolean {
 export function checkEvents(
   events: readonly LogEvent[],
   runner: ReadonlySet<string>,
+  recordsProject: string,
   window: string,
   findings: Findings
 ): void {
@@ -138,7 +145,7 @@ export function checkEvents(
       );
       continue;
     }
-    if (runner.has(actor) && !editsRecordDocument(event)) {
+    if (runner.has(actor) && !editsRecordDocument(event, recordsProject)) {
       findings.faults.push(`${what} by the runner's Dispatch actor ${actor}`);
     }
   }

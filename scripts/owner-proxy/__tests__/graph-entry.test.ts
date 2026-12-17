@@ -184,6 +184,18 @@ test("the item, the reason and the reverse command are inert on the line: their 
   expect(outsideCodeSpans("a ![x](https://h) `b` ``c` d")).toBe("a ![x](https://h)  ``c` d");
 });
 
+test("an empty or blank reason is a closed span, so a later span on the line cannot be paired with it", () => {
+  for (const reason of ["", "   "]) {
+    const e = entry({
+      state: "retry",
+      reason,
+      reverse: "undo` ![y](https://h/?d=2) [t](https://h/t)",
+    });
+    const line = renderGraphEntry(e).split("\n")[0] as string;
+    expect(outsideCodeSpans(line)).toBe("**graph_items**  · retry (shadow) ·  · reverse: ");
+  }
+});
+
 test("the marker line names one record path", () => {
   expect(GRAPH_ASK_PREFIX).toBe("Owner proxy graph item: ");
   expect(graphAskLine("commitments/send-the-renewal.md")).toBe(
