@@ -14,11 +14,11 @@ import (
 )
 
 // Both a model a role of the plan names and an experiment arm drawn for the role reach its launch:
-// an issue whose plan defines prober on model m-plan, drawn into an arm of an experiment that names
-// no roles, launches prober with the model m-plan and with the arm, whose overlay each runtime
-// names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants). The control is a prober of no model,
-// which launches on the default model (a spec's Model "", which each runtime passes as
-// `--model @default`) with the same arm.
+// an issue whose plan defines prober on model m-plan, which the deployment lists, drawn into an arm
+// of an experiment that names no roles, launches prober with the model m-plan and with the arm,
+// whose overlay each runtime names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants). The
+// control is a prober of no model, which launches on the default model (a spec's Model "", which
+// each runtime passes as `--model @default`) with the same arm.
 func TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -31,7 +31,7 @@ func TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch(t *testing.T) {
 		{"the control: a prober that names no model", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
+			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: []string{"m-plan"}, appOwners: noAppOwners,
 				planRole: planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: tc.model, Prompt: "# Prober\n\nProbe the change."}),
 				variants: func(_ context.Context, _, issue string, role claim.Role) (experiment.Arms, error) {
 					if issue != "LEGION-43" || role != "prober" {
