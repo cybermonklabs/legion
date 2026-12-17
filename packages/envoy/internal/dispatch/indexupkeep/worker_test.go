@@ -734,32 +734,6 @@ func TestATableThatLeavesTheSettingMidRebuildStartsNothingMore(t *testing.T) {
 	}
 }
 
-// TestACleanupVacuumCallHoldsOffTheCycle: while a CleanupVacuum call holds this Upkeep's slot and
-// UPKP, a pass over a due cycle starts nothing and logs no refusal; once the call completes, the
-// next pass starts the rebuild.
-func TestACleanupVacuumCallHoldsOffTheCycle(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, Config{})
-	h.upkeep = h.buildWith(Config{Tables: named(t, "public.held_t")})
-	h.graphTable("held_t", true, "a")
-	h.table("call_t")
-	release := h.slow("call_t")
-	_, done := h.waitingCall(h.ctx, "call_t")
-	h.pass()
-	if got := h.started(StatementRebuild); len(got) != 0 || len(h.lines(LineRefused)) != 0 {
-		t.Fatalf("while a call held the slot and the key the pass started %q and logged %d refusal(s), want nothing and none",
-			got, len(h.lines(LineRefused)))
-	}
-	release()
-	if answer := testwait.Receive(t, "the call's answer", done); answer.err != nil || answer.result.Outcome != Completed {
-		t.Fatalf("the call answered %+v, %v, want Completed", answer.result, answer.err)
-	}
-	h.passAndSettle()
-	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.held_t_a"}) {
-		t.Errorf("once the call completed the pass started %q, want public.held_t_a's rebuild", got)
-	}
-}
-
 // TestTheNearLimitCancelsARunningRebuild (cf-rebuild h): while a rebuild runs, a second upkeep
 // whose near-limit age every relation passes cancels it at its pass and logs the give-way to
 // freezing, naming the backend, the rebuild and its table; the rebuild ends cancelled, and the
@@ -855,32 +829,19 @@ func TestAPassThatGaveWayStartsNothingMoreOnceItsRebuildHasEnded(t *testing.T) {
 	h.idle(near)
 }
 
-// TestTheNearLimitCancelsNoVacuum: with every relation past the near-limit age, a pass signals
-// neither a CleanupVacuum call slowed behind its table's lock nor the cycle's own cleanup slowed the
-// same way; each completes once the lock is free.
+// TestTheNearLimitCancelsNoVacuum: with every relation past the near-limit age, a pass does not
+// signal the cycle's cleanup slowed behind its table's lock; it completes once the lock is free.
 func TestTheNearLimitCancelsNoVacuum(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
 	tables := named(t, "public.nv_cycle")
 	h.upkeep = h.buildWith(Config{Tables: tables})
 	near := h.buildWith(Config{Tables: tables, NearLimit: 1})
-	h.table("nv_call")
-	release := h.slow("nv_call")
-	pid, done := h.waitingCall(h.ctx, "nv_call")
-	h.passOf(near)
-	if gave := h.lines(LineGaveWay); len(gave) != 0 || h.waiting(store.MaintenanceCleanupApplication) != pid {
-		t.Fatalf("past the near limit the pass logged %q beside the call's waiting backend %d, want no give-way and the call waiting", gave, pid)
-	}
-	release()
-	if answer := testwait.Receive(t, "the call's answer", done); answer.err != nil || answer.result.Outcome != Completed {
-		t.Fatalf("the call answered %+v, %v, want Completed", answer.result, answer.err)
-	}
-
 	h.graphTable("nv_cycle", true, "a")
 	h.owe("nv_cycle")
-	release = h.slow("nv_cycle")
+	release := h.slow("nv_cycle")
 	h.pass()
-	pid = h.waiting(store.MaintenanceCleanupApplication)
+	pid := h.waiting(store.MaintenanceCleanupApplication)
 	h.passOf(near)
 	if gave := h.lines(LineGaveWay); len(gave) != 0 || h.waiting(store.MaintenanceCleanupApplication) != pid {
 		t.Fatalf("past the near limit the pass logged %q beside the cycle cleanup's waiting backend %d, want no give-way and the cleanup waiting", gave, pid)

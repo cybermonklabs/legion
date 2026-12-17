@@ -28,7 +28,9 @@ type Config struct {
 	// again.
 	RestartWindow time.Duration
 	// CycleDeadline is how long after it became due a cycle may run before the overdue warning,
-	// which R11's alert matches, is logged at each pass; the cycle runs on to its cleanup.
+	// which R11's alert matches, is logged at each pass; the cycle runs on to its cleanup. The want
+	// cuts read it too (wantCut): from half of it the cycle takes every turn, and a want starts only
+	// where its recorded duration leaves the cycle's recorded remainder room before it.
 	CycleDeadline time.Duration
 	// FailingAge is R11's telemetry age, from the gauge's last good reading or its first pass.
 	FailingAge time.Duration
@@ -44,16 +46,9 @@ type Config struct {
 	NearLimit int64
 	// ExtraRetired is a test hook: names treated as retired beside store.RetiredIndexes().
 	ExtraRetired []string
-	// CleanupVacuumBound is CleanupVacuum's statement_timeout; 0 = DefaultCleanupVacuumBound.
-	CleanupVacuumBound time.Duration
 }
 
 const (
-	// CleanupVacuumLockWait is how long a CleanupVacuum call's VACUUM waits for its table's lock.
-	CleanupVacuumLockWait = 30 * time.Second
-	// DefaultCleanupVacuumBound is a CleanupVacuum call's statement_timeout: a cleanup of a
-	// 1.69M-row meaning-vector partition took 2,656 s after 2,000 re-embedded rows.
-	DefaultCleanupVacuumBound = 2 * time.Hour
 	// NearLimitMargin is how far below autovacuum_freeze_max_age R10 cancels a running rebuild,
 	// whose snapshot holds back the freeze: about a day and a half at 16M transaction IDs a day.
 	NearLimitMargin int64 = 25_000_000

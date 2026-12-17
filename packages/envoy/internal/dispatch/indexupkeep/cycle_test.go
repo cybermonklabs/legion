@@ -130,3 +130,98 @@ func TestAStaleCycleStartsAgainFromItsFirstRebuild(t *testing.T) {
 		t.Errorf("the restarted cycle's next statement = %s %q, want its first rebuild, public.t_b", restarted.Statement, restarted.Target)
 	}
 }
+
+// TestACycleTakesEveryTurnFromHalfItsDeadline: a cycle takes every turn from the moment it has been
+// due for half the cycle deadline, 10 h of the default 20 h, and not a nanosecond before; half of a
+// lowered deadline counts the same way.
+func TestACycleTakesEveryTurnFromHalfItsDeadline(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		due      time.Duration
+		deadline time.Duration
+		every    bool
+	}{
+		{"just due", 0, DefaultCycleDeadline, false},
+		{"one nanosecond short of 10 h", 10*time.Hour - time.Nanosecond, DefaultCycleDeadline, false},
+		{"10 h, half the default deadline", 10 * time.Hour, DefaultCycleDeadline, true},
+		{"past the deadline", 21 * time.Hour, DefaultCycleDeadline, true},
+		{"half of a lowered deadline", time.Second, 2 * time.Second, true},
+	} {
+		if got := CycleTakesEveryTurn(cycleDue, cycleDue.Add(row.due), row.deadline); got != row.every {
+			t.Errorf("%s: CycleTakesEveryTurn = %t, want %t", row.name, got, row.every)
+		}
+	}
+}
+
+// TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish: a remainder is the sum of its statements'
+// recorded seconds, and unknown while any of them has none, whatever the others hold; a want fits
+// while the time left to the cycle's deadline covers the cycle's remainder and the want, the two
+// equal included, and not a second less.
+func TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish(t *testing.T) {
+	t.Parallel()
+	at := func(s float64) *float64 { return &s }
+	for _, row := range []struct {
+		name    string
+		seconds []*float64
+		sum     time.Duration
+		known   bool
+	}{
+		{"each recorded", []*float64{at(2043.5), at(1532)}, 3575500 * time.Millisecond, true},
+		{"nothing left", nil, 0, true},
+		{"a cleanup unrecorded", []*float64{at(2043.5), nil}, 0, false},
+		{"a rebuild unrecorded beside recorded ones", []*float64{nil, at(1), at(1)}, 0, false},
+	} {
+		if sum, known := Remainder(row.seconds...); sum != row.sum || known != row.known {
+			t.Errorf("%s: Remainder = %s, %t, want %s, %t", row.name, sum, known, row.sum, row.known)
+		}
+	}
+	now := cycleDue.Add(4 * time.Hour)
+	for _, row := range []struct {
+		name            string
+		remaining, want time.Duration
+		fits            bool
+	}{
+		{"room to spare", 10 * time.Hour, 3 * time.Hour, true},
+		{"exactly the room", 13 * time.Hour, 3 * time.Hour, true},
+		{"a second short", 13*time.Hour + time.Second, 3 * time.Hour, false},
+		{"the remainder alone fills the room", 16 * time.Hour, 0, true},
+		{"the remainder alone overflows", 17 * time.Hour, 0, false},
+	} {
+		if got := WantLeavesRoom(cycleDue, now, DefaultCycleDeadline, row.remaining, row.want); got != row.fits {
+			t.Errorf("%s: WantLeavesRoom(16 h left, remaining %s, want %s) = %t, want %t", row.name, row.remaining, row.want, got, row.fits)
+		}
+	}
+}
+
+// TestTheCleanHorizonAndTheWantedRebuild: a table's clean horizon is the least horizon of its
+// graphs, none while one graph has none or it has none; a want's next rebuild is its smallest graph
+// whose horizon is not above the want's transaction ID, by name between equal sizes, and none once
+// each horizon is above it, a horizon equal to it serving nothing.
+func TestTheCleanHorizonAndTheWantedRebuild(t *testing.T) {
+	t.Parallel()
+	at := func(h uint64) *uint64 { return &h }
+	for _, row := range []struct {
+		name    string
+		indexes []WantedIndex
+		wanted  uint64
+		horizon uint64
+		clean   bool
+		next    string
+	}{
+		{"no graph", nil, 10, 0, false, ""},
+		{"no horizon yet", []WantedIndex{{"public.w_b", 200, nil}, {"public.w_a", 100, nil}}, 10, 0, false, "public.w_a"},
+		{"one graph rebuilt", []WantedIndex{{"public.w_b", 200, nil}, {"public.w_a", 100, at(12)}}, 10, 0, false, "public.w_b"},
+		{"each above the want", []WantedIndex{{"public.w_b", 200, at(15)}, {"public.w_a", 100, at(12)}}, 10, 12, true, ""},
+		{"one equal to the want", []WantedIndex{{"public.w_b", 200, at(15)}, {"public.w_a", 100, at(10)}}, 10, 10, true, "public.w_a"},
+		{"equal sizes by name", []WantedIndex{{"public.w_b", 100, nil}, {"public.w_a", 100, nil}}, 10, 0, false, "public.w_a"},
+	} {
+		horizon, clean := CleanHorizon(row.indexes)
+		if horizon != row.horizon || clean != row.clean {
+			t.Errorf("%s: CleanHorizon = %d, %t, want %d, %t", row.name, horizon, clean, row.horizon, row.clean)
+		}
+		if next := WantedRebuild(row.wanted, row.indexes); next != row.next {
+			t.Errorf("%s: WantedRebuild(%d) = %q, want %q", row.name, row.wanted, next, row.next)
+		}
+	}
+}

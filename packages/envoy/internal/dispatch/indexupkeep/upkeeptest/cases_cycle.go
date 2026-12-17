@@ -115,18 +115,28 @@ func (h Harness) caseL(ctx context.Context) (err error) {
 	}
 	// With the lowered restart window, a cycle whose cleanup could not start in time starts again
 	// from its first rebuild: the pause, set while the first rebuild waits for a held snapshot, keeps
-	// the cycle from going on past the window after that rebuild ends.
+	// the cycle from going on past the window after that rebuild ends. The table grows under the
+	// pause, before the snapshot is held: grow's ANALYZE would wait for a rebuild the snapshot holds,
+	// which waits for the harness, a wait no deadlock check sees.
 	mark = from(p)
+	if err = h.SetPaused(ctx, true); err != nil {
+		return err
+	}
+	if err = h.grow(ctx, t.name, 2, ` where id % 4 = 0`); err != nil {
+		return err
+	}
 	release, err := h.holdSnapshot(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = ignoreDone(release()) }()
-	if err = h.grow(ctx, t.name, 2, ` where id % 4 = 0`); err != nil {
+	if err = h.SetPaused(ctx, false); err != nil {
 		return err
 	}
 	smallest := bySize[0]
-	if _, err = h.waitLine(ctx, "the third cycle's first rebuild", p, mark, indexupkeep.LineStarted, name, field("index", qualified(smallest))); err != nil {
+	firstCtx, cancelFirst := bounded(ctx, 2*time.Minute)
+	defer cancelFirst()
+	if _, err = h.waitLine(firstCtx, "the third cycle's first rebuild", p, mark, indexupkeep.LineStarted, name, field("index", qualified(smallest))); err != nil {
 		return err
 	}
 	if err = h.SetPaused(ctx, true); err != nil {

@@ -155,7 +155,7 @@ var cycleCopyWrongBuilds = []wrongBuild{
 var checks = []struct {
 	check  string
 	builds []wrongBuild
-}{{"cf-rebuild", rebuildWrongBuilds}, {"cf-cycle-copy", cycleCopyWrongBuilds}}
+}{{"cf-rebuild", rebuildWrongBuilds}, {"cf-cycle-copy", cycleCopyWrongBuilds}, {"cf-want", wantBuilds()}}
 
 type mutantFile struct {
 	SourceSHA256 string `json:"source_sha256"`

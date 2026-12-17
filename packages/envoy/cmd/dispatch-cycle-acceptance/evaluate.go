@@ -234,8 +234,8 @@ func (e *evaluation) otherReadingsPresent() {
 }
 
 // deriveCycle reads the cycle of the record's table from the server's lines: the first rebuild
-// started at or after the cycle's due time, and the first cycle cleanup (not a CleanupVacuum call)
-// that completed after that start.
+// started at or after the cycle's due time, and the first cleanup of the table that completed after
+// that start.
 func deriveCycle(record *Record) (cycle, bool) {
 	if record.Meta == nil || record.ServerLines == nil {
 		return cycle{}, false
@@ -249,7 +249,7 @@ func deriveCycle(record *Record) (cycle, bool) {
 			line.Fields["statement"] == string(indexupkeep.StatementRebuild) && !line.At.Before(due):
 			c.Start, found = line.At, true
 		case found && line.Message == indexupkeep.LineCleanup && line.Fields["table"] == table &&
-			line.Fields["call"] == "false" && completed(line.Fields["outcome"]) && line.At.After(c.Start):
+			completed(line.Fields["outcome"]) && line.At.After(c.Start):
 			end := line.At
 			c.End = &end
 			return c, true

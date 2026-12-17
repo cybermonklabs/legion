@@ -68,6 +68,69 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	})
 }
 
+// TestTheProjectionScanReadsAWriteOfAQualifiedTable plants a writer of each shape a schema or ONLY
+// can qualify a write's table in, and requires the scan TestNoProjectionRowIsWrittenWithoutTheStore
+// reads the sources with to read each: a projected table a literal names as a held write of that
+// table, and a table built at runtime as a site runtimeTableSites does not name, which that test
+// refuses. A read of the same tables, another verb and a head that prose follows find nothing.
+func TestTheProjectionScanReadsAWriteOfAQualifiedTable(t *testing.T) {
+	t.Parallel()
+	read := func(t *testing.T, body string) *projectionSources {
+		t.Helper()
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "planted.go", "package planted\n\nimport \"fmt\"\n\nfunc plantedWriter() {\n"+body+"\n}\n", 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
+		sources.read(fset, file, "planted.go")
+		return sources
+	}
+	for _, shape := range []struct{ name, body, table string }{
+		{"an insert into a schema's projected table", `exec("insert into public.comments (id) values ($1)")`, "comments"},
+		{"an update of only a quoted schema's projected table", `exec("update only \"public\".document_blocks set node_kind = $2 where id = $1")`, "document_blocks"},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			sources := read(t, shape.body)
+			if len(sources.writes) != 1 || sources.writes[0].table != shape.table || !sources.writes[0].held {
+				t.Errorf("the scan reads %+v, want one held write of %s", sources.writes, shape.table)
+			}
+		})
+	}
+	for _, shape := range []struct{ name, body, site string }{
+		{"an update of a schema's table a runtime value names", `exec("update public." + table + " set body = $2 where id = $1")`, "update public.table"},
+		{"a delete from a quoted schema's table a runtime value names", `exec("delete from \"upkeep_proof\"." + table + " where id = $1")`, `delete from "upkeep_proof".table`},
+		{"an insert into a schema's table a runtime value names", `exec("insert into public." + table + " (id) values ($1)")`, "insert into public.table"},
+		{"an update of a table a runtime value names in a schema another names", `exec("update " + schema + "." + table + " set body = $2")`, "update schema.table"},
+		{"an update of a schema's table a format verb names", `exec(fmt.Sprintf("update public.%s set body = $2", table))`, "update public.table"},
+		{"a delete from a table a format verb names in a schema a verb names", `exec(fmt.Sprintf("delete from %s.%s where id = $1", schema, table))`, "delete from schema.table"},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			var sites []string
+			for _, write := range read(t, shape.body).runtime {
+				sites = append(sites, write.site())
+			}
+			want := "planted.go#planted.plantedWriter: " + shape.site
+			if !slices.Equal(sites, []string{want}) {
+				t.Errorf("the scan reads the sites %q, want %q", sites, want)
+			}
+			if _, named := runtimeTableSites[want]; named {
+				t.Errorf("runtimeTableSites names %q, so the test would not refuse it", want)
+			}
+		})
+	}
+	quiet := read(t, strings.Join([]string{
+		`query("select body from public.comments where id = $1")`,
+		`query("select id from public." + table + " where id = $1")`,
+		`exec("analyze public." + table)`,
+		`exec(fmt.Sprintf("alter table public.%s set (autovacuum_enabled = false)", table))`,
+		`errorf("update public." + table + ": " + reason)`,
+	}, "\n"))
+	if len(quiet.writes) > 0 || len(quiet.runtime) > 0 {
+		t.Errorf("the scan reads a read, another verb or prose of a qualified table as a write: %+v %+v", quiet.writes, quiet.runtime)
+	}
+}
+
 // TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
 // TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
 // the two writes leaves neither side, a row whose node was never written is refused inside the
@@ -113,9 +176,14 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 
 // projectionWriteHead matches the head of every statement that writes a projected table
 // (projectedTables): an insert or a delete, which makes or unmakes a row, and an update, which
-// changes columns of a row that is already there.
-var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(projectedTables) + `)\b`)
+// changes columns of a row that is already there. The table may be qualified by ONLY and by its
+// schema (tableSchema): `update only public.comments` writes comments.
+var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:` +
+	tableSchema + `)?(` + literalAlternation(projectedTables) + `)\b`)
+
+// tableSchema matches the schema a statement qualifies its table by, with its dot: a name
+// (`public.`) or a quoted name (`"upkeep_proof".`).
+const tableSchema = `(?:\w+|"[^"]+")\.`
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
 func literalAlternation(words []string) string {
@@ -480,8 +548,10 @@ func anchorKeys(value string) ([]string, bool) {
 // --- the writes whose table is built at runtime -----------------------------------------
 
 // runtimeTableWrite is one statement of the sources whose table name is built at runtime, so the
-// scan cannot read which table it writes: its verb, the expression its table is named by, and
-// the text after that table, each runtime part of it written as {expression}.
+// scan cannot read which table it writes: its verb, its table - the expression that names it,
+// after the schema the statement qualifies it by where it names one (`public.name`,
+// `schema.name`) - and the text after that table, each runtime part of it written as
+// {expression}.
 type runtimeTableWrite struct {
 	file, inside string
 	line         int
@@ -569,6 +639,17 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_guards.go#upkeeptest.Harness.caseE: update qualified(t.name)":             {},
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_release.go#upkeeptest.Harness.caseG: insert into name":                    {},
 	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases_tools.go#upkeeptest.Harness.consumeXIDs: insert into qualified(\"xids\")": {},
+	// Case c of the same proof writes rows of the partitions of public.meaning_vectors it makes under
+	// project keys no project holds (upkeeptest's partition), each named at run time:
+	// meaning_vectors is not projected.
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.caseC: update public.b":      {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.caseC: delete from public.b": {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.caseC: update public.c":      {},
+	"packages/envoy/internal/dispatch/indexupkeep/upkeeptest/cases.go#upkeeptest.Harness.caseC: delete from public.c": {},
+	// The HNSW freeze's proof harness (cmd/dispatch-freeze-test): a scratch table in its own schema,
+	// freeze_proof, which it names at run time and which is not projected.
+	"packages/envoy/internal/dispatch/hnswfreeze/freezetest/scenarios.go#freezetest.Harness.makeTable: insert into freeze_proof.name": {},
+	"packages/envoy/internal/dispatch/hnswfreeze/freezetest/scenarios.go#freezetest.Harness.makeTable: delete from freeze_proof.name": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
@@ -601,11 +682,13 @@ var runtimeTableSites = map[string]runtimeTableSite{
 }
 
 // runtimeTableHead matches a literal that ends where a write's table begins, the expression
-// after it in a concatenation naming that table; formattedTableHead matches the head of a write
-// whose table a format's verb names.
+// after it in a concatenation naming that table, with the schema the literal qualifies it by, if
+// any, as its second group (`update public.` + name); formattedTableHead matches the head of a
+// write whose table a format's verb names, with the schema the format qualifies it by, a name or
+// another verb, as its second group (`update public.%s`, `update %s.%s`).
 var (
-	runtimeTableHead   = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
-	formattedTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?%[sv]`)
+	runtimeTableHead   = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` + tableSchema + `)?$`)
+	formattedTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` + tableSchema + `|%[sv]\.)?%[sv]`)
 )
 
 // statementGoesOn matches, by verb, how a statement's text goes on past its table: an update's
@@ -651,7 +734,8 @@ func literalLine(fset *token.FileSet, literal *ast.BasicLit, text string, offset
 }
 
 // concatenatedTableWrites finds each write in a concatenation whose table is the part after a
-// literal ending at a write's head: `update ` + tables.state + ` set ...`.
+// literal ending at a write's head: `update ` + tables.state + ` set ...`, `update public.` + name,
+// or `update ` + schema + `.` + name, whose table is the part after the dot.
 func concatenatedTableWrites(fset *token.FileSet, parts []ast.Expr, file, inside string) []runtimeTableWrite {
 	var found []runtimeTableWrite
 	for index := range len(parts) - 1 {
@@ -663,8 +747,18 @@ func concatenatedTableWrites(fset *token.FileSet, parts []ast.Expr, file, inside
 		if head == nil {
 			continue
 		}
+		table, after := types.ExprString(parts[index+1]), index+2
+		if head[4] >= 0 {
+			table = text[head[4]:head[5]] + table
+		} else if after+1 < len(parts) {
+			_, dot, dotted := stringLiteral(parts[after])
+			_, _, spelled := stringLiteral(parts[after+1])
+			if dotted && dot == "." && !spelled {
+				table, after = table+"."+types.ExprString(parts[after+1]), after+2
+			}
+		}
 		var rest strings.Builder
-		for _, part := range parts[index+2:] {
+		for _, part := range parts[after:] {
 			if _, text, ok := stringLiteral(part); ok {
 				rest.WriteString(text)
 			} else {
@@ -677,14 +771,15 @@ func concatenatedTableWrites(fset *token.FileSet, parts []ast.Expr, file, inside
 		}
 		found = append(found, runtimeTableWrite{
 			file: file, inside: inside, line: literalLine(fset, literal, text, head[0]),
-			verb: verb, table: types.ExprString(parts[index+1]), rest: rest.String(),
+			verb: verb, table: table, rest: rest.String(),
 		})
 	}
 	return found
 }
 
 // formattedTableWrites finds each write in a fmt.Sprintf format whose table one of the format's
-// verbs names: `update %s set ...`, the table being the argument that verb takes.
+// verbs names: `update %s set ...`, the table being the argument that verb takes, qualified by the
+// schema the format spells (`update public.%s`) or the argument before it (`update %s.%s`).
 func formattedTableWrites(fset *token.FileSet, call *ast.CallExpr, file, inside string) []runtimeTableWrite {
 	if len(call.Args) == 0 {
 		return nil
@@ -693,6 +788,12 @@ func formattedTableWrites(fset *token.FileSet, call *ast.CallExpr, file, inside 
 	if !ok {
 		return nil
 	}
+	argumentOf := func(index int) string {
+		if index < len(call.Args) {
+			return types.ExprString(call.Args[index])
+		}
+		return "an argument the call does not pass"
+	}
 	var found []runtimeTableWrite
 	for _, head := range formattedTableHead.FindAllStringSubmatchIndex(format, -1) {
 		rest := format[head[1]:]
@@ -700,9 +801,14 @@ func formattedTableWrites(fset *token.FileSet, call *ast.CallExpr, file, inside 
 		if !statementGoesOn[verb].MatchString(rest) {
 			continue
 		}
-		table := "an argument the call does not pass"
-		if argument := 1 + formatVerbs(format[:head[1]-2]); argument < len(call.Args) {
-			table = types.ExprString(call.Args[argument])
+		argument := 1 + formatVerbs(format[:head[1]-2])
+		table := argumentOf(argument)
+		switch {
+		case head[4] < 0:
+		case format[head[4]] == '%':
+			table = argumentOf(argument-1) + "." + table
+		default:
+			table = format[head[4]:head[5]] + table
 		}
 		found = append(found, runtimeTableWrite{
 			file: file, inside: inside, line: literalLine(fset, literal, format, head[0]),

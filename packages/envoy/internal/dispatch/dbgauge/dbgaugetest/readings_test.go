@@ -29,11 +29,11 @@ func defaultGuards(statement indexupkeep.Statement, now time.Time) indexupkeep.G
 // TestThePassingReadingPassesEveryGuard: Admit admits each statement on PassingReading at the
 // default settings. The control drops its free disk one byte below a 300 GiB rebuild's need, the
 // index times the disk factor, and its reserve, and the rebuild is refused by disk while the cycle's
-// cleanup and a cleanup vacuum call, which take the pause alone, are still admitted.
+// cleanup, which takes the pause alone, is still admitted.
 func TestThePassingReadingPassesEveryGuard(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
-	for _, statement := range []indexupkeep.Statement{indexupkeep.StatementRebuild, indexupkeep.StatementCleanup, indexupkeep.StatementCleanupVacuum} {
+	for _, statement := range []indexupkeep.Statement{indexupkeep.StatementRebuild, indexupkeep.StatementCleanup} {
 		reading := dbgaugetest.PassingReading(now)
 		in := defaultGuards(statement, now)
 		in.Reading = &reading
@@ -45,7 +45,7 @@ func TestThePassingReadingPassesEveryGuard(t *testing.T) {
 	in := defaultGuards(indexupkeep.StatementRebuild, now)
 	need := int64(math.Round(float64(in.IndexBytes) * in.DiskFactor))
 	reading.FreeBytes = reading.ReserveBytes + need - 1
-	for _, statement := range []indexupkeep.Statement{indexupkeep.StatementRebuild, indexupkeep.StatementCleanup, indexupkeep.StatementCleanupVacuum} {
+	for _, statement := range []indexupkeep.Statement{indexupkeep.StatementRebuild, indexupkeep.StatementCleanup} {
 		in := defaultGuards(statement, now)
 		in.Reading = &reading
 		admission := indexupkeep.Admit(in)

@@ -66,7 +66,7 @@ func run(ctx context.Context, args []string) (code int) {
 	stdoutErr = nil
 	var o options
 	flags := flag.NewFlagSet("dispatch-upkeep-test", flag.ContinueOnError)
-	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy, copy-inputs or mutants")
+	flags.StringVar(&o.mode, "mode", "", "rebuild, cycle-copy, copy-inputs, mutants or want-mutants")
 	flags.StringVar(&o.which, "case", "all", "rebuild: a through p, or all")
 	flags.StringVar(&o.binary, "binary", "", "rebuild and cycle-copy: the head's envoy-dispatch binary")
 	flags.StringVar(&o.root, "root", "", "checkout root")
@@ -93,7 +93,7 @@ func run(ctx context.Context, args []string) (code int) {
 		}
 		return 2
 	}
-	if o.mode == "mutants" {
+	if o.mode == "mutants" || o.mode == "want-mutants" {
 		if flags.NArg() != 0 || o.root == "" || o.output == "" {
 			fmt.Fprintln(os.Stderr, "mutants requires --root and --output, with no positional arguments")
 			return 2
@@ -102,7 +102,7 @@ func run(ctx context.Context, args []string) (code int) {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		return 0
+		return afterMutants(o.mode, o.root, o.output)
 	}
 	if refusal := o.refusal(flags.NArg()); refusal != "" {
 		fmt.Fprintln(os.Stderr, refusal)
@@ -327,10 +327,16 @@ func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o optio
 		endDatabase(err)
 		return result, err
 	}
+	// The drop opens a connection of its own: a case that restarts PostgreSQL has ended conn.
 	defer func() {
 		db.Pool.Close()
-		if err == nil {
-			_, err = conn.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+		if err != nil {
+			return
+		}
+		drop, connectErr := pgx.ConnectConfig(ctx, &admin)
+		if err = connectErr; err == nil {
+			_, err = drop.Exec(ctx, `drop database `+pgx.Identifier{name}.Sanitize()+` with (force)`)
+			drop.Close(context.Background())
 		}
 	}()
 	if err = db.Migrate(ctx); err == nil {

@@ -2,7 +2,6 @@ package indexupkeep
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -39,8 +38,8 @@ func admittingInput(now time.Time) GuardInput {
 // bar times the current cores (9.0 + 1 against 0.6 × 16 = 9.6), and a newest sample more than 6
 // minutes old. A failed or missing reading is refused by gauge, a relation past the freeze
 // threshold by freezing, another build in this database by other_builds, and the pause by pause;
-// the guards refuse in that order. The cycle's cleanup and a cleanup_vacuum call take the pause
-// alone: with every other guard failing they are admitted, their reading the pause's.
+// the guards refuse in that order. The cycle's cleanup takes the pause alone: with every other
+// guard failing it is admitted, its reading the pause's.
 func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
@@ -122,17 +121,6 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 		{"the cycle's cleanup paused", func(in *GuardInput) {
 			in.Statement, in.StatementCores, in.Paused = StatementCleanup, 1, true
 		}, GuardPause, map[string]any{"paused": true}},
-		{"cleanup_vacuum with every guard but the pause failing", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.OldestAge, in.OtherBuilds = StatementCleanupVacuum, 1, in.FreezeThreshold+1, 1
-			in.Reading, in.GaugeErr = nil, errors.New("timeSeries.list answered 403")
-		}, "", map[string]any{"paused": false}},
-		{"cleanup_vacuum with no disk free and the instance past its bar", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.Reading.FreeBytes, in.Reading.BusyCores = StatementCleanupVacuum, 1, 0, 100
-			in.Reading.NewestSample = now.Add(-time.Hour)
-		}, "", map[string]any{"paused": false}},
-		{"cleanup_vacuum paused", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.Paused = StatementCleanupVacuum, 1, true
-		}, GuardPause, map[string]any{"paused": true}},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			in := admittingInput(now)
@@ -147,9 +135,6 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 				if value, ok := got.Reading[key]; !ok || !sameReading(value, want) {
 					t.Errorf("the reading's %s = %v (%T), want %v (%T); the reading: %v", key, value, value, want, want, got.Reading)
 				}
-			}
-			if !got.Admitted && !strings.HasPrefix(describe(got), string(r.guard)+":") {
-				t.Errorf("describe = %q, want it to start with %q", describe(got), string(r.guard)+":")
 			}
 		})
 	}

@@ -39,7 +39,7 @@ Case (o)'s read and case (i)'s restart need a login that may run programs; the s
 | (d) | Each guard in turn through the fixed gauge's file, another build held at its snapshot wait, the pause, the freeze threshold; an owed cleanup under each; a build in another database. | `disk_present_only`, `load_at_bar`, `load_fresh`, `busy_per_sample`, `gauge_error_refuses`, `other_builds_refuses`, `pause_refuses`, `freezing_refuses`, `freeze_runs`, `other_database_ignored`, `admitted_when_clear`, `cleanup_pause_only` |
 | (e) | A table with two btree indexes large enough for a parallel vacuum; samples the cleanup's and the rebuilds' workers. | `cleanup_one_worker` |
 | (f) | Kills the server during a rebuild held at its snapshot wait, during a slowed cleanup, and before terminating the orphan; another program's and an operator's `REINDEX INDEX CONCURRENTLY`. | `orphan_holds_key`, `orphan_blocks`, `found_names_oids`, `cycle_goes_on`, `cleanup_found`, `unfinished_retried`, `leftover_dropped`, `foreign_build_kept` |
-| (g) | Releases while a rebuild of a partial graph is held: a migration that alters the table beside another program's writer, the drop of a retired btree index, a cleanup's give-way, a killed server's rebuild, and a second server's post-boot search-index build. | `release_first`, `foreign_lock_kept`, `leftover_dropped`, `completes_after_give_ways` |
+| (g) | Releases while a rebuild of a partial graph is held: a migration that alters the table beside another program's writer, the drop of a retired btree index, a cleanup's give-way, a killed server's rebuild, and a second server's post-boot search-index build against a rebuild whose 1 MB build memory holds no graph, so it outlasts one watch interval. | `release_first`, `foreign_lock_kept`, `leftover_dropped`, `completes_after_give_ways` |
 | (h) | Lowers the near-limit bound and the freeze threshold to 20,000 transaction IDs above the oldest age, then assigns 30,000 during a held rebuild. | `freezing_cancel`, `leftover_dropped` |
 | (i) | `pg_cancel_backend` and `pg_terminate_backend` of a rebuild; a restart of PostgreSQL during a rebuild and during a slowed cleanup. | `cancel_not_failure`, `terminate_not_failure`, `restart_logged`, `leftover_dropped` |
 | (j) | A rebuild wait of 3 s against a transaction holding an older snapshot. | `failure_retried`, `leftover_dropped` |
@@ -67,6 +67,8 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
 The helper builds the server from each overlay and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.
+The same output holds `cf-want`'s wrong builds (`cmd/dispatch-upkeep-test/mutants_want.go`), which no case runs: `dispatch-upkeep-test --mode want-mutants --root <checkout> --output <dir>` writes every overlay and then runs each of them against its named Go test with `go test -overlay`, alone and uncached, against the test database the environment names.
+A wrong build counts as caught only where its test fails with a `--- FAIL` line and its named predicate; the run writes each test's log and `want-verdict.json`.
 
 | Wrong build | What it changes | Case: predicate |
 | :--- | :--- | :--- |

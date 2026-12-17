@@ -211,7 +211,7 @@ func (h Harness) startedAgain(ctx context.Context, p Process, mark int, table, i
 // cleanup's when index is empty, whatever its outcome.
 func (h Harness) endLine(ctx context.Context, p Process, mark int, table, index string) (Line, error) {
 	if index == "" {
-		return h.waitLine(ctx, "the cleanup's end on "+table, p, mark, indexupkeep.LineCleanup, table, field("call", "false"))
+		return h.waitLine(ctx, "the cleanup's end on "+table, p, mark, indexupkeep.LineCleanup, table, func(Line) bool { return true })
 	}
 	return h.waitLine(ctx, "the rebuild's end of "+index, p, mark, indexupkeep.LineRebuild, table, field("index", index))
 }
