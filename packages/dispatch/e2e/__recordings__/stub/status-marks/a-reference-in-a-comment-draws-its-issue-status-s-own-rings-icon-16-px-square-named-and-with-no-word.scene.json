@@ -1,0 +1,19 @@
+{
+  "asks": {
+    "blocking": "22673da3-6397-49e1-8983-2810f8aacead",
+    "high": "da475bbe-9ffd-4cf1-8fe1-81b67a3e1a0e",
+    "med": "754edffc-7a4e-40bb-9acf-063d4b3f72ba"
+  },
+  "source": "CORE-10",
+  "targets": {
+    "triage": "CORE-1",
+    "icebox": "CORE-2",
+    "backlog": "CORE-3",
+    "todo": "CORE-4",
+    "in_progress": "CORE-5",
+    "testing": "CORE-6",
+    "needs_review": "CORE-7",
+    "retro": "CORE-8",
+    "done": "CORE-9"
+  }
+}
