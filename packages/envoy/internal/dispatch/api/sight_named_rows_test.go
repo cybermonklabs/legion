@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -763,31 +764,40 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 
 // TestACascadeOfASeenIssueLeavesItsHiddenChildAlone: a dry run that moves SEEN's issue and its
 // children names HIDDEN's child to sightControl, who sees HIDDEN, and not to sightOutsider; and
-// sightOutsider's cascade itself leaves that child as it was.
+// sightOutsider's dry run and cascade are each taken (200), naming nothing of HIDDEN, and the
+// cascade moves SEEN's issue to todo and leaves that child as it was.
 func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
 	handler, path := fixture.rig.handler, "/api/v1/issues/"+fixture.seen.issue+"/status-change"
-	status := func() string { return fixture.lookup(`select status from issues where key = $1`, fixture.hiddenChild) }
+	status := func(key string) string { return fixture.lookup(`select status from issues where key = $1`, key) }
 	dryRun := map[string]any{"status": "todo", "include_children": true, "dry_run": true}
 	if seen := dispatchRequest(t, handler, http.MethodPost, path, dryRun, sightControl); !strings.Contains(seen.Body.String(), fixture.hiddenChild) {
 		t.Fatalf("POST %s as %s, who sees HIDDEN: %d %s, want a plan naming %s", path, sightControl, seen.Code, seen.Body.String(), fixture.hiddenChild)
 	}
-	before := status()
+	before := status(fixture.hiddenChild)
+	if from := status(fixture.seen.issue); from == "todo" {
+		t.Fatalf("%s is todo before the cascade, so no cascade could be seen to move it", fixture.seen.issue)
+	}
 	for _, body := range []map[string]any{dryRun, {"status": "todo", "include_children": true}} {
 		answered := dispatchRequest(t, handler, http.MethodPost, path, body, sightOutsider)
-		if strings.Contains(answered.Body.String(), sightHidden) {
-			t.Errorf("POST %s %v as %s: %d %s names HIDDEN", path, body, sightOutsider, answered.Code, answered.Body.String())
+		if answered.Code != http.StatusOK || strings.Contains(answered.Body.String(), sightHidden) {
+			t.Errorf("POST %s %v as %s: %d %s, want 200 naming nothing of HIDDEN", path, body, sightOutsider, answered.Code, answered.Body.String())
 		}
 	}
-	if after := status(); after != before {
+	if moved := status(fixture.seen.issue); moved != "todo" {
+		t.Errorf("%s's cascade left %s %s, want todo", sightOutsider, fixture.seen.issue, moved)
+	}
+	if after := status(fixture.hiddenChild); after != before {
 		t.Fatalf("%s's cascade moved %s from %s to %s", sightOutsider, fixture.hiddenChild, before, after)
 	}
 }
 
 // TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck: a result recorded on a SEEN issue whose
 // parent is HIDDEN's issue, naming the check k1 of HIDDEN's Verification document, is refused to a
-// credential that does not see HIDDEN and records nothing on HIDDEN's issue.
+// credential that does not see HIDDEN with the answer of a check no row holds (400 UNKNOWN_CHECK),
+// naming nothing of HIDDEN, and records nothing on HIDDEN's issue. Control: once no project is
+// private, the same request records the result (201), so the refusal is HIDDEN's sight.
 func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -799,11 +809,17 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	}
 	before := results()
 	recorded := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil))
-	if recorded.Code == http.StatusCreated || strings.Contains(recorded.Body.String(), sightHidden) {
-		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want the refusal of a check no row holds", child, recorded.Code, recorded.Body.String())
+	if code, _ := refusalOf(t, recorded); recorded.Code != http.StatusBadRequest || code != apicode.UnknownCheck.Name() ||
+		strings.Contains(recorded.Body.String(), sightHidden) {
+		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want 400 %s naming nothing of HIDDEN",
+			child, recorded.Code, recorded.Body.String(), apicode.UnknownCheck.Name())
 	}
 	if after := results(); after != before {
 		t.Fatalf("HIDDEN's issue holds %s results, %s before", after, before)
+	}
+	fixture.hiddenNoLonger(t)
+	if taken := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil)); taken.Code != http.StatusCreated {
+		t.Errorf("the same result once no project is private: %d %s, want 201", taken.Code, taken.Body.String())
 	}
 }
 
