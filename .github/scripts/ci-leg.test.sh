@@ -1632,7 +1632,7 @@ check "records no Oh My Pi, and lays none out" \
   "$(is "$(test -e "$temp/leg/omp" && echo record) $(compgen -G "$temp/omp-*" > /dev/null && echo directory)" " ")"
 
 new_case "prepare reads the boundary check's mode once, for the test that inherits it, and exports it to ordinary"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$boundary_test\"]" '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-arm64 1 "[\"//:pass_test\", \"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_DISPATCH_MODE="check --exact"
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -1654,14 +1654,14 @@ check "the ordinary run's environment holds the mode, for the test that inherits
 check "the leg ran dispatch-modules-mode.sh once in all, in prepare" "$(is "$script_calls" "dispatch-modules-mode.sh")"
 
 new_case "prepare gives the boundary check check where dispatch-modules-mode.sh chooses check"
-select_leg test-arm64 1 "[\"$boundary_test\"]" '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-arm64 1 "[\"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_DISPATCH_MODE=check
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records check" "$(is "$(cat "$temp/leg/dispatch-modules-mode")" "DISPATCH_MODULES_MODE=check $boundary_test")"
 
 new_case "a dispatch-modules-mode.sh that fails fails prepare by name"
-select_leg test-arm64 1 "[\"$boundary_test\"]" '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-arm64 1 "[\"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_FAILING_SCRIPT=dispatch-modules-mode.sh
 leg prepare test-arm64 1
 check "exits 1" "$(is "$status" 1)"
@@ -1670,7 +1670,7 @@ check "names the script and the test whose mode is unknown" \
 check "records no mode" "$(is "$(test -e "$temp/leg/dispatch-modules-mode" && echo yes || echo no)" no)"
 
 new_case "an answer of neither check nor check --exact fails prepare by name"
-select_leg test-arm64 1 "[\"$boundary_test\"]" '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-arm64 1 "[\"$boundary_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_DISPATCH_MODE="check --exactly"
 leg prepare test-arm64 1
 check "exits 1" "$(is "$status" 1)"
