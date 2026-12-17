@@ -17,6 +17,7 @@ import (
 // the boot, or replace the symlink with a directory of its own, but the directory the symlink
 // names keeps its mode and its group.
 func TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
+	t.Parallel()
 	for _, below := range []string{
 		filepath.Join("panes", "credentials"),
 		filepath.Join("repos", "github.com"),

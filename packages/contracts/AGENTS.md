@@ -2,7 +2,7 @@
 
 `@legion/contracts` holds the shapes Legion's TypeScript and Go code share:
 the Envoy envelope and subjects, the Dispatch specs the `dispatch` command is built from, Dispatch's HTTP shapes, the Legion daemon's wire shapes, and the limits both languages enforce.
-`ARCHITECTURE.md` holds where each contract's source is, the modules a caller imports and the principles that apply to this package alone.
+`ARCHITECTURE.md` holds where each contract's source is and why, the invariants and import rules a caller keeps, and how the generated files are built and checked.
 `README.md` has the commands, the files generated from this package, and the GitHub and Slack subject hierarchy.
 
 ## Rules
