@@ -2079,7 +2079,10 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		case len(identifierOwnerColumns[rows[i].table]) > 0:
 			problems = append(problems, rows[i].name+": its owner column holds no identifier of the request or its answer and no value an own row holds")
 		default:
-			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
+			raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)"+
+				fmt.Sprintf(" [diag table=%s key=%q before=%s after=%s identifiers=%s logins=%s]", rows[i].table, rows[i].key, raw(rows[i].before), raw(rows[i].after),
+					raw(slices.Sorted(maps.Keys(facts.identifiers))), raw(slices.Sorted(maps.Keys(facts.logins)))))
 		}
 		if each != nil {
 			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
