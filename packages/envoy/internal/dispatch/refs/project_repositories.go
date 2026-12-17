@@ -135,7 +135,8 @@ func ProjectRepositories(ctx context.Context, q batchSender, project string, fil
 	ctx, cancel := context.WithTimeout(ctx, projectRepositoriesDeadline)
 	defer cancel()
 	batch := &pgx.Batch{}
-	batch.Queue(projectRepositoriesBoundSetting, strconv.FormatInt(ProjectRepositoriesBound.Milliseconds(), 10))
+	// Control: no bound; a statement that sets nothing in the bound setting's place.
+	batch.Queue(`select $1::text`, strconv.FormatInt(ProjectRepositoriesBound.Milliseconds(), 10))
 	batch.Queue(statement, project)
 	results := q.SendBatch(ctx, batch)
 	repositories := []string{}
