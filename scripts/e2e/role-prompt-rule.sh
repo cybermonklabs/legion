@@ -105,17 +105,20 @@ fi
 # roles the copy's composer gives a sub-owner composition; the driver built from the copy. The
 # driver's own list of the compositions it starts (subOwnerCompositions) is the checkout's, so no
 # process runs the added one, and step 9 must name it.
-# kept is the control's evidence directory; the run's own library keeps its own in `evidence`.
-kept=${ROLE_PROMPT_RULE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/role-prompt-rule-$arm-evidence.XXXXXXXX")}
-mkdir -p "$kept"
+# control_evidence is the control's evidence directory; the run's own library keeps its own in
+# `evidence`. No other script names it: lib/start-settings.test.ts reads every script as one
+# namespace, so a name another script binds to a nameref, as plan-pointer-drive.sh does `kept`,
+# would taint every word this directory reaches.
+control_evidence=${ROLE_PROMPT_RULE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/role-prompt-rule-$arm-evidence.XXXXXXXX")}
+mkdir -p "$control_evidence"
 kit=$(mktemp -d "${TMPDIR:-/tmp}/role-prompt-rule-$arm.XXXXXXXX")
 trap 'rm -rf "$kit"' EXIT
-say() { echo "role-prompt-rule[$arm]: $*" | tee -a "$kept/control.log"; }
+say() { echo "role-prompt-rule[$arm]: $*" | tee -a "$control_evidence/control.log"; }
 copy=$kit/copy
 # shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
 . "$root/scripts/e2e/lib/controller-rig.sh"
 controller_rig_scratch_copy "$copy"
-(cd "$copy" && bun install --frozen-lockfile) >>"$kept/control.log" 2>&1
+(cd "$copy" && bun install --frozen-lockfile) >>"$control_evidence/control.log" 2>&1
 composer=$copy/packages/daemon/internal/prompts/prompts.go
 mark='// the negative control: a sub-owner composition no process runs'
 sed -i "s#^\(var subOwnerRoles = \[\]claim\.Role{.*claim\.RoleReviewer\)}\$#\1, claim.RoleMerger} $mark#" "$composer"
@@ -131,19 +134,19 @@ driver=pass
   . "$root/scripts/e2e/lib/live-daemon-proof.sh"
   root=$copy
   live_daemon_proof "role prompt rule $arm" "role-prompt-rule-$arm" \
-    TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive "$kept"
+    TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive "$control_evidence"
 ) || driver=fail
-grep -E '^(ok|FAIL) step[0-9]' "$kept/proof.log" | tee -a "$kept/control.log" || true
+grep -E '^(ok|FAIL) step[0-9]' "$control_evidence/proof.log" | tee -a "$control_evidence/control.log" || true
 if [ "$driver" = pass ]; then
   say "FAIL: the driver passed over a composer that gives a composition no process ran"
   exit 1
 fi
-if ! grep -qF 'FAIL step9-every-composition-prints-its-composed-size at composition-ran (' "$kept/proof.log"; then
-  say "FAIL: the driver failed somewhere other than step 9's composition-ran; see $kept/proof.log"
+if ! grep -qF 'FAIL step9-every-composition-prints-its-composed-size at composition-ran (' "$control_evidence/proof.log"; then
+  say "FAIL: the driver failed somewhere other than step 9's composition-ran; see $control_evidence/proof.log"
   exit 1
 fi
-if ! grep -qF "the composer composes the sub-owner of a merger's task, and no process of this proof ran that composition" "$kept/proof.log"; then
-  say "FAIL: step 9 failed at composition-ran without naming the sub-owner of a merger's task; see $kept/proof.log"
+if ! grep -qF "the composer composes the sub-owner of a merger's task, and no process of this proof ran that composition" "$control_evidence/proof.log"; then
+  say "FAIL: step 9 failed at composition-ran without naming the sub-owner of a merger's task; see $control_evidence/proof.log"
   exit 1
 fi
-say "PASS ($arm); evidence $kept"
+say "PASS ($arm); evidence $control_evidence"
