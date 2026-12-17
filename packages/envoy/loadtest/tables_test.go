@@ -800,17 +800,23 @@ func TestHoldPartTextReadsQuantilesOffTheBuckets(t *testing.T) {
 // own part (commit to release) p95 at most 50 ms and p99 at most 200 ms; 2, for each marker edit,
 // its delivery delay minus its own store wait, p95 at most 50 ms and p99 at most 200 ms over at
 // least 1,000 paired markers; 3, delivery p95 at most 500 ms and p99 at most 2 s, with the longest
-// store wait under 10 s. A step whose editors sent under 90% of their target rate cannot pass: a
-// judgment it passes is UNKNOWN, one it fails on what was measured is FAIL. One whose build serves
-// no parts is UNKNOWN on the first, and one with too few paired markers is UNKNOWN on the second.
+// store wait under 10 s. A step whose editors sent under 90% of their target rate, and judgment 2
+// on a step with under 1,000 paired markers, cannot pass: a judgment it passes is UNKNOWN, one it
+// fails on what was measured is FAIL. A judgment with nothing measured is UNKNOWN: no parts served
+// for the first, no paired marker for the second, no delivery for the third; and the third with no
+// store wait measured reads FAIL on failing delivery limits and UNKNOWN otherwise.
 func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 	t.Parallel()
 	parts := func(released map[string]uint64) *roomsSummary {
 		return &roomsSummary{Batches: &dispatchRooms{HoldMs: map[string]map[string]uint64{"released": released}}}
 	}
 	editors := func(target, sent, p95, p99, storeMax float64, paired int, over stat) *editorsSummary {
-		return &editorsSummary{TargetPerS: target, SentPerS: sent, RelayMs: stat{P95: p95, P99: p99},
+		return &editorsSummary{TargetPerS: target, SentPerS: sent, RelayMs: stat{N: 1000, P95: p95, P99: p99},
 			MarkersFound: 1000, DurableMs: stat{Max: storeMax}, PairedMarkers: paired, DeliveryOverStoreMs: over}
+	}
+	unmeasured := func(e *editorsSummary, change func(*editorsSummary)) *editorsSummary {
+		change(e)
+		return e
 	}
 	const one, two, three = "1: hold's own part p95 ≤ 50, p99 ≤ 200 ms", "2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms", "3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s"
 	steps := []stepData{
@@ -846,6 +852,23 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 			Editors: editors(200, 168.5, 6007, 6521, 9897, 567, stat{P95: 31, P99: 112}),
 			Rooms:   parts(map[string]uint64{"5": 10, "100": 90}),
 		}},
+		{name: "10x-few-fail", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 567, stat{P95: 100, P99: 150}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "10x-no-pairs", sum: summary{
+			Editors: editors(400, 398.5, 830, 1241, 1430, 0, stat{}),
+			Rooms:   parts(map[string]uint64{"5": 100}),
+		}},
+		{name: "5x-no-relay", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 0, 0, 496, 703, stat{}), func(e *editorsSummary) { e.RelayMs = stat{} }),
+		}},
+		{name: "5x-no-store-fail", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 6000, 7000, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
+		}},
+		{name: "5x-no-store-pass", sum: summary{
+			Editors: unmeasured(editors(200, 199.6, 100, 200, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
+		}},
 		{name: "10x-f0", sum: summary{
 			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
 		}},
@@ -868,8 +891,13 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{"10x-starved", one, "UNKNOWN (editors sent 11% of target)"},
 		{"10x-starved", three, "UNKNOWN (editors sent 11% of target)"},
 		{"5x-short-control", one, "FAIL (≤ 100 / ≤ 100; editors sent 84%)"},
-		{"5x-short-control", two, "UNKNOWN (567 paired markers)"},
+		{"5x-short-control", two, "UNKNOWN (editors sent 84% of target; 567 paired markers)"},
 		{"5x-short-control", three, "FAIL (6,007 / 6,521, store max 9,897; editors sent 84%)"},
+		{"10x-few-fail", two, "FAIL (100 / 150 (567))"},
+		{"10x-no-pairs", two, "UNKNOWN (no paired markers)"},
+		{"5x-no-relay", three, "UNKNOWN (no delivery measured)"},
+		{"5x-no-store-fail", three, "FAIL (6,000 / 7,000, store not measured)"},
+		{"5x-no-store-pass", three, "UNKNOWN (no store wait measured)"},
 		{"10x-f0", one, "UNKNOWN (no parts served)"},
 	} {
 		if got := cellOf(t, text, c.row+" |", c.column); got != c.want {

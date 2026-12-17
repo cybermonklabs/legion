@@ -11,17 +11,21 @@ import (
 // the last bucket, "inf", takes everything above the largest.
 var holdTimingBoundsMs = [...]float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}
 
-// holdTimingParts names the parts of a browser update's wait for the store, and of a held
-// message's wait for its release, in the order they happen:
+// holdTimingParts names the parts of a browser update's wait for the store, and of a held commit
+// position's wait for its release, in the order they happen:
 //   - queued: from the class's classification (queueUpdateClass) to the start of the room
 //     append that stores it (appendRoomTx), the wait for the room's appender;
 //   - locked: from that start, or the class's classification if later, to the answer of the
 //     append's opening pipeline - a connection of the room-appends pool, the document's advisory
 //     lock, begin and the gate's read;
 //   - committed: from that answer, or the classification if later, to the commit's answer;
-//   - released: from the last commit a held message waited for to the release of its wait
+//   - released: from the last commit a held position waited for to the release of its wait
 //     (awaitDeliverable), the releaser's own lag;
-//   - held: from a held message's offer to its release, the whole wait it sees.
+//   - held: from a held position's offer to its release (releaseThroughLocked), the whole wait it
+//     saw.
+//
+// The messages offered at one commit position share its wait (heldPosition), so released and held
+// count each position once, however many messages and sockets it held.
 var holdTimingParts = [...]string{"queued", "locked", "committed", "released", "held"}
 
 const (

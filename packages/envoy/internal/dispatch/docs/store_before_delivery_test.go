@@ -1621,7 +1621,8 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 
 	// The releaser lets later messages go with the oldest, whose wait it met. One whose own limit
 	// has passed by then - the releaser can be held up between its wait and the release - stays held
-	// for the releaser's next wait, which answers late.
+	// for the releaser's next wait, which answers late. The release counts each position it lets go
+	// once in the held part, from the position's offer to the release's own time.
 	t.Run("a later message whose limit has passed is not let go with the oldest", func(t *testing.T) {
 		t.Parallel()
 		instance := &roomInstance{}
@@ -1630,8 +1631,9 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		first := &heldPosition{position: 1, offered: start, release: make(chan struct{})}
 		second := &heldPosition{position: 2, offered: start.Add(time.Second), release: make(chan struct{})}
 		instance.delivery.waiting = []*heldPosition{first, second}
+		var timings holdTimings
 		instance.unstoredMu.Lock()
-		instance.releaseThroughLocked(1, start.Add(12*time.Second), 10*time.Second)
+		instance.releaseThroughLocked(1, start.Add(12*time.Second), 10*time.Second, &timings)
 		instance.unstoredMu.Unlock()
 		select {
 		case <-first.release:
@@ -1645,6 +1647,9 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		}
 		if len(instance.delivery.waiting) != 1 || instance.delivery.waiting[0] != second {
 			t.Fatalf("the instance holds %d waits after the release, want the later message's alone", len(instance.delivery.waiting))
+		}
+		if held := timings.figures()["held"]; held["inf"] != 1 || holdCountOf(held) != 1 {
+			t.Fatalf("the release counted %v in the held part, want the one position it let go, 12 s after its offer", held)
 		}
 	})
 
@@ -1668,6 +1673,45 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 			t.Fatalf("the instance still lists %d committed repairs, with their bytes, until a socket's message runs a releaser", open)
 		}
 	})
+}
+
+// A release runs under the instance's lock, which every socket's send hook takes: it closes the
+// waits it lets go and counts each in the held part, and allocates nothing.
+func TestAReleaseAllocatesNothing(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun counts what the whole process allocates (runtime.MemStats),
+	// which the allocations of the tests beside it would add to.
+	const runs = 100
+	start := time.Now()
+	instances := make([]*roomInstance, runs+1)
+	for i := range instances {
+		instances[i] = &roomInstance{}
+		instances[i].delivery.classified = 3
+		for position := uint64(1); position <= 3; position++ {
+			instances[i].delivery.waiting = append(instances[i].delivery.waiting,
+				&heldPosition{position: position, offered: start, release: make(chan struct{})})
+		}
+	}
+	var timings holdTimings
+	next := 0
+	allocs := testing.AllocsPerRun(runs, func() {
+		instance := instances[next]
+		next++
+		instance.releaseThroughLocked(1, start.Add(time.Millisecond), 10*time.Second, &timings)
+	})
+	if allocs != 0 {
+		t.Fatalf("a release of three positions allocated %v times under the instance's lock, want none", allocs)
+	}
+	if held := holdCountOf(timings.figures()["held"]); held != 3*(runs+1) {
+		t.Fatalf("the releases counted %d positions in the held part, want %d", held, 3*(runs+1))
+	}
+}
+
+// holdCountOf is how many durations one part's histogram counted.
+func holdCountOf(buckets map[string]uint64) (n uint64) {
+	for _, count := range buckets {
+		n += count
+	}
+	return n
 }
 
 // Dispatch's ygo server keeps the default slow-peer policy, SlowPeerDisconnect, under which ygo's
