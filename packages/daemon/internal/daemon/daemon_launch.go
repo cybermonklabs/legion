@@ -27,15 +27,18 @@ import (
 )
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
-// of a role names as the ones its own GitHub App is installed on and its token reaches
-// (specs.appOwners, daemon.RepositoriesClause): the owners that App was last read installed on
-// (appauth.Installed: the last gh bundle of it, or, while none has been built, the boot's proof
-// of its key), which costs the launch no read of its own, less every one the role's container
-// holds no directory for.
+// of a role names as the ones its own GitHub App is installed on and its token reaches the
+// repositories of its work on (specs.appOwners, daemon.RepositoriesClause): the owners that App
+// was last read installed on (appauth.Installed: the last gh bundle of it, or, while none has been
+// built, the boot's proof of its key), which costs the launch no read of its own, less every one
+// no repository of the project's live records is of, and every one the role's container holds no
+// directory for.
 //
-// An installed owner is not always one the role's container holds a directory for. A mint GitHub
-// answers definitively about the owner's installation — not installed there after all,
-// suspended, granted none of the role's permissions, the permissions refused — leaves that
+// An installed owner is not always one the role's container holds a directory for. A bundle names
+// the repositories of its claim, so an owner none of them is of has no directory, and the project's
+// live repositories bound those (repositories.liveRepositories). A mint GitHub answers
+// definitively about the owner's installation — not installed there after all, suspended, granted
+// none of the role's permissions, the narrowing refused — leaves that
 // owner's directory out of the bundle (appauth's mintBundle, recorded in left), and so does a
 // login that is no directory's name (appauth's bundleDirs). Under the Kubernetes runtime there
 // is a third way: an issue pod projects only the directories every one of its roles' bundles
@@ -43,8 +46,8 @@ import (
 // not installed on, or whose directory the other App's mint left out, is in no container of
 // the pod, the implementer's included (sandbox.PodAppRoles). A tmux pane holds its own role's
 // bundle and no other, so there the role's own App is the whole answer. The clause says the
-// role's token reaches every repository of each owner it names, which is false of any such
-// owner, so it is not named. The rule is asked of the one place that holds it and not written
+// role's token reaches the repositories of its work on each owner it names, which is false of any
+// such owner, so it is not named. The rule is asked of the one place that holds it and not written
 // a second time: appauth.AddressingDirs is the directories a bundle of those Apps built now would
 // hold — GitHubDirs' set, which is what the Kubernetes drift check reads a pod against, but read
 // from the boot's proof of an App's key while no bundle of it has been built — and the owners
@@ -85,7 +88,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 		if !read {
 			return nil
 		}
-		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, roles, ghrepo.Repository{})
+		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, p.repositories.liveRepositories, roles, ghrepo.Repository{})
 		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 	}
 }

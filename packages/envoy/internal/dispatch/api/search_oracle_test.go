@@ -2578,7 +2578,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 // overwrite their controlled vectors.
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
-	handler, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 	defer stop()
 	createTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
@@ -3066,16 +3066,21 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // The corpus is written through the routes, so each item has the events the keyword table and
 // the shadows read at a cut: an issue whose title and spec hold the word, with a second version of
 // its spec before the cut, two comments, a message and an ask that hold it, a window of each
-// comment and of the message embedded before the cut, and two documents that hold it, one deleted
-// before the cut. After the cut one comment is edited to drop the word and another is written
-// with it, the other document is deleted, the spec gets a third version, and the keyword table is
-// filled past the cut. A statement that ranks first serves only a search that narrows by no
-// status, author or time, so it runs with no filter, with a project and with each kinds row; one
-// that reads whole runs with every filter row. Each runs for two pages: the first of the default
-// limit, and two rows from the second. The unfiltered first page of each must hold the comment
-// edited after the cut, by the word it held then, and not the comment written after the cut, and
-// must hold the document deleted after the cut and not the one deleted before it, so each pair
-// compared is of statements that read the cut, the deletion mark at the cut among it.
+// comment and of the message embedded before the cut, and two documents that hold it, one marked
+// deleted before the cut (markDeleted). A second project holds an issue with a message that holds
+// no word of the query and whose window, embedded before the cut, is near the query: a search of
+// every project finds that message by meaning, and a search of the first project leaves it out.
+// After the cut one comment is edited to drop the word and another is written with it, the other
+// document is marked deleted, the spec gets a third version, and the keyword table is filled past
+// the cut. A statement that ranks first serves only a search that narrows by no status, author or
+// time, so it runs with no filter, with a project and with each kinds row; one that reads whole
+// runs with every filter row. The scoped statement runs only for a row that names the project, so
+// each set of kinds that keeps a meaning arm has a row of its own that names the project too, which
+// only the scoped statement runs. Each runs for two pages: the first of the default limit, and two
+// rows from the second. The unfiltered first page of each must hold the comment edited after the
+// cut, by the word it held then, and not the comment written after the cut, and must hold the
+// document marked deleted after the cut and not the one marked before it, so each pair compared is
+// of statements that read the cut, the deletion mark at the cut among it.
 //
 // The window of the comment that stays as it was is above searchMeaningFloor and was embedded
 // before the cut, so main's comment arm ranks that comment by meaning. On the unfiltered first page
@@ -3091,7 +3096,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // under the rule must be main's.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	const word, project = "wombat", "ORACUT"
+	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
 	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
 	w.embedder.vectors[word] = queryVector()
 	agentEdit(t, w.handler, w.spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
@@ -3099,17 +3104,21 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	edited := w.comment(t, "Two wombat burrows by the fence.")
 	message := w.message(t, "The wombat survey starts at dawn.")
 	createIssueAsk(t, w.handler, w.issue, "Count the wombat burrows again?")
+	otherIssue := createInteractionIssue(t, w.handler, otherProject, "Tally elsewhere", "The other survey.")
+	other := &searchAtCutWorld{handler: w.handler, database: w.database, served: w.served, embedder: w.embedder, issue: otherIssue.Key}
+	otherMessage := other.message(t, "The tally of the other survey.")
 	goneBefore := uploadSearchDocument(t, w.handler, w.issue, "wombat-tally.md", "# Wombat tally\n\nThe wombat tally of the first survey.\n")
 	goneAfter := uploadSearchDocument(t, w.handler, w.issue, "wombat-notes.md", "# Wombat notes\n\nThe wombat notes of the second survey.\n")
-	removedDocument(t, w.handler, goneBefore.ID)
+	markDeleted(t, w.database, goneBefore.ID, 1)
 	w.embedPost(t, "comment", kept, angledVector(0.9, 2))
 	w.embedPost(t, "comment", edited, angledVector(0.85, 3))
 	w.embedPost(t, "message", message, angledVector(0.8, 4))
+	w.embedPost(t, "message", otherMessage, angledVector(0.88, 5))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
-	removedDocument(t, w.handler, goneAfter.ID)
+	markDeleted(t, w.database, goneAfter.ID, 1)
 	late := w.comment(t, "A late wombat sighting.")
 	agentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
 	processAllPending(t, w.database, w.embedder)
@@ -3136,17 +3145,17 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
-		name                 string
-		narrow               func(*searchParameters)
-		filtered, wordsAlone bool
+		name                             string
+		narrow                           func(*searchParameters)
+		filtered, wordsAlone, scopedOnly bool
 	}
 	filters := []cutFilter{
-		{"no filter", nil, false, false},
-		{"project " + project, func(p *searchParameters) { p.project = project }, false, false},
-		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, false},
-		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true, false},
-		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, false},
-		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true, false},
+		{"no filter", nil, false, false, false},
+		{"project " + project, func(p *searchParameters) { p.project = project }, false, false, false},
+		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, false, false},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true, false, false},
+		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, false, false},
+		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true, false, false},
 	}
 	for set := searchKinds(1); set < searchNoKind; set++ {
 		named := searchKindsAsked(set)
@@ -3158,7 +3167,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
-			func(p *searchParameters) { p.kinds = set }, false, wordsAlone})
+			func(p *searchParameters) { p.kinds = set }, false, wordsAlone, false})
+		if !wordsAlone {
+			filters = append(filters, cutFilter{"project " + project + ", kinds " + strings.Join(named, " and "),
+				func(p *searchParameters) { p.project, p.kinds = project, set }, false, false, true})
+		}
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
@@ -3175,7 +3188,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	var cases []cutCase
 	for _, statement := range statements {
 		for _, filter := range filters {
-			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone {
+			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone ||
+				filter.scopedOnly && !statement.scoped {
 				continue
 			}
 			for _, page := range pages {
@@ -3206,6 +3220,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				// sides bind the same arguments.
 				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
+				// The other project's message must be a meaning hit of every project, or a scoped
+				// statement that read every project's windows would answer as main's does.
+				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
+					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
+						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
+				}
 				if statement.meaning && unfiltered {
 					both := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
 					if slices.Equal(both.rows, mainAnswer.rows) {
