@@ -1577,20 +1577,20 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 		return nil, nil
 	}
 	named := repository.String()
+	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
 		if after != record.NoCommit {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
-			return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
 	if after == record.NoCommit {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
-	before, _ := rawString(raw, "before")
 	sender, _ := rawString(raw, "sender")
 	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
 	if named != repository.String() {

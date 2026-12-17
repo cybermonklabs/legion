@@ -199,10 +199,10 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the Azure CLI lock check, which lint runs on every change. Every case copies
-    # the worker image's requirements.in and its lock into a fixture of its own, and the first
-    # passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH
-    # hold that the check runs none of them.
+    # Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change.
+    # Every case copies the worker image's requirements.in and its lock into a fixture of its own,
+    # and the first passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget
+    # first on PATH hold that the check runs none of them.
     harness_test(
         name = "check_azure_cli_lock_test",
         src = "check-azure-cli-lock.test.sh",

@@ -62,7 +62,13 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // Only the walk still has the previous base commit that distinguishes a new push from a
 // redelivery. It collects all the reads and queues them after the transaction commits so the
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
+//
+// Every push it applies is told to Config.BasePushed on the commit, before the lookup, so a push to
+// a branch no pull request is on is told as well.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
+	if e.cfg.BasePushed != nil {
+		store.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err

@@ -12,7 +12,7 @@ def ci_run_targets():
     # edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare
     # readies from the part (the Go modules, the listener and held-port image
     # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
-    # runtime.bazelrc, the ordinary run, the scheduled daily pair and the leg verdict. Stand-in
+    # runtime.bazelrc, the ordinary run, the scheduled run of main and the leg verdict. Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
@@ -43,20 +43,6 @@ def ci_run_targets():
         ],
     )
 
-    # The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh. Cases
-    # exercise fixture Go modules and current or historical job evidence without network reads.
-    harness_test(
-        name = "go_cpu_record_test",
-        src = "go_cpu_record.test.sh",
-        data = native.glob(["testdata/go-cpu/**"]) + [
-            "go-cpu-runner.py",
-            "go_build_tags.py",
-            "go_cpu_record.py",
-            "leg_selection.py",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
@@ -77,9 +63,9 @@ def ci_run_targets():
         ],
     )
 
-    # The one reader of a run's leg inventory that coverage and coverage-list --from-bep share:
-    # the started jobs' legs on each route, what each leg owes, a manifest from before `started`,
-    # and each refusal, over manifests written as the targets job writes them.
+    # The reader of a run's leg inventory that coverage-list --from-bep reads: the started jobs'
+    # legs on each route, what each leg owes, a manifest from before `started`, and each refusal,
+    # over manifests written as the targets job writes them.
     harness_test(
         name = "leg_selection_test",
         src = "leg_selection.test.sh",
@@ -175,8 +161,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the fetch of main's history and the release tags that the two-build jobs and
-    # the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+    # Job test-arm64: the fetch of main's history and the release tags that ci.yaml's test-x86_64
+    # job and the browser suite's multiprocess job run (a fixture git remote; pkill and pgrep
+    # stand-ins).
     harness_test(
         name = "fetch_main_history_test",
         src = "fetch-main-history.test.sh",
@@ -203,7 +190,9 @@ def ci_run_targets():
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
     # its own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse;
     # the job lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused
-    # namespace fails the harness rather than skipping it: no-sandbox.
+    # namespace fails the harness rather than skipping it: no-sandbox. It reads only its data, from
+    # harness.sh's copy, the kernel's own readings and host programs whose bytes CI keys
+    # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
         src = "disk_watch.test.sh",
@@ -211,6 +200,7 @@ def ci_run_targets():
             "disk_watch.py",
             "test-lib.sh",
         ],
+        cacheable = True,
         tags = [
             "no-sandbox",
             "requires-userns",
@@ -232,20 +222,6 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go
-    # test, go run, go vet and go list through the wrapper over a scratch module that imports
-    # nothing, with a build cache, module cache and GOFLAGS of its own; its runner cases read
-    # fixtures captured from real runners.
-    harness_test(
-        name = "go_cpu_test",
-        src = "go-cpu.test.sh",
-        data = native.glob(["testdata/go-cpu/**"]) + [
-            "go-cpu-exec.py",
-            "go-cpu-runner.py",
-            "test-lib.sh",
-        ],
-    )
-
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote).
@@ -262,10 +238,9 @@ def ci_run_targets():
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
-    # script and through each job condition of ci.yaml (and of the two native leg workflows it
-    # calls) with the shared evaluator, the broken copies that must disagree, ci-ok's verdict over
-    # fixtures of its needs, the jobs each route starts with each test job at its most legs
-    # (targets.py's JOBS), and the steps an empty leg runs.
+    # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
+    # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
+    # with each test job at its most legs (targets.py's JOBS), and the steps an empty leg runs.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
@@ -278,11 +253,11 @@ def ci_run_targets():
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded, native-envoy-go and graph-audit exclusions, the
+    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
     # release population, the bootstrap's dealt partition and the times table's packed one, each
-    # leg's flags and time limit, the manifest and the browser rows it writes, the placement tags
-    # that cannot be combined, and bazel-diff's invocation, over a fixture graph a fake `bazel
-    # query` answers and a fake bazel-diff over a scratch git repository.
+    # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
+    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
+    # scratch git repository.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",

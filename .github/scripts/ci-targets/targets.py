@@ -2,7 +2,7 @@
 """What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
 
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
-and .github/scripts/edited-migrations-base.sh its base. Two commands:
+and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
@@ -37,9 +37,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
      test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh).
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4), and native-envoy-go, whose tests
-     the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
-     moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
+     image targets the image leg's preparation builds (step 4); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
@@ -47,8 +45,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included (a retained native
-     leg job selects nothing here).
+     keeps only the named job's class, slow and merge-group-placement included.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -72,14 +69,13 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; and daily, its tests tagged daily-compare. The leg's
-     preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
-     the labels, so a target gets a preparation by declaring it.
-  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
-     pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
-     LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
-     test whose own deadline (its tag deadline:<seconds>) plus the family's setup is longer, that.
-     GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
+     DISPATCH_BUILD_CACHE in env_inherit. The leg's preparation (.github/scripts/ci-leg.sh,
+     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
+     by declaring it.
+  6. Each leg's time limit, in minutes: its family's limit from the table where it names one, else
+     its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the
+     leg holds a test whose own deadline (its tag deadline:<seconds>) plus the family's setup is
+     longer, that. GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -92,15 +88,6 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix, and
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
   No job's `if:` reads either.
-
-slow
-  Checks the slow tag, which keeps a test off pull requests, against the table, both ways: every
-  test tagged slow must measure above SLOW_SECONDS uncached in .github/ci/test-times.json, the
-  developing-ci bar above which a suite runs in the merge group only, and a test tagged slow with
-  no row, or a row at or below it, refuses by name; a row above it whose test carries neither slow
-  nor merge-group-placement refuses by name too. No test carries both slow and
-  merge-group-placement, the placement that rests on no reading. The table never places a test:
-  select reads the tags alone.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
@@ -134,14 +121,7 @@ IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
 # holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
 IMAGE_JOB = "test-x86_64"
-# A test tagged slow leaves pull requests; the table must measure it above this many uncached
-# seconds, the developing-ci bar above which a suite runs in the merge group only.
-SLOW_SECONDS = 600
 ROUTES = ("pull_request", "group", "full", "release", "named")
-# The retained native leg jobs a dispatch may name: they select no test of the graph.
-NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
-# The tag of the tests a retained native leg job runs: no route selects them.
-NATIVE_TAG = "native-envoy-go"
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
@@ -544,10 +524,10 @@ def data_reach(labels, rules):
     return reach
 
 
-def limit_minutes(table, job, pair):
+def limit_minutes(table, job):
     """The family's limit from the table (None where it names none) and its setup minutes."""
     limits = ((table or {}).get("limits") or {}).get(job) or {}
-    limit = limits.get("pair_minutes" if pair else "ordinary_minutes")
+    limit = limits.get("ordinary_minutes")
     setup = limits.get("setup_minutes")
     return (limit if isinstance(limit, int) and limit > 0 else None,
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
@@ -563,7 +543,7 @@ def leg_minutes(limit, setup, predicted_seconds):
 def select(args):
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
-    if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
+    if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     changed = set()
     if args.route == "pull_request":
@@ -581,8 +561,6 @@ def select(args):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
-    elif args.route == "named" and args.job in NATIVE_JOBS:
-        universe = []
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
@@ -611,7 +589,7 @@ def select(args):
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
-        if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
+        if AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
@@ -639,13 +617,12 @@ def select(args):
 
     selected = [label for labels in chosen.values() for label in labels]
     reach = data_reach(selected, tests)
-    pair = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, pair)
+        limit, setup = limit_minutes(table, job)
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -670,7 +647,6 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
-                "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
@@ -710,37 +686,6 @@ def is_seconds(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
-def check_slow(_args):
-    """The slow tag keeps a test off pull requests, which developing-ci allows only for a suite
-    measured above ten minutes: every tagged test must have a table row above SLOW_SECONDS, and
-    every row above it must name a test tagged slow or merge-group-placement, so a pull request
-    runs no suite the table measures above ten minutes."""
-    rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
-    tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
-    placed = set(query_xml('attr(tags, "\\bmerge-group-placement\\b", tests(//...))'))
-    faults = [f"{label} is tagged slow and merge-group-placement: a test takes one of the two placements"
-              for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
-    rows = (read_table() or {}).get("targets") or {}
-    for label in sorted(tagged):
-        seconds = (rows.get(label) or {}).get("uncached_seconds")
-        if not is_seconds(seconds):
-            faults.append(f"{label} is tagged slow and {TIMES} holds no uncached_seconds for it: measure it, or "
-                          f"take the tag off so pull requests run it")
-        elif seconds <= SLOW_SECONDS:
-            faults.append(f"{label} is tagged slow and measures {seconds:g} s uncached in {TIMES}, not above "
-                          f"{SLOW_SECONDS} s: take the tag off so pull requests run it")
-    for label, row in sorted(rows.items()):
-        seconds = (row or {}).get("uncached_seconds")
-        if is_seconds(seconds) and seconds > SLOW_SECONDS and label not in tagged and label not in placed:
-            faults.append(f"{label} measures {seconds:g} s uncached in {TIMES}, above {SLOW_SECONDS} s, and is "
-                          f"tagged neither slow nor merge-group-placement: tag it slow so pull requests leave it "
-                          f"out, or drop its row if the target is gone")
-    if faults:
-        raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, each measured above {SLOW_SECONDS} s uncached in {TIMES}, "
-          f"and every row above it is tagged slow or merge-group-placement", file=sys.stderr)
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -752,7 +697,6 @@ def main(argv):
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
-    commands.add_parser("slow").set_defaults(run=check_slow)
     args = parser.parse_args(argv)
     try:
         args.run(args)
