@@ -18,12 +18,12 @@
 -- rollback.
 alter table public.agent_sessions enable row level security;
 create policy viewer on public.agent_sessions for all to dispatch_app
-	using (project_key = any ((select public.dispatch_viewer_projects()))
+	using (project_key = any ((select public.dispatch_viewer_projects())::text[])
 		or (project_key is null and ((select public.dispatch_viewer_open())
-			or array['session:' || id] && (select public.dispatch_viewer_parties()))))
-	with check (project_key = any ((select public.dispatch_viewer_projects()))
+			or array['session:' || id] && (select public.dispatch_viewer_parties())::text[])))
+	with check (project_key = any ((select public.dispatch_viewer_projects())::text[])
 		or (project_key is null and ((select public.dispatch_viewer_open())
-			or array['session:' || id] && (select public.dispatch_viewer_parties()))));
+			or array['session:' || id] && (select public.dispatch_viewer_parties())::text[])));
 create policy other_roles on public.agent_sessions for all to public
 	using (not public.dispatch_request_role())
 	with check (not public.dispatch_request_role());

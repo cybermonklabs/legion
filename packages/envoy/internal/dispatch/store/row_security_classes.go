@@ -237,7 +237,7 @@ var RowSecurityLivePolicies = map[string]string{
 	// The owner form, the session owning its own row: a row keyed by a project the viewer sees, or
 	// a row of no project to a full member and to the session itself
 	// (migrations/20261217062943_row_security_agent_sessions.up.sql).
-	"agent_sessions": `((project_key = ANY (( SELECT dispatch_viewer_projects() AS dispatch_viewer_projects)::text[])) OR ((project_key IS NULL) AND (( SELECT dispatch_viewer_open() AS dispatch_viewer_open) OR (ARRAY[('session:'::text || id)] && ( SELECT dispatch_viewer_parties() AS dispatch_viewer_parties)))))`,
+	"agent_sessions": `((project_key = ANY ((( SELECT dispatch_viewer_projects() AS dispatch_viewer_projects))::text[])) OR ((project_key IS NULL) AND (( SELECT dispatch_viewer_open() AS dispatch_viewer_open) OR (ARRAY[('session:'::text || id)] && (( SELECT dispatch_viewer_parties() AS dispatch_viewer_parties))::text[]))))`,
 }
 
 // RowSecurityLiveTables is each table whose viewer policy holds its stored-key predicate while
