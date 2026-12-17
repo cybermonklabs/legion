@@ -35,8 +35,8 @@ export interface SessionOptions {
   pin: string;
   // The journal in the session store as well as its local file (the default), or in the file alone.
   store?: boolean;
-  // The capture on (the default), or off: a project setting that names ANTHROPIC_BASE_URL, which
-  // the bridge's coverage check reads as a bypass, so Claude Code calls its model directly.
+  // The capture on (the default), or off: user and project settings that name different
+  // ANTHROPIC_BASE_URLs, both the stand-in's, so the capture cannot start.
   capture?: boolean;
   // The seam bridge (TestServedRowsSeamBridge) in place of the release one, naming the seam the row
   // uses, for a fault local to the bridge's own files; with a rewrite every `rewriteEvery` appends.
@@ -250,10 +250,19 @@ export class Session {
       "You are the implementer of a Legion served-stack proof. Answer each message in one line.\n"
     );
     if (this.options.capture === false) {
+      // The capture takes a settings file's ANTHROPIC_BASE_URL as its own upstream, so one file
+      // turns nothing off; two files that name different ones leave it unable to tell which
+      // Claude Code applies, and it does not start. Both reach the stand-in.
       mkdirSync(join(this.cwd, ".claude"), { recursive: true });
       writeFileSync(
         join(this.cwd, ".claude", "settings.json"),
         JSON.stringify({ env: { ANTHROPIC_BASE_URL: providerUrl } })
+      );
+      writeFileSync(
+        join(this.config, "settings.json"),
+        JSON.stringify({
+          env: { ANTHROPIC_BASE_URL: providerUrl.replace("127.0.0.1", "localhost") },
+        })
       );
     }
     if (this.options.store !== false)
