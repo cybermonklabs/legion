@@ -41,6 +41,7 @@ import (
 const sharedReviewEvidenceEnv = "LEGION_E2E_REVIEW_EVIDENCE"
 
 func TestSharedReviewerInTmuxLive(t *testing.T) {
+	t.Parallel()
 	evidence := os.Getenv(sharedReviewEvidenceEnv)
 	source := os.Getenv("LEGION_E2E_REVIEW_SOURCE")
 	if evidence == "" || len(source) != 40 {

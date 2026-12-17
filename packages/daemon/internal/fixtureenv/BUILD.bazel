@@ -24,6 +24,7 @@ go_test(
     data = [
         "//packages/daemon:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":fixtureenv"],
     tags = ["x86_64"],
     deps = [

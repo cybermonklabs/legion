@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "jws_test",
     srcs = ["jws_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     deps = [
         ":jws",

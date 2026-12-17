@@ -125,10 +125,13 @@ type grantValues struct {
 // a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
 // already holds: a name's reread drops the names served from the value it read where it moved
 // that value (DropName), and nothing else did. It holds each profile's digest too
-// (policy.NewSet), so a broker serving an edited profile answers another version, and a token
-// minted under the profile as it was is not spent again. The values are read again, which runs
-// the release checks again, and a grant those checks now refuse ends there: one whose profile is
-// not the one its request was decided under among them.
+// (policy.NewSet), so a broker serving an edited profile answers another version. The values are
+// read again, which runs the release checks again, and a grant those checks now refuse ends there:
+// one whose profile is not the one its request was decided under among them. A grant those checks
+// pass may be served a GitHub token it was served before: the broker serves every release of one
+// scope its one token (requests' scope tokens), and a scope is the stored value itself, the
+// account, the repositories and the permissions, which a change that leaves all four as they were
+// does not move.
 //
 // keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
 // version and the margin alike, which is the negative control of the checks they belong to and

@@ -168,7 +168,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, checked.repositories)
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
@@ -195,15 +195,16 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 }
 
 // mintForCheck is airlockSlots' one mint: released, a name whose provider check its metadata
-// cannot answer, minted from request as the proxy would mint it (mintWith), split as the proxy's
-// read splits it, and marked checkMinted for the hand-off. A split that refuses the value answers
-// the value with the error, so the caller holds it for its give-back.
+// cannot answer, minted from request as the proxy would mint it (mintWith, behind the airlock, so a
+// value-token profile is its scope's token, minted or served), split as the proxy's read splits it,
+// and marked checkMinted for the hand-off. A split that refuses the value answers the value with
+// the error, so the caller holds it for its give-back, which takes no scope's token.
 func (m *Machine) mintForCheck(ctx context.Context, grantID string, checked grantRelease, released releasedName, request secrets.MintRequest, scope *secrets.GitHubScope, version, way string) (releasedName, error) {
 	mint, err := m.minterOf(released.name, request.Type)
 	if err != nil {
 		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}
-	token, from, err := m.mintWith(ctx, mint, released.name, request, scope, version)
+	token, from, err := m.mintWith(ctx, mint, released.name, request, scope, version, true)
 	if err != nil {
 		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}

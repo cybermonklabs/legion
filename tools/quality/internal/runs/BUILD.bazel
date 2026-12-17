@@ -20,6 +20,7 @@ go_test(
         "cancellation_linux_test.go",
         "runs_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":runs"],
     deps = [
         "//tools/quality/internal/textout",

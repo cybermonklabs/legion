@@ -711,19 +711,22 @@ func TestAReleaseOfAnAirlockNameCallsNoMinter(t *testing.T) {
 // its provider check by a mint, since GitHub says whether an installation reaches a repository
 // only to a token request, and hands that token to its own pod's proxy as the grant's first value
 // generation there. The proxy's first calls spend it: the repository is read with the token the
-// check minted, which nothing revokes, and no second token is asked for.
+// check minted, which nothing revokes, and no second token is asked for. Each of these profiles
+// is a value token, so the check's token is its scope's (requests' scope tokens), which the pod's
+// broker serves every later release of that scope and never gives back.
 //
 //   - A request nobody is asked about: one token request and no revoke in all, the release's,
 //     however many first calls arrive at once; a release after it, while the pod holds that
 //     generation, mints nothing.
 //   - A request a person approves: Create's check mints one token and revokes it before the
-//     person is asked (profile_check.go, unchanged); from the release on, one token request and
-//     no revoke for the release and the proxy's first call.
+//     person is asked (profile_check.go, unchanged); from the release on, no token request and no
+//     revoke for the release and the proxy's first call, since the profile's scope is the first
+//     row's, whose token the pod's broker holds.
 //   - A check GitHub refuses: no placeholder, no grant.used row, nothing handed and nothing to
 //     revoke.
-//   - A hand-off no call spends goes back to GitHub when its pod stops, and so does one whose
-//     grant ends before the proxy's first call: the proxy's read finds the grant ended, takes the
-//     entry out and gives its token back, and mints nothing.
+//   - A hand-off no call spends, when its pod stops, and one whose grant ends before the proxy's
+//     first call, where the proxy's read finds the grant ended, takes the entry out and mints
+//     nothing: neither is revoked, since its token is its scope's.
 //
 // The negative control is readRelease's mint and discard restored: each release then mints and
 // revokes a token of its own, and the proxy's first call mints another, so the counts of the
@@ -760,7 +763,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 		fromRelease := r.count()
 		released := r.release(t, pod.Machine, grantID, "APP_PROOFS")
 		pod.callsAtOnce(t, r.trust, released, "APP_PROOFS", 1)
-		r.requireMints(t, fromRelease, 1, 0, "from the release through the proxy's first call")
+		r.requireMints(t, fromRelease, 0, 0, "from the release through the proxy's first call, served the scope's token")
 	})
 
 	t.Run("a check GitHub refuses", func(t *testing.T) {
@@ -788,7 +791,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 		r.requireMints(t, before, 1, 0, "after the release, whose check minted")
 		unused.stop(t)
 		unused.WaitGiveBacks()
-		r.requireMints(t, before, 1, 1, "after the pod holding the unspent hand-off stopped")
+		r.requireMints(t, before, 1, 0, "after the pod holding the unspent hand-off, its scope's token, stopped")
 	})
 
 	t.Run("a grant that ends before the proxy's first call", func(t *testing.T) {
@@ -803,7 +806,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 			t.Fatal("a call of the ended grant reached the repository; want it refused")
 		}
 		pod.WaitGiveBacks()
-		r.requireMints(t, before, 1, 1, "after the ended grant's first call")
+		r.requireMints(t, before, 1, 0, "after the ended grant's first call, whose handed token is its scope's")
 		if pod.proxy.HoldsValues(grantID) {
 			t.Fatal("the pod's proxy still holds a value generation of the ended grant")
 		}
@@ -841,9 +844,10 @@ func TestAReleaseWhoseCheckMintsListsTheAppOnce(t *testing.T) {
 // generation of it. A release mints nothing; the first calls of the grant through a pod's proxy,
 // eight of them at once, cost one token request, and the calls after them none; another pod's
 // first calls cost one of its own, since no pod's values reach another pod; a reread of the name
-// on the first pod (proxy.Server.DropName, which the broker calls for a reread that moved the
-// value) begins that pod's next generation, which mints once however many calls arrive at once,
-// and leaves the other pod's alone. Nothing is revoked: a token a generation stops spending lapses.
+// on the first pod (proxy.Server.DropName and requests.Machine.DropScopeTokens, which the broker
+// calls together for a reread that moved the value) begins that pod's next generation, which mints
+// once however many calls arrive at once, and leaves the other pod's alone. Nothing is revoked: a
+// token a generation stops spending lapses.
 // A check's token never crosses pods either: the second pod's first call of a grant whose release
 // handed the first pod its check's token mints a token of its own.
 //
@@ -866,6 +870,7 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 	r.requireMints(t, before, 2, 0, "after eight first calls at once through the second pod")
 
 	podA.proxy.DropName("AUTO_READ")
+	podA.DropScopeTokens("AUTO_READ")
 	podA.callsAtOnce(t, r.trust, released, "AUTO_READ", 8)
 	r.requireMints(t, before, 3, 0, "after the first pod's next generation began and eight calls arrived at once")
 	podB.callsAtOnce(t, r.trust, released, "AUTO_READ", 8)

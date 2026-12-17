@@ -1,0 +1,9 @@
+kind: Changed
+custom:
+  Issue: pr9505
+body: |-
+  AskGate is off unless the session's own envoy.json holds `{"askgate":{"enabled":true}}`. Each
+  review sends the session's context to a model, so a session or pod that sets nothing no longer
+  runs it. A section that does not parse leaves AskGate off and is named in the start notice. To
+  keep AskGate on, add the section to the envoy.json the session reads (a pod's is
+  `/home/legion/.omp/profiles/legion/agent/envoy.json`).

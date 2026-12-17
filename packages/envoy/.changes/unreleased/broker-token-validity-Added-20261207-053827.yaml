@@ -9,8 +9,8 @@ body: |-
   Quint model, checked by bounded simulation and not by exhaustive verification: its traces cover
   answers on their way across the commit, a holder clock up to 1 second off and a reconciler that
   can stop, and they are replayed against the actual verifier. A mutant that counts validity from
-  the answer's arrival must produce a late admission, or its test fails. The envoy-go job installs
-  the pinned Quint in leg 2, which runs that replay, as well as leg 5.
+  the answer's arrival must produce a late admission, or its test fails. The replays run under the
+  pinned Quint, in `ciphertoken_test` and in the formal model `revocation`.
 time: 2026-12-07T05:38:27Z
 custom:
     Issue: broker-token-validity

@@ -94,6 +94,8 @@ var githubNarrowingRows = []githubNarrowingRow{
 	{"the profile's repository, the one valid read", githubOperation(http.MethodGet, "/repos/{owner}/{repo}"), "/repos/acme/widgets", carriedByBoth, outsideTheKind, http.StatusOK},
 	{"another repository of the same account", githubOperation(http.MethodGet, "/repos/{owner}/{repo}"), "/repos/acme/gadgets", outsideTheProfile, outsideTheKind, 0},
 	{"a repository of another account", githubOperation(http.MethodGet, "/repos/{owner}/{repo}"), "/repos/ada/proofs", outsideTheProfile, outsideTheKind, 0},
+	{"the profile's repository's commits, which GitHub answers with an ETag", githubOperation(http.MethodGet, "/repos/{owner}/{repo}/commits"), "/repos/acme/widgets/commits", carriedByBoth, outsideTheKind, http.StatusOK},
+	{"another repository's commits", githubOperation(http.MethodGet, "/repos/{owner}/{repo}/commits"), "/repos/acme/gadgets/commits", outsideTheProfile, outsideTheKind, 0},
 	{"the repositories the installation token reaches", githubOperation(http.MethodGet, "/installation/repositories"), "/installation/repositories", outsideTheProfile, outsideTheProfile, 0},
 	{"the revoke of the installation token, a write", githubOperation(http.MethodDelete, "/installation/token"), "/installation/token", outsideTheProfile, outsideTheProfile, 0},
 	{"the profile's repository's deploy keys, which GitHub refuses a token without administration", githubOperation(http.MethodGet, "/repos/{owner}/{repo}/keys"), "/repos/acme/widgets/keys", carriedByBoth, outsideTheKind, http.StatusForbidden},

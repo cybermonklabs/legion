@@ -971,10 +971,12 @@ type AirlockSecret struct {
 // the target its request recorded, else for the profile's own accounts and repositories
 // (gitHubScope), with the scope and the rules the session's release read its metadata under
 // (airlockSlots), so the token the proxy swaps in is the profile's for that target and its slots
-// are the ones the session holds placeholders for. The proxy calls it for the first value
-// generation of a grant on its own pod, and for each generation after it (proxy's valuesFor); a
-// session's release that minted a value for its check hands that value to the generation in its
-// place (HandedValues.Read), so that generation mints nothing of it again.
+// are the ones the session holds placeholders for. A value-token profile's is its scope's token,
+// which every release of that scope, of this grant or another, is served once one of them has
+// minted it (scope_tokens.go), after its own checks have passed. The proxy calls it for the first
+// value generation of a grant on its own pod, and for each generation after it (proxy's
+// valuesFor); a session's release that minted a value for its check hands that value to the
+// generation in its place (HandedValues.Read), so that generation mints nothing of it again.
 //
 // It answers beside the values the policy version those checks ran under. The proxy holds the
 // two together and asks PolicyVersion whether that version still stands, which is what makes a

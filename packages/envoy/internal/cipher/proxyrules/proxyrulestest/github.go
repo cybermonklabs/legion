@@ -145,12 +145,14 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand serves nine routes. A github-app profile's installation token is made and spent
+// GitHubStand serves ten routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
 // read a caller makes with such a token, which answers only for a token this stand-in minted
-// whose scope holds that repository; DELETE /installation/token, the revoke the minter makes
+// whose scope holds that repository; GET /repos/{owner}/{repo}/commits, the same read answered
+// with an ETag, which answers 304 to a request whose If-None-Match names an ETag it gave that
+// request's own token (answerCommits); DELETE /installation/token, the revoke the minter makes
 // of a token it minted and will not release; and the three routes a check reads what a token
 // holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and POST
 // /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token, and
@@ -161,8 +163,9 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // secret mint against this process.
 //
 // It remembers what each token it minted reaches and holds, since the installation's routes
-// decide on that scope. The stand serves several callers at once, so it holds the record and
-// the current token-route answer under the same lock.
+// decide on that scope, and the token each ETag of the commits route was given to. The stand
+// serves several callers at once, so it holds those records and the current token-route answer
+// under the same lock.
 type GitHubStand struct {
 	options GitHubOptions
 
@@ -170,6 +173,7 @@ type GitHubStand struct {
 	answer GitHubAnswer
 	scopes map[string]githubScope
 	minted int
+	etags  map[string]string
 }
 
 // githubScope is what one minted token reaches and holds: the account it was minted for, the
@@ -207,7 +211,7 @@ func NewGitHubStand(o GitHubOptions) *GitHubStand {
 			o.Repositories[owner] = names
 		}
 	}
-	return &GitHubStand{options: o, answer: answer, scopes: map[string]githubScope{}}
+	return &GitHubStand{options: o, answer: answer, scopes: map[string]githubScope{}, etags: map[string]string{}}
 }
 
 func (g *GitHubStand) held(owner string) map[string]string {
@@ -301,6 +305,15 @@ func (g *GitHubStand) remember(token, owner string, repositories []string, permi
 	g.scopes[token] = githubScope{owner: owner, repositories: names, permissions: maps.Clone(permissions)}
 }
 
+// EndTokens ends every installation token the stand-in has minted, as GitHub does when an App is
+// uninstalled and installed again: each route answers such a token 401 from here on, and the
+// token route goes on minting tokens that work.
+func (g *GitHubStand) EndTokens() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.scopes)
+}
+
 func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -344,6 +357,8 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 		g.answerToken(w, seen, route.owner)
 	case "repository":
 		g.answerRepository(w, githubCredential(seen), route.owner, route.repository)
+	case "commits":
+		g.answerCommits(w, seen, route)
 	case "installation-repositories":
 		g.answerInstallationRepositories(w, githubCredential(seen))
 	case "revoke":
@@ -516,6 +531,42 @@ func (g *GitHubStand) answerRepository(w http.ResponseWriter, credential, owner,
 	})
 }
 
+// answerCommits is answerRepository's read of a repository's commits, answered with an ETag, as
+// GitHub answers it: 304 and no body to a request whose If-None-Match names an ETag this
+// stand-in gave that request's own token, and otherwise the one commit every repository holds
+// (GitHubCommitSHA) under a new ETag, which it remembers giving that token. GitHub's ETag of
+// such a read is the credential's that made it, so a revalidation under another token is
+// answered whole. A credential this stand-in never minted is answered 401, and a repository its
+// token does not reach 404, as answerRepository answers them.
+func (g *GitHubStand) answerCommits(w http.ResponseWriter, seen Request, route githubRoute) {
+	credential := githubCredential(seen)
+	scope, minted := g.scopeOf(credential)
+	if !minted {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	if !scope.reaches(route.owner, route.repository) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Not Found"})
+		return
+	}
+	asked := seen.Header.Get("If-None-Match")
+	g.mu.Lock()
+	if holder, given := g.etags[asked]; given && holder == credential {
+		g.mu.Unlock()
+		w.Header().Del("Content-Type")
+		w.Header().Set("ETag", asked)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	etag := `"commits-` + strconv.Itoa(len(g.etags)+1) + `"`
+	g.etags[etag] = credential
+	g.mu.Unlock()
+	w.Header().Set("ETag", etag)
+	_ = json.NewEncoder(w).Encode([]map[string]string{{"sha": GitHubCommitSHA}})
+}
+
 // answerInstallationRepositories lists the named repositories of a cut token or the configured
 // repositories of an uncut token. It refuses a credential the stand did not mint or revoked.
 func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, credential string) {
@@ -685,6 +736,7 @@ var githubRoutes = []githubRouteRow{
 	{GitHubOperation{http.MethodGet, "/orgs/{org}/installations"}, "org-installations", "organization_administration", "read"},
 	{GitHubOperation{http.MethodPost, "/repos/{owner}/{repo}/statuses/{sha}"}, "statuses", "statuses", "write"},
 	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}"}, "repository", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/commits"}, "commits", "", ""},
 	{GitHubOperation{http.MethodPost, "/app/installations/{id}/access_tokens"}, "token", "", ""},
 }
 
