@@ -78,6 +78,18 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 				return b.failLandingFor(ctx, store, reads, writes, s, member, "a queued head changed")
 			}
 			if merged {
+				// The merge is the entry's removal; the timeline names it once (settleGoneEntry).
+				action, _ := queueAction(actions, member, "enqueue")
+				action, identified, err := identifyEntry(ctx, store, queue, member, action)
+				if err != nil {
+					return err
+				}
+				if _, present := ownedEntry(queue, action); identified && !present {
+					dequeue, attempted := queueAction(actions, member, "dequeue")
+					if err := b.settleGoneEntry(ctx, store, reads, s, member, actions, action, dequeue, attempted); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			allMerged = false
@@ -537,8 +549,10 @@ func (b *Bot) settleGoneEntry(ctx context.Context, store QueueStore, reads Queue
 const unattributedRemoval = "unattributed"
 
 // settleEntryRemoval journals who removed the member's own entry, as GitHub's timeline names it
-// (EntryRemoval): the App's removal confirms a dequeue pending for it, a merge confirms it as
-// observed merged, and any other removal is journalled as removed with its actor and reason. Three
+// (EntryRemoval): a merge is journalled as removed with reason merged, the row the writer check
+// matches GitHub's removal to, and confirms a dequeue pending for it as observed merged; the App's
+// removal confirms a dequeue pending for it; and any other removal is journalled as removed with
+// its actor and reason. Three
 // facts stay apart: the bot asked for a removal, the entry left, and who removed it. A timeline
 // that names no removal of this entry, or cannot be read in full, is logged and journalled as
 // unattributed, which confirms nothing, tells no issue and matches no event of GitHub's. Neither
@@ -553,17 +567,21 @@ func (b *Bot) settleEntryRemoval(ctx context.Context, store QueueStore, reads Qu
 	}
 	event := removal.Event
 	switch {
+	case strings.EqualFold(event.Reason, "merged"):
+		// First: a merge's removal can name the App as its actor.
+		if pending {
+			if err := store.ConfirmQueueAction(ctx, dequeue.ID, `{"observed":"merged"}`); err != nil {
+				return err
+			}
+		}
+		_, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, cmp.Or(event.Actor, "unknown"), event.At)
+		return err
 	case removal.ByApp && pending:
 		receipt, err := json.Marshal(map[string]string{"observed": "removed", "entry": enqueue.Entry})
 		if err != nil {
 			return err
 		}
 		return store.ConfirmQueueActionAt(ctx, dequeue.ID, string(receipt), event.At)
-	case strings.EqualFold(event.Reason, "merged"):
-		if pending {
-			return store.ConfirmQueueAction(ctx, dequeue.ID, `{"observed":"merged"}`)
-		}
-		return nil
 	}
 	actor := cmp.Or(event.Actor, "unknown")
 	if _, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, cmp.Or(event.Reason, "unknown"), actor, event.At); err != nil {

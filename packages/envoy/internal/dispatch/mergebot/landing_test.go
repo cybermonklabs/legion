@@ -513,6 +513,42 @@ func TestLandingModeSwitchRollsBackOnlyInStage(t *testing.T) {
 	}
 }
 
+// GitHub merges every entry of a landing: each pull request's timeline has a removal with reason
+// MERGED after the entry's own add, and the pull request reads merged. The writer check matches
+// each such removal only to a journal row of action removed with the same reason, so the landing
+// journals one MERGED removal per member, in land and in drain. The control row merges nothing in
+// drain, where the bot removes its own entries and journals no removal.
+func TestMergeBotJournalsEachMergedRemovalOfALanding(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		merged bool
+	}{{mergebot.ModeLand, true}, {mergebot.ModeDrain, true}, {mergebot.ModeDrain, false}} {
+		t.Run(fmt.Sprintf("%s/merged=%t", tc.mode, tc.merged), func(t *testing.T) {
+			r, read, _ := queueWholeGroup(t)
+			r.b.Modes[stagingRepo] = tc.mode
+			members := r.group.Members
+			if tc.merged {
+				for _, m := range members {
+					handRemove(t, read, m.Number, "github-merge-queue", "MERGED")
+					p := read.pull[m.Number]
+					p.Merged, p.Closed = true, true
+					read.pull[m.Number] = p
+				}
+			}
+			for range len(members) + 2 {
+				r.step(t)
+			}
+			var rows int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and action='removed' and reason='MERGED'`, stagingRepo).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if s := r.first(t); s.EndedAt.IsZero() || rows != map[bool]int{false: 0, true: len(members)}[tc.merged] {
+				t.Fatalf("%s merged=%t: landing ended %t, MERGED removal rows %d of %d members; logs: %s", tc.mode, tc.merged, !s.EndedAt.IsZero(), rows, len(members), r.logs.String())
+			}
+		})
+	}
+}
+
 // The outcome watcher reads a merge group's removal for its departure evidence and journals no
 // removal: who removed one of the bot's entries is the landing's to name, by the first removal
 // after that entry's own add, never by the bot's enqueue nearest the event's time.
@@ -669,7 +705,7 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 		name, reason, actor, receipt, journalled string
 		refused, unrecorded                      bool
 	}{
-		{name: "merged after an unconfirmed dequeue", reason: "MERGED", actor: "github-merge-queue", receipt: `{"observed": "merged"}`},
+		{name: "merged after an unconfirmed dequeue", reason: "MERGED", actor: "github-merge-queue", receipt: `{"observed": "merged"}`, journalled: "github-merge-queue"},
 		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", actor: "github-merge-queue", journalled: "github-merge-queue"},
 		{name: "removed by a person after a refused dequeue", refused: true, reason: "MANUAL", actor: "alice", journalled: "alice"},
 		{name: "removed by an actor the timeline cannot name after a lost dequeue", reason: "MANUAL", journalled: "unknown"},
@@ -733,7 +769,7 @@ func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
 			if want := tc.journalled; (want == "" && len(actors) != 0) || (want != "" && (len(actors) != 1 || actors[0] != want)) {
 				t.Fatalf("journal holds removed rows of reason %q by %q, want one by %q", tc.reason, actors, want)
 			}
-			if tc.journalled != "" && !tc.unrecorded {
+			if tc.journalled != "" && !tc.unrecorded && tc.reason != "MERGED" {
 				for _, want := range []string{"repo=" + stagingRepo, "staging=" + got.ID.String(), "number=1", "actor=" + tc.journalled} {
 					if !strings.Contains(r.logs.String(), want) {
 						t.Fatalf("no warning names %s: %s", want, r.logs.String())
