@@ -2938,7 +2938,7 @@ CONTROLS = {
     'auxiliary-me': ('auxiliary-counted',),
     'auxiliary-oauth': ('auxiliary-counted',),
     'auxiliary-rewrite': ('first-response-kept',),
-    'refused-fold': ('output-takes',),
+    'refused-fold': ('output-takes', 'hook-removal-decides-nothing'),
     'abandoned-response-fresh': ('false-take-absent-context',),
     'taken-before-answer': ('answer-before-take',),
     'taken-at-answer': ('answer-before-take@seam',),
