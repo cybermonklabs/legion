@@ -852,8 +852,8 @@ Bytes other than the pin are no outage, so no other source is read after them.
 
 Launchpad is Canonical's, as ports is, so one outage can reach both: the cache entry, not the second
 source, is what keeps such an outage from failing a leg. Neither source is a row of
-`.github/ci-tools.yaml`, whose source words are a closed list (`ci_tools__source_fetch`), so
-tool-fallback.yaml's daily read of each row's second source does not read Launchpad.
+`.github/ci-tools.yaml`, so tool-fallback.yaml reads Launchpad in a job of its own, daily
+(.github/ci-notes/ci-job-tool-fallback.md#the-zsh-packages-second-source).
 
 Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no run has read for
 7 days.
