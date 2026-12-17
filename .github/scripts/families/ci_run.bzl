@@ -112,10 +112,11 @@ def ci_run_targets():
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
-    # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
-    # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
-    # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
-    # lists the fixture's test files with the go on PATH.
+    # 1 to 5 through wrappers (the plugin-pack part among them, and parts of other builds and run
+    # shapes for rule 5), a wrapper whose args name its inner in no $(rootpath), a test name only a
+    # block comment and a raw string write, a test after a string's escaped backslash and a rune's
+    # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
+    # go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
