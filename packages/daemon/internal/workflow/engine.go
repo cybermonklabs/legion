@@ -4512,7 +4512,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	}
 	startReason := withChangeReasons(withCarried(reason, carried), changing)
 	if rerun {
-		startReason = withRerunLimit(startReason, w.Task, row.ToPlace.Position, s.run.Starts()+1)
+		reruns, err := e.store.StepReruns(ctx, tx, s.taskID, row.ToPlace, from)
+		if err != nil {
+			return err
+		}
+		startReason = withRerunLimit(startReason, w.Task, row.ToPlace.Position, reruns+2)
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),

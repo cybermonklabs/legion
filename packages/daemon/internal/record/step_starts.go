@@ -537,6 +537,31 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	return insertRun(ctx, tx, describe, task, place, starts, start)
 }
 
+// StepReruns is the count of the reruns of place on task at the task's generation since the
+// place's last run there that was no rerun: each run whose start moved the task back from from, the
+// phase the place runs as, to the place itself (RunEntry.MovedBack and From), which a failed step's
+// rerun of itself does (workflow's Walk.reruns), counted once by its claim and entry, so a relaunch
+// on another role profile, which starts the step again under the same claim and entry, counts
+// nothing. A run of another generation counts nothing, nor does a run before the last one that was
+// no rerun: the step's first run, or a move back from another phase, which starts the count anew.
+// The rerun the caller is about to start is not yet among them.
+func (s *Postgres) StepReruns(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, from phase.Phase) (int64, error) {
+	if task.zero() {
+		return 0, fmt.Errorf("count the reruns of %s/%d: %w", place.Kind, place.Position, errNoTask)
+	}
+	var reruns int64
+	if err := tx.QueryRow(ctx, `select count(distinct (claim, entry)) from step_starts r
+		where r.issue = $1 and r.generation = $2 and r.task = $3 and r.kind = $4 and r.place = $5
+			and r.entry_moved_back and r.entry_from = $6
+			and r.starts > coalesce((select max(f.starts) from step_starts f
+				where f.issue = $1 and f.generation = $2 and f.task = $3 and f.kind = $4 and f.place = $5
+					and not (f.entry_moved_back and f.entry_from = $6)), 0)`,
+		task.issue, int64(task.generation), task.id, place.Kind, place.Position, string(from)).Scan(&reruns); err != nil {
+		return 0, fmt.Errorf("count the reruns of %s %s/%s/%d at generation %d: %w", task.issue, task.id, place.Kind, place.Position, task.generation, err)
+	}
+	return reruns, nil
+}
+
 // insertRun pairs a store-read task identity with the allocated attempt and inserts its open run
 // with what start names (StartRun, OpenUncountedStep), answering the stored row. The run's branch
 // is its task's at the task's generation, else the issue's. A caller that decided the own pull

@@ -2193,11 +2193,13 @@ func (e *Engine) countRerunPass(ctx context.Context, tx pgx.Tx, s TaskScope) err
 
 // withRerunLimit is reason followed by what the task of a failed step's rerun of itself tells its
 // agent (Walk.reruns): that step place of task failed and runs again itself, which run of the step
-// this is (run, the failed attempt's start count and one), and that from run 3 on its agent fails
-// it no more but tells the task's owner on Envoy what blocks it, so that a later version of the plan
-// changes the step. The rerun counts no round and tells no owner itself, so its task carries the
-// limit, the owner's rule of three (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32),
-// and every role reads it, a role of the deployment among them, which reads no prompt of Legion's.
+// this is (run: the step's first run, each rerun of it since in this generation, which
+// record.Store.StepReruns counts once whatever relaunches split it, and this one), and that from
+// run 3 on its agent fails it no more but tells the task's owner on Envoy what blocks it, so that a
+// later version of the plan changes the step. The rerun counts no round and tells no owner itself,
+// so its task carries the limit, the owner's rule of three
+// (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32), and every role reads it, a
+// role of the deployment among them, which reads no prompt of Legion's.
 func withRerunLimit(reason, task string, place int, run int64) string {
 	limit := fmt.Sprintf("Step %d of task %s failed and runs again itself, because no step before it does the work it judges. This is run %d of step %d. "+
 		"From run 3 on, do not report a fail again: tell the owner of task %s on Envoy what blocks the step, so that the owner changes it in a later version of the plan.",

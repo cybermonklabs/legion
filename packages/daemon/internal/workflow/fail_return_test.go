@@ -143,6 +143,70 @@ func TestTheTaskOfARerunCarriesItsRunAndTheLimit(t *testing.T) {
 	}
 }
 
+// The run a rerun's task names counts the step's own runs of this generation (record.Store.
+// StepReruns): a run of the place at an earlier generation counts nothing, and neither does a
+// relaunch on another role profile, which ends the step's run and starts it again under the same
+// claim and entry (splitAtProfile). In `critic implementer` (the critic a role of the deployment),
+// on an issue at generation 2 whose step 1 ran at generation 1, with the gate's first run of the
+// critic split once, the critic's first fail is told run 2, and its second fail run 3.
+//
+// The fault it catches is the run counted by the place's starts across every generation and split
+// (its control: the run taken as the failed run's count of starts and one, under which the first
+// fail is told run 4).
+func TestARerunCountsOnlyTheStepsOwnRunsOfThisGeneration(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, root.Key)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
+	seedStepsPlan(t, pool, root.Key, 1, "critic", "implementer")
+	seedStepsPlan(t, pool, root.Key, root.Generation, "critic", "implementer")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and role = 'critic'", root.Key); err != nil {
+		t.Fatalf("store the type of the critic: %v", err)
+	}
+	critic := claim.Token(treeRoleToken(t, root.Key, "critic"))
+	records := record.NewStore()
+	restart := func(tx pgx.Tx, task record.TaskID, entry record.RunEntry) (record.Run, error) {
+		return records.StartRun(t.Context(), tx, task, stepPlace(1), record.RunStart{Claim: critic, StartedAt: stepClock, Entry: entry,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Step: 1,
+					Kind: record.PlaceStep, Role: "critic", Type: "review", Agent: string(critic), Generation: ref.Generation()}
+			}})
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		earlier, err := restart(tx, storedTaskID(t, tx, records, root.Key, 1, "a"), record.RunEntry{Entry: 1})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(t.Context(), tx, earlier.Ref, "")
+		return err
+	})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		runs, err := records.OpenRuns(t.Context(), tx, []string{root.Key})
+		if err != nil || len(runs) != 1 || runs[0].Claim != critic || runs[0].Ref.Generation() != root.Generation {
+			t.Fatalf("the open runs of %s after the gate = %+v, %v; want the critic's one run at generation %d", root.Key, runs, err, root.Generation)
+		}
+		if _, _, err := records.EndRun(t.Context(), tx, runs[0].Ref, ""); err != nil {
+			return err
+		}
+		_, err = restart(tx, runs[0].Ref.Task(), runs[0].Entry)
+		return err
+	})
+
+	for _, want := range []string{"This is run 2 of step 1.", "This is run 3 of step 1."} {
+		taskMovesRaw(t, pool, engine, root.Key, "a", TriggerStepFailed, "the change does not hold")
+		starts := roleStartsOf(t, pool, root.Key, "critic")
+		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, want) {
+			t.Fatalf("the critic's starts after its fail = %+v, want the last one's task to hold %q", starts, want)
+		}
+	}
+}
+
 // Each fail of a rerun is a completion of its own attempt, so it takes a key of its own: the
 // completion route keys a completion by the task's pass and, for phase step, which keeps no handoff
 // record, by its commit (api/handoff.go), and a rerun of a step with no step of the type
