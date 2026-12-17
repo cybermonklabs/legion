@@ -266,8 +266,9 @@ function AttributeRecord({
       {/* The block's own attributes, read from the document's text: where the server has indexed
           the block into an ask, that ask is the record a `#id` in an option resolves against, as
           on its own card; a block with no ask row behind it has none, and its `#id`s stay text.
-          The ask names the document its block stands on, whose map a `#id` reads with no read
-          of the ask's own (`TextSource.document`). */}
+          The ask's read names the document whose map a `#id` reads (`question_document`); where
+          the read leaves it unnamed, the document the block stands on does, with no read of the
+          ask's own (`TextSource.document`). */}
       <AskOptionList
         options={facts.options}
         rowClassName={surfaceBg}

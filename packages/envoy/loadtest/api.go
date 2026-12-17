@@ -23,9 +23,10 @@ import (
 // actor in a write's body; a person's request names the person in the trusted identity header
 // (DISPATCH_IDENTITY=header:X-Dispatch-User).
 type api struct {
-	base   string
-	token  string
-	client *http.Client
+	base        string
+	token       string
+	client      *http.Client
+	conditional conditionalReads
 }
 
 func newAPI(base, token string, maxIdle int) *api {
@@ -262,23 +263,30 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 // is what every unkeyed caller does.
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
 	if body == nil {
-		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
+		return a.callRawWithHeaders(ctx, method, path, w, "", nil, callHeaders{key: key})
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
+	return a.callRawWithHeaders(ctx, method, path, w, "application/json", payload, callHeaders{key: key})
 }
 
 // callRaw sends one request whose body is payload under contentType (a multipart upload, say);
 // a nil payload sends no body and no Content-Type.
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
-	return a.callRawKeyed(ctx, method, path, w, contentType, payload, "")
+	return a.callRawWithHeaders(ctx, method, path, w, contentType, payload, callHeaders{})
 }
 
-// callRawKeyed is callRaw under an idempotency key; an empty key sends none.
-func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+// callHeaders are the optional write key or conditional-read headers of one request.
+type callHeaders struct {
+	key         string
+	ifNoneMatch string
+	userAgent   string
+}
+
+// callRawWithHeaders is callRaw with a write key or conditional-read headers.
+func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -310,6 +318,13 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		return callResult{err: err}
 	}
 	req.Header.Set("Accept", "application/json")
+	routeCostTagReferences(req)
+	if headers.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", headers.ifNoneMatch)
+	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
+	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -318,8 +333,8 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	} else {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if key != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	if headers.key != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
 	}
 	res := callResult{start: time.Now().UnixNano()}
 	resp, err := a.client.Do(req)

@@ -341,9 +341,10 @@ export function AskBody({
   } = form;
   const inBlock = frame === "block";
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
-  // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
-  // The block's document, where the ask names one, is that scope's first answer, so its map is
-  // read with no read of the ask's own (`TextSource.document`).
+  // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`) -
+  // which the read of the ask names for this reader (`question_document`). Where the read leaves
+  // it unnamed, the block's document, where the ask names one, is that scope's first answer, so
+  // its map is read with no read of the ask's own (`TextSource.document`).
   const source = askTextSource(displayedAsk);
   // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
   const askOwner = ask.document ?? owner;

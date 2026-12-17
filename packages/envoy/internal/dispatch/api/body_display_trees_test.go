@@ -469,7 +469,7 @@ func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
 			if answer.Code != http.StatusConflict {
 				t.Fatalf("writeAmbiguousID: status=%d body=%s", answer.Code, answer.Body.String())
 			}
-			read := decodeBody[ambiguousIDAnswer](t, answer)
+			read := decodeBody[ambiguousIDError](t, answer)
 			if len(read.Candidates) != 2 {
 				t.Fatalf("writeAmbiguousID lists %d candidates, want two", len(read.Candidates))
 			}

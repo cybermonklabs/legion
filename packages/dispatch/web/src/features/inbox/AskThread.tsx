@@ -108,7 +108,7 @@ const AskReply = memo(function AskReply({
           taskComments={WHOLE_TEXT}
           deleted={postDeletion(comment)}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key)}
+          source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
           surface="ask-thread-reply"
           tree={comment.body_tree}
           wholeText
