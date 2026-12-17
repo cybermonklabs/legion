@@ -1,0 +1,290 @@
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+
+import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
+import { statesOf } from "../../__tests__/registry-states";
+import { api } from "../../api/client";
+import type { Artifact, IssueDetails } from "../../api/types";
+import { DocumentRuntime } from "../doc/runtime";
+import { MarginProvider } from "../margin/margin-context";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ISSUE_TABS, type IssueTab } from "../refs/page-routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { IssuePage } from "./IssuePage";
+
+// The marks the first-load record reads a tab's first screen by (`lib/first-load.ts`).
+const PANEL_MARKS = [
+  "issue-panel-content",
+  "issue-panel-empty",
+  "issue-page-content",
+  "issue-page-row",
+];
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+function document(id: string, slug: string, name: string, primary = false): Artifact {
+  return {
+    created_at: "2026-09-09T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id,
+    issue_key: "CORE-1",
+    kind: "doc",
+    name,
+    primary,
+    project: "CORE",
+    ref_key: `CORE-1/${slug}`,
+    session_id: null,
+    slug,
+    versions: [],
+  } as Artifact;
+}
+
+const SPEC = document("artifact-1", "spec", "spec.md", true);
+const VERIFICATION = document("artifact-2", "verification-md", "verification.md");
+const PLAN = document("artifact-3", "plan-md", "plan.md");
+
+function issueWith(data: boolean): IssueDetails {
+  return {
+    advances: [],
+    advances_revision: 0,
+    artifacts: data ? [SPEC, VERIFICATION, PLAN] : [SPEC],
+    assignee: null,
+    blocked_by: [],
+    children: data
+      ? [
+          {
+            active_at: "2026-09-10T00:00:00Z",
+            external_links: [],
+            key: "CORE-2",
+            status: "todo",
+            subtree_done: 0,
+            subtree_total: 1,
+            title: "A child issue",
+          },
+        ]
+      : [],
+    claim: null,
+    closed_at: null,
+    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
+    created_at: "2026-09-09T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    decisions_artifact_id: "",
+    design_gates: [],
+    due_date: null,
+    external_links: [],
+    holder_state: null,
+    key: "CORE-1",
+    labels: [],
+    last_seen: null,
+    last_seq: 250,
+    needs: [],
+    number: 1,
+    open_asks: [],
+    parent: null,
+    plan_artifact_id: data ? PLAN.id : "",
+    primary_artifact_id: SPEC.id,
+    priority: null,
+    priority_from: null,
+    progress: { children: null, tasks: null },
+    project: "CORE",
+    rank: "U",
+    referenced_by_count: 0,
+    repo: null,
+    resolved_priority: null,
+    resolved_repo: null,
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    status: "todo",
+    takeable_at: null,
+    title: "Review the spec",
+    updated_at: "2026-09-09T00:00:00Z",
+    verification_artifact_id: data ? VERIFICATION.id : "",
+  } as unknown as IssueDetails;
+}
+
+/** Answers every read today's page makes for `issue`, each tab's own read holding one row where
+ *  `data` and none otherwise, and answers what puts them back. */
+function answerReads(issue: IssueDetails, data: boolean): () => void {
+  const spies = [
+    spyOn(api, "getIssue").mockResolvedValue(issue),
+    spyOn(api, "getMyState").mockResolvedValue({
+      "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    }),
+    spyOn(api, "getIssueEvents").mockResolvedValue(
+      (data
+        ? [
+            {
+              actor: { id: "alice", kind: "user" },
+              created_at: "2026-09-10T00:00:00Z",
+              id: 7,
+              issue_key: "CORE-1",
+              notify: true,
+              payload: { key: "CORE-1", status: "todo", title: "Review the spec" },
+              project: "CORE",
+              seq: 7,
+              type: "issue.created",
+            },
+          ]
+        : []) as never
+    ),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    spyOn(api, "listSteps").mockResolvedValue({
+      issue: "CORE-1",
+      tasks: data ? [{ needs: null, steps: [], task: "default" }] : [],
+    } as never),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      legion_registry: "ok",
+      people: data ? [{ last_at: null, login: "alice", reasons: ["assignee"] }] : [],
+    } as never),
+    spyOn(api, "listArtifacts").mockResolvedValue(data ? [SPEC] : []),
+    spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      entries: data ? [decisionEntry()] : [],
+      open_questions: [],
+    } as never),
+    // Dashboard names what it draws through one read of their names; none is under test here.
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+  ];
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+function decisionEntry() {
+  const text = "Keep the cache.";
+  return {
+    answer: null,
+    answer_state: null,
+    answered_at: null,
+    answered_by: null,
+    changed_at: "2026-11-01T00:00:00Z",
+    changed_version: 3,
+    decided_by: { id: "session-1", kind: "session" },
+    declined: false,
+    declined_note: null,
+    document: {
+      artifact_id: SPEC.id,
+      block: "CORE-1/spec#cache",
+      block_id: "cache",
+      ref: "dispatch://CORE-1/spec",
+    },
+    from_ask: [],
+    kept: null,
+    kept_by: null,
+    kept_text_sum: null,
+    kind: "agent",
+    multiple: null,
+    node: { id: "CORE-1/spec#cache", kind: "block" },
+    options: null,
+    question: null,
+    readings: [],
+    ref: "dispatch://CORE-1/spec#b-cache",
+    replaced: false,
+    resolution: null,
+    selected: null,
+    shaped: [],
+    text,
+    text_sha256: "sum-cache",
+    text_tree: displayTree(text),
+    uncertainty: null,
+    uncertainty_reason: null,
+    urgency: null,
+    waiting_review: false,
+  };
+}
+
+let restore: (() => void) | undefined;
+beforeEach(() =>
+  answerIssuePageReads((id) => [SPEC, VERIFICATION, PLAN].find((each) => each.id === id))
+);
+afterEach(() => {
+  restore?.();
+  restore = undefined;
+});
+
+function renderTab(tab: IssueTab, data: boolean) {
+  const issue = issueWith(data);
+  restore = answerReads(issue, data);
+  const runtime = fakeDocumentRuntime({ text: data ? "The document's first words." : "" });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/CORE-1/${tab}`]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <DocumentRuntime.Provider value={runtime.runtime}>
+            <MarginProvider>
+              <Routes>
+                <Route element={<IssuePage />} path="/issues/:key/*" />
+              </Routes>
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  // A document's editor is built once its connection says it has synced.
+  const told = new Set<ConnectionCallbacks>();
+  const sync = () => {
+    for (const callbacks of runtime.callbacks) {
+      if (told.has(callbacks)) continue;
+      told.add(callbacks);
+      callbacks.onSynced();
+    }
+  };
+  return { sync, view };
+}
+
+const cases = ISSUE_TABS.flatMap((tab) => [
+  [tab, "with data"],
+  [tab, "with none"],
+]) as [IssueTab, "with data" | "with none"][];
+
+test.each(cases)(
+  "each of today's eleven tabs, with data and with none, paints one panel identifier inside its panel: %s %s",
+  async (tab, state) => {
+    const { sync, view } = renderTab(tab, state === "with data");
+    try {
+      await waitFor(
+        () => {
+          sync();
+          const panel = view.container.querySelector<HTMLElement>(`#issue-${tab}-panel`);
+          expect(panel?.hidden).toBe(false);
+          const marked = [...(panel?.querySelectorAll("[elementtiming]") ?? [])].filter(
+            (element) =>
+              PANEL_MARKS.includes(element.getAttribute("elementtiming") ?? "") &&
+              (element.textContent ?? "").trim() !== ""
+          );
+          expect(marked.length).toBeGreaterThan(0);
+        },
+        { timeout: 10_000 }
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
