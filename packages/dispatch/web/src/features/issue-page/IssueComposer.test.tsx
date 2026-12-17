@@ -96,7 +96,7 @@ import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { FOOT_BOX_TEST_ID, FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { buildIssueTree, type TreeNode } from "./issue-tree";
-import type { OutlineWriter } from "./outline-writer";
+import type { OutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   ANSWER_PHRASES,

@@ -10,7 +10,8 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
-import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
+import { LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
+import type { HeldLanding } from "./outline-writer-context";
 import { scrollingAncestor } from "./scroll-box";
 
 /** The event the history's heading raises, bubbling, once a following of `/activity`

@@ -2,7 +2,8 @@ import { useMemo } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
 import type { TreeNode } from "./issue-tree";
-import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
+import { conversationItem } from "./outline-writer";
+import { type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import type { NodeType } from "./page-words";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";

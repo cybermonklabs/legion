@@ -49,7 +49,7 @@ import {
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
-import { useOutlineWriter } from "./outline-writer";
+import { useOutlineWriter } from "./outline-writer-context";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 

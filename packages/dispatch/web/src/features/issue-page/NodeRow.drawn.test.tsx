@@ -66,7 +66,8 @@ import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
-import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
+import { OutlineWriterProvider } from "./outline-writer";
+import { type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   type AuthorKind,

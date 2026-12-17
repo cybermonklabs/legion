@@ -43,8 +43,8 @@ import {
   type LandingSight,
   newOwnNode,
   readerWrote,
-  useOutlineWriter,
 } from "./outline-writer";
+import { useOutlineWriter } from "./outline-writer-context";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";

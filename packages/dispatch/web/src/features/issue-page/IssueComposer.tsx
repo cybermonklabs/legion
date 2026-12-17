@@ -33,14 +33,8 @@ import {
 } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import {
-  conversationItem,
-  type Landing,
-  type OutlineWriter,
-  replyItemOf,
-  statementTargetOf,
-  useOutlineWriter,
-} from "./outline-writer";
+import { conversationItem, replyItemOf, statementTargetOf } from "./outline-writer";
+import { type Landing, type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   BOX_PICKER_LINES,

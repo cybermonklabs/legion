@@ -33,7 +33,7 @@ import {
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
-import { useOutlineWriter } from "../outline-writer";
+import { useOutlineWriter } from "../outline-writer-context";
 import {
   type AuthorKind,
   authorKind,

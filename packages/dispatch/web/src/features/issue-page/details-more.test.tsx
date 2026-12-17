@@ -94,7 +94,8 @@ import {
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
-import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
+import { OutlineWriterProvider } from "./outline-writer";
+import { type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import { PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,

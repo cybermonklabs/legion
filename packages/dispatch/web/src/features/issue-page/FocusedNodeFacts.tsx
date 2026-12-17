@@ -51,7 +51,7 @@ import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
-import { useOutlineWriter } from "./outline-writer";
+import { useOutlineWriter } from "./outline-writer-context";
 import { PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,

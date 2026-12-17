@@ -44,7 +44,7 @@ import type {
 } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
-import { useOutlineWriter } from "./outline-writer";
+import { useOutlineWriter } from "./outline-writer-context";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";

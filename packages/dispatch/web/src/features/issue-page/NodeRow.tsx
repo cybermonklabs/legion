@@ -60,7 +60,8 @@ import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
-import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
+import { replyItemOf, takesAnswer } from "./outline-writer";
+import { type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import { freeze } from "./page-structure";
 import {
   ANSWER_LINES,

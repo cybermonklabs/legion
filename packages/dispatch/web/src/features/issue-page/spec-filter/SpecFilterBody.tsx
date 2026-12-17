@@ -71,7 +71,7 @@ import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
-import { useOutlineWriter } from "../outline-writer";
+import { useOutlineWriter } from "../outline-writer-context";
 import { editNote, noteAfterDraw, type OwnAct } from "../own-act";
 import { KEY_REPORTS } from "../page-structure";
 import {

@@ -26,12 +26,8 @@ import { IssueTree } from "./IssueTree";
 import { FOOT_BOX_TEST_ID } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NoTooltips } from "./NoTooltips";
-import {
-  type OutlineWriter,
-  OutlineWriterProvider,
-  type ReplyItem,
-  useOutlineWriter,
-} from "./outline-writer";
+import { OutlineWriterProvider } from "./outline-writer";
+import { type OutlineWriter, type ReplyItem, useOutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   COMPOSER_ANSWER_WORDS,
