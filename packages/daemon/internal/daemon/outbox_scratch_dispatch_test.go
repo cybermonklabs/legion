@@ -607,6 +607,9 @@ type scratchDispatch struct {
 	// github is the GitHub the server's App calls, empty for a server with no App
 	// (scratchDispatchOptions.github).
 	github string
+	// proofOrigins are the origins of the test's own proxies the server takes a DPoP proof for
+	// beside its own (acceptProofsAt).
+	proofOrigins []string
 }
 
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
@@ -911,6 +914,18 @@ func (d *scratchDispatch) stop() bool {
 		clean = false
 	}
 	return clean
+}
+
+// acceptProofsAt restarts the server taking a DPoP proof that names origin, a proxy of the test's
+// own in front of it, beside its own (DISPATCH_PROOF_ORIGINS): a daemon on dispatch_token_broker
+// signs each request for the URL it calls, the proxy's, which Dispatch otherwise refuses
+// (BROKER_TOKEN_PROOF_INVALID). The restart keeps the port and the database (start).
+func (d *scratchDispatch) acceptProofsAt(origin string) {
+	d.t.Helper()
+	d.proofOrigins = append(d.proofOrigins, origin)
+	d.env = append(d.env, "DISPATCH_PROOF_ORIGINS="+strings.Join(d.proofOrigins, ","))
+	d.stop()
+	d.start()
 }
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one

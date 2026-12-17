@@ -2839,6 +2839,11 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
+	// The boot's whoami and controller publication of a daemon on dispatch_token_broker, which every
+	// daemon that writes Dispatch is (servesBrokerDaemon).
+	if sharedScratchBroker().servesBrokerDaemon(w, r) {
+		return true
+	}
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
