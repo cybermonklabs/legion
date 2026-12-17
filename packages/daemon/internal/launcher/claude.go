@@ -651,8 +651,6 @@ func writeMarker(transcript string) error {
 	return marker.Close()
 }
 
-// writeRestored writes content to path whole: into a fresh file beside it, renamed over it, so a
-// restore cut short leaves the file as it was and never follows a link at path.
 // writeSavedLength writes length as transcript's claudelaunch.SavedLengthSuffix file: staged in a
 // file of its own in the transcript's directory, synced, and renamed over the one before, the
 // directory then synced, so a reader sees one whole file, the old or the new.
@@ -691,6 +689,8 @@ func writeSavedLength(transcript string, length claudelaunch.SavedLength) error 
 	return err
 }
 
+// writeRestored writes content to path whole: into a fresh file beside it, renamed over it, so a
+// restore cut short leaves the file as it was and never follows a link at path.
 func writeRestored(path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err

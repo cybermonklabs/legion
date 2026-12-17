@@ -135,9 +135,9 @@ func TestAnUnprovenHeldReportChangesNoDeliveryOrResume(t *testing.T) {
 				case "accept":
 					return bearerRequest(t, world.handler, http.MethodPost, path+"accept?write_receipt=required", map[string]any{"actor": actor})
 				case "recover", "recover without acceptance":
-					return bearerRequest(t, world.handler, http.MethodPost, path+"recover", map[string]any{"actor": actor})
+					return bearerRequest(t, world.handler, http.MethodPost, fmt.Sprintf("/api/v2/messages/%s/deliveries/1/recover", world.message.ID), map[string]any{"actor": actor})
 				case "written":
-					return bearerRequest(t, world.handler, http.MethodPost, path+"written", map[string]any{"actor": actor})
+					return bearerRequest(t, world.handler, http.MethodPost, fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID), map[string]any{"actor": actor})
 				case "reply landing", "follow_up chooses retry", "follow_up after reply":
 					query := ""
 					if decision != "reply landing" {

@@ -131,8 +131,9 @@ func claudeConfigDir(env []string) (string, error) {
 // only once that save covers it too: the saved length the launcher writes beside the file after
 // each commit (claudelaunch.SavedLengthSuffix) names the file's inode and reaches the row's end.
 // syncAll reads it after each fsync, and every saveGatePoll on the bridge's clock while a row its
-// fsync covered waits for it alone. A save that never commits leaves the row pending, never lost: its take's bound
-// (unreadBound) tells the client it cannot be told, and the settled line stays owed.
+// fsync covered waits for it alone. A save that never commits leaves the row pending, never lost:
+// its take's bound (unreadBound) tells the client it cannot be told, and the settled line stays
+// owed.
 type transcriptRows struct {
 	mu         sync.Mutex
 	loaded     bool
