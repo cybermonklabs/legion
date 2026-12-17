@@ -121,7 +121,7 @@ In production mode `W` is the historical warning seed build (`HISTORICAL_WARNING
 The families read the fixtures `W` seeds on a database that `P` then migrates (`ensureUpgradedFromWarning`), as `H` does in complete mode, and compare `W`'s answers with `P`'s where they compare them with `H`'s.
 What needs `B` keeps its complete-mode evidence and does not run at `P`:
 
-- the families `main-control` and `mixed-build`, which send each form to `B`, and `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`, whose one cross-build comparison is `B`-to-`H`;
+- the families `main-control`, its parts `main-control-r02-dgh`, `main-control-r02-pp` and `main-control-r02-put-on`, and `mixed-build`, which send each form to `B`, and `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`, whose one cross-build comparison is `B`-to-`H`;
 
 - in `keyed`, the in-flight cases, the SDK refused run and the `warning-key-finished` case of each entry `W` predates or ignores, which `B` seeds; in `keyed/legacy-refusal-replay`, the in-flight barrier `T2`; and the `B` side of each refused run;
 
@@ -231,11 +231,14 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
   The family `main-control` sends every registered entry's forms to `B` alone inside a whole-schema window and holds each to the tables its request may change and to rows of the request's own, a row that carries an identifier of the request or its answer, or one whose whole primary key, as `B`'s own catalog gives it, a row of the request's own holds as resource names, while `refusal-build` compares the values of those rows with `W`'s, column by column (`TestIdentifierMainControlFormsAreComparedInRefusalBuild` holds that every such form is compared).
+  One process cannot send them all inside a Job's limit, so `identifierMainControlParts` (`identifier_refusals_r4_e2e_test.go`) gives the entries `r02-delete-`, `r02-get-` and `r02-head-` to the family `main-control-r02-dgh`, `r02-patch-` and `r02-post-` to `main-control-r02-pp`, and `r02-put-` and `r03-` to `r99-` to `main-control-r02-put-on`, each in the shard of its name; the family `main-control` keeps every other entry.
   A resource name holding whitespace joins only where it is byte for byte a value the request sent in one of its route's identifier slots, its line ending included (`identifierSlotValues`).
   An `embedding_window_states` key joins by a kind its build's insert writes and an owner an own row holds or its build forms as `<kind>/<uuid>` from an own row's id (`identifierKeyHeld`).
   A `meaning_vectors_owner_repairs` row the request added, whose key is an identity of its own, joins where its `kind` and `owner_id` name an own row's post as the trigger names it, the same kind and `<kind>/<uuid>` owner an `embedding_window_states` key takes (`identifierOwnOwnerRepair`).
   A `text_trees` row the request added joins where its key and tree are the ones its build computes for a text an own row holds (`identifierOwnTextTree`).
   A `delivery_changes` row names no row, so it is judged on its own table: one insert for each change the session-group triggers log for the request's own rows, past the highest seq before the window (`identifierDeliveryChangesOwn`, `TestIdentifierOwnRowsJoinAsTheirWritersFormThem`).
+
+- `main-control-r02-dgh`, `main-control-r02-pp` and `main-control-r02-put-on`: the family of the same name each, the part of `main-control`'s entries named above.
 
 Before the first shard starts, choose the tested main every shard will use, `main`'s tip at that moment (`git ls-remote https://github.com/cybermonklabs/legion refs/heads/main`), and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
 The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the chosen main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
@@ -287,6 +290,9 @@ bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
   --input r03-on.tar.gz=<prefix>/r03-on.tar.gz#<generation>@<sha256> \
   --input r4-native.tar.gz=<prefix>/r4-native.tar.gz#<generation>@<sha256> \
   --input main-control.tar.gz=<prefix>/main-control.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-dgh.tar.gz=<prefix>/main-control-r02-dgh.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-pp.tar.gz=<prefix>/main-control-r02-pp.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-put-on.tar.gz=<prefix>/main-control-r02-put-on.tar.gz#<generation>@<sha256> \
   --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/union.log"
 ```

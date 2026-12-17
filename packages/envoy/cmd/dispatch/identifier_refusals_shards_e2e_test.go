@@ -114,6 +114,9 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "r03-on", entries: regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`), families: []string{"mixed-build", "keyed", "keyed/legacy-refusal-replay", "legacy", "whole-set", "structured-member", "stored-identifier", "free-text", "logs"}},
 	{shard: "r4-native", r4Groups: []string{"native", "target-read", "scalars", "listener-reason", "refusal", "claim-title"}},
 	{shard: "main-control", families: []string{"main-control"}, r4Groups: []string{"historical"}},
+	{shard: "main-control-r02-dgh", families: []string{"main-control-r02-dgh"}},
+	{shard: "main-control-r02-pp", families: []string{"main-control-r02-pp"}},
+	{shard: "main-control-r02-put-on", families: []string{"main-control-r02-put-on"}},
 }
 
 // identifierShards is the fixed list of shards, in the order of their rules;
