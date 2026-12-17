@@ -270,6 +270,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/asks/waiting-count": {target: "/api/v1/me/asks/waiting-count", statement: inboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {target: "/api/v1/me/asks/by-session", statement: inboxCountsStatement},
 	"GET /api/v1/me/answers":            {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/me/agreements":         {target: "/api/v1/me/agreements", statement: statementOf(`\bfrom\s+answer_agreements\s+g\b`)},
 	// Every credential this row's drive sends is a token, which names no verified browser
 	// principal, so the route refuses it before it reads anything of the account.
 	"GET /api/v1/me/github-account": {target: "/api/v1/me/github-account", status: http.StatusForbidden,
@@ -378,6 +379,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/yjs-state": {target: "/api/v1/artifacts/$spec/_test/yjs-state",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
