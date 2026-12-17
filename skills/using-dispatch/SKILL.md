@@ -91,7 +91,7 @@ CI, a runtime and another agent use their own wait protocols, not asks.
 A pending broker request already uses the broker's approval protocol.
 Do not create a duplicate Dispatch ask for it.
 
-A wait on another issue goes in a `blocked_by` link, which holds the dependent's start until that issue is `done`, or, in a Legion project that switched the merge rule on, until its work has merged.
+A wait on another issue goes in a `blocked_by` link, which holds the dependent's start until that issue is `done`.
 No agent removes a link to end the wait.
 For code the work builds on, a branch stacked on the other issue's unmerged branch can replace the link where your deployment's instructions allow it.
 Add a link with `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>`, and remove one with `dispatch issue blocker remove`.
