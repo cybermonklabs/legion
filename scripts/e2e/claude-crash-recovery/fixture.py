@@ -3392,12 +3392,17 @@ def stop_window(c):
 # in the 60.006 s gap of the head that adds a second 30 s; 1 s keeps the window clear of the
 # control's 3 s gap and of that head's 60 s.
 PASS_SLACK = 1.0
+# The measurement error of a gap between two handovers: both times are the at fields of the
+# bridge's own handover records, nanosecond RFC 3339 times of one clock, each taken as the bridge
+# writes its frame, so the gap can read short of the bound by a few milliseconds of that write.
+PASS_EPSILON = 0.010
 
 def undecided_pass(c):
     """undecided-pass: the earlier Send goes into the stdin of a Claude Code stopped with SIGSTOP, so it
     reports no state of it; a later Send 3 s after is answered undecided and saved, unwritten, until
     the earlier one's 30 s evidence bound, counted from its handover, ends; then it goes past it,
-    behind it in the stdin, within PASS_SLACK of that bound, and the earlier one is never handed over
+    behind it in the stdin, no earlier than that bound (less PASS_EPSILON, the measurement error)
+    and within PASS_SLACK after it, and the earlier one is never handed over
     again. Once Claude Code continues, the request that carries the later Send holds it once. Then
     the same under frame-bounds-one-second, whose 1 s bounds hand the later Send over below that
     window."""
@@ -3424,7 +3429,7 @@ def undecided_pass(c):
         require(later_first.get('code') == 'undecided', 'the later Send was not answered undecided while it waited: ' + repr(later_first))
         second = wait_for(lambda: journal_handover(c, later['uuid']), "the later Send's handover", 80)
         gap = instant(second['at']) - instant(first['at'])
-        require(gap >= 30 - PASS_SLACK, f'the later Send was handed over {gap:.3f} s after the earlier one, before its 30 s bound')
+        require(gap >= 30 - PASS_EPSILON, f'the later Send was handed over {gap:.3f} s after the earlier one, before its 30 s bound')
         require(gap <= 30 + PASS_SLACK, f'the later Send was handed over {gap:.3f} s after the earlier one, not within {PASS_SLACK} s of its 30 s bound')
         both = line + base64.b64decode(second['line'])
         stdin = wait_for(lambda: (lambda raw: raw if raw.endswith(both) else None)(peek_pipe(f'/proc/{c.native["pid"]}/fd/0')[0]),
