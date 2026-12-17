@@ -114,13 +114,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import {
-  asSession,
-  replyRowId,
-  seedAgentThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -176,6 +170,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
@@ -2802,6 +2797,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   };
   const alices = idsOf((row) => row.assignee === "alice");
 
+  // The drawer draws each thread whole, and the page marks one read once its newest reply has
+  // stood on screen for a second (`useMarkThreadRead`). A run slow enough to leave the threads
+  // there that long had read every one of them before Mark all read below, which is offered only
+  // while a thread is unread. The marks are held, so a slow run reaches Mark all read with the
+  // threads a fast one has; the marks are `inbox-read-state.e2e.ts`'s subject.
+  await holdReadMarks(page);
+
   // `i`, over the project List, and the dialog's own Escape.
   await openIssuesTab(page, "CORE", "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
@@ -2988,34 +2990,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
 
-  // Earlier keyboard and compose actions can legitimately consume the seeded reads. Arrange a
-  // fresh unread reply while the menu, not a thread reader, holds focus. Wait for the actual
-  // Mark all read state rather than assuming the old seed is still unread.
-  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
-  const thread = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows?.find(
-    (row) => replyRowId(row.thread_id) === comment.id
-  );
-  if (thread === undefined || comment.issueKey === undefined) {
-    throw new Error("the drawer fixture holds no comment thread for Mark all read");
-  }
+  // Mark all read, from the bar's More, while threads are unread. The drawer's bar is narrow, so
+  // More stays for View, and holds no Mark all read once nothing is left unread.
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
   const markAll = page
     .getByRole("menu", { name: "More" })
     .getByRole("menuitem", { exact: true, name: "Mark all read" });
   await more.click();
-  await createComment(
-    comment.issueKey,
-    { body: "A fresh reply for the drawer's Mark all read check.", reply_to: thread.thread_id },
-    asSession()
-  );
-  await expect
-    .poll(async () =>
-      ((await listMyReplies({ kind: ["reply"], state: "unread" })).rows ?? []).some(
-        (row) => row.thread_id === thread.thread_id
-      )
-    )
-    .toBe(true);
-  await expect(markAll).toBeVisible();
   await markAll.click();
   await more.click();
   await expect(page.getByRole("menu", { name: "More" })).toBeVisible();
@@ -3031,6 +3012,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
+  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
   const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
@@ -3105,6 +3087,13 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   );
   const size = page.viewportSize();
   await page.setViewportSize({ height: 900, width: 720 });
+  // The bar reads its own width with a ResizeObserver, so it lays itself out again a frame or
+  // more after the window changes, and until then its line holds what the old width put there.
+  // At 640 px or wider View stands in the line.
+  await expect(
+    control(controlRow(peek), CONTROL.displayMenu),
+    "View in the bar's line"
+  ).toBeVisible();
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -3127,6 +3116,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(sections, "the switch is drawn in Done").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
+  // Narrower than 640 px again, so View is back in More once the bar has laid itself out.
+  await expect(control(controlRow(peek), CONTROL.displayMenu), "View in More").toHaveCount(0);
   await expect(doneControl(peek), "the drawer left Done").toHaveAttribute("aria-pressed", "true");
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -5743,10 +5734,12 @@ test("a Move with only closed issues marked keeps no press live: a live update t
       throw new Error("the seed holds four projects");
 
     // The control: a Move every write of which is refused. The action is answered and lets its
-    // controls go, and Move stays held with no epic staged.
+    // controls go, and Move stays held with no epic staged. Routed before the List loads: a route
+    // first added to a page already loaded can miss the writes Enter sends straight after it
+    // (docs/testing/a-dispatch-browser-row.md).
+    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/Retry each failed change/).first()).toBeVisible();
     await expect(
@@ -7739,7 +7732,7 @@ test("with the agent list refilling from the start, the project List still says 
 // moves after the landing does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
+// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
   page,
 }) => {
@@ -7753,6 +7746,8 @@ test("after Take out of epic with the rows marked last far above the view lands,
   }
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
+  // The watch of the page's requests, which says when nothing the press starts is out.
+  const traffic = watchApiRequests(page);
   await page.goto(`/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`);
   await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
   // The box's top 60 px below the window's top, scrolled to its own top, where it draws the first rows.
@@ -7830,11 +7825,31 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
-  // A second after the bar has gone, past the foot's pass and the box's next measure, so the page's
-  // record holds every frame the box could still move in after the landing.
-  await page.waitForTimeout(1000);
-  // One read is the answer: the bar has gone a second ago and nothing the press started is out, so
-  // the record's first and last frames after the landing are final.
+  // Then the record is read until nothing the press started is out, it holds the landing, and its
+  // last frame is the same two frames on: past the foot's pass and the box's next measure, so the
+  // page's record holds every frame the box could still move in after the landing.
+  const lastFrame = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __afterLanding?: { last: number[] | null } };
+      return JSON.stringify(w.__afterLanding?.last ?? null);
+    });
+  await expect
+    .poll(
+      async () => {
+        if (!traffic.quietFor(0)) return false;
+        const last = await lastFrame();
+        if (last === "null") return false;
+        await nextFrames(page);
+        return traffic.quietFor(0) && (await lastFrame()) === last;
+      },
+      {
+        message:
+          "the focus never stood on a checkbox of the table once the bar had gone, or the box never stood still after it",
+      }
+    )
+    .toBe(true);
+  // One read is the answer: nothing the press started is out and the box has stood still since
+  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -7848,7 +7863,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
   const text =
     seen.first === null
       ? "the focus never stood on a checkbox of the table once the bar had gone"
-      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, a second later at ` +
+      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, once still at ` +
         `${Math.round(topNow)} to ${Math.round(bottomNow)}, and the landed checkbox moved ${Math.round(markNow - markAt)} px`;
   expect(seen.first, text).not.toBeNull();
   expect(

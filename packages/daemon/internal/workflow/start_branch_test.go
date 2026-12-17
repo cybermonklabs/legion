@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,13 +45,21 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskWaiting})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, id := range []string{"a", "b"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, issue.Key, 1, id); err != nil {
+			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), issue.Key, 1, id)); err != nil {
 				return err
 			}
-			if err := record.NewStore().MoveTask(t.Context(), tx, issue.Key, 1, id, stepPlace(1), record.TaskRunning); err != nil {
+			records := record.NewStore()
+			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, issue.Key, 1, id), stepPlace(1), record.TaskRunning); err != nil {
 				return err
 			}
 		}
+		return nil
+	})
+	standAsRows(t, pool, issue.Key)
+	// Each task's step started, and its start wrote the run its worker runs (startStep).
+	seedRun(t, pool, issue.Key, 1, "a", 1, agentClaim(t, issue.Key, "implementer"), true)
+	seedRun(t, pool, issue.Key, 1, "b", 1, agentClaim(t, issue.Key, "reviewer"), true)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, tc := range []struct {
 			role  claim.Role
 			phase phase.Phase
@@ -68,11 +77,13 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 	})
 }
 
+// A start of an issue with no plan rows names no branch: the issue stands at admitted, as a
+// generation with no plan rows and no task started does (seedAt).
 func TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := branchStartIssue()
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, phase.Admitted)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: "Continue.", Generation: 1, Phase: phase.Implementing}
 		if got := startRowOf(t, tx, issue.Key, start).Branch; got != "" {
@@ -92,7 +103,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, id := range []string{"a", "b"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, issue.Key, 1, id); err != nil {
+			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), issue.Key, 1, id)); err != nil {
 				return err
 			}
 		}
@@ -108,7 +119,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "resume", "relaunch", "silence repair", "claim ready", "news only"} {
+	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "hand-on", "resume", "relaunch", "silence repair", "claim ready", "news only", "task joined"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -119,13 +130,16 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			if kind == "transition" {
 				at, position = phase.Implementing, 1
 			}
+			if kind == "task joined" {
+				position = 1
+			}
 			if kind == "move back" {
 				role = claim.RoleImplementer
 			}
 			issue := stepRootOf(t, pool, key, at)
 			seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
 			steps, agents := []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}
-			if kind == "first start" {
+			if kind == "first start" || kind == "task joined" {
 				steps, agents = []string{"reviewer"}, []claim.Agent{"reviewer"}
 			}
 			seedTasks(t, pool, key, 1,
@@ -134,7 +148,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			records := record.NewStore()
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				for _, id := range []string{"a", "b"} {
-					if _, err := records.AssignTaskBranch(t.Context(), tx, key, 1, id); err != nil {
+					if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, 1, id)); err != nil {
 						return err
 					}
 					if id == "b" && kind == "first start" {
@@ -144,14 +158,24 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					if id == "a" {
 						place = stepPlace(1)
 					}
-					if err := records.MoveTask(t.Context(), tx, key, 1, id, place, record.TaskRunning); err != nil {
+					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, id), place, record.TaskRunning); err != nil {
 						return err
 					}
 				}
+				if kind == "hand-on" {
+					since := stepClock.Add(-time.Hour)
+					return records.SetStepWait(t.Context(), tx, key, 1, "b", record.StepWaitAgent, &since)
+				}
 				return nil
 			})
+			standAsRows(t, pool, key)
+			if kind == "claim ready" || kind == "relaunch" {
+				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: position},
+					wakeTokenOf(t, key, role), record.RunEntry{Entry: 1}, stepClock, true)
+			}
 			switch kind {
 			case "transition":
+				seedTaskPRs(t, pool, key, "b")
 				taskMoves(t, pool, engine, key, "b", TriggerImplementationReady, "")
 			case "move back":
 				taskMoves(t, pool, engine, key, "b", TriggerReviewRejected, "The review requests changes.")
@@ -167,21 +191,30 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					intake.ClaimReady{Issue: key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatal(err)
 				}
+			case "task joined":
+				// The join of b ended: b's step, at its first place, waited for it. The end names the
+				// attempt, branch and needs that wait recorded, and is applied raw (joinEnds), so no
+				// other end of the join starts the step.
+				joinWaits(t, pool, key, 1, "b")
+				joinEnds(t, pool, engine, key, "b")
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {
 					case "first start":
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
+					case "hand-on":
+						// Name the issue for settlement to hand the free reviewer to b.
+						return engine.store.DeleteHandover(ctx, tx, key)
 					case "restart", "retry":
-						return engine.restart(ctx, tx, s, role, func(at Standing) string {
+						return engine.restart(ctx, tx, s, role, taskPull{}, func(at Standing) string {
 							return resumeText(s.issue, at)
 						}, kind == "retry")
 					case "resume":
-						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.PhaseRow{})
+						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.Run{})
 						return err
 					case "silence repair":
 						return engine.repairSilence(ctx, tx, s, issue, record.RoleRun{Claim: &record.RoleClaim{}},
-							record.PhaseRow{Issue: key, Role: role}, intake.WorkerSilent{Issue: key, Role: role, LastStep: stepClock}, stepClock)
+							record.Run{}, intake.WorkerSilent{Issue: key, Role: role, LastStep: stepClock}, stepClock)
 					case "news only":
 						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true}
 						row, err := StartRow(ctx, tx, records, key, start, stepClock)
@@ -192,6 +225,10 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					}
 					return nil
 				})
+			}
+			if kind == "first start" {
+				// The first start of b queued its join and started nothing: b's start is the one its join's end makes.
+				joinEnds(t, pool, engine, key, "b")
 			}
 			for _, got := range superviseRowsOf(t, pool, key, "start") {
 				if got.Role != role {

@@ -13,15 +13,19 @@
 # pinned Bun. Options:
 #   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command), as
-#                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#                         test`: Bun gives the flags to the script's last command)
+#   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
+#                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
+#                         with the command's environment; the test fails with the check's status
+#                         when the check fails, and the check never runs after a failed command.
+#                         Takes --junit
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
 #   --output-file PATH    keep this file, relative to the command's directory, in Bazel's
 #                         $TEST_UNDECLARED_OUTPUTS_DIR after the command, pass or fail; repeatable
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
-#                         .bazelrc runfile links to
+#                         .bazelversion runfile links to
 #   --git-index           make the copy a git repository whose index holds each copied file that
 #                         the checkout's own index holds: for tests that ask git which files the
 #                         checkout tracks (`git ls-files`), where a copy is no repository
@@ -29,8 +33,16 @@
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
 #                         inside the repository's root, which a store outside the copy is not
+#   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
+#                         files are each at their path from the root: copy them onto the copy's
+#                         root, in place of the directory itself, before the install and
+#                         $BUN_RUNNER_BEFORE; repeatable. A browser spec group's inputs
+#                         (packages/dispatch/e2e/import-closure.bzl) are such a directory
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
+# BUN_RUNNER_RUNFILE_ONLY_<name> names a declared rlocationpath consumed from TEST_SRCDIR,
+# not the copy. Its _main path is omitted from the copy unless it collides with checkout source,
+# in which case the runner refuses the action.
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
@@ -38,14 +50,21 @@ deps_manifest=$2
 directory=$3
 shift 3
 junit=false
+check=
 tmpdir_left_empty=false
 checkout=false
 git_index=false
 store_in_copy=false
 output_files=()
+overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
+    --check)
+      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --check needs a runfiles path" >&2; exit 2; }
+      shift
+      check=$TEST_SRCDIR/$1
+      ;;
     --tmpdir-left-empty) tmpdir_left_empty=true ;;
     --output-file)
       [ "$#" -gt 1 ] || { echo "runner.sh: --output-file needs a path" >&2; exit 2; }
@@ -59,25 +78,84 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     --checkout) checkout=true ;;
     --git-index) git_index=true ;;
     --store-in-copy) store_in_copy=true ;;
+    --overlay)
+      [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
+      shift
+      relative=${1#_main/}
+      if [[ "$1" != _main/* || -z "$relative" || "/$relative/" = */../* || "/$relative/" = */./* ]]; then
+        printf 'runner.sh: --overlay needs a runfiles path under _main/ with no . or .. component: %s\n' "$1" >&2
+        exit 2
+      fi
+      [ -d "$TEST_SRCDIR/$1" ] || { echo "runner.sh: --overlay $1 is no directory of the runfiles" >&2; exit 2; }
+      overlays+=("$relative")
+      ;;
     *) echo "runner.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
+if [ -n "$check" ] && [ "$junit" != true ]; then
+  echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
+  exit 2
+fi
 shift
+
+checkout_root() {
+  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
+  local pins
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+  dirname "$pins"
+}
 
 if [ "$checkout" = true ]; then
   [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
-  ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
+  ws=$(checkout_root)
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
-  cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  # These declared executable runfiles are read through TEST_SRCDIR, not from the checkout.
+  # Copying them into the synthetic Git tree makes every tree_key hash their large contents.
+  # Refuse a source collision instead of concealing a checkout file from the copied tree.
+  excludes=()
+  runfile_only=()
+  while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
+  for name in "${runfile_only[@]}"; do
+    value=${!name:-}
+    case "$value" in
+      _main/*)
+        relative=${value#_main/}
+        if [[ -z "$relative" || "/$relative/" = */../* || "/$relative/" = */./* ]]; then
+          echo "runner.sh: invalid $name runfile path: $value" >&2
+          exit 2
+        fi
+        source_root=$(checkout_root)
+        if [ -e "$source_root/$relative" ] || [ -L "$source_root/$relative" ] ||
+          [ -n "$(git -C "$source_root" ls-files -- "$relative")" ]; then
+          echo "runner.sh: $name collides with checkout path $relative" >&2
+          exit 2
+        fi
+        excludes+=("--exclude=./$relative")
+        ;;
+    esac
+  done
+  for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  if [ "${#excludes[@]}" = 0 ]; then
+    cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  else
+    tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
+      tar -C "$ws" -xf -
+  fi
+  # A build output is read-only: the copies take default modes, and -f replaces a read-only file
+  # the copy holds already, so the steps after this one can write beside them.
+  for relative in "${overlays[@]}"; do
+    cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
+  done
 fi
 
 if [ "$git_index" = true ]; then
-  # The checkout is where the .bazelrc runfile links to; its index is read, never written.
-  tracked_by=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  # The checkout is where the .bazelversion runfile links to; its index is read, never written.
+  tracked_by=$(checkout_root)
   git -C "$ws" init -q
   git -C "$tracked_by" ls-files -z |
     (cd "$ws" && while IFS= read -r -d '' path; do
@@ -162,6 +240,13 @@ fi
 cd "$ws/$directory"
 status=0
 "${command[@]}" || status=$?
+
+if [ "$status" -eq 0 ] && [ -n "$check" ]; then
+  "$check" "$XML_OUTPUT_FILE" || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "runner.sh: the command passed, and its check $check failed (status $status) over $XML_OUTPUT_FILE" >&2
+  fi
+fi
 
 for output_file in "${output_files[@]}"; do
   if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then

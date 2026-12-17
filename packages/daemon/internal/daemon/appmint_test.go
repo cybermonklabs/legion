@@ -96,6 +96,16 @@ func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Re
 		t.Fatal(err)
 	}
 	privatePEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	return appTokensFor(t, config.GitHubApps{
+		Implement: config.GitHubApp{AppID: "1", PrivateKey: privatePEM},
+		Review:    config.GitHubApp{AppID: "2", PrivateKey: privatePEM},
+	}, discover, answer)
+}
+
+// appTokensFor is appTokensWith's manager over the github_apps block apps, whose keys the
+// stand-in takes whatever they are, as it reads no signature.
+func appTokensFor(t *testing.T, apps config.GitHubApps, discover func(w http.ResponseWriter, r *http.Request, app string, n int), answer func(w http.ResponseWriter, r *http.Request) bool) (*appauth.Manager, *gitHubStandIn) {
+	t.Helper()
 	standIn := &gitHubStandIn{discoveries: map[string]int{}}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if answer != nil && answer(w, r) {
@@ -133,10 +143,7 @@ func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Re
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	return appauth.New(config.GitHubApps{
-		Implement: config.GitHubApp{AppID: "1", PrivateKey: privatePEM},
-		Review:    config.GitHubApp{AppID: "2", PrivateKey: privatePEM},
-	}, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client()}), standIn
+	return appauth.New(apps, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client()}), standIn
 }
 
 // quickAppMints are the start's App-call bounds shortened for a test: a 500 ms attempt and three
@@ -286,6 +293,111 @@ func TestABootRefusesADefinitiveGitHubAnswerAtOnce(t *testing.T) {
 	}
 	if got := standIn.Discoveries(); !maps.Equal(got, map[string]int{"1": 1}) {
 		t.Errorf("installation discoveries by App = %v, want the implement App's one: a 401 is not asked again", got)
+	}
+}
+
+// reviewSet is the review role's approved permission set, which the review role's every lease
+// asks of an installation that grants it all.
+var reviewSet = map[string]string{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write",
+	"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"}
+
+// githubAppsOf is the github_apps block block as config.Load reads it from a file that holds it
+// beside the keys every file names, with KEY in the block standing for a file holding a key the
+// stand-in GitHub takes.
+func githubAppsOf(t *testing.T, block string) config.GitHubApps {
+	t.Helper()
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile, token, path := filepath.Join(dir, "key.pem"), filepath.Join(dir, "dispatch-token"), filepath.Join(dir, "legion.yaml")
+	for file, text := range map[string]string{
+		keyFile: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+		token:   "dispatch-token\n",
+		path: "project: DEMO\nstate_dir: " + filepath.Join(dir, "state") + "\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n" +
+			"dispatch_url: http://127.0.0.1:8080\ndispatch_token_file: " + token + "\nprojects:\n  DEMO: {}\nnats_urls: [nats://127.0.0.1:4222]\n" +
+			strings.ReplaceAll(block, "KEY", keyFile),
+	} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("load the github_apps block: %v", err)
+	}
+	return cfg.GitHubApps
+}
+
+// bootAndMintTheReviewSet is TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting's whole
+// boot. A file that turns github_apps.one_app_for_both_roles on and leaves the review role out
+// boots on that one App: the boot reads the App's installations once, its boot line says that one
+// App works both roles of the project, and the review role's lease is that App's installation
+// token holding the review role's set. Today's file, two Apps, boots as it always did: each App's
+// installations read once, the boot line saying two Apps, and the review role's lease the review
+// App's.
+func bootAndMintTheReviewSet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block       string
+		oneApp      bool
+		discoveries map[string]int
+		reviewApp   string
+	}{
+		"today's file, two Apps": {
+			block:       "github_apps:\n  implement:\n    app_id: \"1\"\n    private_key_command: cat KEY\n  review:\n    app_id: \"2\"\n    private_key_command: cat KEY\n",
+			discoveries: map[string]int{"1": 1, "2": 1}, reviewApp: "2",
+		},
+		"one App, the review role left out": {
+			block:  "github_apps:\n  one_app_for_both_roles: true\n  implement:\n    app_id: \"5341240\"\n    private_key_command: cat KEY\n",
+			oneApp: true, discoveries: map[string]int{"5341240": 1}, reviewApp: "5341240",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var issuers []string
+			var asked []map[string]string
+			cfg := workflowConfig(t, workflowNATS(t))
+			cfg.GitHubApps = githubAppsOf(t, tc.block)
+			tokens, standIn := appTokensFor(t, cfg.GitHubApps, discoveredOnAcme, func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+					permissions := exchangeBody(t, r)
+					mu.Lock()
+					issuers, asked = append(issuers, jwtIssuer(t, r)), append(asked, permissions)
+					mu.Unlock()
+					mintedToken(w, "installation-token", permissions)
+				case strings.HasPrefix(r.URL.Path, "/app/installations/"):
+					fmt.Fprint(w, `{"id":77,"permissions":{"actions":"write","attestations":"read","checks":"write","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"write","statuses":"write","workflows":"write"}}`)
+				default:
+					return false
+				}
+				return true
+			})
+			var logged syncBuffer
+			if err := bootsOn(t, cfg, tokens, quickAppMints(), 60*time.Second, slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
+				t.Fatalf("boot = %v, want the daemon up", err)
+			}
+			if got := standIn.Discoveries(); !maps.Equal(got, tc.discoveries) {
+				t.Errorf("installation discoveries by App = %v, want %v", got, tc.discoveries)
+			}
+			if record := bootLine(t, logged.String()); record["project"] != cfg.Project || record["one_app_for_both_roles"] != tc.oneApp {
+				t.Errorf("the boot line = %v, want project %s and one_app_for_both_roles %t", record, cfg.Project, tc.oneApp)
+			}
+			if _, err := tokens.Token(context.Background(), appauth.Review, "acme"); err != nil {
+				t.Fatalf("mint the review role's lease on acme: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			minted := false
+			for i, issuer := range issuers {
+				minted = minted || issuer == tc.reviewApp && maps.Equal(asked[i], reviewSet)
+			}
+			if !minted {
+				t.Errorf("GitHub minted for Apps %q asking %v, want a mint by App %s asking the review role's set %v", issuers, asked, tc.reviewApp, reviewSet)
+			}
+		})
 	}
 }
 

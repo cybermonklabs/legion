@@ -10,7 +10,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -41,6 +40,7 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
@@ -917,6 +917,7 @@ export function NodeOptions({
             <span className="min-w-0 break-words">
               <span {...authorText}>
                 <MarkdownBody
+                  taskComments={WHOLE_TEXT}
                   markdown={option.label}
                   source={node.source}
                   surface="ask-option-text"
@@ -930,6 +931,7 @@ export function NodeOptions({
                   <span {...pageChrome}> — </span>
                   <span {...authorText}>
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={option.description}
                       source={node.source}
                       surface="ask-option-text"
@@ -1186,6 +1188,7 @@ function AnswerChoices({
           {...authorText}
         >
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={option}
             source={source}
             surface="answers-chosen-options"
@@ -1352,7 +1355,7 @@ function NodeReference({
       ? undefined
       : address,
     undefined,
-    { issue, surface: "node-row-chip" }
+    { issue, surface: "node-row-chip", taskComments: WHOLE_TEXT }
   );
   // Named only where the projection wrote its target's name in place of the address, which a
   // chip never draws (`MarkdownHeadline.named`).

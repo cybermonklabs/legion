@@ -96,10 +96,12 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
 // set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
-// was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
-// on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
-// Dispatch call is a test failure: a read-back fails t (IssueEvent), and every other call panics
-// on the embedded nil Client.
+// was fenced on, in the same order. Each issue stands at a last_seq (standsAt; the issues these
+// tests write start where statusWritesAtTheirReadings places them), the sequence a read answers,
+// and a write fenced on any other sequence is refused ISSUE_CHANGED and keeps none of it, as
+// Dispatch does. An issue placed nowhere is one Dispatch does not have. Any other Dispatch call is
+// a test failure: a read-back fails t (IssueEvent), and every other call panics on the embedded
+// nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu        sync.Mutex
@@ -113,6 +115,12 @@ func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json
 	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
+// statusWritesAtTheirReadings is the Dispatch every controller daemon of these tests starts with:
+// LEGSMOKE-3 at last_seq 5 and DEMO-1 at last_seq 3, the sequences the operator read each at.
+func statusWritesAtTheirReadings(t testing.TB) *statusWrites {
+	return &statusWrites{t: t, lastSeq: map[string]int64{"LEGSMOKE-3": 5, "DEMO-1": 3}}
+}
+
 // standsAt has Dispatch hold issue at lastSeq from here on.
 func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
@@ -123,10 +131,20 @@ func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.lastSeq[issue] = lastSeq
 }
 
-func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if at, ok := s.lastSeq[reading.Key]; ok && reading.LastSeq != at {
+	at, ok := s.lastSeq[key]
+	if !ok {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
+	}
+	return dispatch.Issue{Key: key, LastSeq: at}, nil
+}
+
+func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at := s.lastSeq[reading.Key]; reading.LastSeq != at {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
 	}
 	s.writes = append(s.writes, reading.Key+"="+status)
@@ -284,7 +302,7 @@ func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (super
 // and Dispatch, on a loopback port, with every request that reached it recorded.
 func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
 	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
+	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: statusWritesAtTheirReadings(t)}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -706,10 +724,10 @@ func modeOf(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// The repositories block is read before anything mints a capability: GET /legion/v1/state, then
-// the one call that mints it, POST /legion/v1/controller/secret with the operator token as a
-// bearer and the contract the probe held the plugin to as the body, then the github-credential
-// fetch.
+// The repositories block is read before anything mints a capability: GET /legion/v1/state with the
+// operator token as a bearer, which every state read presents (contract entry 20261130025255), then the
+// one call that mints it, POST /legion/v1/controller/secret with the same bearer and the contract
+// the probe held the plugin to as the body, then the github-credential fetch.
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
@@ -722,8 +740,8 @@ func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 		t.Fatalf("%d requests reached the daemon, want the state read, the secret request, and the github-credential fetch", len(requests))
 	}
 	state := requests[0]
-	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "" || state.status != http.StatusOK {
-		t.Fatalf("state request = %s %s auth %q → %d, want an unauthenticated GET", state.method, state.path, state.authorization, state.status)
+	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "Bearer "+controllerOperatorToken || state.status != http.StatusOK {
+		t.Fatalf("state request = %s %s auth %q → %d, want a GET with the operator bearer", state.method, state.path, state.authorization, state.status)
 	}
 	got := requests[1]
 	if got.method != http.MethodPost || got.path != "/legion/v1/controller/secret" ||
@@ -777,7 +795,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
-	t.Setenv(ghconfig.SessionRESTBudgetVariable, "731")
 	baseline := map[string]string{}
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
@@ -806,11 +823,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 
 	env := c.env()
-	for kind, environment := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": env} {
-		if value, set := environment[ghconfig.SessionRESTBudgetVariable]; set {
-			t.Errorf("the %s inherits %s=%q, want it unset so legion gh uses the built-in default", kind, ghconfig.SessionRESTBudgetVariable, value)
-		}
-	}
 	added := map[string]string{}
 	for name, value := range env {
 		if old, ok := baseline[name]; !ok || old != value {
@@ -1404,18 +1416,21 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 	}
 }
 
-// A 403 names the URL and the one cause the route has: every Go daemon serves it, since none boots
-// without operator_token_file. Nothing is written and nothing launched.
+// A wrong operator token is refused at the first request it reaches, the state read that comes
+// before the mint: a 403 that names the URL and the credential the state read takes, since every
+// state read presents one (contract entry 20261130025255). Nothing is minted, written or launched.
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
 	code, _, errb := c.run()
-	want := d.url + "/legion/v1/controller/secret: the daemon answered 403 Forbidden: Invalid operator token — the operator token does not match the daemon's operator_token_file\n"
+	want := d.url + "/legion/v1/state: the daemon answered 403: {\"error\":\"Invalid state read credential: present the operator's bearer, the daemon's read-only bearer (state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim\"}" +
+		" — the operator token does not match the daemon's operator_token_file\n"
 	if code != 1 || !strings.HasSuffix(errb, want) {
 		t.Fatalf("legion controller start = %d, stderr %q; want 1 and a refusal ending %q", code, errb, want)
 	}
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
+	c.wantNoMintRequest()
 }
 
 // A daemon from before contract 12 decodes the secret request strictly into an empty body, so it

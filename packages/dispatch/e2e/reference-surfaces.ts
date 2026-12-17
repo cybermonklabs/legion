@@ -20,6 +20,7 @@ import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { answerEntries, inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { clickWithRendererDiagnosis } from "./settled";
@@ -443,33 +444,6 @@ export async function expectIssueReference(reference: Locator, issue: NamedIssue
     });
 }
 
-/** The reference each element in scope matching `selector` names, in the order they are drawn:
- *  a Dispatch picture's `data-dispatch-picture`, a missing target's `data-dispatch-missing`,
- *  any other's `data-dispatch-ref`. */
-export function referenceTargetsIn(scope: Locator, selector: string): Promise<string[]> {
-  return scope
-    .locator(selector)
-    .evaluateAll((elements) =>
-      elements.map(
-        (element) =>
-          element.getAttribute("data-dispatch-picture") ??
-          element.getAttribute("data-dispatch-missing") ??
-          element.getAttribute("data-dispatch-ref") ??
-          ""
-      )
-    );
-}
-
-/** The `data-dispatch-href` of every title a document editor draws in scope, in the order it
- *  draws them (`@legion/proof-editor`'s reference decorations). */
-export function editorTitlesIn(scope: Locator): Promise<string[]> {
-  return scope
-    .locator("a.dispatch-reference")
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("data-dispatch-href") ?? "")
-    );
-}
-
 /** A margin thread's collapsed card: the toggle holding its one-line preview. On the phone
  *  layout the margin is a bottom sheet, which this opens first. */
 export async function collapsedMarginThread(
@@ -516,6 +490,11 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
   await expect(thread).toHaveCount(0);
 }
 
+/** The inert one-line preview of an answered ask's question inside its row of Done
+ *  (`inboxRow`): in the row's head from 768 px, in the row's text under it on a phone. */
+export const ANSWER_PREVIEW =
+  "[data-inbox-row-head] [data-markdown-preview], [data-inbox-row-text] [data-markdown-preview]";
+
 /**
  * The one-line preview a reader still meets: an answered ask's question on its row of Done, the
  * Inbox's view of what the reader answered (`AnsweredShortRow` in `web/src/features/inbox/
@@ -529,11 +508,7 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
  * read.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
-  return inboxRow(page, askId)
-    .locator(
-      "[data-inbox-row-head] [data-markdown-preview], [data-inbox-row-text] [data-markdown-preview]"
-    )
-    .first();
+  return inboxRow(page, askId).locator(ANSWER_PREVIEW).first();
 }
 
 /** A reply's preview, in the record of the answered ask `askId` that its opened pane holds
@@ -547,7 +522,7 @@ export function answeredReplyPreview(page: Page, askId: string): Locator {
  *  (`e2e/inbox-pane.ts`). The drawer opens over another page, so this navigates to one. */
 export async function openInboxReplies(page: Page): Promise<void> {
   await openAgents(page);
-  await page.keyboard.press("i");
+  await pressOnceTheShellListens(page, "i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }
 

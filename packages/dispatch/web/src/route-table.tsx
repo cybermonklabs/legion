@@ -32,6 +32,8 @@ type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
  * no loader and a loader for any other key.
  */
 export const ROUTE_LOADERS = {
+  "unsent-edits": () =>
+    import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
   broadcasts: () =>
     import("./features/agents/BroadcastsPage").then((module) => module.BroadcastsPage),

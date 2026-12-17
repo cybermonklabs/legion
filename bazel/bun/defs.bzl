@@ -1,23 +1,30 @@
-"""The Bun test macros.
+"""The Bun test macros, and the Bun build rule.
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
   where bazel/test-inventory.sh finds them.
-  The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results.
+  The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
+  check (an executable given as `check`) runs over that report once the run has passed.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
+bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
+  output is that directory, so the targets that read it hold its bytes and the remote cache holds
+  the build.
 
-Both run bazel/bun/runner.sh, which copies the files the target declares into $TEST_TMPDIR and
-runs there, so a file the target does not declare is missing when it runs. Every target holds the
-pinned Bun, .bun-version and //:bazel_pins; a target with the install (install = True, the
-default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
-manifests, patches/ and .bun-version), so a change to any of them reaches it.
+The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
+Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
+also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
+run through //bazel/sh:deadline.sh. A target that names tools (bazel/tools/defs.bzl's TOOLS) runs
+the runner under //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets
+its variables to absolute paths before the runner copies anything. bun_build uses
+bazel/bun/build.sh and the declared @bun_checkout//:install archive to publish the install into
+its build copy.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _PINS = [
     "@bun//:bun",
@@ -57,10 +64,14 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, overlay = None, tools = [], **kwargs):
     options = []
     if junit:
         options.append("--junit")
+    if check:
+        if not junit:
+            fail("%s: a check reads the run's JUnit report, which only bun_test writes" % name)
+        options += ["--check", "$(rlocationpath %s)" % check]
     if tmpdir_left_empty:
         options.append("--tmpdir-left-empty")
     if checkout:
@@ -73,6 +84,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if not install:
             fail("%s: store_in_copy places the install's store, so it takes install = True" % name)
         options.append("--store-in-copy")
+    if overlay:
+        if checkout:
+            fail("%s: an overlay is copied onto the copy's root, and a run in the checkout has no copy" % name)
+        options += ["--overlay", "$(rlocationpath %s)" % overlay]
     for path in output_files:
         # As in bazel/sh/defs.bzl, quote one word for Bazel's tokenizing of args.
         # These paths are literal: escape $ against Make-variable expansion too.
@@ -82,16 +97,20 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # Bazel expands Make variables in env: each $ of the script is written $$ for it.
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
     tags = test_tags(list(tags or []))
+
+    # bazel/test-inventory.sh and .github/scripts/graph_inputs.py select every Bun test target by
+    # this tag, whatever runs first: the runner, deadline.sh before it, or with-tools.sh.
+    tags.append("bun-runner")
     if not install:
-        # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
-        # every Bun target but these.
+        # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
+        # but these.
         tags.append("bun-no-install")
-    sh_test(
+    runner = dict(
         name = name,
-        srcs = ["//bazel/bun:runner.sh"],
+        deadline = deadline,
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
-        data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
+        data = {label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else []) + ([overlay] if overlay else [])}.keys(),
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:package.json)" if install else "-",
@@ -99,9 +118,16 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             (directory if directory != None else native.package_name()) or ".",
         ] + options + ["--"] + command,
         env = env,
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), tags),
         tags = tags,
         **kwargs
     )
+    if tools:
+        # with-tools.sh resolves each tool's runfiles to an absolute path and execs the runner
+        # with these args, so the copy the runner makes reads the declared binaries.
+        with_tools_test(test = "//bazel/bun:runner.sh", tools = tools, **runner)
+    else:
+        deadline_test(src = "//bazel/bun:runner.sh", **runner)
 
 def bun_test(
         name,
@@ -118,7 +144,10 @@ def bun_test(
         store_in_copy = False,
         env = None,
         tags = None,
+        deadline = None,
         output_files = [],
+        check = None,
+        tools = [],
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -143,14 +172,20 @@ def bun_test(
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
       tags: Bazel's tags.
+      deadline: the hard outer deadline of the run, in whole seconds.
       output_files: files relative to the command's directory to keep in Bazel's undeclared
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
         with no .. component. A missing, unreadable or uncopied file fails an otherwise
         successful command; a command's own nonzero status is preserved. Empty keeps no files.
+      check: the label of an executable the runner runs once the run has passed, over its JUnit
+        report: `<check> $XML_OUTPUT_FILE`, from the run's directory with its environment. The test
+        fails with the check's status when the check fails. The check joins data.
+      tools: names of bazel/tools/defs.bzl's TOOLS the tests run (a binary they read from a
+        variable or PATH): each is a declared input, which with-tools.sh resolves before the run.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, tools = tools, **kwargs)
 
 def bun_script_test(
         name,
@@ -163,6 +198,9 @@ def bun_script_test(
         before = None,
         env = None,
         tags = None,
+        deadline = None,
+        overlay = None,
+        tools = [],
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -179,10 +217,71 @@ def bun_script_test(
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
       tags: Bazel's tags.
+      deadline: the hard outer deadline of the step, in whole seconds.
+      overlay: the label of a directory whose files are each at their path from the root (a
+        browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
+        copy's root in place of the directory itself; it joins data.
+      tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
+
+def _bun_build_impl(ctx):
+    directory = ctx.attr.directory or ctx.label.package
+    sources = {}
+    for file in ctx.files.srcs + ctx.files._install_inputs:
+        if not file.is_source:
+            fail("%s: %s is built by another target, and bun_build copies source files by their paths from the root" % (ctx.label, file.short_path))
+        sources[file.path] = file
+    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.executable._build,
+        arguments = [
+            ctx.file._bun.path,
+            ctx.file._publisher.path,
+            ctx.file._install_archive.path,
+            directory,
+            ctx.attr.script,
+            ctx.attr.out_dir,
+            output.path,
+            listing.path,
+        ],
+        inputs = depset(
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
+        ),
+        outputs = [output],
+        # No PATH of the host's beyond the system directories: build.sh puts the pinned Bun first,
+        # as bun, bunx and node.
+        env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
+        mnemonic = "BunBuild",
+        progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+bun_build = rule(
+    implementation = _bun_build_impl,
+    attrs = {
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "Every file the script reads, each a source file, copied under its path from the root.",
+        ),
+        "script": attr.string(mandatory = True, doc = "The package.json script, run as `bun --bun run <script>`."),
+        "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
+        "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
+        "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "_build": attr.label(default = "//bazel/bun:build.sh", executable = True, cfg = "exec", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
+        "_install_inputs": attr.label(default = "//:bun_install_inputs"),
+        "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
+    },
+    doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
+)

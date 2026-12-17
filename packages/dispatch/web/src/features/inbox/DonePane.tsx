@@ -30,6 +30,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AskCard } from "./AskCard";
@@ -207,6 +208,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
             <EditedMark at={reply.edited_at} deleted={deleted} />:
           </span>{" "}
           <PostPreview
+            taskComments={WHOLE_TEXT}
             className="min-w-0 flex-1"
             deleted={deleted}
             lines={3}
@@ -242,6 +244,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
                 <Pill className="max-w-full" key={label} tone="selected-label">
                   <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={label}
                       source={source}
                       surface="answers-chosen-options"
@@ -257,6 +260,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-1">
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={answer.text}
                 source={source}
                 surface="answers-answer"
