@@ -935,6 +935,14 @@ surfacesTest(
       chipInBox.inside,
       `the chip ends at ${chipInBox.chip} px, its box at ${chipInBox.box} px`
     ).toBe(true);
+    // And the line holds every control: nothing of it is drawn past the bar's right edge.
+    const spill = await surface.row.evaluate((row) => {
+      const edge = row.getBoundingClientRect().right;
+      return Math.round(
+        Math.max(0, ...[...row.children].map((child) => child.getBoundingClientRect().right - edge))
+      );
+    });
+    expect(spill, "how far the Board's line draws past its bar's right edge, in px").toBe(0);
     await expect(
       surface.row.getByRole("button", { name: /more filters?$/ }),
       "a chip of the Board's behind +N more"
