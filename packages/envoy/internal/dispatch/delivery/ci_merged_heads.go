@@ -15,41 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The kept CI runs of a merged pull request's final head (ci_merged_head_runs): the listener's CI
-// record of a head leaves its bucket 7 days after its last write, so Dispatch keeps the runs it
-// held. The intake writes them when the merge arrives (handlePullRequestEnvelope) and folds the
-// record in again at each later settlement of the merged head (handleChecksEnvelope), which
-// carries a run that ended, or was rerun, after the merge.
-
 const (
 	mergedHeadSourceMerge      = "merge"
 	mergedHeadSourceSettlement = "settlement"
 )
 
-// The intake's lines for a merged head whose runs it could not keep: a hand-back (deliver), and an
-// overflowed record (keepMergedHeadCI).
 const (
 	mergedHeadHandBackLine = "dispatch delivery: the CI runs of a merged pull request's final head were not kept; handing the envelope back"
 	mergedHeadOverflowLine = "dispatch delivery: the CI record of a merged pull request's final head overflowed, so Dispatch keeps none of its runs"
 )
 
-// errMergedHeadCINotKept marks a merge or a settlement of a merged head whose runs the intake could
-// not keep: the read of the record or of the head row failed, or the write did. Nothing else keeps
-// them once the record expires, so deliver hands such an envelope back for redelivery rather than
-// acknowledge it, as it hands back one whose head row was not stored.
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
 
-// mergedHeadQuerier is what a read of a head's kept runs runs on: the pool, or the transaction
-// that writes them.
-type mergedHeadQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-// newMergedHeadRecords is the reader a merged head's runs are kept from, on natsClient, the
-// intake's own, and none where there is no client. It reads every key of the head under any case of
-// the repository's name, folded (cistore.WithSettlerLookup), as the check states settler does,
-// since the listener keys a record by the name as each webhook spells it.
 func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
 	if natsClient == nil {
 		return nil
@@ -130,14 +107,11 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	if err != nil {
 		return err
 	}
-	incoming := cistore.State{Checks: make(map[string]cistore.Check, len(record.Checks))}
-	for key, check := range record.Checks {
-		incoming.Checks[key] = keptCheck(check)
-	}
-	folded := cistore.MergeStates(stored, incoming)
+	folded := cistore.MergeStates(stored, cistore.State{Checks: record.Checks})
 	var keys, names, statuses, conclusions, urls, appIDs, observed []string
 	var ids []int64
 	for key, check := range folded.Checks {
+		check = keptCheck(check)
 		if held, ok := stored.Checks[key]; ok && held == check {
 			continue
 		}
@@ -172,7 +146,7 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 // repo, as one State whose checks are keyed as the record keys them, and false where it keeps none.
 // The State names repo, as asked, and sha; no pull request, since the runs of a commit two pull
 // requests merged at are kept once.
-func MergedHeadCI(ctx context.Context, q mergedHeadQuerier, repo, sha string) (cistore.State, bool, error) {
+func MergedHeadCI(ctx context.Context, q store.Queryer, repo, sha string) (cistore.State, bool, error) {
 	rows, err := q.Query(ctx, `
 		select check_key, name, check_run_id, status, conclusion, url, app_id, observed_at
 		from ci_merged_head_runs where lower(repo) = lower($1) and head_sha = $2`, repo, sha)
@@ -197,7 +171,7 @@ func MergedHeadCI(ctx context.Context, q mergedHeadQuerier, repo, sha string) (c
 	return kept, len(kept.Checks) > 0, nil
 }
 
-func mergedHeadHeld(ctx context.Context, q mergedHeadQuerier, repo string, number int, sha string) (bool, error) {
+func mergedHeadHeld(ctx context.Context, q store.Queryer, repo string, number int, sha string) (bool, error) {
 	var merged bool
 	err := q.QueryRow(ctx, `
 		select exists (
