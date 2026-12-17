@@ -2284,7 +2284,8 @@ func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 		azureInput += " (unset, so " + defaultAzureFederationAudience + ")"
 	}
 	listenerURL := dispatchListenerURL(s)
-	others := []struct{ input, audience string }{
+	type sharedAudience struct{ input, audience string }
+	others := []sharedAudience{
 		{"agentSecretsAudience", s.agentSecretsAudience},
 		{"the listener's own audience, " + listenerURL, listenerURL},
 		{"oidcAudience", s.oidcAudience},
@@ -2292,9 +2293,10 @@ func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	// oidcIssuerRefusal has refused any other value, so the list reads whole.
 	issuers, _ := oidc.ParseNamedIssuers("oidcIssuer", s.oidcIssuer)
 	for _, issuer := range issuers {
-		others = append(others, struct{ input, audience string }{"oidcIssuer, whose URL a cluster's API server takes as an audience", issuer.URL})
+		others = append(others, sharedAudience{"oidcIssuer, whose URL a cluster's API server takes as an audience", issuer.URL})
 	}
-	for _, other := range append(others, struct{ input, audience string }{azureInput, s.azure.audience}) {
+	others = append(others, sharedAudience{azureInput, s.azure.audience})
+	for _, other := range others {
 		if other.audience == s.natsAudience {
 			return core.InputErrorf("natsAudience", "natsAudience is also %s: a token minted for that audience would be a bearer the NATS auth service admits, "+
 				"and the NATS token, which crosses every CONNECT, would be spendable wherever that audience is taken, "+

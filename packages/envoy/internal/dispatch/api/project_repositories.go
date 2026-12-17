@@ -55,8 +55,6 @@ type serviceSubjectList struct {
 	routes  []string
 }
 
-// projectRepositoriesRoutes are the routes a DISPATCH_PROJECT_REPOSITORY_READERS entry's token is
-// admitted on.
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
 // serviceSubjectLists are the lists of verified service-account tokens this server admits, a row
@@ -66,7 +64,6 @@ func (s *server) serviceSubjectLists() [1]serviceSubjectList {
 	return [1]serviceSubjectList{{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes}}
 }
 
-// listsAnySubject reports whether any of lists names an entry.
 func listsAnySubject(lists []serviceSubjectList) bool {
 	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 })
 }
