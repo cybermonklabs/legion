@@ -15,42 +15,30 @@ import (
 )
 
 // A recorded other build determines the bound; without one, retention keeps two table versions.
+// The two table versions are read per partition, and a partition with no row counts as no version:
+// the boot makes the next version's partition before any row exists, and counting it would move the
+// bound past a version the rule keeps.
 func TestRetentionUsesBuildVersions(t *testing.T) {
+	type build struct {
+		commit  string
+		version int
+	}
 	for _, tc := range []struct {
-		name   string
-		builds []struct {
-			commit  string
-			version int
-		}
+		name    string
+		builds  []build
 		running string
 		version int
 		trees   []int
+		empty   []int
 		want    map[int]int
 	}{
-		{"same version", []struct {
-			commit  string
-			version int
-		}{{"A", 8}, {"B", 8}}, "B", 8, []int{7, 8}, map[int]int{8: 1}},
-		{"rolling older build", []struct {
-			commit  string
-			version int
-		}{{"A", 8}, {"B", 9}}, "A", 8, []int{7, 8, 9}, map[int]int{8: 1, 9: 1}},
-		{"rolling newer build", []struct {
-			commit  string
-			version int
-		}{{"A", 8}, {"B", 9}}, "B", 9, []int{7, 8, 9}, map[int]int{8: 1, 9: 1}},
-		{"no other build", []struct {
-			commit  string
-			version int
-		}{{"B", 8}}, "B", 8, []int{6, 7, 8}, map[int]int{7: 1, 8: 1}},
-		{"future version", []struct {
-			commit  string
-			version int
-		}{{"B", 8}}, "B", 8, []int{7, 8, 9}, map[int]int{8: 1, 9: 1}},
-		{"newest other build", []struct {
-			commit  string
-			version int
-		}{{"old", 7}, {"previous", 8}, {"current", 9}}, "current", 9, []int{7, 8, 9}, map[int]int{8: 1, 9: 1}},
+		{name: "same version", builds: []build{{"A", 8}, {"B", 8}}, running: "B", version: 8, trees: []int{7, 8}, want: map[int]int{8: 1}},
+		{name: "rolling older build", builds: []build{{"A", 8}, {"B", 9}}, running: "A", version: 8, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "rolling newer build", builds: []build{{"A", 8}, {"B", 9}}, running: "B", version: 9, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "no other build", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{6, 7, 8}, want: map[int]int{7: 1, 8: 1}},
+		{name: "future version", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "newest other build", builds: []build{{"old", 7}, {"previous", 8}, {"current", 9}}, running: "current", version: 9, trees: []int{7, 8, 9}, want: map[int]int{8: 1, 9: 1}},
+		{name: "an empty partition counts as no version", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{7, 8}, empty: []int{9}, want: map[int]int{7: 1, 8: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -58,19 +46,51 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 			for _, version := range tc.trees {
 				seedTrees(t, database, version, 1)
 			}
+			for _, version := range tc.empty {
+				if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for i, build := range tc.builds {
 				_, err := database.Pool.Exec(ctx, `insert into text_tree_builds (build_commit, version, last_started) values ($1, $2, '2026-01-01'::timestamptz + $3 * interval '1 second')`, build.commit, build.version, i)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := retain(ctx, fill, tc.version, tc.running, unpaced()); err != nil {
+			if _, err := retain(ctx, fill, tc.version, tc.running); err != nil {
 				t.Fatal(err)
 			}
 			if got := versionCounts(t, database); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("retention left %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A legacy partition that holds two versions - a database where the partitioning migration ran
+// over rows of several - gives the fallback both, as the rows gave today's rule: the second newest
+// version is the bound, and its cursor stays.
+func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	seed(t, database,
+		`alter table public.text_trees detach partition public.text_trees_legacy`,
+		`drop table public.text_trees_legacy`,
+		`create table public.text_trees_legacy (like public.text_trees including all)`,
+		`alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (10)`)
+	for _, version := range []int{8, 9} {
+		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
+			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))
+	}
+	done, err := retain(ctx, fill, 9, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.keptFrom != 8 || len(done.dropped) != 0 {
+		t.Errorf("the retention kept from %d and dropped %v, want 8 and nothing", done.keptFrom, done.dropped)
+	}
+	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
+		t.Errorf("the cursors left are %v, want %v", got, want)
 	}
 }
 
@@ -128,7 +148,7 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 	record("A", 8)
 	record("C", 9)
-	if _, err := retain(ctx, fill, 9, "C", unpaced()); err != nil {
+	if _, err := retain(ctx, fill, 9, "C"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := versionCounts(t, database), (map[int]int{8: 1, 9: 1}); !reflect.DeepEqual(got, want) {
