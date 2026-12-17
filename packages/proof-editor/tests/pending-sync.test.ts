@@ -1010,7 +1010,6 @@ async function storedRecovery(
 ): Promise<PendingKey> {
   await (await storeFor(artifact, clientId)).replace({
     add: [{ kind: "recovery", update }],
-    drop: [],
     park: [],
   });
   return newFormKey(artifact, clientId, 1);
@@ -1187,7 +1186,6 @@ async function expectTheSceneParked(scene: RefusalScene, answered: RefusalOutcom
   expect(answered).toEqual(outcome(3));
   expect(replaced).toHaveLength(1);
   expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
-  expect(replaced[0]?.drop).toEqual([]);
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
     sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])
@@ -1456,7 +1454,7 @@ test("a refusal of content a recovery row holds parks that row and adds one that
   expect(shown(fresh)).not.toContain("refused");
 });
 
-test("a second refusal replaces the recovery row the page applied with one that still holds its text", async () => {
+test("a second refusal keeps the recovery row the page applied beside a new one that holds all of it, and the next admission's answers retire both with no typing lost", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const first = await retainingPage(artifact, server);
@@ -1476,6 +1474,9 @@ test("a second refusal replaces the recovery row the page applied with one that 
   expect(await refuse(first.sync, [[first.doc.clientID, firstAt]])).toEqual(outcome(1));
   first.sync.destroy();
   const [firstRecovery] = await recoveryRows(artifact);
+  if (firstRecovery === undefined) {
+    throw new Error("the first refusal wrote no recovery row");
+  }
 
   const second = await retainingPage(artifact, server);
   await admit(second.sync, false);
@@ -1486,17 +1487,51 @@ test("a second refusal replaces the recovery row the page applied with one that 
     expect(await rowsOf(artifact)).toHaveLength(3)
   );
   expect(await refuse(second.sync, [[second.doc.clientID, secondAt]])).toEqual(outcome(1));
+  second.sync.destroy();
 
-  const [recovery, ...others] = await recoveryRows(artifact);
+  // The applied recovery row holds no refused content, so it stays, sendable, beside the new one.
+  const recoveries = await recoveryRows(artifact);
+  expect(sortedKeys(recoveries.map((row) => row.key))).toEqual(
+    sortedKeys([firstRecovery.key, newFormKey(artifact, second.doc.clientID, 2)])
+  );
+  expect(sortedKeys(await sendableKeys(artifact))).toEqual(
+    sortedKeys(recoveries.map((row) => row.key))
+  );
+  const recovery = recoveries.find((row) => row.key[1] === second.doc.clientID);
   if (recovery === undefined) {
     throw new Error("the second refusal wrote no recovery row");
   }
-  expect(others).toEqual([]);
-  expect(recovery.key).not.toEqual(firstRecovery?.key);
   const fresh = browserDoc(6102, server);
   Y.applyUpdate(fresh, recovery.update);
   expect(paragraphText(fresh).toString()).toBe("shared relayed");
   expect(shown(fresh)).not.toContain("refused");
+
+  // The next page restores both, the server takes what it sends, and its answers retire both
+  // rows: the relayed text is on the server, and only the two refused rows are left, parked.
+  const third = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(third.doc);
+  await admit(third.sync, false);
+  expect(paragraphText(third.doc).toString()).toBe("shared relayed");
+  const out = [...provided, ...third.sent];
+  for (const update of out) {
+    Y.applyUpdate(server, update);
+  }
+  expect(paragraphText(server).toString()).toBe("shared relayed");
+  expect(shown(server)).not.toContain("refused");
+  third.sync.socketOpened();
+  for (const update of out) {
+    third.sync.frameWritten(updateFrame(update));
+  }
+  for (const _update of out) {
+    await third.sync.frameReceived(syncStatusFrame(true));
+  }
+  expect(await recoveryRows(artifact)).toEqual([]);
+  expect(sortedKeys(await rowsOf(artifact))).toEqual(
+    sortedKeys([
+      newFormKey(artifact, first.doc.clientID, 1),
+      newFormKey(artifact, second.doc.clientID, 1),
+    ])
+  );
 });
 
 test("a page that restores another tab's refused row sends it once, parks it at the refusal, and sends nothing of it at its next admission", async () => {

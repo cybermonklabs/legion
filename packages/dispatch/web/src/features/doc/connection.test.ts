@@ -1821,7 +1821,6 @@ test("a recovery row built on a history a rebuild replaced parks when the server
   typeInto(recovered, " recovered");
   await (await storeFor(artifact, 8201)).replace({
     add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    drop: [],
     park: [],
   });
   const recoveryKey = newFormKey(artifact, 8201, 1);

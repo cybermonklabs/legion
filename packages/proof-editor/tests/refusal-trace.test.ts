@@ -532,7 +532,6 @@ async function expectSceneParked(scene: TraceScene, answered: RefusalOutcome): P
   expect(answered).toEqual({ changed: true, dropped: 3, kept: 3 });
   expect(replaced).toHaveLength(1);
   expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
-  expect(replaced[0]?.drop).toEqual([]);
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
     sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])

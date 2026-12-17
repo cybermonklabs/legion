@@ -34,8 +34,9 @@ export interface PendingState {
  * What a refusal of an update cost the page. `dropped` counts the person's edits the document lost
  * and the server never took; `kept` counts those of them the store keeps as rows that park, which
  * is all of them but an edit whose own write the store had refused. `changed` is true whenever the
- * store's rows changed, including when the refusal only replaced a recovery row, so the host knows
- * a fresh admission will not meet the same refusal again.
+ * refusal took refused content out of what the page would send again, a recovery row it parked or
+ * an edit only in memory included, so the host knows a fresh admission will not meet the same
+ * refusal again.
  */
 export interface RefusalOutcome {
   changed: boolean;
@@ -1216,23 +1217,18 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        // A recovery row this document applied holds a document the new one holds too, less what
-        // the refusal excludes: it goes where nothing it holds is excluded, and parks with the
-        // refused rows where something is, the refused update among it.
+        // A recovery row this document applied parks with the refused rows where it holds refused
+        // content, the refused update among it. Any other stays as it is, though the new one holds
+        // all it holds: like every row, it goes at an acknowledgement or at the person's Discard.
         const storedRecovery = new Map(
           rows.filter((row) => row.kind === "recovery").map((row) => [keyText(row.key), row.update])
         );
-        const appliedRecovery = restoredRows.filter((row) => row.recovery);
-        const recoveryParks = new Set(
-          appliedRecovery.filter((row) => touches(storedRecovery.get(keyText(row.key)) ?? row.sent))
+        const recoveryParks = restoredRows.filter(
+          (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
         );
-        const park = [
-          ...parkedRows.map((row) => row.key),
-          ...[...recoveryParks].map((row) => row.key),
-        ];
-        const drop = appliedRecovery.filter((row) => !recoveryParks.has(row)).map((row) => row.key);
-        await edits.replace({ add: [{ kind: "recovery", update: recovery }], drop, park });
-        const gone = new Set([...park, ...drop].map(keyText));
+        const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
+        await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
+        const gone = new Set(park.map(keyText));
         const parkedSeqs = new Set(
           parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );

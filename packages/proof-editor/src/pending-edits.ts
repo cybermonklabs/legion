@@ -20,9 +20,9 @@
  * build also names the login that typed it and the document it was typed in, as the page named
  * them. A row with a login is restored, counted and shown for that login alone; a row with none,
  * as v36.7.0's tabs write, for whoever is signed in. No path of this module deletes a row it
- * cannot send: the person's Discard (`discardPendingEdits`), a row the server acknowledged
- * (`clear` and `clearThrough` for the tab's own rows, `drop` for a row a restore sent) and a
- * recovery row a later refusal's recovery row holds whole (`replace`) are the only deletes.
+ * cannot send: the person's Discard (`discardPendingEdits`) and a row the server acknowledged
+ * (`clear` and `clearThrough` for the tab's own rows, `drop` for a row a restore sent) are the
+ * only deletes.
  *
  * A row is ordinary, one edit as the browser made it, unless its `kind` names it a recovery row:
  * the document a page held when the server refused one of its updates, without the refused
@@ -143,15 +143,10 @@ export interface PendingEdits {
   restoreRows(): Promise<readonly RestoredEdit[]>;
   /** Deletes exactly the rows `keys` names. */
   drop(keys: readonly PendingKey[]): Promise<void>;
-  /** In one transaction, created at the call: deletes each row `drop` names, marks each row
-   * `park` names that is still stored as one that parks (as `park` does), and appends each of
-   * `add` as this client's next row. The store holds every change or, should the transaction
-   * fail, none. */
-  replace(change: {
-    drop: readonly PendingKey[];
-    park: readonly PendingKey[];
-    add: readonly NewPendingRow[];
-  }): Promise<void>;
+  /** In one transaction, created at the call: marks each row `park` names that is still stored as
+   * one that parks (as `park` does), and appends each of `add` as this client's next row. The
+   * store holds every change or, should the transaction fail, none. */
+  replace(change: { park: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
   /** Marks each row `keys` names that is still stored as one that parks, in one transaction, and
    * moves each such row of the old form to the new form in it. */
   park(keys: readonly PendingKey[]): Promise<void>;
@@ -510,13 +505,10 @@ export async function openPendingEdits(
         })
       );
     },
-    replace({ add, drop, park }) {
+    replace({ add, park }) {
       forget();
       return written(
         write((store) => {
-          for (const key of drop) {
-            store.delete(key);
-          }
           parkRows(store, park);
           for (const { kind, update } of add) {
             store.add(nextRow(update, kind));
@@ -668,8 +660,7 @@ export function memoryPendingEdits(
       keep((row) => !keys.some((key) => sameKey(row, key)));
       return changed();
     },
-    replace({ add, drop, park }) {
-      keep((row) => !drop.some((key) => sameKey(row, key)));
+    replace({ add, park }) {
       parkIn(park);
       for (const { kind, update } of add) {
         append(update, kind);
