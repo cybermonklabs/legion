@@ -359,9 +359,9 @@ A project move leaves its vectors in the previous partition until repair, so the
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
 No search reads this table yet.
 
-A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
+A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass or a rebuild of the graph removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
-INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an entry then stays until the next rebuild of its graph.
+The server's index upkeep sets `vacuum_index_cleanup = off` on each partition that `DISPATCH_INDEX_UPKEEP_TABLES` names once it has rebuilt the partition's graph, so an entry then stays until the partition's next cycle, which rebuilds the graph and then runs one vacuum with index cleanup, or until a rebuild for a want (`docs/site/src/content/docs/dispatch/running-dispatch.md`, "Index upkeep").
 PostgreSQL returns no dead row from the index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate places.
 A moved row also stays live in its old partition until repair.
 The final review's probe showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows, then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
@@ -428,7 +428,8 @@ To run the first fill:
 1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
 
 2. Take a backup after the deployment, and note its identifier and time.
-   Before resuming the production fill, confirm the server log shows the shared index-maintenance pass line with a gauge reading.
+   Before resuming the production fill, run `kubectl -n dispatch exec deploy/dispatch -c envoy-dispatch -- envoy-dispatch database-gauge`: it prints a reading.
+   The server log since the deploy holds no `dispatch: database gauge failing` line and no `dispatch: index upkeep has no gauge; it starts no rebuild` line.
 
 3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
@@ -457,8 +458,9 @@ Nothing in the code bounds a statement's time.
 The production-count prototype measured 59 ms a vector on the INFRA graph, about 0.18 s for three.
 Before any graph exists, the 32 statements of a batch of 96 took 1.02 s in all against 0.84 s for one statement.
 
-This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning.
-The meaning arm must not read the graphs before a rebuilder exists.
+The server's index upkeep rebuilds the graph of each partition that `DISPATCH_INDEX_UPKEEP_TABLES` names when it falls due, then runs one vacuum with index cleanup of the partition; a partition's first graph is not due for being new.
+A partition the setting does not name keeps autovacuum's ordinary index pass and gets no clean horizon, so a deployment that runs the meaning arm names the partitions (`public.meaning_vectors_p_*`).
+After a write that hides rows, the meaning arm asks for the partition's rebuild with `store.WantIndexUpkeep` and reads `store.IndexUpkeepCleanHorizon`; it runs no vacuum of a partition.
 The builder logs partitions awaiting their first indexes and warns when the default partition contains rows.
 Neither the fill nor initial index builds block server startup.
 
