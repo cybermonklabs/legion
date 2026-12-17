@@ -134,16 +134,20 @@ export interface MarkedToken {
 }
 
 /** A paragraph's leaves one piece each: a character or an atom with its marks, every one counted,
- *  so emphasis inside emphasis holds two; a run of blanks as one blank, and a hard break, neither
- *  with marks, since GFM moves no blank across a mark's edge and Dispatch's tree holds a break
- *  unmarked. The blanks at either end go, as GFM drops them from a paragraph. */
+ *  so emphasis inside emphasis holds two, as the newline key keeps both with `_`, but for
+ *  strikethrough, which a character holds once however many strikes nest around it, as the editor
+ *  holds it on or off for each character and the key writes one strike on each side of a cut; a
+ *  run of blanks as one blank, and a hard break, neither with marks, since GFM moves no blank
+ *  across a mark's edge and Dispatch's tree holds a break unmarked. The blanks at either end go,
+ *  as GFM drops them from a paragraph. */
 export function markedTokens(leaves: readonly Leaf[]): MarkedToken[] {
   const tokens: MarkedToken[] = [];
   for (const leaf of leaves) {
+    const marks = leaf.marks.filter((mark, index) => mark !== "delete" || leaf.marks.indexOf(mark) === index).sort();
     for (const each of leaf.kind === "atom" ? [leaf.value] : [...leaf.value]) {
       if (each.trim() === "") {
         if (tokens.at(-1)?.each !== " ") tokens.push({ each: " ", marks: [] });
-      } else tokens.push({ each, marks: each === HARD_BREAK ? [] : [...leaf.marks].sort() });
+      } else tokens.push({ each, marks: each === HARD_BREAK ? [] : marks });
     }
   }
   while (tokens[0]?.each === " ") tokens.shift();

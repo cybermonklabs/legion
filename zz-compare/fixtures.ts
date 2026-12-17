@@ -8346,4 +8346,12 @@ export async function markLostControls(root: string) {
     taskSplit("- [ ] **x * a* y** b\n- [ ] "),
     taskSplit("- [ ] **x * a* y** b\n- "),
   ], [MARK_LOST_ON_LOAD, "differs"]);
+  const strike = "- ~~w ~~x y~~ z~~";
+  const struck = await editorOf(strike, "Enter", 5);
+  const strikeSplit = (box: string) => classOf({ beforeKey: strike, box, docItems: struck.items, editor: struck.markdown, keyItem: 1, markLostOnLoad: true });
+  want("mark lost on load: a strikethrough inside a strikethrough is one strike on each character, so Enter at 5 that writes one strike on each side of the cut is the class; a box that drops the strike of one character differs", [
+    strikeSplit("- ~~w~~\n-  ~~x y z~~"),
+    strikeSplit("- ~~w~~\n-  ~~x y~~ z"),
+    strikeSplit("- w\n-  ~~x y z~~"),
+  ], [MARK_LOST_ON_LOAD, "differs", "differs"]);
 }
