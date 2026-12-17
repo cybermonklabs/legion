@@ -308,8 +308,11 @@ def Ledger (P : List (String × Int64)) (s : State) : Prop :=
 join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant): the record's running
 steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`) list a
 task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
-attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. -/
+attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
+ascending task order, one per task (the column orders by task; `put` and `forgetRunningAgent` find a task's occupant
+only in such a list). -/
 def Occupants (s : State) : Prop :=
+  s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
   ∀ a ∈ s.runningAgents, a.childrenHeld = false →
     ∃ t ∈ s.tasks, t.id = a.task ∧ (Idle t ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
 
