@@ -67,6 +67,8 @@ The rebuild mode runs it before the cases, and it refuses a run whose unchanged 
 It checks every site before it writes anything, and records each file's SHA-256 before and after in `identities.json`.
 The helper builds the server from each overlay and runs its case against it on a database of its own; the case must exit 1 and its `verdict.json` must name the predicate below, and a build, a boot or a prerequisite failure counts as no control.
 A run of every case also requires each wrong build the driver writes to have a control.
+The same output holds `cf-want`'s wrong builds (`cmd/dispatch-upkeep-test/mutants_want.go`), which no case runs: `dispatch-upkeep-test --mode want-mutants --root <checkout> --output <dir>` writes every overlay and then runs each of them against its named Go test with `go test -overlay`, alone and uncached, against the test database the environment names.
+A wrong build counts as caught only where its test fails with a `--- FAIL` line and its named predicate; the run writes each test's log and `want-verdict.json`.
 
 | Wrong build | What it changes | Case: predicate |
 | :--- | :--- | :--- |
