@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -279,7 +280,7 @@ func treeCheckExternalID(c TreeCheck) string {
 }
 
 func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
-	p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: c.HeadSHA, ExternalID: treeCheckExternalID(c), Status: "completed", Conclusion: "success"}
+	p := githubapp.CheckRunPost{Name: mergewindow.BotCheckRunName, HeadSHA: c.HeadSHA, ExternalID: treeCheckExternalID(c), Status: "completed", Conclusion: "success"}
 	if !c.RevokedAt.IsZero() {
 		p.Conclusion = "failure"
 		p.Title = "the tested group of this head was discarded: " + c.RevokedReason
@@ -605,7 +606,7 @@ func (b *treePass) sweepTreeCIRefs(ctx context.Context, repo string) {
 // answer was lost makes a run that GitHub can list only later, so a check that ever claimed a post
 // stays under reconciliation while its head is open; a check that never claimed one made no run.
 func (b *treePass) revokeTreeCheck(ctx context.Context, c TreeCheck) error {
-	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", treeCheckExternalID(c))
+	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, mergewindow.BotCheckRunName, treeCheckExternalID(c))
 	if err != nil {
 		return err
 	}
@@ -641,7 +642,7 @@ func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck, now time
 	if c.Kind == TreeKindHead && !c.SubjectActive {
 		return b.revokeTreeCheck(ctx, c)
 	}
-	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", treeCheckExternalID(c))
+	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, mergewindow.BotCheckRunName, treeCheckExternalID(c))
 	if err != nil {
 		return err
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -471,7 +472,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 }
 
 func (r Reads) CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error) {
-	runs, err := r.TreeCheckRuns(ctx, repo, sha, "merge-bot", externalID)
+	runs, err := r.TreeCheckRuns(ctx, repo, sha, mergewindow.BotCheckRunName, externalID)
 	if err != nil {
 		return nil, err
 	}
