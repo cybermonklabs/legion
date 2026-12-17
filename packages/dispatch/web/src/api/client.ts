@@ -1384,8 +1384,9 @@ export class DispatchApiClient {
     // sends it, and no other client's bytes change. It also names the page's build, which
     // Dispatch writes on the request's log line and grants nothing by; a page with no build names
     // none. And it names what the page's code can do, with a build or without: Dispatch reads a
-    // page that names its build and not `document-delete` as an earlier page, whose writes to a
-    // document deleted since it refuses.
+    // page that names its build and not `document-delete` as an earlier page, and refuses its
+    // out-of-date writes as `EARLIER_PAGE_REFUSED` where it refuses this page's as
+    // `DOCUMENT_DELETED_SINCE_READ`.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
