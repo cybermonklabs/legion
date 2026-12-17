@@ -161,7 +161,7 @@ test("the Inbox draws every priority in one grey, and urgency grey but for Block
 
   const priorities = await Promise.all(
     ["blocking", "high", "med"].map((urgency) =>
-      coloursOf(row(urgency).locator('[data-list-part="priority"] span').first())
+      coloursOf(row(urgency).locator("[data-inbox-priority]").first())
     )
   );
   expect(new Set(priorities.map((colours) => JSON.stringify(colours))).size).toBe(1);

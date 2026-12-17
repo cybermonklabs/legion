@@ -877,8 +877,11 @@ html:has([data-issue-page]) {
   }
 }
 
+/* Under a mouse a design control's text box, and a field list's search box (a `bar-control`
+   input, `components/field-list.tsx`), keep the 14 px of their own classes: the 1rem floor above
+   is a phone's guard against zooming into a field, which a mouse needs none of. */
 @media (width < 80rem) and (any-pointer: fine) {
-  input.ds-control {
+  input:is(.ds-control, .bar-control) {
     font-size: revert-layer;
   }
 }

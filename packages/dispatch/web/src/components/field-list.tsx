@@ -362,7 +362,7 @@ export function FieldSearch({
       <SearchMark />
       <input
         {...input}
-        className={`ds-control bar-control block w-full border-b text-sm outline-none ${bgTransparent} ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
+        className={`bar-control block w-full border-b text-sm outline-none ${bgTransparent} ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
         ref={inputRef}
       />
     </div>
