@@ -739,6 +739,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# The status-frame traces //packages/proof-editor's tests/refusal-trace.test.ts reads by relative
+# path, named in its bun_test data.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["testdata/status-frames/*.trace"]),
+    visibility = ["//packages/proof-editor:__pkg__"],
+)
+
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
 # binaries, as sources (bazel/go:srcs.bzl): the server the checkout builds and the merge bot's
 # staging proof build with the declared go in their tree (source_tree_git), and the two-build
