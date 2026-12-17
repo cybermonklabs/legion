@@ -478,43 +478,67 @@ test("an answer the Legion bridge wrote back shows once by its display identity,
 })
 
 /**
- * A transcript a lost write left: the write took a turn's rows and its closing
+ * The rows of a transcript a lost write left: the write took a turn's rows and its closing
  * `stop_hook_summary`, which Claude Code never printed, so the Legion bridge wrote back the lost
  * Send and its answer, with their own times and labelled as Legion's, after the later Send Claude
  * Code wrote, which names that missing row as its parent. The later Send comes `laterAfterMs` after
- * the repaired answer, and Claude Code's `last-prompt` row names it as where Claude Code resumes.
+ * the repaired answer. `checkpoint` is a `last-prompt` row naming `leafUuid`, with `extra` fields,
+ * and `gap` the row the bridge writes where a row Claude Code never printed is missing: on the
+ * row Claude Code's step would take with no time limit, a millisecond before the later Send, with
+ * `shape`'s type and fields.
  */
-function lostTurnTranscript(laterAfterMs: number): string {
+function lostTurnRows(laterAfterMs: number) {
   const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
   const lostRow = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
-  const rows = [
-    user("question", null, "the question"),
-    { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
-    { ...user("later-send", "closing-row", "the later Send"), ...at(5_100 + laterAfterMs) },
-    {
-      lastPrompt: "the later Send",
-      leafUuid: "later-send",
+  const laterAt = 5_100 + laterAfterMs
+  return {
+    answer: { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
+    checkpoint: (leafUuid: string, extra: object = {}) => ({
+      lastPrompt: "a prompt",
+      leafUuid,
       sessionId: SESSION,
       type: "last-prompt",
-    },
-    { ...user("lost-send", "answer", "the lost Send"), ...at(5_000), ...lostRow("echo") },
-    {
+      ...extra,
+    }),
+    gap: (shape: object) =>
+      native("gap", "repaired-answer", {
+        legion: { missing: "closing-row", repair: "gap_row" },
+        ...at(laterAt - 1),
+        ...shape,
+      }),
+    later: { ...user("later-send", "closing-row", "the later Send"), ...at(laterAt) },
+    lost: { ...user("lost-send", "answer", "the lost Send"), ...at(5_000), ...lostRow("echo") },
+    question: user("question", null, "the question"),
+    repaired: {
       ...assistant("repaired-answer", "lost-send", "msg_2", 0, text("the repaired answer")),
       ...at(5_100),
       ...lostRow("assistant"),
     },
-  ]
+  }
+}
+
+/** `rows` as a transcript's lines. */
+function linesOf(rows: readonly object[]): string {
   return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`
 }
 
-/** The ids of what `lostTurnTranscript` draws, each at its place: the rows the bridge wrote back
- *  stand after the later Send, which the file holds before them (`conversationPlace`). */
-const LOST_TURN = ["u:question", "a:native:msg_1", "u:later-send", "u:lost-send", "a:native:msg_2"]
+/** The transcript of `lostTurnRows`, with Claude Code's `last-prompt` row naming the later Send as
+ *  where it resumes, written before the bridge's rows; `extra` rows follow at the file's end. */
+function lostTurnTranscript(laterAfterMs: number, extra: readonly object[] = []): string {
+  const { answer, checkpoint, later, lost, question, repaired } = lostTurnRows(laterAfterMs)
+  return linesOf([question, answer, later, checkpoint("later-send"), lost, repaired, ...extra])
+}
+
+/** The ids of what `lostTurnTranscript` draws, in the order of the conversation Claude Code
+ *  resumes: the rows the bridge wrote back stand at their own times, before the later Send the
+ *  file holds before them (`timelineStep`). */
+const LOST_TURN = ["u:question", "a:native:msg_1", "u:lost-send", "a:native:msg_2", "u:later-send"]
 
 // Claude Code 2.1.310 and 2.1.311 resume the later Send past the parent the file lacks from the
 // row closest before it in time, here the repaired answer, so the resumed request holds all five
-// once. The view draws those five once, after reload and in history.
-test("a later Send whose parent a lost write took draws every row the resumed request holds once, the rows the Legion bridge wrote back among them, after reload and in history", async () => {
+// once, in the order of their chain. The view draws those five once, in that order, after reload
+// and in history.
+test("a later Send whose parent a lost write took draws every row the resumed request holds once, the rows the Legion bridge wrote back among them, in the request's order, after reload and in history", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   const path = join(project, `${SESSION}.jsonl`)
@@ -547,6 +571,7 @@ test("a later Send whose parent a lost write took draws every row the resumed re
 for (const [laterAfterMs, ids] of [
   [5_000, LOST_TURN],
   [5_001, ["u:later-send"]],
+  [30_000, ["u:later-send"]],
 ] as const) {
   test(`a row whose parent the transcript lacks goes on from the row closest before it only within 5 s, as Claude Code resumes: ${laterAfterMs} ms`, async () => {
     const configDir = temp()
@@ -557,6 +582,370 @@ for (const [laterAfterMs, ids] of [
     expect(drawn.map(({ id }) => id)).toEqual([...ids])
   })
 }
+
+// Of rows Claude Code's step could take, it passes over one of another chain than the row's (a
+// side chain's row is not in the index at all) and one with no time, and of two of one time it
+// takes the earlier in the file. Each extra row here would be the closest otherwise, so the
+// chain still goes on from the repaired answer.
+for (const [what, extra] of [
+  [
+    "a side chain's row 1 ms before it",
+    {
+      ...user("side", "answer", "a side chain's row"),
+      isSidechain: true,
+      timestamp: new Date(AT + 9_899).toISOString(),
+    },
+  ],
+  [
+    "a row with no time, later in the file",
+    { ...user("timeless", "answer", "a row with no time"), timestamp: "not a time" },
+  ],
+  [
+    "a row of the repaired answer's time, later in the file",
+    {
+      ...user("tied", "answer", "a row of one time"),
+      timestamp: new Date(AT + 5_100).toISOString(),
+    },
+  ],
+] as const) {
+  test(`a row whose parent the transcript lacks goes on from the row Claude Code's step takes, past ${what}`, async () => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(4_800, [extra]))
+    const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+    expect(drawn.map(({ id }) => id)).toEqual(LOST_TURN)
+  })
+}
+
+// Claude Code takes the same step where a row's parent is one the walk already took, as in a
+// loop of parents: the chain goes on from the closest row before it in time, here the answer.
+test("a row whose parent the chain already walked goes on from the closest row before it in time, as Claude Code resumes", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const rows = [
+    user("question", null, "the question"),
+    { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
+    { ...user("loop-first", "loop-second", "the first row of a loop"), ...at(5_000) },
+    { ...user("loop-second", "loop-first", "the second row of a loop"), ...at(5_100) },
+    { ...user("after-loop", "loop-second", "the row after the loop"), ...at(9_900) },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ id }) => id)).toEqual([
+    "u:question",
+    "a:native:msg_1",
+    "u:loop-first",
+    "u:loop-second",
+    "u:after-loop",
+  ])
+})
+
+/** The ids of what a view restored from the transcript `lines` draws, in order. */
+async function drawnIds(lines: string): Promise<string[]> {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), lines)
+  return messagesOf((await restoredView(configDir)).replay(SESSION).frames).map(({ id }) => id)
+}
+
+const GAP_WORDS =
+  "A row Claude Code never printed is missing here; Legion's repair restored the rows before it."
+
+// Where the later Send comes more than 5 s after the repaired answer, Claude Code's step finds no
+// row, so the Legion bridge writes a gap row on the repaired answer a millisecond before the later
+// Send. Claude Code 2.1.310 and 2.1.311 walk through such a row, of type system and subtype
+// informational, and leave it out of the request they resume. The view goes on through it and
+// draws nothing for it, by its label alone: a gap row of a type the view would otherwise draw is
+// drawn neither.
+for (const [shape, fields] of [
+  [
+    "the system row the bridge writes",
+    { content: GAP_WORDS, level: "info", subtype: "informational", type: "system" },
+  ],
+  [
+    "a local command's output row",
+    { content: GAP_WORDS, subtype: "local_command", type: "system" },
+  ],
+  [
+    "an attachment with words Claude Code rendered",
+    {
+      attachment: { type: "date" },
+      rendered: [{ content: GAP_WORDS }],
+      renderedRole: "system",
+      type: "attachment",
+    },
+  ],
+] as const) {
+  test(`a gap row the Legion bridge wrote draws nothing, and the chain goes on through it to every row the resumed request holds: ${shape}`, async () => {
+    const { gap } = lostTurnRows(30_000)
+    expect(await drawnIds(lostTurnTranscript(30_000, [gap(fields)]))).toEqual(LOST_TURN)
+  })
+}
+
+/** A Send folded into the running turn after the answer, as Claude Code writes one. */
+function foldAfterAnswer() {
+  const words = "words typed mid-turn"
+  const reminder = [
+    "<system-reminder>",
+    "The user sent a new message while you were working:",
+    words,
+    "",
+    "This is how Claude Code surfaces messages the user sends mid-turn, within the running turn.",
+    "</system-reminder>",
+  ].join("\n")
+  return native("fold", "answer", {
+    attachment: {
+      commandMode: "prompt",
+      delivery_id: "delivery",
+      prompt: [text(words)],
+      source_uuid: "line",
+      type: "queued_command",
+    },
+    rendered: [{ content: [text(reminder)] }],
+    timestamp: new Date(AT + 200).toISOString(),
+    type: "attachment",
+  })
+}
+
+// Claude Code 2.1.310 and 2.1.311 resume from the leaf their loader chooses: the row the last
+// `last-prompt` row names, the Legion bridge's own among them, or the file's last row where that
+// row descends from it and it is not explicit; with no such row, the file's last row, or the
+// newest row that descends from it; then the nearest user or assistant row above. They add each
+// row after that leaf that is no user or assistant row. Rows of the lost turn's transcript in other
+// orders, the first four as both versions resumed them, and rows of a rewind and of a fold.
+{
+  const { answer, checkpoint, later, lost, question, repaired } = lostTurnRows(4_800)
+  const far = lostTurnRows(30_000)
+  const withoutLater = LOST_TURN.slice(0, 4)
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const first = user("first-question", null, "the first question")
+  const firstAnswer = {
+    ...assistant("first-answer", "first-question", "msg_1", 0, text("the first answer")),
+    ...at(100),
+  }
+  const second = { ...user("second-question", "first-answer", "the second question"), ...at(200) }
+  const secondAnswer = {
+    ...assistant("second-answer", "second-question", "msg_2", 0, text("the second answer")),
+    ...at(300),
+  }
+  const rewind = checkpoint("first-answer", { explicit: true })
+  const firstTurn = ["u:first-question", "a:native:msg_1"]
+  for (const [what, rows, ids] of [
+    [
+      "no last-prompt row: from the repaired answer, the file's last row, without the later Send",
+      [question, answer, later, lost, repaired],
+      withoutLater,
+    ],
+    [
+      "a stale checkpoint the repaired rows descend from: from the repaired answer",
+      [question, answer, checkpoint("answer"), lost, repaired],
+      withoutLater,
+    ],
+    [
+      "a stale checkpoint and a later Send whose parent is missing: from the repaired answer, without the later Send",
+      [question, answer, checkpoint("answer"), later, lost, repaired],
+      withoutLater,
+    ],
+    [
+      "the Legion bridge's last-prompt row naming the later Send after a stale checkpoint: from the later Send",
+      [
+        question,
+        answer,
+        checkpoint("answer"),
+        later,
+        lost,
+        repaired,
+        checkpoint("later-send", { legion: { repair: "leaf" } }),
+      ],
+      LOST_TURN,
+    ],
+    [
+      "a gap row as the file's last row and no last-prompt row: from the repaired answer it rests on",
+      [
+        far.question,
+        far.answer,
+        far.later,
+        far.lost,
+        far.repaired,
+        far.gap({ content: GAP_WORDS, level: "info", subtype: "informational", type: "system" }),
+      ],
+      withoutLater,
+    ],
+    [
+      "no last-prompt row and a newer row that descends from the file's last row: from that row",
+      [question, answer, { ...later, parentUuid: "repaired-answer" }, lost, repaired],
+      LOST_TURN,
+    ],
+    [
+      "an explicit checkpoint before rows of a later turn: from its row",
+      [first, firstAnswer, second, secondAnswer, rewind],
+      firstTurn,
+    ],
+    [
+      "an explicit checkpoint and a row after it that descends from it: from that row",
+      [
+        first,
+        firstAnswer,
+        second,
+        secondAnswer,
+        rewind,
+        { ...user("after-rewind", "first-answer", "a question after the rewind"), ...at(400) },
+      ],
+      [...firstTurn, "u:after-rewind"],
+    ],
+    [
+      "a checkpoint naming a fold after the answer: from the answer, then the fold",
+      [question, answer, foldAfterAnswer(), checkpoint("fold")],
+      ["u:question", "a:native:msg_1", "e:fold"],
+    ],
+    [
+      "a fold after the answer and no last-prompt row: from the answer, then the fold",
+      [question, answer, foldAfterAnswer()],
+      ["u:question", "a:native:msg_1", "e:fold"],
+    ],
+    [
+      "a checkpoint naming one of two rows after the answer: from the answer, then both",
+      [
+        question,
+        answer,
+        foldAfterAnswer(),
+        { ...dateRow("date-context", "answer"), ...at(300) },
+        checkpoint("fold"),
+      ],
+      ["u:question", "a:native:msg_1", "e:fold", "e:date-context"],
+    ],
+  ] as const) {
+    test(`the view draws the conversation from the leaf Claude Code resumes: ${what}`, async () => {
+      expect(await drawnIds(linesOf(rows))).toEqual([...ids])
+    })
+  }
+}
+
+// The rows the bridge wrote back stand at their own times, and move no row after them: the next
+// row that takes none of its own stands just after the later Send, as it would with no repair.
+test("the rows the Legion bridge wrote back stand at their own times and move no later row", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(4_800))
+  const view = await restoredView(configDir)
+  expect(messagesOf(view.replay(SESSION).frames).map(({ at, id }) => ({ at, id }))).toEqual([
+    { at: AT, id: "u:question" },
+    { at: AT + 100, id: "a:native:msg_1" },
+    { at: AT + 5_000, id: "u:lost-send" },
+    { at: AT + 5_100, id: "a:native:msg_2" },
+    { at: AT + 9_900, id: "u:later-send" },
+  ])
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
+  const read = await createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  }).read()
+  expect(read?.liveFrom(Number.POSITIVE_INFINITY)).toBe(AT + 9_900 + 1 / SLOTS_PER_MS)
+})
+
+// The bridge writes a stopped turn's rows back after their parent, the file's last row, which
+// stands past its own time where the row before it has the same millisecond. Each row stands after
+// the row it rests on, though its own time is earlier.
+test("rows the Legion bridge wrote back stand after the row they rest on, where that row stands past their own time", async () => {
+  const stopped = (row: string) => ({ legion: { repair: "stopped_turn", row } })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("answer", "question", "msg_1", 0, text("the answer")),
+    { ...user("frame", "answer", "the stopped Send"), ...stopped("frame") },
+    {
+      ...user("interrupt", "frame", "[Request interrupted by user]"),
+      timestamp: new Date(AT + 1).toISOString(),
+      ...stopped("interrupt"),
+    },
+  ]
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), linesOf(rows))
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ at, id }) => ({ at, id }))).toEqual([
+    { at: AT, id: "u:question" },
+    { at: AT + 1, id: "a:native:msg_1" },
+    { at: AT + 2, id: "u:frame" },
+    { at: AT + 3, id: "u:interrupt" },
+  ])
+})
+
+// A lost turn can hold a Send folded into it and a batch of parallel tool calls, whose first
+// result is on no parent chain, so the view draws the chain in file order, where the bridge's rows
+// come after the later Send. The fold, a row that takes no place of its own, still stands at its
+// own time with the rest of its turn, before the later Send.
+test("a fold the Legion bridge wrote back stands at its own time, in a turn of parallel tool calls drawn in file order", async () => {
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const lostRow = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
+  const call = (uuid: string, parentUuid: string, index: number, id: string, ms: number) => ({
+    ...assistant(uuid, parentUuid, "msg_2", index, {
+      id,
+      input: {},
+      name: "Read",
+      type: "tool_use",
+    }),
+    ...at(ms),
+    ...lostRow("assistant"),
+  })
+  const result = (uuid: string, parentUuid: string, toolUseId: string, ms: number) => ({
+    ...native(uuid, parentUuid, {
+      message: {
+        content: [{ content: "read", tool_use_id: toolUseId, type: "tool_result" }],
+        role: "user",
+      },
+      sourceToolAssistantUUID: parentUuid,
+      type: "user",
+    }),
+    ...at(ms),
+    ...lostRow("tool_result"),
+  })
+  const { answer, checkpoint, later, question } = lostTurnRows(4_800)
+  const rows = [
+    question,
+    answer,
+    later,
+    checkpoint("later-send"),
+    {
+      ...native("lost-fold", "answer", {
+        attachment: { prompt: [text("words typed mid-turn")], type: "queued_command" },
+        type: "attachment",
+      }),
+      ...at(5_000),
+      ...lostRow("fold"),
+    },
+    call("call-a", "lost-fold", 0, "toolu_A", 5_010),
+    call("call-b", "call-a", 1, "toolu_B", 5_020),
+    result("result-a", "call-a", "toolu_A", 5_030),
+    result("result-b", "call-b", "toolu_B", 5_040),
+    {
+      ...assistant("repaired-answer", "result-b", "msg_3", 0, text("the repaired answer")),
+      ...at(5_100),
+      ...lostRow("assistant"),
+    },
+  ]
+  expect(await drawnIds(linesOf(rows))).toEqual([
+    "u:question",
+    "a:native:msg_1",
+    "e:lost-fold",
+    "a:native:msg_2",
+    "a:native:msg_3",
+    "u:later-send",
+  ])
+})
 
 // A Send folded into a running turn is a queued_command attachment, as Claude Code 2.1.310 writes
 // one (`packages/daemon/internal/claudebridge/testdata/fold-attachment.jsonl`): its prompt, source

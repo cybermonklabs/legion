@@ -490,6 +490,79 @@ test("Dispatch's replay and history requests return answers without message.id f
   }
 })
 
+// After a lost write, the Legion bridge writes the lost turn back at the next start, before Claude
+// Code starts, labelled as Legion's, with its own times, at the file's end; a gap row on the
+// repaired answer where the later Send names a parent no source keeps; and a last-prompt row
+// naming the later Send. The live view of that start draws the conversation Claude Code resumes,
+// in its order, and nothing for the gap row, whose label alone marks it, and the follower places
+// the next row after the later Send, as it would with no repair.
+test("a start after the Legion bridge's repair draws the resumed conversation in its order and nothing for its gap row, and places its next row after the later Send", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const native = join(project, `${SESSION}.jsonl`)
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  const laterAt = at + 35_100
+  const lost = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
+  const leaf = { lastPrompt: "the later Send", leafUuid: "later-send", sessionId: SESSION }
+  const rows = [
+    userText("question", null, at, "the question"),
+    answerRow("answer", "question", at + 100, 0, "the answer", "msg_1"),
+    userText("later-send", "closing-row", laterAt, "the later Send"),
+    { ...leaf, type: "last-prompt" },
+    { ...userText("lost-send", "answer", at + 5_000, "the lost Send"), ...lost("echo") },
+    {
+      ...answerRow("repaired-answer", "lost-send", at + 5_100, 0, "the repaired answer", "msg_2"),
+      ...lost("assistant"),
+    },
+    nativeRow("gap", "repaired-answer", laterAt - 1, {
+      attachment: { type: "date" },
+      legion: { missing: "closing-row", repair: "gap_row" },
+      rendered: [{ content: "A row Claude Code never printed is missing here." }],
+      renderedRole: "system",
+      type: "attachment",
+    }),
+    { ...leaf, legion: { repair: "leaf" }, type: "last-prompt" },
+  ]
+  await mkdir(project, { recursive: true })
+  await writeFile(native, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const placed = (frames: readonly AgentStreamFrame[]) =>
+    conversationFrames(frames).map(({ message }) => ({ at: message.at, id: message.id }))
+  const live = running(undefined, SESSION, {
+    now: () => laterAt,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.restored")
+    await waitFor(
+      async () => live.answered("_INBOX.restored") !== undefined,
+      "the replay of the repaired transcript",
+    )
+    expect(placed(live.answered("_INBOX.restored")?.frames ?? [])).toEqual([
+      { at, id: "u:question" },
+      { at: at + 100, id: "a:native:msg_1" },
+      { at: at + 5_000, id: "u:lost-send" },
+      { at: at + 5_100, id: "a:native:msg_2" },
+      { at: laterAt, id: "u:later-send" },
+    ])
+    live.mod.push({ ...prompt("next", "the next prompt"), at: laterAt })
+    await settle()
+    await appendFile(
+      native,
+      `${JSON.stringify(userText("next", "later-send", laterAt, "the next prompt"))}\n`,
+    )
+    await waitFor(
+      async () =>
+        conversationFrames(live.frames(SESSION)).some(({ message }) => message.id === "u:next"),
+      "the follower to place the next prompt's row",
+    )
+    expect(placed(live.frames(SESSION))).toEqual([{ at: laterAt + 1, id: "u:next" }])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("a failed native restore replays the live ring and a later watch retries it", async () => {
   const configDir = temp()
   const projects = join(configDir, "projects")

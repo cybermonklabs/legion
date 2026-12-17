@@ -552,11 +552,20 @@ export interface TimelineChain {
 }
 
 /** Where one row stands (`place`), whether that is a slot rather than a whole place, and the chain
- *  after it. */
+ *  after it. `behind`: the row stands at a whole place of its own below the chain's newest, which
+ *  moves no row after it (`RestoredRow`). */
 export interface TimelineStep {
   readonly chain: TimelineChain
   readonly place: number
   readonly slot: boolean
+  readonly behind?: true
+}
+
+/** A row the Legion bridge's repair wrote back (`ClaudeTimelineRow`'s `repair`), with `after`: the
+ *  whole place of the nearest row before it on its chain that has one (`TimelineStep`'s `slot`
+ *  false), among the rows read before it, else undefined. */
+export interface RestoredRow {
+  readonly after: number | undefined
 }
 
 /**
@@ -577,12 +586,20 @@ export interface TimelineStep {
  * `Date.now()`), and every slot is not. The first whole place stands after the millisecond of the
  * slots before it. So the reader, which takes the same steps over the same rows, keeps the
  * follower's chain row for row.
+ *
+ * A row the Legion bridge's repair wrote back (`restored`) with a time of its own and no kept
+ * place, where that time is below the chain's newest whole place, stands at its own time, or a
+ * millisecond after the row before it on its chain (`after`) if that row stands there or later,
+ * and moves nothing: the repair writes a lost row at the file's end, after rows Claude Code wrote
+ * later, and Claude Code resumes it before them, by its parent links. Where that place reaches the
+ * chain's newest place, or the row's time does, the row is placed as any other row is.
  */
 export function timelineStep(
   chain: TimelineChain,
   kept: number | undefined,
   takesPlace: boolean,
   time: number | undefined,
+  restored?: RestoredRow,
 ): TimelineStep {
   const { lastSlot, placed } = chain
   if (
@@ -591,6 +608,17 @@ export function timelineStep(
     (placed === undefined || kept < placed + 1)
   ) {
     return { chain: { lastSlot: kept, placed }, place: kept, slot: true }
+  }
+  const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
+  if (
+    restored !== undefined &&
+    kept === undefined &&
+    time !== undefined &&
+    newest !== undefined &&
+    time < newest
+  ) {
+    const place = conversationPlace(restored.after, time)
+    if (place < newest) return { behind: true, chain, place, slot: false }
   }
   if (kept === undefined && !takesPlace) {
     const from =
@@ -602,7 +630,6 @@ export function timelineStep(
       return { chain: { lastSlot: next, placed }, place: next, slot: true }
     }
   }
-  const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
   const place = conversationPlace(newest, kept ?? time)
   return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
 }
@@ -627,6 +654,27 @@ export interface ClaudeTimelineRow {
    * rows only as `timelineStep` says.
    */
   readonly takesPlace: boolean
+  /** The row it rests on: its parent, or the older conversation a compaction's boundary links
+   *  to. */
+  readonly parent: string | undefined
+  /** The Legion bridge's repair wrote the row (`TimelineRepair`). */
+  readonly repair: TimelineRepair | undefined
+}
+
+/**
+ * What the Legion bridge's repair wrote a row as, by the label it gives every row it writes
+ * (`legion.repair`, `repairLabel` in `packages/daemon/internal/claudebridge/repair.go`): `gap`, the
+ * row it writes where a row Claude Code never printed is missing (`gap_row`), which Claude Code's
+ * resume walks through and leaves out of its request, so the view draws nothing for it and it
+ * takes no place, whatever its type; `restored`, a row it wrote back after a lost write or a stop,
+ * under any other label, which stands at its own time (`timelineStep`).
+ */
+export type TimelineRepair = "gap" | "restored"
+
+function repairOf(row: Record<string, unknown>): TimelineRepair | undefined {
+  const repair = fields(row["legion"])?.["repair"]
+  if (typeof repair !== "string" || repair === "") return undefined
+  return repair === "gap_row" ? "gap" : "restored"
 }
 
 /** A Claude Code assistant row as a part of the response the view draws: the response's id, where
@@ -704,9 +752,11 @@ function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): b
  * The journal row `row` as a row of the conversation's timeline, or undefined for a row that is
  * not on it: another session's, a side chain's or an agent's row, or a row of another type.
  * What a row links to (`parentUuid`) decides only whether the transcript reader
- * (`./claude-transcript`) draws it on the active chain, never its place. The transcript follower
- * and the reader both read each row through this, so both place the same rows in the same order
- * (`conversationPlace`), and a row takes one place live, in a replay, after a restart and in a page.
+ * (`./claude-transcript`) draws it on the active chain, never its place, but for a row the Legion
+ * bridge's repair wrote back, which stands no lower than the row before it on its chain
+ * (`timelineStep`). The transcript follower and the reader both read each row through this, so
+ * both place the same rows in the same order (`conversationPlace`), and a row takes one place
+ * live, in a replay, after a restart and in a page.
  */
 export function claudeTimelineRow(
   row: Record<string, unknown>,
@@ -724,6 +774,26 @@ export function claudeTimelineRow(
   if (typeof uuid !== "string" || uuid === "") return undefined
   const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
   const time = Number.isFinite(parsed) ? parsed : undefined
+  const { logicalParentUuid, parentUuid } = row
+  const parent =
+    typeof parentUuid === "string"
+      ? parentUuid
+      : typeof logicalParentUuid === "string"
+        ? logicalParentUuid
+        : undefined
+  const repair = repairOf(row)
+  if (repair === "gap") {
+    return {
+      compaction: undefined,
+      event: undefined,
+      parent,
+      repair,
+      takesPlace: false,
+      time,
+      type,
+      uuid,
+    }
+  }
   const event = readClaudeTranscriptEvent(row, uuid, time)
   const compaction =
     type === "system" && row["subtype"] === "compact_boundary"
@@ -734,6 +804,8 @@ export function claudeTimelineRow(
   return {
     compaction,
     event,
+    parent,
+    repair,
     takesPlace: compaction !== undefined || event !== undefined || drawsContent(row, type),
     time,
     type,
@@ -755,14 +827,9 @@ export interface ClaudeTranscriptFollowing {
   /** Settles once the follower may read its first line: the identities of earlier processes'
    *  rows are read, so `place` answers for those rows as the transcript reader does. */
   readonly ready: Promise<void>
-  /** Takes each row of the timeline, in file order, and whether it takes a place by itself
-   *  (`ClaudeTimelineRow`'s `takesPlace`), and answers its place, or undefined for a row that
-   *  takes none and once the follower's reader is gone. */
-  readonly place: (
-    uuid: string,
-    time: number | undefined,
-    takesPlace: boolean,
-  ) => AgentStreamPosition | undefined
+  /** Takes each row of the timeline, in file order, and answers its place, or undefined for a row
+   *  that takes none and once the follower's reader is gone. */
+  readonly place: (row: ClaudeTimelineRow) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
   readonly warn: (message: string) => void
@@ -826,7 +893,7 @@ export function followClaudeTranscriptEvents({
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
-          const position = place(id, time, timeline.takesPlace)
+          const position = place(timeline)
           if (timeline.compaction === "summary") {
             if (
               position !== undefined &&

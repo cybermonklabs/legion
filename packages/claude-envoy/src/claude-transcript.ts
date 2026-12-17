@@ -24,6 +24,7 @@ import {
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
 import {
+  type ClaudeTimelineType,
   claudeResponseRow,
   claudeTimelineRow,
   readClaudeTranscriptEvent,
@@ -125,7 +126,36 @@ interface JsonlIndex<Row> extends FileVersion {
   readonly complete: number
   readonly rows: Map<string, Row>
   readonly leaf: string | undefined
+  /** What the lines read so far say of where Claude Code resumes (`readCheckpoint`), for an
+   *  index refreshed with a fold. */
+  readonly checkpoint?: Checkpoint | undefined
 }
+
+/**
+ * Where Claude Code 2.1.310 and 2.1.311 resume, as far as a transcript's `last-prompt` rows say,
+ * read in file order as their loaders read it (`processEntry` inside `GMt` in 2.1.310 and `RAt`
+ * in 2.1.311): Claude Code writes such a row with the session's metadata, and the Legion bridge's
+ * repair writes one, labelled as Legion's, where Claude Code's own would resume before the rows it
+ * restored; the loader reads both alike.
+ */
+interface Checkpoint {
+  /** A `last-prompt` row with a `leafUuid` field, a null one included, has been read. */
+  readonly read: boolean
+  /** The row the last `last-prompt` row that names one names, unless an explicit one naming none,
+   *  or a compaction's boundary, came after it. */
+  readonly leaf: string | undefined
+  /** That row is explicit, or repeats an explicit row's leaf, and no row of the timeline came
+   *  after it. */
+  readonly explicit: boolean
+}
+
+/** A fold of each line `describe` reads into what the index keeps beside its rows (`refreshIndex`):
+ *  `row` is the row `describe` took from the line, if any. */
+type CheckpointFold<Row> = (
+  checkpoint: Checkpoint | undefined,
+  data: JsonObject,
+  row: Row | undefined,
+) => Checkpoint | undefined
 
 async function bytesAt(file: FileHandle, { start, bytes }: RowRange): Promise<Buffer> {
   const buffer = Buffer.allocUnsafe(bytes)
@@ -236,6 +266,7 @@ async function refreshIndex<Row>(
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
   strict = false,
+  fold?: CheckpointFold<Row>,
 ): Promise<JsonlIndex<Row>> {
   // The mod writes regular files. Do not wait for a writer if a path now names a pipe.
   const file = await open(path, READ_FLAGS)
@@ -256,6 +287,7 @@ async function refreshIndex<Row>(
     const anchors = await captureAnchors(file, stamp.size)
     const updates = new Map<string, Row>()
     let leaf = previous?.leaf
+    let checkpoint = previous?.checkpoint
     let complete = previous?.complete ?? 0
     let offset = previous?.stamp.size ?? 0
     if (offset < stamp.size) {
@@ -283,6 +315,7 @@ async function refreshIndex<Row>(
             continue
           }
           const row = describe(data, range, body)
+          if (fold !== undefined) checkpoint = fold(checkpoint, data, row?.[1])
           if (row === undefined) continue
           updates.set(row[0], row[1])
           leaf = row[0]
@@ -297,9 +330,9 @@ async function refreshIndex<Row>(
     if (state !== "current") throw indexingFailure(state)
     // Readers take their own message metadata before an await; no reader keeps this map.
     const rows = previous?.rows
-    if (rows === undefined) return { ...version, complete, leaf, rows: updates }
+    if (rows === undefined) return { ...version, checkpoint, complete, leaf, rows: updates }
     for (const [uuid, row] of updates) rows.set(uuid, row)
-    return { ...version, complete, leaf, rows }
+    return { ...version, checkpoint, complete, leaf, rows }
   } finally {
     await file.close()
   }
@@ -347,10 +380,11 @@ async function refreshIndexAcrossAppends<Row>(
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
   wait: ChangeWait,
+  fold?: CheckpointFold<Row>,
 ): Promise<JsonlIndex<Row>> {
   for (;;) {
     try {
-      return await refreshIndex(path, cached, describe)
+      return await refreshIndex(path, cached, describe, false, fold)
     } catch (error) {
       if (!(error instanceof TranscriptChanged)) throw error
     }
@@ -426,12 +460,16 @@ interface IndexedAppend {
 
 interface NativeRow extends RowRange {
   readonly uuid: string
+  readonly type: ClaudeTimelineType
   readonly digest: string
   /** The row's own time, absent where it has none (`claudeTimelineRow`). */
   readonly time: number | undefined
   /** The row takes a place by itself (`ClaudeTimelineRow`'s `takesPlace`). */
   readonly takesPlace: boolean
+  /** The row this one rests on (`ClaudeTimelineRow`'s `parent`). */
   readonly parent: string | undefined
+  /** The Legion bridge's repair wrote the row back (`TimelineRepair`'s `restored`). */
+  readonly restored?: true
   readonly assistant?: IndexedAssistant
   readonly append?: IndexedAppend
   readonly eventOrigin?: string
@@ -640,16 +678,19 @@ function describeNativeRow(
   // `timelinePlaces` places again by the same rule.
   const timeline = claudeTimelineRow(data, options.sessionId)
   if (timeline === undefined) return undefined
-  const { compaction, event: projected, takesPlace, time, type, uuid } = timeline
-  const { parentUuid, logicalParentUuid } = data
-  // A compaction starts a new physical chain but still links to its older conversation.
-  const parent =
-    typeof parentUuid === "string"
-      ? parentUuid
-      : typeof logicalParentUuid === "string"
-        ? logicalParentUuid
-        : undefined
-  const row = { ...range, digest: rowDigest(body), parent, takesPlace, time, uuid }
+  const { compaction, event: projected, parent, repair, takesPlace, time, type, uuid } = timeline
+  const { parentUuid } = data
+  const row = {
+    ...range,
+    digest: rowDigest(body),
+    parent,
+    ...(repair === "restored" && { restored: true as const }),
+    takesPlace,
+    time,
+    type,
+    uuid,
+  }
+  if (repair === "gap") return [uuid, row]
   if (compaction === "boundary") {
     return [uuid, { ...row, compact: true, eventOrigin: "Claude Code compaction" }]
   }
@@ -724,40 +765,189 @@ function describeNativeRow(
   ]
 }
 
-/** The row the active chain ends at, as Claude Code resumes from it: of the rows no row names as
- *  its parent, the one of the latest time, the later in the file of two of one time. A row the
- *  Legion bridge's repair wrote back after a lost write keeps its time and rests under the rows
- *  that rest on it, so it never takes the place of a later row; in a transcript only ever appended
- *  to, that row is the file's last one. */
-function resumedLeaf(native: JsonlIndex<NativeRow>): string | undefined {
-  const parents = new Set<string>()
-  for (const row of native.rows.values()) {
-    if (row.parent !== undefined) parents.add(row.parent)
+/** Reads one line into the checkpoint (`Checkpoint`) as Claude Code's loader does: a row of the
+ *  timeline ends an explicit row's hold, and a compaction's boundary drops the checkpoint; a
+ *  `last-prompt` row naming a row makes it the checkpoint, and an explicit one naming none drops
+ *  it. */
+function readCheckpoint(
+  checkpoint: Checkpoint | undefined,
+  data: JsonObject,
+  row: NativeRow | undefined,
+): Checkpoint | undefined {
+  if (row !== undefined) {
+    if (row.compact === true) {
+      return { explicit: false, leaf: undefined, read: checkpoint?.read === true }
+    }
+    return checkpoint?.explicit === true ? { ...checkpoint, explicit: false } : checkpoint
   }
-  let leaf: string | undefined
+  if (data["type"] !== "last-prompt" || !Object.hasOwn(data, "leafUuid")) return checkpoint
+  const { explicit, leafUuid } = data
+  if (typeof leafUuid === "string" && leafUuid !== "") {
+    return {
+      explicit:
+        explicit === true || (checkpoint?.explicit === true && checkpoint.leaf === leafUuid),
+      leaf: leafUuid,
+      read: true,
+    }
+  }
+  if (leafUuid === null && explicit === true) {
+    return { explicit: false, leaf: undefined, read: true }
+  }
+  return { explicit: checkpoint?.explicit === true, leaf: checkpoint?.leaf, read: true }
+}
+
+/** Whether parent links from `from` reach the row `to`. */
+function reaches(rows: ReadonlyMap<string, NativeRow>, from: NativeRow, to: string): boolean {
+  const seen = new Set<string>()
+  for (let at = from.uuid; !seen.has(at); ) {
+    if (at === to) return true
+    seen.add(at)
+    const parent = rows.get(at)?.parent
+    if (parent === undefined) return false
+    at = parent
+  }
+  return false
+}
+
+/** Of the rows other than `of` whose parent links reach it, the one of the latest time, the later
+ *  in the file of two of one time; `of` where none has a time. */
+function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): NativeRow {
+  const known = new Map<string, boolean>([[of.uuid, true]])
+  const descends = (row: NativeRow): boolean => {
+    const path: string[] = []
+    let found = false
+    for (let at: string | undefined = row.uuid; at !== undefined; at = rows.get(at)?.parent) {
+      const answer = known.get(at)
+      if (answer !== undefined) {
+        found = answer
+        break
+      }
+      // A loop of parents meets this mark and reaches nothing.
+      known.set(at, false)
+      path.push(at)
+    }
+    for (const each of path) known.set(each, found)
+    return found
+  }
+  let newest = of
   let latest = Number.NEGATIVE_INFINITY
-  for (const row of native.rows.values()) {
-    // The rule ranks rows by time; a row with none of its own is not ranked.
-    if (row.time === undefined || parents.has(row.uuid) || row.time < latest) continue
-    leaf = row.uuid
+  for (const row of rows.values()) {
+    if (row.uuid === of.uuid || row.time === undefined || row.time < latest || !descends(row)) {
+      continue
+    }
+    newest = row
     latest = row.time
   }
-  return leaf ?? native.leaf
+  return newest
+}
+
+/** The row of the latest time, the earlier in the file of two of one time. */
+function newestRow(rows: ReadonlyMap<string, NativeRow>): NativeRow | undefined {
+  let newest: NativeRow | undefined
+  for (const row of rows.values()) {
+    if (row.time !== undefined && (newest?.time === undefined || row.time > newest.time)) {
+      newest = row
+    }
+  }
+  return newest
+}
+
+/** `from`, or the nearest row above it by parent links, that is a user or assistant row. */
+function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): NativeRow | undefined {
+  const seen = new Set<string>()
+  for (let row: NativeRow | undefined = from; row !== undefined && !seen.has(row.uuid); ) {
+    if (row.type === "user" || row.type === "assistant") return row
+    seen.add(row.uuid)
+    row = row.parent === undefined ? undefined : rows.get(row.parent)
+  }
+  return undefined
+}
+
+/**
+ * The row the active chain ends at, as Claude Code 2.1.310 and 2.1.311 choose where a resume
+ * starts (`kr` inside the loader `GMt` in 2.1.310, `es` inside `RAt` in 2.1.311), for a transcript
+ * no compaction relinked:
+ * - the checkpoint (`Checkpoint`'s `leaf`), where it names a row of the timeline, but the file's
+ *   last row where parent links from it reach the checkpoint and the checkpoint is not explicit;
+ * - with no such row, the file's last row, or where no `last-prompt` row was read and the newest
+ *   row is another, the newest row whose parent links reach the last row (`newestDescendant`);
+ * - from there, the nearest user or assistant row (`nearestTurn`).
+ * So a stale checkpoint with the rows the Legion bridge's repair wrote back after it resumes the
+ * last of them, and a later row whose parent is missing is resumed only from a `last-prompt` row
+ * naming it, which the repair writes where Claude Code's own rows would resume elsewhere. Where no
+ * user or assistant row is above, Claude Code resumes none, and the chain is drawn from the row
+ * the climb began at, such as the rows of a session's start before its first prompt.
+ */
+function resumedLeaf(native: JsonlIndex<NativeRow>): NativeRow | undefined {
+  const { checkpoint, rows } = native
+  const last = native.leaf === undefined ? undefined : rows.get(native.leaf)
+  if (last === undefined) return undefined
+  const named = checkpoint?.leaf === undefined ? undefined : rows.get(checkpoint.leaf)
+  let from: NativeRow
+  if (named !== undefined) {
+    from =
+      checkpoint?.explicit !== true && last.uuid !== named.uuid && reaches(rows, last, named.uuid)
+        ? last
+        : named
+  } else {
+    from =
+      checkpoint?.read !== true && newestRow(rows)?.uuid !== last.uuid
+        ? newestDescendant(rows, last)
+        : last
+  }
+  return nearestTurn(rows, from) ?? from
+}
+
+/**
+ * The rows Claude Code adds to the conversation it resumes after its leaf (`flo` in 2.1.311,
+ * `kpo` in 2.1.310): each row that is not a user or assistant row and rests on the leaf through
+ * such rows alone, such as a Send folded into the turn after its answer, by time. `walked` takes
+ * each row added.
+ */
+function rowsAfterLeaf(
+  native: JsonlIndex<NativeRow>,
+  leaf: NativeRow,
+  walked: Set<string>,
+): NativeRow[] {
+  const children = new Map<string, NativeRow[]>()
+  for (const row of native.rows.values()) {
+    if (row.parent === undefined || row.type === "user" || row.type === "assistant") continue
+    const siblings = children.get(row.parent)
+    if (siblings === undefined) children.set(row.parent, [row])
+    else siblings.push(row)
+  }
+  const after: NativeRow[] = []
+  const queue = [leaf.uuid]
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const child of children.get(next) ?? []) {
+      if (walked.has(child.uuid)) continue
+      walked.add(child.uuid)
+      after.push(child)
+      queue.push(child.uuid)
+    }
+  }
+  // Two rows with no time compare equal: -Infinity less -Infinity is NaN.
+  return after.sort(
+    (left, right) =>
+      (left.time ?? Number.NEGATIVE_INFINITY) - (right.time ?? Number.NEGATIVE_INFINITY) || 0,
+  )
 }
 
 /** How far before a row Claude Code looks for the row its chain goes on from, where the row's
- *  parent is missing from its transcript (`rowBeforeMissingParent`). */
+ *  parent is missing from its transcript or already on the chain (`rowBeforeMissingParent`). */
 const MISSING_PARENT_WINDOW_MS = 5_000
 
 /**
- * The row the active chain goes on from where `row`'s parent is missing from the transcript, as
- * Claude Code 2.1.310 and 2.1.311 build the conversation they resume: of the rows the chain has not
- * walked, the one closest before `row` in time, at most `MISSING_PARENT_WINDOW_MS` before it, the
- * earlier in the file of two of one time; none where `row` has no time or no row is in that window.
- * A write Claude Code lost can take a row it never printed, such as a turn's closing
- * `stop_hook_summary`, which the Legion bridge's repair has no copy of, so a later row names a
- * parent no source keeps: stepping past it as Claude Code does draws the rows the resumed
- * conversation holds, the repaired ones among them.
+ * The row the active chain goes on from where `row`'s parent is missing from the transcript or is
+ * a row the chain already walked, as Claude Code 2.1.310 and 2.1.311 build the conversation they
+ * resume: of the rows the chain has not walked and that have a time, the one closest before `row`
+ * in time, at most `MISSING_PARENT_WINDOW_MS` before it, the earlier in the file of two of one
+ * time; none where `row` has no time or no row is in that window. Claude Code passes over a row of
+ * another chain than `row`'s, and a side chain's row is not in this index. A write Claude Code
+ * lost can take a row it never printed, such as a turn's closing `stop_hook_summary`, which the
+ * Legion bridge's repair has no copy of, so a later row names a parent no source keeps: stepping
+ * past it as Claude Code does draws the rows the resumed conversation holds, the repaired ones
+ * among them.
  */
 function rowBeforeMissingParent(
   native: JsonlIndex<NativeRow>,
@@ -777,21 +967,42 @@ function rowBeforeMissingParent(
   return closest
 }
 
+/** The rows of the conversation Claude Code resumes, as the view draws them: the chain that ends at
+ *  the resumed leaf (`resumedLeaf`, `chainTo`), then the rows Claude Code adds after it
+ *  (`rowsAfterLeaf`). */
 function activeRows(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): NativeRow[] {
-  const chain: NativeRow[] = []
-  const visited = new Set<string>()
-  const seenResults = new Set<string>()
   const leaf = resumedLeaf(native)
-  let step = leaf === undefined ? undefined : native.rows.get(leaf)
-  while (step !== undefined && !visited.has(step.uuid)) {
+  if (leaf === undefined) return []
+  const visited = new Set<string>()
+  const chain = chainTo(native, leaf, visited, identityOf)
+  return chain.concat(rowsAfterLeaf(native, leaf, visited))
+}
+
+/** The chain that ends at `leaf`, by parent links and Claude Code's step past a missing parent
+ *  (`rowBeforeMissingParent`), with the results of a parallel batch it continued from. `visited`
+ *  takes each row walked. */
+function chainTo(
+  native: JsonlIndex<NativeRow>,
+  leaf: NativeRow,
+  visited: Set<string>,
+  identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
+): NativeRow[] {
+  const chain: NativeRow[] = []
+  const seenResults = new Set<string>()
+  let step: NativeRow | undefined = leaf
+  while (step !== undefined) {
     visited.add(step.uuid)
     chain.push(step)
     for (const result of step.append?.results ?? []) seenResults.add(result.toolCallId)
     if (step.parent === undefined) break
-    step = native.rows.get(step.parent) ?? rowBeforeMissingParent(native, step, visited)
+    const parent = native.rows.get(step.parent)
+    step =
+      parent === undefined || visited.has(parent.uuid)
+        ? rowBeforeMissingParent(native, step, visited)
+        : parent
   }
   // Only results the active chain continued from can close a parallel batch.
   const lastBatchResult = new Map<string, number>()
@@ -846,25 +1057,40 @@ interface TimelinePlaces {
 /**
  * Each row's place on the conversation's timeline, in file order, as the transcript follower gives
  * it live (`timelineStep`), for the rows that take one: a row that takes a place by itself
- * (`ClaudeTimelineRow`'s `takesPlace`), and a row whose identity keeps the place the follower gave
- * it (`ClaudeRowIdentity`'s `place`). So a row a page or a restore draws stands where the live view
- * drew it, a streamed step among them, whose first row the follower places at the step's own place
- * rather than its time. Every other row has no entry and moves later rows only as `timelineStep`
- * says, and one drawn with no place kept - before identities kept one, or from a mod with no time
- * of its own - is placed by the publisher's walk.
+ * (`ClaudeTimelineRow`'s `takesPlace`), a row whose identity keeps the place the follower gave it
+ * (`ClaudeRowIdentity`'s `place`), and a row the Legion bridge's repair wrote back that stands
+ * behind the newest row (`TimelineStep`'s `behind`). So a row a page or a restore draws stands
+ * where the live view drew it, a streamed step among them, whose first row the follower places at
+ * the step's own place rather than its time. Every other row has no entry and moves later rows only
+ * as `timelineStep` says, and one drawn with no place kept - before identities kept one, or from a
+ * mod with no time of its own - is placed by the publisher's walk.
  */
 function timelinePlaces(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): TimelinePlaces {
   const places = new Map<string, number>()
+  // Each row's whole place, or for a row that took a slot the one the row it rests on has, as the
+  // follower keeps them (`RestoredRow`'s `after`).
+  const rests = new Map<string, number>()
   const chains: (readonly [start: number, chain: TimelineChain])[] = []
   let chain: TimelineChain = { lastSlot: undefined, placed: undefined }
   for (const row of native.rows.values()) {
     const kept = identityOf(row.uuid)?.place
-    const step = timelineStep(chain, kept, row.takesPlace, row.time)
+    const restsOn = row.parent === undefined ? undefined : rests.get(row.parent)
+    const step = timelineStep(
+      chain,
+      kept,
+      row.takesPlace,
+      row.time,
+      row.restored === true ? { after: restsOn } : undefined,
+    )
     chain = step.chain
-    if (kept !== undefined || row.takesPlace) places.set(row.uuid, step.place)
+    if (kept !== undefined || row.takesPlace || step.behind === true) {
+      places.set(row.uuid, step.place)
+    }
+    const rest = step.slot ? restsOn : step.place
+    if (rest !== undefined) rests.set(row.uuid, rest)
     chains.push([row.start, chain])
   }
   return { chains, places }
@@ -1871,6 +2097,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       native,
       (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
       wait,
+      readCheckpoint,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") path = undefined
       native = undefined
