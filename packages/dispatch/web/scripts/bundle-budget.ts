@@ -16,9 +16,10 @@
  *
  * It exits 1 naming the route on a route, the entry or `other` over its budget, a route with no
  * line, a line for no route, a route whose page module no chunk holds and a route whose id is
- * `entry` or `other`, after it has printed every line it counted and every error; a route table
- * with no route or a manifest with no HTML entry chunk is UNKNOWN. `--init` prints the JSON of
- * every line at its count plus 20,000 bytes and writes nothing.
+ * `entry` or `other`, after it has printed every line it counted and every error, and, after a
+ * count over or without its budget, how to set its line; a route table with no route or a
+ * manifest with no HTML entry chunk is UNKNOWN. `--init` prints the JSON of every line at its
+ * count plus 20,000 bytes and writes nothing.
  */
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -108,23 +109,26 @@ export function routeCounts(
   };
 }
 
-/** One line for each counted route, in its order, for the entry and for the other chunks, and a
+/** One line for each counted route, in its order, for the entry and for the other chunks, a
  *  break for each count over or without its budget and for each budget whose id is no route of
- *  `routeIds` and no line of its own. */
+ *  `routeIds` and no line of its own, and whether a count is over or without its budget. */
 export function budgetBreaks(
   routeIds: readonly string[],
   counts: Counts,
   budgets: Readonly<Record<string, number>>
-): { lines: string[]; breaks: string[] } {
+): { lines: string[]; breaks: string[]; unbudgeted: boolean } {
   const lines: string[] = [];
   const breaks: string[] = [];
+  let unbudgeted = false;
   for (const [id, bytes] of lineCounts(counts)) {
     const budget = Object.hasOwn(budgets, id) ? budgets[id] : undefined;
     lines.push(`route=${id} bytes=${bytes} budget=${budget ?? "none"}`);
     if (budget === undefined) {
       breaks.push(`route ${id} has no budget in web/route-budgets.json`);
+      unbudgeted = true;
     } else if (bytes > budget) {
       breaks.push(`route ${id} is over its budget: ${bytes} bytes, budget ${budget}`);
+      unbudgeted = true;
     }
   }
   for (const id of Object.keys(budgets)) {
@@ -134,8 +138,13 @@ export function budgetBreaks(
       );
     }
   }
-  return { lines, breaks };
+  return { lines, breaks, unbudgeted };
 }
+
+/** What the command prints after a count over or without its budget. */
+export const RAISE_ADVICE =
+  "a new or grown route sets its line in web/route-budgets.json to its count plus 20,000 bytes, " +
+  "which the diff shows a reviewer; `bun web/scripts/bundle-budget.ts dist --init` prints every count so";
 
 export function initialBudgets(counts: Counts): Record<string, number> {
   return Object.fromEntries(lineCounts(counts).map(([id, bytes]) => [id, bytes + HEADROOM_BYTES]));
@@ -192,6 +201,7 @@ function main(outDir: string, init: boolean): number {
     );
     console.log(`entry gzip-9 bytes=${gzipped}`);
     breaks.push(...result.breaks);
+    if (result.unbudgeted) breaks.push(RAISE_ADVICE);
   }
   for (const line of breaks) console.error(`bundle-budget: ${line}`);
   return breaks.length === 0 ? 0 : 1;

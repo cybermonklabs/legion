@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { budgetBreaks, initialBudgets, routeCounts } from "../../web/scripts/bundle-budget";
+import {
+  budgetBreaks,
+  initialBudgets,
+  RAISE_ADVICE,
+  routeCounts,
+} from "../../web/scripts/bundle-budget";
 import { ROUTES as APP_ROUTES, type RouteEntry } from "../../web/src/route-data";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { ANSWERS, ANSWERS_SRC, chunk, INBOX, ISSUE, lookup, WEB } from "./route-chunk-fixtures";
@@ -114,28 +119,33 @@ test.each([
     budgets: { ...BUDGETS, issue: 222 },
     line: "route=issue bytes=223 budget=222",
     error: "route issue is over its budget: 223 bytes, budget 222",
+    unbudgeted: true,
   },
   {
     name: "the entry over its budget fails, naming the entry",
     budgets: { ...BUDGETS, entry: 1499 },
     line: "route=entry bytes=1500 budget=1499",
     error: "route entry is over its budget: 1500 bytes, budget 1499",
+    unbudgeted: true,
   },
   {
     name: "a route with no line in the budgets fails, naming the route",
     budgets: withoutAnswers,
     line: "route=answers bytes=340 budget=none",
     error: "route answers has no budget in web/route-budgets.json",
+    unbudgeted: true,
   },
   {
     name: "a line for no route fails, naming its id",
     budgets: { ...BUDGETS, settings: 9 },
     line: "route=entry bytes=1500 budget=1600",
     error: "web/route-budgets.json holds a budget for settings, which no route of ROUTES holds",
+    unbudgeted: false,
   },
-])("$name", ({ budgets, line, error }) => {
+])("$name", ({ budgets, line, error, unbudgeted }) => {
   const result = budgetBreaks(ROUTE_IDS, counted().counts, budgets);
   expect(result.breaks).toEqual([error]);
+  expect(result.unbudgeted).toBe(unbudgeted);
   expect(result.lines).toContain(line);
 });
 
@@ -402,7 +412,7 @@ const { entry: ENTRY_BUDGET } = JSON.parse(readFileSync(BUDGETS_FILE, "utf8")) a
 };
 
 test(
-  "the command exits 0 with the entry at its committed line and 1 one byte over it, naming the entry, and 2 with no build directory",
+  "the command exits 0 with the entry at its committed line and 1 one byte over it, naming the entry and how to set its line, and 2 with no build directory",
   async () => {
     expect((await budgetCommand([entryOnlyBuild(ENTRY_BUDGET)])).code).toBe(0);
     const over = await budgetCommand([entryOnlyBuild(ENTRY_BUDGET + 1)]);
@@ -410,6 +420,7 @@ test(
       `route entry is over its budget: ${ENTRY_BUDGET + 1} bytes, budget ${ENTRY_BUDGET}`
     );
     expect(over.code).toBe(1);
+    expect(over.stderr).toContain(`bundle-budget: ${RAISE_ADVICE}`);
     const usage = await budgetCommand([]);
     expect(usage.stderr).toStartWith("usage: bun web/scripts/bundle-budget.ts");
     expect(usage.code).toBe(2);
