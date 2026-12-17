@@ -114,8 +114,9 @@ it fails with messages missing on v2.10.29.
   The messages the dead pod had in hand come back one ack wait after its last `InProgress`, and those the server pushed to a lost node's connection alone before the standby subscribed one ack wait after that push, so all are back within the cap:
   they land in the held batch and a session keeps the order of its events.
   With nothing outstanding the hold ends at its first read and messages reach their sessions about 5 to 6 s after the last renewal;
-  otherwise once the dead pod's messages are back, and at the cap, about 12 to 13 s after it, when a message waits out a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s):
+  otherwise once the dead pod's messages are back, and at the cap, about 12 to 13 s after it, when a message waits out a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`):
   that message stays outstanding until its delay ends and arrives after the hold, as it would have on the dead pod.
+  A machine with agent-subject traffic in the last 9 s usually has such a copy, so its take-over usually holds to the cap: only the durable's own work waits (wake reports, hand-offs, the fan-out), since the session relays start before the hold.
   The tests bound it at 15 s.
 
 - **Graceful stop after a hard one.**
