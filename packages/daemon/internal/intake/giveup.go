@@ -597,7 +597,7 @@ func (s *failureSweep) pass(ctx context.Context) {
 		s.previous = map[string]sweptPass{}
 	}
 	project := s.consumers.spec.Project
-	for _, name := range []string{dispatchConsumerName(project), githubConsumerName(project), wakeConsumerName(project)} {
+	for _, name := range []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)} {
 		if pass, ok := s.sweepConsumer(ctx, name); ok {
 			s.previous[name] = pass
 		}
