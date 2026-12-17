@@ -2,9 +2,9 @@
 //
 // The session a `dispatch` command acts as under the host that runs it, with the session's state
 // directory, and the Dispatch it reads there (`hostSessionDirectory`, `hostedDispatch`), or, where
-// no host runs `dispatch api`, the Dispatch it reads from the environment alone
-// (`unhostedDispatch`); `dispatch-cli.ts` takes each from here. Neither `dispatch-cli.ts` nor
-// `api.ts` is imported here, so neither import is a cycle.
+// no host runs a command that also runs with none (`DispatchCommand.hostless`, table.ts), the
+// Dispatch it reads from the environment alone (`unhostedDispatch`); `dispatch-cli.ts` takes each
+// from here. Neither `dispatch-cli.ts` nor `api.ts` is imported here, so neither import is a cycle.
 
 import { brokerRouteConfigured } from "../broker-credential";
 import {
@@ -26,8 +26,8 @@ import {
 
 const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
 
-/** What `dispatch api` refuses with, where it has no host, when the environment names no
- *  Dispatch or no credential for it. */
+/** What a command refuses with, where it has no host, when the environment names no Dispatch or
+ *  no credential for it. */
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
 
@@ -170,13 +170,16 @@ function namesNoCredential(env: DispatchEnvironment): boolean {
 }
 
 /**
- * Dispatch as `dispatch api` reads it where no host is found (`commandHost`), as in a GitHub
- * Actions job: from the environment alone, reading no envoy.json, its broker trade naming the
- * session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry
- * fixes; or the usage error the command refuses with, each word of it the command's own.
+ * Dispatch as a command that also runs with no host (`DispatchCommand.hostless`) reads it where
+ * no host is found (`commandHost`), as in a GitHub Actions job or a program a systemd timer
+ * starts: from the environment alone, reading no envoy.json, its broker trade naming the session
+ * of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry fixes or
+ * the device login names; or the usage error `dispatch <command>` refuses with, `command` being
+ * the name the command is called by (`commandName`), each word of it the command's own.
  */
 export async function unhostedDispatch(
-  env: DispatchEnvironment
+  env: DispatchEnvironment,
+  command: string
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
   const resolution = await dispatchSettings(env, NO_FILE, {
     session: env.DISPATCH_SESSION_ID,
@@ -189,7 +192,7 @@ export async function unhostedDispatch(
   return {
     problem:
       tokenFilesSet(env) === undefined && (env.DISPATCH_URL === undefined || namesNoCredential(env))
-        ? `dispatch api was not called: ${NO_DISPATCH}`
-        : `dispatch api was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
+        ? `dispatch ${command} was not called: ${NO_DISPATCH}`
+        : `dispatch ${command} was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
   };
 }
