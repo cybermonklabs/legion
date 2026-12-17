@@ -82,7 +82,7 @@ type Request struct {
 	Questions  []Question `json:"questions"`
 }
 
-func (r Request) fetchToken() string { return r.FetchToken }
+func (r Request) secrets() []string { return []string{r.FetchToken} }
 
 // Answer is one question's verdict, with the files git names for a conflict and the reason for
 // an error. Files holds the first of them, sorted, within the answer's bounds; FileCount counts
@@ -126,7 +126,7 @@ type ForwardMergeRequest struct {
 	Proxy      *Proxy             `json:"proxy,omitempty"`
 }
 
-func (r ForwardMergeRequest) fetchToken() string { return r.FetchToken }
+func (r ForwardMergeRequest) secrets() []string { return r.remote().secrets() }
 
 func (r ForwardMergeRequest) remote() remote { return remote{token: r.FetchToken, proxy: r.Proxy} }
 
@@ -139,6 +139,22 @@ type Proxy struct {
 	URL string `json:"url"`
 	CA  string `json:"ca"`
 }
+
+// password is the proxy's password, "" for none or a URL that does not parse.
+func (p *Proxy) password() string {
+	if p == nil {
+		return ""
+	}
+	parsed, err := url.Parse(p.URL)
+	if err != nil || parsed.User == nil {
+		return ""
+	}
+	password, _ := parsed.User.Password()
+	return password
+}
+
+// secrets is every credential of r: its token and its proxy's password.
+func (r remote) secrets() []string { return []string{r.token, r.proxy.password()} }
 
 // parseProxy answers p when it is nil or one git can push through: an absolute http(s) URL with a
 // host and a password, and at least one PEM certificate. A refusal names the field and never its

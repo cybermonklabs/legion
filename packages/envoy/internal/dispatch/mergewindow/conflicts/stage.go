@@ -28,7 +28,7 @@ type StageRequest struct {
 	Proxy     *Proxy        `json:"proxy,omitempty"`
 }
 
-func (r StageRequest) fetchToken() string { return r.Token }
+func (r StageRequest) secrets() []string { return r.remote().secrets() }
 
 func (r StageRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
@@ -56,7 +56,7 @@ type DeleteRefsRequest struct {
 	Proxy *Proxy   `json:"proxy,omitempty"`
 }
 
-func (r DeleteRefsRequest) fetchToken() string { return r.Token }
+func (r DeleteRefsRequest) secrets() []string { return r.remote().secrets() }
 
 func (r DeleteRefsRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
