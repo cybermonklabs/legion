@@ -378,7 +378,7 @@ A repeated result cannot supply independent evidence twice.
 ### API race model
 
 Use `profile: "race-api-976"`, no `base_sha`, `options: {}`, and head-only individual passing executed API reports (`PASSED` or `FLAKY` BEP status, package terminal `pass` and zero failed tests).
-Each report must have its own BEP binding, read from the artifact of a leg of `ci.yaml`'s `test-arm64` job, whose legs run the API's race tests: the job named `test-arm64 (<leg>)` and its artifact `bazel-bep-test-arm64-<leg>`, the one that leg uploads (`ordinary/bep.json`, with its logs under `testlogs/` beside it).
+Each report must have its own BEP binding, read from the artifact of a leg of `ci.yaml`'s `test-arm64` job, whose legs run the API's race tests: the job named `test-arm64 (<leg>)` and its artifact `bazel-bep-test-arm64-<leg>`, the one that leg uploads (`ordinary/bep.json`, and `fresh/bep.json` where the leg ran the daily pair, each with its logs under `testlogs/` beside it).
 A report from any other job, or from another leg's artifact, is refused.
 An API result of kind `sh_test rule`, such as the `with_tools_test` wrapper `api_test`, binds under its own label through its own converted `test.log` with `format: "test-log"`, as the BEP binding section says; a `go_test rule` result binds with either format.
 All API results in the supplied BEP streams need individual report bindings.
