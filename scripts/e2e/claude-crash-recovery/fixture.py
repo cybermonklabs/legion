@@ -4625,20 +4625,27 @@ def taken_unsaved_cut(c, control=None):
     setup(not c.own(), "the Send's row reached the transcript")
     c.crash()
     c.start(control=control)
-    taken_claim(c, UNSAVED_TURN_TEXT, ['Bash'])
+    line = first_restart_line(c, 'the restart decision')
+    rows = [r for _, r in c.native_rows() if r.get('uuid') == c.uuid]
+    c.fact(unsaved_claim=dict(restart=line, rows=[dict(parent=r.get('parentUuid'), label=r.get('legion')) for r in rows],
+                              handovers=len(c.appended_handovers()), repair=[l for l in c.stderr().splitlines() if 'lost row' in l]))
+    require(len(rows) == 1 and (rows[0].get('legion') or {}).get('repair') == 'lost_row', f"the Send's row is not written back once: {rows}")
+    require('the restored transcript holds it' in line and 'with its turn incomplete' not in line,
+            'the restart did not take the Send from the row the start wrote back: ' + line)
+    require(not c.appended_handovers(), 'the restart handed the Send over again')
 
 
 def taken_unsaved(c):
     """taken-unsaved: the Send's turn shows a tool call and reaches its own result, which proves the
-    take, and no row of the turn is written; the restart replays nothing, takes the Send with its
-    turn incomplete and names the tool, and Dispatch reads that its transcript record was not saved,
-    that it may have started Bash, and that the restarted history lacks the Send. Control
-    turn-ended-never: a report that never says the turn reached its own result."""
+    take, and every transcript write of the turn fails. The start that follows the kill writes the
+    turn back from the journal's observed rows (lostrows.go), so the restart takes the Send from
+    that row, once, and hands nothing over. Control transcript-never-takes: a restart that never
+    takes a Send from a row the restored transcript holds."""
     c.prepare(trace=True)
     taken_unsaved_cut(c)
     c.crash()
-    refuted(c, 'turn-ended-never', "a report of a take with its turn incomplete says the turn ended where the journal holds the turn's "
-            'own result', 'Taken by the session; its transcript record was not saved', lambda: taken_unsaved_cut(c, 'turn-ended-never'))
+    refuted(c, 'transcript-never-takes', 'a restart takes an attempt the restored transcript holds', "the restart takes the Send from the row "
+            'the start wrote back', lambda: taken_unsaved_cut(c, 'transcript-never-takes'))
 
 
 
@@ -4751,7 +4758,7 @@ CONTROLS = {
     'steady-traffic': ('foreign-result-ends-step',),
 }
 CONTROLS.update({name: (spec[2],) for name, spec in OWNED_CONTROLS.items() if spec[2]})
-CONTROLS.update({'taken-incomplete': ('turn-ended-always',), 'taken-unsaved': ('turn-ended-never',)})
+CONTROLS.update({'taken-incomplete': ('turn-ended-always',), 'taken-unsaved': ('transcript-never-takes',)})
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
 # crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
