@@ -3305,7 +3305,9 @@ def stop_case(c, turns, kind, ms):
     wait_for(c.idle, "the Send's turn ends", 60)
     decision = decision_of(answer)
     request = probe(c, f'{kind} stopped at {ms} ms')
-    held = user_texts(request['body']).count(content)
+    # A stopped Send's block reaches the next request merged into the next user message, with a
+    # newline added (held_blocks).
+    held = held_blocks(request['body'], content)
     rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') == c.uuid]
     queue = [dict(operation=r.get('operation'), reason=r.get('reason')) for _, r in c.native_rows()
              if r.get('type') == 'queue-operation' and (r.get('commandUuid') == c.uuid or c.token in json.dumps(r))]
@@ -3328,7 +3330,7 @@ def stop_case(c, turns, kind, ms):
             problems.append(f'answered not taken, and the next model request holds it {held} times')
         again = c.answer(c.send(), 90)
         wait_for(c.idle, "the Send's turn ends", 60)
-        after = user_texts(probe(c, f'{kind} delivered again')['body']).count(content)
+        after = held_blocks(probe(c, f'{kind} delivered again')['body'], content)
         case.update(redelivery=again, held_after_redelivery=after)
         if not taken(again) or after != 1:
             problems.append(f'delivered again, it was answered {again} and the next request holds it {after} times')
