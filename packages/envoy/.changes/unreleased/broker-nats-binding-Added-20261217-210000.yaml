@@ -7,4 +7,4 @@ body: |-
   refuses `nats` on a broker that runs no NATS auth service.
 time: 2026-12-17T21:00:00Z
 custom:
-  Issue: broker-nats-binding
+  Issue: pr10194
