@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# The server benchmark of the Inbox's one read (TestMeInboxNoSlowerOnSeededCorpus, INFRA-1152's
+# plan, task A5), from the repository root: seed once, clone the seed per run, run the test on the
+# clone, drop the clone.
+#
+#   inbox-speed-job.sh <scale> [runs]
+#
+# <scale> is 0.001 (a minute, for iterating) or 1 (hours: run it in a builds Job, with
+# legion-remote-test.sh --postgres-setting port=5433). The PostgreSQL server listens on
+# 127.0.0.1:5433, the address TestMeInboxNoSlowerOnSeededCorpus admits alone
+# (openExpertPressClone); INBOX_SPEED_ADMIN_URL names a superuser login on it, and the script
+# makes the role legion_test with the password in PGPASSWORD (the clone's URL names no
+# password). The seed database, inbox_seed, is kept as the template of later runs; a run that
+# finds it seeds nothing. Each run prints the seed's, each clone's and the test's time.
+set -euo pipefail
+
+scale=${1:?usage: inbox-speed-job.sh <0.001|1> [runs]}
+runs=${2:-1}
+case "$scale" in 0.001 | 1) ;; *)
+  echo "inbox-speed-job.sh: the scale is 0.001 or 1, not $scale" >&2
+  exit 2
+  ;;
+esac
+admin=${INBOX_SPEED_ADMIN_URL:?INBOX_SPEED_ADMIN_URL must name a superuser login on 127.0.0.1:5433}
+: "${PGPASSWORD:?PGPASSWORD is the password the role legion_test gets}"
+reader=inbox-reader@example.com
+root=$(git rev-parse --show-toplevel)
+
+sql() { psql "$admin" -v ON_ERROR_STOP=1 -qAtc "$1"; }
+
+if [ -z "$(sql "select 1 from pg_roles where rolname = 'legion_test'")" ]; then
+  sql "create role legion_test login superuser password '$PGPASSWORD'"
+fi
+seed_url="postgres://legion_test@127.0.0.1:5433/inbox_seed?sslmode=disable"
+if [ -z "$(sql "select 1 from pg_database where datname = 'inbox_seed'")" ]; then
+  sql "create database inbox_seed owner legion_test"
+  started=$(date +%s)
+  (cd "$root/packages/envoy" && go run ./cmd/dispatch-seed --database-url "$seed_url" \
+    --profile expert-press --scale "$scale" --inbox-reader "$reader")
+  echo "inbox-speed-job: seeded at scale $scale in $(($(date +%s) - started)) s"
+fi
+
+for run in $(seq 1 "$runs"); do
+  sql "drop database if exists dispatch_press_trace"
+  started=$(date +%s)
+  sql "create database dispatch_press_trace owner legion_test template inbox_seed strategy file_copy"
+  echo "inbox-speed-job: run $run cloned the seed in $(($(date +%s) - started)) s"
+  started=$(date +%s)
+  status=0
+  (cd "$root/packages/envoy" &&
+    DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
+    DISPATCH_EXPERT_PRESS_SCALE="$scale" \
+    go test -v -count=1 -timeout 6h -run '^TestMeInboxNoSlowerOnSeededCorpus$' ./internal/dispatch/api) || status=$?
+  echo "inbox-speed-job: run $run's test exited $status in $(($(date +%s) - started)) s"
+  sql "drop database dispatch_press_trace"
+  [ "$status" -eq 0 ] || exit "$status"
+done

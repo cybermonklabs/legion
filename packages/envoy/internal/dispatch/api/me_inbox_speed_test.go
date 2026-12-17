@@ -1,0 +1,339 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// meInboxSpeedReader is the login a seeded corpus gives a heavy reader's Inbox
+// (`dispatch-seed --profile expert-press --inbox-reader inbox-reader@example.com`).
+const meInboxSpeedReader = "inbox-reader@example.com"
+
+// The benchmark's sizes (decision 10 of dispatch://INFRA-1152/artifact/plan-md): 200 alternating
+// samples of each arm, a bootstrap of 10,000 resamples, and at most two reruns of an undecided gate
+// with twice the samples each.
+const (
+	meInboxSpeedSamples    = 200
+	meInboxSpeedResamples  = 10_000
+	meInboxSpeedReruns     = 2
+	meInboxSpeedEntryBytes = 160
+)
+
+// TestMeInboxNoSlowerOnSeededCorpus times GET /api/v2/me/inbox against the reads it replaces on
+// a clone of a seeded corpus whose inbox reader holds a heavy reader's Inbox, and decides each
+// gate by decision 10's rule: for p50 and p90, the bootstrap 95% interval of new minus old passes
+// at or below the floor, the upper bound of the same interval for the old reads against
+// themselves, and fails above it; otherwise it is undecided and reruns with twice the samples, at
+// most twice, and an undecided gate fails the test as undecided. The gates are the page's read,
+// the CLI's read and the Inbox number's; the body is held to the reads it replaces. It runs where
+// DISPATCH_EXPERT_PRESS_DATABASE_URL names a disposable clone (openExpertPressClone), one run a
+// clone, and prints every figure.
+func TestMeInboxNoSlowerOnSeededCorpus(t *testing.T) {
+	// Not parallel: concurrent tests would skew the timings by competing for CPU and I/O.
+	dsn, optedIn := os.LookupEnv(expertPressDatabaseEnv)
+	if !optedIn {
+		t.Skipf("set %s to opt in on a disposable clone of `dispatch-seed --profile expert-press --inbox-reader %s`", expertPressDatabaseEnv, meInboxSpeedReader)
+	}
+	database := openExpertPressClone(t, dsn, os.Getenv(expertPressScaleEnv))
+	bench := newMeInboxBench(t, database)
+	var others int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from user_threads where login <> $1`, meInboxSpeedReader).Scan(&others); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("corpus: %d user_threads rows of other readers", others)
+	var waiting, inboxThreads int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from asks where asked_of = $1 and state = 'open'),
+		       (select count(*) from user_threads where login = $1 and dismissed_at is null)`, meInboxSpeedReader).Scan(&waiting, &inboxThreads); err != nil {
+		t.Fatal(err)
+	}
+	if waiting != 150 || inboxThreads != 600 {
+		t.Fatalf("the clone's inbox reader has %d open asks and %d Inbox threads, want 150 and 600: clone a seed made with --inbox-reader %s", waiting, inboxThreads, meInboxSpeedReader)
+	}
+
+	gates := []struct {
+		name     string
+		new, old []string
+	}{
+		{"page", []string{"/api/v2/me/inbox"},
+			[]string{"/api/v1/inbox", "/api/v1/me/replies?kind=reply,agent&state=inbox"}},
+		{"CLI", []string{"/api/v2/me/inbox?state=unread"},
+			[]string{"/api/v1/inbox?assignee=me", "/api/v1/me/replies?kind=reply,agent"}},
+		{"number", []string{"/api/v2/me/inbox?shape=counts"},
+			[]string{"/api/v1/me/asks/waiting-count", "/api/v1/me/replies?kind=reply,agent&limit=1"}},
+	}
+	// Every read is served twice before any is timed: a text the clone holds no display tree of is
+	// read for display and its tree stored by the first read that meets it, as a server's
+	// text-tree fill would have stored it, so no timed read pays that reading.
+	for _, gate := range gates {
+		for range 2 {
+			bench.serve(t, gate.new)
+			bench.serve(t, gate.old)
+		}
+	}
+	for _, gate := range gates {
+		t.Run(gate.name, func(t *testing.T) {
+			verdict := bench.decide(t, gate.new, gate.old)
+			if verdict != meInboxPassed {
+				t.Errorf("the %s gate is %s: %v is not shown no slower than %v", gate.name, verdict, gate.new, gate.old)
+			}
+		})
+	}
+	t.Run("body", func(t *testing.T) { bench.checkBody(t) })
+	t.Run("the /api/v2 pair, reported", func(t *testing.T) {
+		pair := []string{"/api/v2/asks?state=open&waiting_on=me&include=thread&limit=200"}
+		for page := range 4 {
+			pair = append(pair, fmt.Sprintf("/api/v2/me/threads?kind=reply,agent&state=inbox&limit=200&offset=%d", 200*page))
+		}
+		samples := bench.sample(t, pair, meInboxSpeedSamples)
+		t.Logf("the /api/v2 pair read whole: p50 %s p90 %s, db p50 %s", samples.percentile(50), samples.percentile(90), samples.dbPercentile(50))
+	})
+}
+
+// meInboxVerdict is a gate's decision: passed, failed or undecided.
+type meInboxVerdict string
+
+const (
+	meInboxPassed    meInboxVerdict = "passed"
+	meInboxFailed    meInboxVerdict = "failed"
+	meInboxUndecided meInboxVerdict = "undecided"
+)
+
+// meInboxBench serves the reader's requests on one server over the clone, with the reader's own
+// signed session cookie and the display trees, as the page reads.
+type meInboxBench struct {
+	handler http.Handler
+	cookie  *http.Cookie
+	db      *meInboxDBTime
+	random  *rand.Rand
+}
+
+func newMeInboxBench(t *testing.T, database *store.Store) *meInboxBench {
+	t.Helper()
+	sessions := store.NewPgSessionStore(database.Pool)
+	generation, err := sessions.EnsureSession(t.Context(), meInboxSpeedReader)
+	if err != nil {
+		t.Fatalf("establish the reader's session: %v", err)
+	}
+	seedPeople(t, database, meInboxSpeedReader)
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(meInboxSpeedReader, generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := &meInboxDBTime{}
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: database, tracer: db,
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		settle:   xidFixtureSettlesNothing,
+	})
+	return &meInboxBench{handler: handler, cookie: cookie, db: db, random: rand.New(rand.NewPCG(1152, 5))}
+}
+
+// serve sends the reads of one arm together, as the page sends them, and answers the wall time
+// of the slowest and the database time of all of them; each read must answer 200.
+func (b *meInboxBench) serve(t *testing.T, targets []string) (time.Duration, time.Duration) {
+	t.Helper()
+	before := b.db.total.Load()
+	var wait sync.WaitGroup
+	codes := make([]int, len(targets))
+	started := time.Now()
+	for index, target := range targets {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			request.AddCookie(b.cookie)
+			request.Header.Set(displayTreesHeader, "1")
+			response := httptest.NewRecorder()
+			b.handler.ServeHTTP(response, request)
+			codes[index] = response.Code
+		}()
+	}
+	wait.Wait()
+	elapsed := time.Since(started)
+	for index, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("GET %s answered %d, want 200", targets[index], code)
+		}
+	}
+	return elapsed, time.Duration(b.db.total.Load() - before)
+}
+
+// meInboxSamples is one arm's wall times and database times.
+type meInboxSamples struct {
+	wall, db []time.Duration
+}
+
+func (s meInboxSamples) percentile(p int) time.Duration { return percentileOf(s.wall, p) }
+
+func (s meInboxSamples) dbPercentile(p int) time.Duration { return percentileOf(s.db, p) }
+
+// sample serves targets count times.
+func (b *meInboxBench) sample(t *testing.T, targets []string, count int) meInboxSamples {
+	t.Helper()
+	var samples meInboxSamples
+	for range count {
+		wall, db := b.serve(t, targets)
+		samples.wall, samples.db = append(samples.wall, wall), append(samples.db, db)
+	}
+	return samples
+}
+
+// alternate serves first and second count times each, one after the other in turn, so drift over
+// the run falls on both.
+func (b *meInboxBench) alternate(t *testing.T, first, second []string, count int) (meInboxSamples, meInboxSamples) {
+	t.Helper()
+	var a, c meInboxSamples
+	for range count {
+		wall, db := b.serve(t, first)
+		a.wall, a.db = append(a.wall, wall), append(a.db, db)
+		wall, db = b.serve(t, second)
+		c.wall, c.db = append(c.wall, wall), append(c.db, db)
+	}
+	return a, c
+}
+
+// decide times newer against older and older against itself, and decides the gate by decision 10's
+// rule for p50 and p90; a gate passes only where both pass.
+func (b *meInboxBench) decide(t *testing.T, newer, older []string) meInboxVerdict {
+	t.Helper()
+	count := meInboxSpeedSamples
+	for run := 0; ; run++ {
+		newSamples, oldSamples := b.alternate(t, newer, older, count)
+		floorA, floorB := b.alternate(t, older, older, count)
+		verdict := meInboxPassed
+		for _, p := range []int{50, 90} {
+			low, high := bootstrapDifference(b.random, newSamples.wall, oldSamples.wall, p)
+			_, floor := bootstrapDifference(b.random, floorB.wall, floorA.wall, p)
+			pVerdict := meInboxUndecided
+			switch {
+			case high <= floor:
+				pVerdict = meInboxPassed
+			case low > floor:
+				pVerdict = meInboxFailed
+			}
+			t.Logf("run %d, %d samples, p%d: new %s, old %s (db new %s, old %s); new minus old in [%s, %s], floor %s: %s",
+				run, count, p, newSamples.percentile(p), oldSamples.percentile(p), newSamples.dbPercentile(p),
+				oldSamples.dbPercentile(p), low, high, floor, pVerdict)
+			switch {
+			case pVerdict == meInboxFailed:
+				verdict = meInboxFailed
+			case pVerdict == meInboxUndecided && verdict == meInboxPassed:
+				verdict = meInboxUndecided
+			}
+		}
+		if verdict != meInboxUndecided || run == meInboxSpeedReruns {
+			return verdict
+		}
+		count *= 2
+	}
+}
+
+// checkBody holds the one read's body to the reads it replaces: no larger than GET
+// /api/v1/inbox?assignee=me's, the /api/v2/me/threads pages' and meInboxSpeedEntryBytes an entry
+// together, and smaller than GET /api/v1/inbox's, which answers every project's open asks.
+func (b *meInboxBench) checkBody(t *testing.T) {
+	t.Helper()
+	read := func(target string) []byte {
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		request.AddCookie(b.cookie)
+		request.Header.Set(displayTreesHeader, "1")
+		response := httptest.NewRecorder()
+		b.handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s answered %d", target, response.Code)
+		}
+		return response.Body.Bytes()
+	}
+	one := read("/api/v2/me/inbox")
+	var entries struct {
+		Items []any `json:"items"`
+	}
+	if err := json.Unmarshal(one, &entries); err != nil {
+		t.Fatal(err)
+	}
+	mine := len(read("/api/v1/inbox?assignee=me"))
+	threads := 0
+	for offset := 0; ; offset += 200 {
+		page := read(fmt.Sprintf("/api/v2/me/threads?kind=reply,agent&state=inbox&limit=200&offset=%d", offset))
+		threads += len(page)
+		var listed struct {
+			Items []any `json:"items"`
+		}
+		if err := json.Unmarshal(page, &listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed.Items) < 200 {
+			break
+		}
+	}
+	every := len(read("/api/v1/inbox"))
+	bound := mine + threads + meInboxSpeedEntryBytes*len(entries.Items)
+	t.Logf("body: the one read %d bytes for %d entries; GET /api/v1/inbox?assignee=me %d, the threads pages %d, bound %d; GET /api/v1/inbox %d",
+		len(one), len(entries.Items), mine, threads, bound, every)
+	if len(one) > bound || len(one) >= every {
+		t.Errorf("the one read's body is %d bytes, want at most %d and fewer than GET /api/v1/inbox's %d", len(one), bound, every)
+	}
+}
+
+// bootstrapDifference is the 95% interval of the p-th percentile of newer less that of older,
+// over meInboxSpeedResamples resamples of each with replacement.
+func bootstrapDifference(random *rand.Rand, newer, older []time.Duration, p int) (time.Duration, time.Duration) {
+	differences := make([]time.Duration, meInboxSpeedResamples)
+	a, c := make([]time.Duration, len(newer)), make([]time.Duration, len(older))
+	for index := range differences {
+		for k := range a {
+			a[k] = newer[random.IntN(len(newer))]
+		}
+		for k := range c {
+			c[k] = older[random.IntN(len(older))]
+		}
+		differences[index] = percentileOf(a, p) - percentileOf(c, p)
+	}
+	slices.Sort(differences)
+	return differences[meInboxSpeedResamples*25/1000], differences[meInboxSpeedResamples*975/1000-1]
+}
+
+// percentileOf is the p-th percentile of values, nearest rank.
+func percentileOf(values []time.Duration, p int) time.Duration {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	rank := max(1, (p*len(sorted)+99)/100)
+	return sorted[rank-1]
+}
+
+// meInboxDBTime sums the time of every statement the server sends (a pgx.QueryTracer).
+type meInboxDBTime struct {
+	total atomic.Int64
+}
+
+type meInboxDBStarted struct{}
+
+func (d *meInboxDBTime) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, meInboxDBStarted{}, time.Now())
+}
+
+func (d *meInboxDBTime) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if started, ok := ctx.Value(meInboxDBStarted{}).(time.Time); ok {
+		d.total.Add(int64(time.Since(started)))
+	}
+}
