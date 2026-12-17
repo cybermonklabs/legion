@@ -5,7 +5,7 @@
     "session_id": "ses_refuser",
     "stream_id": "ENVOY_NOTIFICATIONS",
     "stream_seq": 9001,
-    "dispatch_delivery": {"resource": "comment", "id": "c-17", "attempt": 2},
+    "dispatch_delivery": { "resource": "comment", "id": "c-17", "attempt": 2 },
     "classes": ["busy", "context_full"],
     "first_refusal_at": 1797401000000,
     "last_refusal_at": 1797401060000,

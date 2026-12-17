@@ -4,7 +4,12 @@
   "delivery": "6f1e2d3c-4b5a-11f1-9e8d-7c6b5a4f3e2d",
   "body": {
     "action": "completed",
-    "repository": {"full_name": "acme/widgets", "default_branch": "main", "owner": {"login": "acme"}, "name": "widgets"},
+    "repository": {
+      "full_name": "acme/widgets",
+      "default_branch": "main",
+      "owner": { "login": "acme" },
+      "name": "widgets"
+    },
     "workflow_run": {
       "id": 4400123,
       "name": "CI",
@@ -14,7 +19,7 @@
       "conclusion": "success",
       "head_branch": "main",
       "head_sha": "0123456789abcdef0123456789abcdef01234567",
-      "head_repository": {"full_name": "acme/widgets"},
+      "head_repository": { "full_name": "acme/widgets" },
       "run_attempt": 1,
       "run_started_at": "2026-12-16T06:00:00Z",
       "updated_at": "2026-12-16T06:20:00Z",

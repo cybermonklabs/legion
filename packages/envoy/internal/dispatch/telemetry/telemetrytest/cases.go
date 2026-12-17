@@ -11,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/id"
 )
 
 // Publish is one recorded owner event, as a case file holds it: the route its producer publishes
@@ -97,7 +98,7 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Body, &body); err != nil {
 			return nil, fmt.Errorf("github-webhook: read the body: %w", err)
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: p.Delivery, Body: body, EventID: id.New(), TraceID: id.New()}, p.Trigger)
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: p.Delivery, Body: body, EventID: uuid.NewString(), TraceID: uuid.NewString()}, p.Trigger)
 		if len(items) == 0 {
 			return nil, errors.New("github-webhook: the listener publishes this delivery nowhere")
 		}

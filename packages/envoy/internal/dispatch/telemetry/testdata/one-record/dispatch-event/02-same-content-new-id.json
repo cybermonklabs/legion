@@ -7,9 +7,9 @@
     "project": "TT",
     "seq": 4,
     "type": "issue.updated",
-    "actor": {"kind": "session", "id": "ses_writer"},
+    "actor": { "kind": "session", "id": "ses_writer" },
     "notify": true,
     "created_at": "2026-12-16T06:21:39.228716Z",
-    "payload": {"changed": ["status"], "status": "in_progress"}
+    "payload": { "changed": ["status"], "status": "in_progress" }
   }
 }

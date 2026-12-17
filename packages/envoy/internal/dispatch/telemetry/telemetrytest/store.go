@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -27,7 +28,6 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,7 +153,7 @@ func Start(t testing.TB, options Options) *Store {
 		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User,
 		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader",
 		"DROP SETTINGS PROFILE IF EXISTS legion_dispatch_reader",
-		"CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + id.New() + "', '{shard}', '{replica}')",
+		"CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')",
 		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {

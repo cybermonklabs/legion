@@ -12,9 +12,19 @@
     "seq": 9,
     "at": "2026-12-16T06:21:39.228716Z",
     "events": [
-      {"seq": 7, "kind": "change", "issue": "LG-1", "changes": [{"field": "phase", "old": "admitted", "new": "planning"}]},
-      {"seq": 8, "kind": "change", "issue": "LG-1", "changes": [{"field": "claim", "role": "planner", "old": null, "new": "ses_planner"}]},
-      {"seq": 9, "kind": "admission", "admission": {"slots": 3, "held": 1}}
+      {
+        "seq": 7,
+        "kind": "change",
+        "issue": "LG-1",
+        "changes": [{ "field": "phase", "old": "admitted", "new": "planning" }]
+      },
+      {
+        "seq": 8,
+        "kind": "change",
+        "issue": "LG-1",
+        "changes": [{ "field": "claim", "role": "planner", "old": null, "new": "ses_planner" }]
+      },
+      { "seq": 9, "kind": "admission", "admission": { "slots": 3, "held": 1 } }
     ]
   }
 }

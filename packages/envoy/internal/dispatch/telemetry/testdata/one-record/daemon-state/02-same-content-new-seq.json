@@ -12,7 +12,12 @@
     "seq": 10,
     "at": "2026-12-16T06:21:39.228716Z",
     "events": [
-      {"seq": 10, "kind": "change", "issue": "LG-1", "changes": [{"field": "phase", "old": "admitted", "new": "planning"}]}
+      {
+        "seq": 10,
+        "kind": "change",
+        "issue": "LG-1",
+        "changes": [{ "field": "phase", "old": "admitted", "new": "planning" }]
+      }
     ]
   }
 }

@@ -179,7 +179,9 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration, c
 	if err != nil {
 		return err
 	}
-	if err := client.Exec(ctx, "INSERT INTO "+versionTable+" (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
+	// The statement names its table in its own literal, not through versionTable, so a scan of the
+	// module's SQL reads which table it writes.
+	if err := client.Exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
 	return nil
