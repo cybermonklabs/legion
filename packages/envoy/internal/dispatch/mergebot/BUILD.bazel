@@ -94,6 +94,7 @@ go_test(
         "required_checks_test.go",
         "required_readiness_test.go",
         "run_cause_record_test.go",
+        "sha256_test.go",
         "size_journal_test.go",
         "size_test.go",
         "staging_acceptance_test.go",

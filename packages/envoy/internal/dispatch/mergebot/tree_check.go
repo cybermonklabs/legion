@@ -193,7 +193,9 @@ func (b *treePass) eachOldest(ctx context.Context, repo string, seen map[uuid.UU
 	return nil
 }
 
-var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$`)
+// mergeGroupRef is the ref of a merge group of main: its newest member's number, then the commit
+// of main it was cut from, in either length a repository's object format writes.
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time) (TreeCheck, bool, error) {
 	read, found, err := b.TreeChecks.QueueReadHolding(ctx, c.Repo, c.HeadSHA)

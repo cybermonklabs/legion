@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -549,8 +550,8 @@ func ParseCIRun(run CIRun) (Run, error) {
 		return Run{}, fmt.Errorf("job_workflow_ref claim %s is not %s/<path>@refs/heads/<branch>: its repository, the path of the workflow file the job is written in and the branch it is taken at", run.WorkflowRef, run.Repository)
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
-		if !isCommit(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
+		if !commitid.Valid(field.value) {
+			return Run{}, fmt.Errorf("%s claim is not a whole commit id: 40 lowercase hex digits, or 64 for a SHA-256 repository", field.claim)
 		}
 	}
 	read := Run{
@@ -571,19 +572,6 @@ func ParseCIRun(run CIRun) (Run, error) {
 		*field.into = number
 	}
 	return read, nil
-}
-
-// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	if len(text) != 40 {
-		return false
-	}
-	for i := range len(text) {
-		if c := text[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // positiveDecimal is text read as a positive decimal number with no sign and no leading zero,

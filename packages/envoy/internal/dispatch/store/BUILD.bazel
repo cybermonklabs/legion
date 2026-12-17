@@ -310,6 +310,7 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

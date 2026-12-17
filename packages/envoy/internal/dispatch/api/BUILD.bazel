@@ -815,6 +815,7 @@ go_library(
     deps = [
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -1887,6 +1888,8 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "sha256_commits_test.go",
+        "sha256_remark_test.go",
         "socket_admission_test.go",
         "source_maps_test.go",
         "spec_form_bound_plain_test.go",
@@ -2092,6 +2095,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",

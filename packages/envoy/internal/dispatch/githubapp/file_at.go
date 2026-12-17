@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
@@ -233,7 +234,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 				return FileAtRef{}, fmt.Errorf("decode file candidate: %w", ShownErr(err))
 			}
 		}
-		if named == nil || !commitSHA.MatchString(named.OID) {
+		if named == nil || !commitid.Valid(named.OID) {
 			continue
 		}
 		if named.File == nil || named.File.Object == nil || named.File.Object.ByteSize == nil {
