@@ -99,6 +99,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []string{projectRepositoryReader},
+		accessAccounts:           []string{tourAccessAccount},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
