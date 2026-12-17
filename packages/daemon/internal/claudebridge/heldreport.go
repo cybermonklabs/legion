@@ -709,7 +709,8 @@ const movedAcceptedSendReply = "The session closed before the agent saw this mes
 
 // unreached is whether t, Dispatch's record of message, shows a person's Send whose attempt of
 // session under Envoy envelope envelope never reached Claude Code by Dispatch's account, as
-// claude-envoy's own recovery reads it (unreachedAttempt, packages/pi-shared/src/accept-user-turn.ts):
+// claude-envoy's own recovery reads it (handledAttemptOutcome, packages/pi-shared/src/accept-user-turn.ts,
+// held to it by packages/contracts/fixtures/handled-send-replies.json):
 // a person wrote the message; the session accepted the attempt with no write receipt; nothing
 // withdrew, failed or gave a reason for it; its one answer, if any, is the session's own moved
 // Send's reply; and Dispatch opened it within Envoy's window (deliveryDuplicateWindow), so its

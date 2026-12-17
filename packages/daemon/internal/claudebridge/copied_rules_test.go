@@ -2,10 +2,12 @@ package claudebridge
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // readContractsFixture decodes the fixture name of packages/contracts/fixtures into fixture, read
@@ -65,6 +67,64 @@ func TestMidTurnMessageReadsTheContractsFixture(t *testing.T) {
 			t.Errorf("%s:\nmidTurnMessage(%q)\n= %q, true\nwant no wrapper", c.Name, c.Text, got)
 		case c.Words != nil && (!ok || got != *c.Words):
 			t.Errorf("%s:\nmidTurnMessage(%q)\n= %q, %t\nwant %q, true", c.Name, c.Text, got, ok, *c.Words)
+		}
+	}
+}
+
+// TestHeldSendRepliesReadTheContractsFixture holds the reply texts and the unreached rule this
+// bridge copies from claude-envoy to fixtures/handled-send-replies.json, which claude-envoy's
+// tests/handled-send-replies.test.ts reads against the TypeScript.
+func TestHeldSendRepliesReadTheContractsFixture(t *testing.T) {
+	var fixture struct {
+		Replies struct {
+			MovedAcceptedSend  string            `json:"moved_accepted_send"`
+			NativeWriteUnknown string            `json:"native_write_unknown"`
+			GivenUp            map[string]string `json:"given_up"`
+		} `json:"replies"`
+		Session     string         `json:"session"`
+		Message     string         `json:"message"`
+		Envelope    string         `json:"envelope"`
+		BaseAttempt map[string]any `json:"base_attempt"`
+		Cases       []struct {
+			Name    string              `json:"name"`
+			Attempt map[string]any      `json:"attempt"`
+			Replies []heldThreadMessage `json:"replies"`
+			Want    *string             `json:"want"`
+		} `json:"cases"`
+	}
+	readContractsFixture(t, "handled-send-replies.json", &fixture)
+	if movedAcceptedSendReply != fixture.Replies.MovedAcceptedSend {
+		t.Errorf("movedAcceptedSendReply = %q, want %q", movedAcceptedSendReply, fixture.Replies.MovedAcceptedSend)
+	}
+	if cannotTellReply != fixture.Replies.NativeWriteUnknown {
+		t.Errorf("cannotTellReply = %q, want %q", cannotTellReply, fixture.Replies.NativeWriteUnknown)
+	}
+	if !maps.Equal(givenUpReplies, fixture.Replies.GivenUp) {
+		t.Errorf("givenUpReplies = %q, want %q", givenUpReplies, fixture.Replies.GivenUp)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("handled-send-replies.json holds no case")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, c := range fixture.Cases {
+		fields := maps.Clone(fixture.BaseAttempt)
+		fields["created_at"], fields["accepted_at"] = now, now
+		maps.Copy(fields, c.Attempt)
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var attempt heldDelivery
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			t.Fatalf("%s: decode the attempt: %v", c.Name, err)
+		}
+		thread := heldThread{Replies: c.Replies}
+		thread.ID = fixture.Message
+		thread.Author.Kind = "user"
+		thread.Deliveries = []heldDelivery{attempt}
+		want := c.Want != nil && *c.Want == "turn"
+		if got := thread.unreached(fixture.Message, fixture.Session, fixture.Envelope); got != want {
+			t.Errorf("%s: unreached = %t, want %t (the fixture's want is %v)", c.Name, got, want, c.Want)
 		}
 	}
 }
