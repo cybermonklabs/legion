@@ -259,8 +259,8 @@ type Answer struct {
 const OperationMessage = "broker: GitHub answered a GitHub App operation"
 
 // The failures of an operation before or after GitHub's answer that are the broker's own, each
-// wrapping its cause where it has one. GitHub's own failures to answer are secrets.ErrAppNotBound,
-// secrets.ErrAppUnsigned and secrets.ErrAppUnanswered.
+// wrapping its cause where it has one. The failures of an operation GitHub did not answer are
+// secrets.ErrAppNotBound, secrets.ErrAppUnsigned and secrets.ErrAppUnanswered.
 var (
 	// ErrUnbound is a caller BROKER_GITHUB_APP_OPERATIONS binds to no App.
 	ErrUnbound = errors.New("no App is bound to this caller's operations")
@@ -406,8 +406,8 @@ func keptHeader(name string) bool {
 func kept(header http.Header) http.Header {
 	out := http.Header{}
 	for name, values := range header {
-		if keptHeader(http.CanonicalHeaderKey(name)) {
-			out[http.CanonicalHeaderKey(name)] = slices.Clone(values)
+		if canonical := http.CanonicalHeaderKey(name); keptHeader(canonical) {
+			out[canonical] = slices.Clone(values)
 		}
 	}
 	return out
