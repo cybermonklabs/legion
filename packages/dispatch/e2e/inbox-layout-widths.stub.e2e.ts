@@ -9,6 +9,7 @@
  * so a recording of the Inbox's reads answers it
  */
 
+import { CONTROL } from "../web/src/components/control-names";
 import { expectDesignAudits } from "./design-audits";
 import { nextFrames } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions, seedTwelve } from "./inbox-layout-widths";
@@ -18,10 +19,13 @@ import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
+import { openSurface, seedSurfaces } from "./table-controls";
 import { expect, type Page, type TestInfo } from "./test";
 
 /** The twelve items c-two-layouts and c-no-empty-band read. */
 const test = stubbed(seedTwelve);
+/** The surfaces the controls census seeds: the Board row reads another page's bar. */
+const surfacesTest = stubbed(seedSurfaces);
 /** One question, three sentences long: the divider's and the card's rows. */
 const oneQuestionTest = stubbed(() => seedQuestions(1));
 /** Two questions: the head's row opens the first. */
@@ -898,5 +902,47 @@ oneQuestionTest(
     await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
     await nextFrames(page);
     await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
+  }
+);
+
+// Every page's bar shares the control row, so the rule the Inbox's one-row head needed - the
+// search box gives the narrowings the reader put on its room before any of them goes behind
+// `+N more` - holds on the Board as well: at 1280 px a narrowing's chip stands whole in the
+// line, nothing goes behind `+N more`, and the search box still shows its whole placeholder.
+// SLOW(>=2s): the Board opened and narrowed once.
+surfacesTest(
+  "the Board's bar keeps its narrowing's chip in the line beside its search box at 1280 px @pr",
+  async ({ page, scene }) => {
+    await page.setViewportSize({ height: 800, width: 1280 });
+    const surface = await openSurface(page, "project Board", scene);
+    await surface.narrow();
+    const chips = surface.row.locator(`[data-chip-strip] > *`);
+    await expect(chips.first(), "the narrowing's chip in the Board's line").toBeVisible();
+    await expect(
+      surface.row.getByRole("button", { name: /more filters?$/ }),
+      "a chip of the Board's behind +N more"
+    ).toHaveCount(0);
+    await nextFrames(page);
+    const search = await surface.row
+      .locator(`[data-control="${CONTROL.searchBox}"]`)
+      .first()
+      .evaluate((field) => {
+        const input = field instanceof HTMLInputElement ? field : field.querySelector("input");
+        const measure = document.createElement("canvas").getContext("2d");
+        if (input === null || measure === null) return { room: 0, text: 0 };
+        const style = getComputedStyle(input);
+        measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        return {
+          room:
+            input.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight),
+          text: measure.measureText(input.placeholder).width,
+        };
+      });
+    expect(
+      search.room,
+      `the Board's search box has ${Math.round(search.room)} px for its ${Math.round(search.text)} px placeholder`
+    ).toBeGreaterThanOrEqual(search.text);
   }
 );
