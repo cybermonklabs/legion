@@ -1,9 +1,11 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
@@ -12,8 +14,9 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
  * How a test reads the list items and blocks of Markdown, from the tree
  * `mdast-util-from-markdown` builds, so that every test that reads them names an item by the same
  * words. Each reader answers one question: what CommonMark reads (`commonMarkTree`), GFM's task
- * items (`gfmTree`), GFM's marks and bare web addresses in an item's words (`gfmWordsTree`), and
- * GFM's tables (`tablesTree`).
+ * items (`gfmTree`), GFM's task items in and around footnote definitions (`gfmFootnoteTree`),
+ * GFM's marks and bare web addresses in an item's words (`gfmWordsTree`), and GFM's tables
+ * (`tablesTree`).
  */
 
 /** A node of the tree `fromMarkdown` builds, as far as a list reader looks into it. */
@@ -129,6 +132,22 @@ export function gfmTree(markdown: string): TaskNode {
   return fromMarkdown(markdown, {
     extensions: [gfmTaskListItem()],
     mdastExtensions: [gfmTaskListItemFromMarkdown()],
+  });
+}
+
+/** A node of the tree GFM reads, with a list's kind and start and a list item's box. */
+export interface ListNode extends TaskNode {
+  readonly ordered?: boolean | null;
+  readonly start?: number | null;
+  readonly children?: readonly ListNode[];
+}
+
+/** `markdown` as GFM reads it, with its task items and footnote definitions: a definition holds
+ *  the blocks written under its label, and a task's box is none of its item's words. */
+export function gfmFootnoteTree(markdown: string): ListNode {
+  return fromMarkdown(markdown, {
+    extensions: [gfmFootnote(), gfmTaskListItem()],
+    mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTaskListItemFromMarkdown()],
   });
 }
 

@@ -4,11 +4,12 @@
  */
 
 import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
-import { gfmFootnote } from "micromark-extension-gfm-footnote";
 
-import { type MarkdownNode, paragraphWords } from "../../__tests__/markdown-list-items";
+import {
+  gfmFootnoteTree,
+  type ListNode,
+  paragraphWords,
+} from "../../__tests__/markdown-list-items";
 import { boxBlocks } from "./textarea-list-box-reading";
 import { editedText } from "./textarea-list-edits";
 import { applyEdit, editorTab } from "./textarea-list-fixture";
@@ -17,14 +18,7 @@ import { readsBack } from "./textarea-list-readback";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 import { locate } from "./textarea-list-tree";
 
-/** A node of the tree CommonMark with footnotes reads, with a list's kind and start. */
-interface ListNode extends MarkdownNode {
-  readonly ordered?: boolean | null;
-  readonly start?: number | null;
-  readonly children?: readonly ListNode[];
-}
-
-/** The blocks of `markdown` as CommonMark with footnotes reads them: each list as its kind,
+/** The blocks of `markdown` as GFM with footnotes reads them: each list as its kind,
  *  numbered from its start or of bullets, with its items' blocks; a quote or a footnote's
  *  definition as its blocks; a paragraph as its words. Two lists side by side read otherwise than
  *  one, and so does a numbered list that starts at another number. */
@@ -36,12 +30,7 @@ function lists(markdown: string): unknown[] {
       const items = (block.children ?? []).map(show);
       return { [block.ordered ? `numbered from ${block.start}` : "bullets"]: items };
     });
-  return show(
-    fromMarkdown(markdown, {
-      extensions: [gfmFootnote()],
-      mdastExtensions: [gfmFootnoteFromMarkdown()],
-    })
-  );
+  return show(gfmFootnoteTree(markdown));
 }
 
 // Where the blocks after the list open with a list of the kind, bullet or delimiter of the list

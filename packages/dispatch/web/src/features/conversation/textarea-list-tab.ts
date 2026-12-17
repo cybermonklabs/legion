@@ -103,7 +103,7 @@ export function listTabEdit(
     const edit = itemTabEdit(text, own.start, own.found, outdent, blocks);
     if (edit === undefined || changesNothing(edit)) return edit;
     const spaced = spaceRewrittenLines(text, edit, blocks);
-    const words = pastBoxBelow(text, own.found.item);
+    const words = pastBoxBelow(text, own.found.item, own.head);
     if (words === undefined || caret >= words) return spaced;
     return { ...spaced, map: (position) => spaced.map(position === caret ? words : position) };
   }
@@ -120,16 +120,14 @@ export function listTabEdit(
   return { ...edit, map: (position) => edit.map(position === caret ? placed : position) };
 }
 
-/** Where the Proof editor's caret stands at the start of the words of `item`: past the task's box
- *  that opens them on the line after a marker that nothing follows (`boxBelowMarker`) and the
- *  opening delimiters of the marks they open with (`afterOpeners`). A caret, or an end of a
- *  selection, on that line before them, in its indent or in the box, goes there, as one on the
- *  marker line does. Undefined for any other item. */
-function pastBoxBelow(text: string, item: Item): number | undefined {
-  const at = item.position?.start.offset;
-  const head = at === undefined ? undefined : markerAt(text, at);
+/** Where the Proof editor's caret stands at the start of the words of `item`, whose marker `head`
+ *  reads: past the task's box that opens them on the line after a marker that nothing follows
+ *  (`boxBelowMarker`) and the opening delimiters of the marks they open with (`afterOpeners`). A
+ *  caret, or an end of a selection, on that line before them, in its indent or in the box, goes
+ *  there, as one on the marker line does. Undefined for any other item. */
+function pastBoxBelow(text: string, item: Item, head: ListMarker): number | undefined {
   const first = item.children[0];
-  if (head === undefined || first?.type !== "paragraph") return undefined;
+  if (first?.type !== "paragraph") return undefined;
   const words = boxBelowMarker(text, item, head)?.words;
   return words === undefined ? undefined : afterOpeners(text, first.children, words);
 }
@@ -142,7 +140,7 @@ function wordsBelowMarker(text: string, item: Item): number | undefined {
   const at = item.position?.start.offset;
   const head = at === undefined ? undefined : markerAt(text, at);
   if (head === undefined) return undefined;
-  return pastBoxBelow(text, item) ?? openingWords(text, item, head);
+  return pastBoxBelow(text, item, head) ?? openingWords(text, item, head);
 }
 
 /** `edit`, a list key's edit of `text`, with a space put at `at`, right after the bare marker, or
@@ -206,19 +204,13 @@ function spaceRewrittenLines(text: string, edit: ListTabEdit, tree: readonly Blo
   return spaced;
 }
 
-/** The marker of the line that holds `offset`, where `items` holds that line as one an item starts
- *  on (`itemLines`); undefined on any other line, as one that only looks like a marker, such as
- *  more of a paragraph. */
-function itemLineHead(
-  text: string,
-  offset: number,
-  items: ReadonlyMap<number, boolean>
-): ListMarker | undefined {
+/** Whether `items` holds the line that holds `offset` as one an item starts on (`itemLines`), with
+ *  a marker on it; not a line that only looks like a marker, such as more of a paragraph. */
+function isItemLine(text: string, offset: number, items: ReadonlyMap<number, boolean>): boolean {
   const start = lineStart(text, offset);
-  const head = markerLine(text, start);
-  return head !== undefined && items.has(text.slice(0, start).split("\n").length)
-    ? head
-    : undefined;
+  return (
+    markerLine(text, start) !== undefined && items.has(text.slice(0, start).split("\n").length)
+  );
 }
 
 /** Maps a selection end before an item's words on its marker line to their start, on the next line
@@ -237,7 +229,7 @@ function toItemWords(
   tree: readonly Block[]
 ): number {
   const start = lineStart(text, offset);
-  const onItemLine = itemLineHead(text, offset, items) !== undefined;
+  const onItemLine = isItemLine(text, offset, items);
   const own = onItemLine ? caretLineItem(text, start, offset, tree) : undefined;
   if (own !== undefined) return wordsPlace(text, own.head, offset, own.found.item);
   const later = laterParagraph(text, start, tree)?.words.position?.start.offset;

@@ -8,18 +8,11 @@
 
 import { expect, test } from "bun:test";
 
-import { gfmTree, itemWords, type TaskNode } from "../../__tests__/markdown-list-items";
+import { gfmTree, itemWords, type ListNode } from "../../__tests__/markdown-list-items";
 import type { SourceEdit } from "./textarea-list-edits";
 import { applyNewlineEdit, pressedNewline } from "./textarea-list-fixture";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { checkedNewline } from "./textarea-list-newline-intent";
-
-/** A node of the tree GFM reads, with a list's kind and start. */
-interface ListNode extends TaskNode {
-  readonly ordered?: boolean | null;
-  readonly start?: number | null;
-  readonly children?: readonly ListNode[];
-}
 
 /** A plan that splits the item whose marker starts at `item` inside or at the end of its words,
  *  which start at `words`, the new item's words starting at `cut`, with `edits`, and leaves the

@@ -6,40 +6,26 @@
  */
 
 import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmFootnote } from "micromark-extension-gfm-footnote";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { type MarkdownNode, paragraphWords } from "../../__tests__/markdown-list-items";
+import {
+  gfmFootnoteTree,
+  type ListNode,
+  paragraphWords,
+} from "../../__tests__/markdown-list-items";
 import { applyEdit, editorTab, type Place } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
-
-/** A node of the tree GFM with task items and footnotes reads, with a list's kind and a task's
- *  box. */
-interface TaskListNode extends MarkdownNode {
-  readonly ordered?: boolean | null;
-  readonly checked?: boolean | null;
-  readonly children?: readonly TaskListNode[];
-}
 
 /** The blocks of `markdown` as GFM with task items and footnotes reads them: each list as its kind
  *  with its items, each item as its task's box, or none, and its blocks; a quote or a footnote's
  *  definition as its blocks; a paragraph as its words. */
 function tasks(markdown: string): unknown[] {
-  const show = (node: TaskListNode): unknown[] =>
+  const show = (node: ListNode): unknown[] =>
     (node.children ?? []).map((block) => {
       if (block.type === "paragraph") return paragraphWords(block);
       if (block.type === "listItem") return { box: block.checked ?? null, blocks: show(block) };
       return { [block.type === "list" && block.ordered ? "numbered" : block.type]: show(block) };
     });
-  return show(
-    fromMarkdown(markdown, {
-      extensions: [gfmFootnote(), gfmTaskListItem()],
-      mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTaskListItemFromMarkdown()],
-    })
-  );
+  return show(gfmFootnoteTree(markdown));
 }
 
 // A blank after the marker leaves a box on the next line words: Tab or Shift+Tab that puts those

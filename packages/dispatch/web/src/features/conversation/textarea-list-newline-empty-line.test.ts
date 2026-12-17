@@ -5,18 +5,16 @@
  */
 
 import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
-import { gfmFootnote } from "micromark-extension-gfm-footnote";
 
 import {
   blockWords,
   firstItem,
   type GfmItem,
+  gfmFootnoteTree,
   gfmItems,
   gfmTree,
   itemWords,
-  type MarkdownNode,
+  type ListNode,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
 import {
@@ -638,13 +636,7 @@ test("the newline key on an uppercase box before words on the next line keeps it
   ]);
 });
 
-/** A node of the tree CommonMark with footnotes reads, with a list's kind. */
-interface ListNode extends MarkdownNode {
-  readonly ordered?: boolean | null;
-  readonly children?: readonly ListNode[];
-}
-
-/** The blocks of `markdown` as CommonMark with footnotes reads them: each list as its kind with
+/** The blocks of `markdown` as GFM with footnotes reads them: each list as its kind with
  *  its items' blocks, a footnote's definition or another block as its blocks, a paragraph as its
  *  words. A paragraph of a parent item between its sublists reads otherwise than one of an item in
  *  them. */
@@ -655,12 +647,7 @@ function blocks(markdown: string): unknown[] {
       if (block.type !== "list") return { [block.type]: show(block) };
       return { [block.ordered ? "numbered" : "bullets"]: (block.children ?? []).map(show) };
     });
-  return show(
-    fromMarkdown(markdown, {
-      extensions: [gfmFootnote()],
-      mdastExtensions: [gfmFootnoteFromMarkdown()],
-    })
-  );
+  return show(gfmFootnoteTree(markdown));
 }
 
 // An empty sub-item between two sub-items loses its marker, and its line, between blank lines,

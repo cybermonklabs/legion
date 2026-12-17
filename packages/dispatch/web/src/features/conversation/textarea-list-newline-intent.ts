@@ -191,7 +191,9 @@ function refusal(
 /** `text` with the HTML block of kinds 1 to 5 that opens at `opening`, which only the empty item's
  *  marker after it ends (`openHtmlBefore`), closed: its first line from its `<` on takes a `p`
  *  tag's opening and blanks, as many bytes as it held, so every offset of `text` stands where it
- *  stood and the block still holds its later lines, but a blank line ends it. */
+ *  stood and the block still holds its later lines, but a blank line ends it. `<p` opens a block
+ *  of kind 6, which `openHtmlBefore` does not read, so the check of the copy closes no block again
+ *  and calls itself no further. */
 function closedHtml(text: string, opening: number): string {
   const end = lineEndAt(text, opening);
   return `${text.slice(0, opening)}<p${" ".repeat(end - opening - 2)}${text.slice(end)}`;
@@ -200,13 +202,14 @@ function closedHtml(text: string, opening: number): string {
 /** Throws `unlisted`'s error for `text` where `plan` errs as a plan for `text` with its open HTML
  *  block, which opens at `opening`, closed (`closedHtml`): there no form fails on that block, so
  *  the checks judge the plan as they judge it after any closed block, its kind, its edits, the
- *  line it empties and its caret, and they throw where it errs. */
+ *  line it empties and its caret, and they throw where it errs. The error of that check is the
+ *  thrown error's cause. */
 function judgedAsClosed(text: string, plan: NewlinePlan, caret: number, opening: number): void {
   try {
     checkedNewline(closedHtml(text, opening), plan, caret);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw unlisted(text, caret, plan.intent, [`with the HTML block closed: ${reason}`]);
+    throw unlisted(text, caret, plan.intent, [`with the HTML block closed: ${reason}`], error);
   }
 }
 
@@ -217,10 +220,12 @@ function unlisted(
   text: string,
   caret: number,
   intent: NewlineIntent,
-  failures: readonly string[]
+  failures: readonly string[],
+  cause?: unknown
 ): Error {
   const report = JSON.stringify({ caret, failures, intent, text });
-  return new Error(`The newline key has no passing form and no named refusal: ${report}`);
+  const message = `The newline key has no passing form and no named refusal: ${report}`;
+  return cause === undefined ? new Error(message) : new Error(message, { cause });
 }
 
 /** The empty marker's place in `written`, the text that `edits` write for `intent`, with the

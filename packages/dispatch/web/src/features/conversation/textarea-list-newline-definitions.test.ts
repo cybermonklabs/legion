@@ -6,20 +6,13 @@
  */
 
 import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmFootnote } from "micromark-extension-gfm-footnote";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { type MarkdownNode, paragraphWords } from "../../__tests__/markdown-list-items";
+import {
+  gfmFootnoteTree,
+  paragraphWords,
+  type TaskNode,
+} from "../../__tests__/markdown-list-items";
 import { pressedNewline, pressNewline, typeZed } from "./textarea-list-fixture";
-
-/** A node of the tree GFM with footnotes reads, with a list item's box. */
-interface TaskNode extends MarkdownNode {
-  readonly checked?: boolean | null;
-  readonly children?: readonly TaskNode[];
-}
 
 /** The blocks of `markdown` as GFM with footnotes reads them: a list item as its box, checked,
  *  unchecked or none, and its blocks; a footnote's definition, a quote or a list as its blocks; a
@@ -32,12 +25,7 @@ function blocks(markdown: string): readonly unknown[] {
       if (block.type === "listItem") return { [`item ${block.checked ?? "-"}`]: show(block) };
       return { [block.type]: show(block) };
     });
-  return show(
-    fromMarkdown(markdown, {
-      extensions: [gfmFootnote(), gfmTaskListItem()],
-      mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTaskListItemFromMarkdown()],
-    })
-  );
+  return show(gfmFootnoteTree(markdown));
 }
 
 // On a definition's first line the label takes more columns than the four the definition takes on
