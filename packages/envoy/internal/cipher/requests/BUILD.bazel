@@ -89,6 +89,7 @@ go_test(
         "github_app_project_test.go",
         "give_back_panic_test.go",
         "google_scopes_test.go",
+        "googlelogin_release_test.go",
         "grant_chain_log_test.go",
         "grant_end_fence_test.go",
         "grant_list_relationships_test.go",

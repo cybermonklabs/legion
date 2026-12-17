@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "canonical.go",
         "configuration.go",
+        "containers.go",
         "current.go",
         "evaluate.go",
         "githubaccess.go",
@@ -43,6 +44,7 @@ go_test(
     srcs = [
         "basegrid_test.go",
         "configuration_test.go",
+        "containers_test.go",
         "current_test.go",
         "deployment_kinds_test.go",
         "duplicate_name_test.go",
@@ -63,6 +65,7 @@ go_test(
         "kindsguard_base_test.go",
         "legacy_blocks_test.go",
         "load_test.go",
+        "login_scopes_test.go",
         "minted_profile_test.go",
         "names_test.go",
         "pending_test.go",

@@ -1161,6 +1161,43 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	}
 }
 
+// TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
+// Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
+// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
+// so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
+// expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
+// the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
+// remembered answer; a proof's acceptance stays on the real clock. Control: a cache that keeps a
+// live answer past ten minutes still serves both there, and the row fails naming each.
+func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
+	t.Parallel()
+	cacheClock := clocktest.New(time.Now())
+	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
+	caller := newBrokerCaller(t)
+	const token = "a-token-the-broker-stops-holding-live"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
+	served := directServer(rig.deps)
+	remembered := cacheClock.Now()
+
+	if who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); who.Code != http.StatusOK {
+		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
+	}
+	socket := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
+	if _, _, err := served.optionalActor(socket); err != nil {
+		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	cacheClock.Set(remembered.Add(10 * time.Minute))
+	who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if refusal := decodeBody[refusalAnswer](t, who); who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+		t.Errorf("whoami ten minutes after the live answer, the broker no longer holding the token live: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", who.Code, refusal)
+	}
+	if err := served.callerStillResolves(socket); err == nil {
+		t.Errorf("the open socket's caller still resolves ten minutes after the live answer, the broker no longer holding the token live")
+	}
+}
+
 // TestTheRateRefusalCarriesTheWaitInItsHeader: the introspection bucket's refusal tells the
 // caller when to come back in Retry-After as well as in its prose, as the broker's own 429s do,
 // so a client reads the wait without parsing a sentence. The bucket here holds one request, so
