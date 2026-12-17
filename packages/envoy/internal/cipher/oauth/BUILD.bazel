@@ -136,6 +136,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testtransport",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",
         "@com_authelia_provider_oauth2//handler/rfc8693",

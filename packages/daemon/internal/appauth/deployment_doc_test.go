@@ -180,7 +180,7 @@ func TestTheDeploymentDocTokenCommandNamesTheRoleProfile(t *testing.T) {
 				t.Errorf("the %s token_command for owner %q read-only %q repositories %q ran agent-secrets %q, want %q",
 					role, ask.owner, ask.readOnly, ask.repositories, strings.TrimSpace(string(seen)), want)
 			}
-			release, err := parseRelease(out, tokenCommandField(role), now)
+			release, err := parseRelease(out, "github_apps."+string(role)+".token_command", now)
 			if err != nil {
 				t.Fatalf("the %s token_command for owner %q read-only %q repositories %q: %v", role, ask.owner, ask.readOnly, ask.repositories, err)
 			}

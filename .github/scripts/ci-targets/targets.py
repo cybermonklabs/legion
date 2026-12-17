@@ -72,7 +72,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
+     DISPATCH_BUILD_CACHE in env_inherit; and daily, its tests tagged daily-compare. The leg's
      preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
      the labels, so a target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
@@ -82,7 +82,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
-  leg validates before it runs (.github/scripts/ci-leg.sh validate); and browser-expected.json,
+  leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
+  test jobs the route starts (started_jobs): every job keeps its partition entry, so it is the one
+  record of which legs run and owe a reader of the run's evidence an artifact
+  (.github/scripts/leg_selection.py); and browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
   which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
   refuses the selection. It appends to $GITHUB_OUTPUT the two outputs ci.yaml reads:
@@ -175,6 +178,20 @@ DATA_DEPTH = 4
 
 class Refusal(Exception):
     pass
+
+
+def started_jobs(route, named):
+    """The test jobs `route` starts, as ci.yaml's test-arm64, test-x86_64 and test-browser `if:`
+    admit them: a named dispatch starts the one job it names and no other, the release route (a
+    dispatch that names a previous build) starts test-x86_64 alone, and every other route starts
+    all three. Every job keeps its partition entry, an empty leg where the route selected no test
+    of it, so this is the one place that says which jobs run and therefore owe a reader of the
+    run's evidence an artifact (.github/scripts/leg_selection.py)."""
+    if route == "named":
+        return sorted(job for job in JOBS if job == named)
+    if route == "release":
+        return [IMAGE_JOB]
+    return sorted(JOBS)
 
 
 def bazel():
@@ -669,6 +686,7 @@ def select(args):
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
         "head_sha": os.environ.get("GITHUB_SHA", ""),
         "route": args.route,
+        "started": started_jobs(args.route, args.job),
         "complete": True,
         "legs": legs,
     }

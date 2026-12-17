@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -256,6 +257,99 @@ func settlement(head string, failing ...string) intake.PullRequestChecks {
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
+// listedCheck is one check run a CI list names (checksListed): its name, the word it is named by,
+// the id of its run where the list names one, and its App, 0 where the list says none was named.
+type listedCheck struct {
+	name, word string
+	run, app   int64
+}
+
+// listedStatus is one commit status a CI list names: its context and its state.
+type listedStatus struct{ context, state string }
+
+// readListed reads back the check runs and the commit statuses that the CI list in text names, in
+// order, and how many of each the list says it left out. It is program code over the list's form,
+// its named parts (listedChecksLead and the rest) and its quoted names, and reads none of its
+// words, so a test asserts the list's data and not its text.
+func readListed(t *testing.T, text string) (checks []listedCheck, checksLeft int, statuses []listedStatus, statusesLeft int) {
+	t.Helper()
+	// entries reads the quoted entries of one list: each name and what follows it, up to the
+	// parenthesis's close where an entry has one (a check), else up to the list's next mark (a
+	// status's state), and what follows the last entry.
+	entries := func(list string, parenthesis bool) (names, rests []string, after string) {
+		for {
+			quoted, err := strconv.QuotedPrefix(list)
+			if err != nil {
+				return names, rests, list
+			}
+			name, err := strconv.Unquote(quoted)
+			if err != nil {
+				t.Fatalf("unquote the listed name %s: %v", quoted, err)
+			}
+			rest := list[len(quoted):]
+			end := strings.IndexAny(rest, ",;.")
+			if parenthesis {
+				end = strings.Index(rest, ")") + 1
+			}
+			if end <= 0 {
+				end = len(rest)
+			}
+			names, rests = append(names, name), append(rests, strings.TrimSpace(rest[:end]))
+			next, more := strings.CutPrefix(rest[end:], ", ")
+			if !more {
+				return names, rests, rest[end:]
+			}
+			list = next
+		}
+	}
+	left := func(after string) int {
+		var n int
+		if _, err := fmt.Sscanf(after, listedLeftOut, &n); err != nil {
+			return 0
+		}
+		return n
+	}
+	_, list, found := strings.Cut(text, listedChecksLead)
+	if !found && !strings.Contains(text, listedNoChecks) {
+		t.Fatalf("the text %q lists no check runs", text)
+	}
+	if found {
+		names, rests, after := entries(list, true)
+		for i, name := range names {
+			word, about, ok := strings.Cut(rests[i], " (")
+			if !ok {
+				t.Fatalf("the listed check %q reads %q, want its word and its parenthesis", name, rests[i])
+			}
+			check := listedCheck{name: name, word: word}
+			for part := range strings.SplitSeq(strings.TrimSuffix(about, ")"), ", ") {
+				var err error
+				switch {
+				case strings.HasPrefix(part, listedRun):
+					check.run, err = strconv.ParseInt(strings.TrimPrefix(part, listedRun), 10, 64)
+				case strings.HasPrefix(part, listedApp):
+					check.app, err = strconv.ParseInt(strings.TrimPrefix(part, listedApp), 10, 64)
+				case part == listedNoApp:
+				default:
+					t.Fatalf("the listed check %q has the part %q", name, part)
+				}
+				if err != nil {
+					t.Fatalf("the listed check %q has the part %q: %v", name, part, err)
+				}
+			}
+			checks = append(checks, check)
+		}
+		checksLeft = left(after)
+	}
+	if _, list, found := strings.Cut(text, listedStatusesLead); found {
+		names, rests, after := entries(list, false)
+		for i, name := range names {
+			statuses = append(statuses, listedStatus{context: name, state: rests[i]})
+		}
+		statusesLeft = left(after)
+	}
+	return checks, checksLeft, statuses, statusesLeft
+}
+
 // laterSettlement is the listener's settlement of head at a later generation of the head's record,
 // as it settles a head again when another of its checks finishes. It is newer than settlement's
 // (classify.ClassifySettlement), so it applies, and a wake reads it as a settlement of the head
@@ -273,6 +367,235 @@ func TestACISettlementWakesTheReleasedPhaseWorker(t *testing.T) {
 	rig := newWakeRig(t)
 	rig.apply("settled", settlement("head1", "build"))
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
+}
+
+// A second settlement of the head that woke the implementer, applied before the woken session is
+// back, takes no second wake, and its CI message is addressed to the woken implementer: the wake's
+// task names only the first settlement. The outbox holds that message for the role until its
+// session holds its topic (internal/daemon's wokenMessageOwed).
+func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	rig.apply("settled", settlement("head1", "build"))
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
+	implementer := string(wakeToken(t, claim.RoleImplementer))
+	if told := roleMessageTokens(t, rig.pool); slices.Contains(told, implementer) {
+		t.Fatalf("role messages after the first settlement = %v, want none to the implementer it woke", told)
+	}
+	rig.apply("settled-again", laterSettlement("head1", 2))
+	if told := roleMessageTokens(t, rig.pool); !slices.Contains(told, implementer) {
+		t.Fatalf("role messages after the second settlement = %v, want one to the woken implementer %s", told, implementer)
+	}
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
+}
+
+// A settlement wake's task lists the head's check runs as the record holds them once the
+// settlement applied, which is what the woken role reads in place of GitHub's check runs: each
+// name with the word it is named by, the id of its run where the check failed or was cancelled,
+// and the App that posted the run, or that no settlement named one; the failed and cancelled
+// checks first, then the rest, each in name order. After them it lists the commit statuses the
+// record keeps for the head, and the list ends the task.
+func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	fact := settlement("head1", "unit")
+	fact.CheckRuns = []record.AttemptRun{
+		{Name: "build", ID: 11, GitHubConclusion: "success", AppID: 15368},
+		{Name: "image", ID: 12, GitHubConclusion: "cancelled", AppID: 15368},
+		{Name: "merge-window", ID: 13, GitHubConclusion: "success", AppID: 5341305},
+		{Name: "old", ID: 14, GitHubConclusion: "success"},
+		{Name: "unit", ID: 15, GitHubConclusion: "timed_out", AppID: 15368},
+	}
+	fact.Cancelled = []string{"image"}
+	fact.Statuses = []record.CommitStatus{{Context: "deploy", State: record.CommitStatusFailure, CreatedAt: wakeAt.Add(-time.Minute)}}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	if summary, _, _ := strings.Cut(task, listedChecksLead); summary != strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(fact), StoppedByRelease), ".") {
+		t.Fatalf("the woken role's task opens %q, want what the settlement came to and then its list", summary)
+	}
+	checks, checksLeft, statuses, statusesLeft := readListed(t, task)
+	wantChecks := []listedCheck{
+		{name: "image", word: "cancelled", run: 12, app: 15368},
+		{name: "unit", word: "timed_out", run: 15, app: 15368},
+		{name: "build", word: "success", app: 15368},
+		{name: "merge-window", word: "success", app: 5341305},
+		{name: "old", word: "success"},
+	}
+	if !slices.Equal(checks, wantChecks) || checksLeft != 0 {
+		t.Fatalf("the task lists the checks %+v, %d left out; want %+v, none left out", checks, checksLeft, wantChecks)
+	}
+	if want := []listedStatus{{context: "deploy", state: string(record.CommitStatusFailure)}}; !slices.Equal(statuses, want) || statusesLeft != 0 {
+		t.Fatalf("the task lists the statuses %+v, %d left out; want %+v, none left out", statuses, statusesLeft, want)
+	}
+	if !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task = %q, want the list's last sentence to end it", task)
+	}
+}
+
+// A settlement can name thousands of checks, and the task is read into the woken agent's prompt,
+// so the list stops at wakeChecksBytes and says how many checks it left out. The failed check
+// comes first, so the cut never takes it, whatever its name.
+func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
+	t.Parallel()
+	const checks = 2000
+	rig := newWakeRig(t)
+	fact := settlement("head1", "zz-unit")
+	fact.CheckRuns = []record.AttemptRun{{Name: "zz-unit", ID: checks + 1, GitHubConclusion: "failure", AppID: 15368}}
+	for i := range checks {
+		fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{Name: fmt.Sprintf("check-%04d-%s", i, strings.Repeat("x", 40)),
+			ID: int64(i + 1), GitHubConclusion: "success", AppID: 15368})
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	listed, left, _, _ := readListed(t, task)
+	if len(listed) < 2 || listed[0] != (listedCheck{name: "zz-unit", word: "failure", run: checks + 1, app: 15368}) || listed[1].name != fact.CheckRuns[1].Name {
+		t.Fatalf("the list opens with %+v, want the failed check first and then the others in name order", listed[:min(len(listed), 2)])
+	}
+	if left == 0 || len(listed)+left != checks+1 {
+		t.Fatalf("the list names %d checks and says it left out %d, want a list cut short that accounts for all %d", len(listed), left, checks+1)
+	}
+	_, list, _ := strings.Cut(task, listedChecksLead)
+	if size := strings.Index(list, fmt.Sprintf(listedLeftOut, left)); size > wakeChecksBytes {
+		t.Fatalf("the listed checks take %d bytes, want at most wakeChecksBytes (%d)", size, wakeChecksBytes)
+	}
+}
+
+// The list's bound takes the failed and cancelled checks first, then the commit statuses, then
+// the checks that passed: a head with more statuses than the bound holds keeps its failed check
+// and that check's run id. A cut list of statuses keeps its lead and says how many it left out,
+// and the list's last sentence ends the task whatever the cut.
+func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
+	t.Parallel()
+	const statuses = 400
+	rig := newWakeRig(t)
+	fact := settlement("head1", "unit")
+	fact.CheckRuns = []record.AttemptRun{
+		{Name: "build", ID: 1, GitHubConclusion: "success", AppID: 15368},
+		{Name: "unit", ID: 2, GitHubConclusion: "failure", AppID: 15368},
+	}
+	for i := range statuses {
+		fact.Statuses = append(fact.Statuses, record.CommitStatus{Context: fmt.Sprintf("status-%03d-%s", i, strings.Repeat("s", 40)),
+			State: record.CommitStatusSuccess, CreatedAt: wakeAt.Add(-time.Minute)})
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	checks, checksLeft, listed, statusesLeft := readListed(t, task)
+	if want := []listedCheck{{name: "unit", word: "failure", run: 2, app: 15368}}; !slices.Equal(checks, want) || checksLeft != 1 {
+		t.Fatalf("the task lists the checks %+v, %d left out; want %+v and the passed check left out", checks, checksLeft, want)
+	}
+	if len(listed) == 0 || statusesLeft == 0 || len(listed)+statusesLeft != statuses {
+		t.Fatalf("the task lists %d statuses and says it left out %d, want a cut list that accounts for all %d", len(listed), statusesLeft, statuses)
+	}
+	if !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task ends %q, want the list's last sentence", task[len(task)-200:])
+	}
+}
+
+// The task's summary names the failed commit statuses the record keeps for the head once the
+// settlement applied, the ones its list names: a settlement that carries an older state of a
+// context than the one kept says nothing of that older state in either.
+func TestASettlementWakesSummaryAndListAgreeOnTheStatuses(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
+	fact := laterSettlement("head1", 2, "build")
+	fact.Statuses = []record.CommitStatus{status("deploy", record.CommitStatusFailure, 1)}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	kept := fact
+	kept.Statuses = []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}
+	summary, _, _ := strings.Cut(task, listedChecksLead)
+	if want := strings.TrimSuffix(WakeTask(pods.WakeChecks, settlementDetail(kept), StoppedByRelease), "."); summary != want {
+		t.Fatalf("the woken role's task opens %q, want the summary of the kept statuses, %q", summary, want)
+	}
+	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
+		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
+	}
+}
+
+// A settlement whose commit statuses the decoder could not read says so in the list, beside the
+// statuses the record keeps from an earlier settlement of the head, and the list ends by saying
+// where a status's current state is, since the record keeps a context's last state that reached an
+// end and no pending one.
+func TestASettlementWakeSaysItsStatusesWereUnread(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
+	fact := laterSettlement("head1", 2, "build")
+	fact.StatusesUnread = true
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
+		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
+	}
+	if !strings.Contains(task, listedStatusesUnread) || !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task = %q, want it to say this settlement's statuses were unread, and to end with where a status's state is", task)
+	}
+}
+
+// A settlement can name thousands of checks failed, and the summary names each, so the summary
+// stops at wakeChecksBytes too and says how many names it left out.
+func TestASettlementWakesSummaryIsBounded(t *testing.T) {
+	t.Parallel()
+	const failed = 2000
+	rig := newWakeRig(t)
+	fact := settlement("head1")
+	fact.CheckRuns = nil
+	for i := range failed {
+		name := fmt.Sprintf("fail-%04d-%s", i, strings.Repeat("f", 40))
+		fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{Name: name, ID: int64(i + 1)})
+		fact.Failing = append(fact.Failing, name)
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	summary, _, found := strings.Cut(task, listedChecksLead)
+	if !found {
+		t.Fatalf("the woken role's task = %.300q, want its list after the summary", task)
+	}
+	var left int
+	if cut := strings.LastIndex(summary, " and "); cut < 0 {
+		t.Fatalf("the summary ends %q, want it to say how many names it left out", summary[max(0, len(summary)-200):])
+	} else if _, err := fmt.Sscanf(summary[cut:], summaryLeftOut, &left); err != nil || left == 0 {
+		t.Fatalf("the summary ends %q, want the count it left out: %v", summary[cut:], err)
+	}
+	if named := strings.Count(summary, "fail-"); named+left != failed {
+		t.Fatalf("the summary names %d checks and says it left out %d, want all %d accounted for", named, left, failed)
+	}
+	if preamble := strings.TrimSuffix(WakeTask(pods.WakeChecks, "", StoppedByRelease), "."); len(summary)-len(preamble) > wakeChecksBytes+len("head1 failed ")+len(fmt.Sprintf(summaryLeftOut, left)) {
+		t.Fatalf("the summary takes %d bytes after the preamble, want at most wakeChecksBytes (%d) of names", len(summary)-len(preamble), wakeChecksBytes)
+	}
+}
+
+// The summary's bound takes a sole failed commit status as it takes a list of them: a context
+// longer than the bound is left out and counted, not written whole.
+func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	long := "deploy-" + strings.Repeat("d", wakeChecksBytes)
+	fact := settlement("head1", "build")
+	fact.Statuses = []record.CommitStatus{status(long, record.CommitStatusFailure, 1)}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	summary, _, found := strings.Cut(task, listedChecksLead)
+	if !found {
+		t.Fatalf("the woken role's task = %.300q, want its list after the summary", task)
+	}
+	if strings.Contains(summary, long) || !strings.HasSuffix(summary, fmt.Sprintf(summaryLeftOut, 1)) {
+		t.Fatalf("the summary ends %q, want the status left out and counted", summary[max(0, len(summary)-200):])
+	}
 }
 
 // R2: one head settles again as each of its checks finishes, and each settlement of that head

@@ -619,6 +619,25 @@ func (s *Store) OpenPodResume(ctx context.Context, project, issue string, token 
 	return id, pause, found, err
 }
 
+// WokenClaim is whether a wake brought token's claim back: the claim has a resume no close ended,
+// whether a first turn stamped it or not (pod_resumes_woken_claim). A close ends a resume only
+// while no first turn has stamped it, as a later release or a pause's stop closes it, so a resume
+// a first turn stamped stands for the claim from then on.
+func (s *Store) WokenClaim(ctx context.Context, project, issue string, token claim.Token) (bool, error) {
+	var found bool
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, wokenClaimQuery, project, issue, string(token)).Scan(&found)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether a wake brought back %s's claim %s: %w", issue, token, err)
+	}
+	return found, nil
+}
+
+// wokenClaimQuery is WokenClaim's read, of project, issue and claim.
+const wokenClaimQuery = `select exists (select 1 from pod_resumes
+	where project = $1 and issue = $2 and claim = $3 and closed_at is null)`
+
 // openPodResume reads the selected claim's resume, regardless of its current role.
 func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (id, pause int64, found bool, err error) {
 	err = tx.QueryRow(ctx, `select id, coalesce(pause_id, 0) from pod_resumes
