@@ -1672,6 +1672,10 @@
       "uncached_seconds": 642.1,
       "uncached_runs": ["49499205604"]
     },
+    "//packages/envoy/internal/dispatch/api:api_no_database_test": {
+      "uncached_seconds": 155.0,
+      "uncached_runs": ["49978081621", "49978632868", "49981050928", "49982503409"]
+    },
     "//packages/envoy/internal/dispatch/api:api_norace_test": {
       "uncached_seconds": 124.4,
       "uncached_runs": ["49384048764"]
@@ -1685,8 +1689,8 @@
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/internal/dispatch/api:api_source_guards_test": {
-      "uncached_seconds": 17.1,
-      "uncached_runs": ["49384048764"]
+      "uncached_seconds": 346.0,
+      "uncached_runs": ["49978081621", "49981050928", "49982503409"]
     },
     "//packages/envoy/internal/dispatch/api:api_test": {
       "uncached_seconds": 828.2,

@@ -1172,13 +1172,17 @@ class Legs(unittest.TestCase):
         # the variable. A wrapper takes its inner's environment: a timed_service_test declares no
         # env_inherit and passes on its service's (bazel/sh/defs.bzl), as
         # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Oh My Pi's
-        # variable, so the list holds what the rules a test's data reaches declare too.
+        # variable, so the list holds what the rules a test's data reaches declare too. With the
+        # table, each public test is exclusive and measured at LEG_SECONDS, so any two overrun a leg
+        # and each takes a leg of its own; without it, the four take 240 s on one leg.
         fixture = {
-            "//x:claude_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
-            "//x:uv_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],
+            "//x:claude_test": {"kind": "sh_test", "tags": ["exclusive", "x86_64"],
+                                "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
+            "//x:uv_test": {"kind": "sh_test", "tags": ["exclusive", "x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],
                             "data": ["//x:inner"]},
-            "//x:plain_test": {"kind": "sh_test", "tags": ["x86_64"]},
-            "//x:timed_test": {"kind": "timed_service_test", "tags": ["x86_64"], "data": ["//x:timed_test_service"]},
+            "//x:plain_test": {"kind": "sh_test", "tags": ["exclusive", "x86_64"]},
+            "//x:timed_test": {"kind": "timed_service_test", "tags": ["exclusive", "x86_64"],
+                               "data": ["//x:timed_test_service"]},
             "//x:timed_test_service": {"kind": "service_test", "tags": ["manual", "ci-service-inner"],
                                        "env_inherit": ["LEGION_TEST_OMP"], "data": ["//x:timed_test_run"]},
             "//x:timed_test_run": {"kind": "sh_test", "tags": ["manual", "ci-inner"], "env_inherit": ["LEGION_TEST_CLAUDE"]},
@@ -1217,10 +1221,11 @@ class Legs(unittest.TestCase):
     def test_docker_fact_and_the_step_canary_follow_their_tags(self):
         # A requires-docker test makes its leg start the test Docker and run its canary; the
         # canary itself, tagged ci-step, is a step of such a leg and in no leg's selection, and
-        # where a leg has the fact already it gives no other leg the fact.
+        # where a leg has the fact already it gives no other leg the fact. Both tests are exclusive
+        # and measured at LEG_SECONDS, so each takes a leg of its own.
         docker, plain = "//d:docker_test", "//d:plain_test"
-        fixture = {docker: {"kind": "go_test", "tags": ["requires-docker"]},
-                   plain: {"kind": "sh_test", "tags": []},
+        fixture = {docker: {"kind": "go_test", "tags": ["exclusive", "requires-docker"]},
+                   plain: {"kind": "sh_test", "tags": ["exclusive"]},
                    CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
         alone = {"targets": {label: {"uncached_seconds": 600} for label in (docker, plain)}}
         graph = Graph(graph=fixture, table=alone)
@@ -1233,9 +1238,10 @@ class Legs(unittest.TestCase):
     def test_an_impacted_canary_gives_exactly_one_leg_of_its_class_docker(self):
         # A change that reaches the canary and no requires-docker test: the canary is in no part,
         # yet exactly one leg of its class gets docker, so that leg starts the test Docker and runs
-        # the canary. The least loaded leg takes it: plain_2's 300 s leg.
+        # the canary. The least loaded leg takes it: plain_2's 300 s leg. The three are exclusive, so
+        # any two overrun a leg and each takes its own.
         plain = {f"//p:plain_{n}_test": seconds for n, seconds in enumerate((600, 600, 300))}
-        fixture = {label: {"kind": "sh_test", "tags": []} for label in plain}
+        fixture = {label: {"kind": "sh_test", "tags": ["exclusive"]} for label in plain}
         fixture[CANARY] = {"kind": "go_test", "tags": CANARY_TAGS}
         fixture["//x:x86_test"] = {"kind": "go_test", "tags": ["x86_64"]}
         rows = {"targets": {label: {"uncached_seconds": seconds} for label, seconds in plain.items()}}
