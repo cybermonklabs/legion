@@ -625,11 +625,11 @@ exports_files(
 # listener durable's (cmd/listener), and the linked run also the consumer remake's row
 # (internal/topology), under the 10-minute GO_TEST_TIMEOUT each of those targets sets (env):
 # every row of internal/bus and consumernames runs on one copy, an R1 cluster and R3, and
-# internal/bus, the longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute
-# package deadline fits the target's 900-second bound when compilation and listing take at most
-# five minutes; on an empty Go cache
-# the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
-# end a hung run before Go prints its timeout dump.
+# internal/bus, the longest of them, took 175 to 197 s in four-CPU build Jobs. The linked and
+# v2.15.3 runs, whose packages are the most, took 846.1 s and 852.2 s side by side on a pod of four
+# CPUs and 16 GiB, the size of a CI runner, each compiling from an empty Go cache (proof run
+# fo-4cpu-1), so their bound is 1,800 s and their Bazel timeout eternal; the other forced-order
+# targets keep 900 s.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -686,7 +686,7 @@ tool_harness_test(
 # keep
 tool_harness_test(
     name = "forced_order_linked_test",
-    timeout = "long",
+    timeout = "eternal",
     src = "forced-order.sh",
     args = [
         "-C",
@@ -710,7 +710,7 @@ tool_harness_test(
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
     ],
-    deadline = 900,
+    deadline = 1800,
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
     tools = ["go"],
@@ -719,7 +719,7 @@ tool_harness_test(
 # keep
 tool_harness_test(
     name = "forced_order_v2_15_3_test",
-    timeout = "long",
+    timeout = "eternal",
     src = "forced-order.sh",
     args = [
         "-C",
@@ -740,7 +740,7 @@ tool_harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
-    deadline = 900,
+    deadline = 1800,
     env = {"GO_TEST_TIMEOUT": "10m"},
     tools = ["go"],
 )
