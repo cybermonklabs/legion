@@ -7,14 +7,38 @@
  * back and fails, naming the read, where it falls short of production's bytes (`expectAtLeast`):
  * a seed smaller than production would let a bound pass that production breaks.
  *
- * Which writes go by SQL, and why: the 9,230 issues of INFRA's shape, and the comments of the
- * workload with their events (`writeCommentsWithEvents`, whose file says why). The API writes
- * them at about 0.3 s each, which would take most of an hour; nothing else writes those rows.
+ * Which writes go by SQL, and why: the 9,230 issues of INFRA's shape; the workload's comments
+ * with their events (`writeCommentsWithEvents`, whose file says why); and the older versions of
+ * its documents and files, which the issue read lists and no read draws but by number. The API
+ * writes each at about 0.3 s, which would take most of an hour; nothing else writes those rows.
+ * Everything else goes through the API, as a person or a session writes it, ten at a time.
  */
 
 import type { Actor } from "../web/src/api/types";
-import { baseUrlOf, createProject, userHeaders } from "./api";
+import {
+  answerAsk,
+  baseUrlOf,
+  createAsk,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  declineAsk,
+  recordCheckResult,
+  resolveAsk,
+  uploadIssueFile,
+  userHeaders,
+} from "./api";
+import { authorLiteral } from "./inbox-threads";
+import { asPlanner, plannerActor } from "./issue-layout-seed-support";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
+import {
+  awaitBlockIndexCursor,
+  awaitBlockIndexDrained,
+  tenAtATime,
+  writeCommentsWithEvents,
+} from "./scale-seed";
 import { sqlLiteral } from "./seed";
 
 /** INFRA's issue list as `GET /api/v1/issues?project=INFRA` answered it on 2026-12-17 at 05:05Z
@@ -256,4 +280,388 @@ export async function seedProjectInfraShape(
   await sql(...statements);
   await expectAtLeast("issue list", `/api/v1/issues?project=${project}`, INFRA_SHAPE.bytes);
   return { issueKey: `${project}-${statuses.indexOf("in_progress") + 1}`, project };
+}
+
+/** INFRA-1196's workload, read on 2026-12-17 at 09:15Z with `Dispatch-Trees: 1` (the plan's
+ *  Global Constraints), its shape read again at 12:40Z: each read's bytes, and what they hold. */
+export const ISSUE_1196 = {
+  reads: {
+    artifacts: 1_662_342,
+    asks: 1_089_523,
+    comments: 3_441_201,
+    coverage: 461_028,
+    decisions: 777_984,
+    events: 663_728,
+    issue: 1_690_183,
+    messages: 40_003,
+    references: 7_243_386,
+    results: 2_353_494,
+  },
+  children: 82,
+  /** The versions of each of its 71 documents, the most first. */
+  documentVersions: [
+    736,
+    522,
+    200,
+    137,
+    40,
+    24,
+    19,
+    13,
+    11,
+    11,
+    7,
+    7,
+    5,
+    5,
+    4,
+    3,
+    3,
+    3,
+    3,
+    ...Array(11).fill(2),
+    ...Array(41).fill(1),
+  ] as readonly number[],
+  images: { count: 581, versions: 909 },
+  files: { count: 52, versions: 134 },
+  blocks: { plan: 199, spec: 638, verification: 271 },
+  requirements: 83,
+  checks: 110,
+  results: 434,
+  /** Comments: 705, 374 of them replies and 129 in an ask's thread, their bodies' lengths at
+   *  `QUANTILES`. */
+  comments: {
+    count: 705,
+    lengths: [0, 486, 909, 1_655, 2_489, 7_602, 30_091],
+    onAsks: 129,
+    replies: 374,
+  },
+  /** Asks: 78, 63 answered and 15 resolved, 181 options in all; their questions' lengths at the
+   *  0th, 50th, 90th and 100th percentiles were 144, 1,124, 2,196 and 2,701, and the 25th, 75th
+   *  and 99th here are read between them. */
+  asks: {
+    answered: 58,
+    count: 78,
+    declined: 5,
+    lengths: [144, 640, 1_124, 1_660, 2_196, 2_650, 2_701],
+  },
+  messages: 12,
+  /** The references read: 1,209 nodes its own content links to, and 4,611 that link to it. */
+  links: { in: 4_611, out: 1_209 },
+} as const;
+
+/** The requirements of each child's spec: the nodes the workload's own documents link out to,
+ *  beside the children themselves (82 + 82 × 14 = 1,230). */
+const CHILD_REQUIREMENTS = 14;
+/** The length of a paragraph that links, which the references read quotes beside the link. */
+const LINKING_PARAGRAPH = 700;
+/** The blocks of each document that cites the workload: under the 2,000 a write indexes in its
+ *  own request (`deferBlockIndexBlocks`), so the three of them are indexed as they are written. */
+const CITING_BLOCKS = 1_537;
+
+const FIGURE_BYTES = new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64"));
+
+function paragraphs(count: number, seed: number, length: number): string[] {
+  return Array.from({ length: count }, (_value, index) => wordsOf(length, seed + index));
+}
+
+/** A spec of `requirements` requirement blocks and generated paragraphs to `blocks` blocks. */
+function sizedSpec(requirements: number, blocks: number, seed: number): string {
+  const parts = Array.from(
+    { length: requirements },
+    (_value, index) =>
+      `:::requirement{#r-${index + 1}}\n**R${index + 1}.** ${wordsOf(420, seed + index)}\n:::`
+  );
+  parts.push(...paragraphs(blocks - requirements, seed, 320));
+  return `${parts.join("\n\n")}\n`;
+}
+
+function sizedVerification(key: string, blocks: number): string {
+  const checks = Array.from({ length: ISSUE_1196.checks }, (_value, index) => {
+    const serves = `dispatch://${key}/spec#b-r-${(index % ISSUE_1196.requirements) + 1}`;
+    return (
+      `:::check{#c-${index + 1} serves="${serves}" surface="cli" run="bun run test:web web/src/load-${index + 1}.test.ts" when="before_merge"` +
+      ` negative_control="${wordsOf(300, index)}"}\n${wordsOf(1_400, index + 5)}\n:::`
+    );
+  });
+  checks.push(...paragraphs(blocks - ISSUE_1196.checks, 7, 320));
+  return `${checks.join("\n\n")}\n`;
+}
+
+function sizedPlan(key: string, blocks: number): string {
+  const tasks = Array.from(
+    { length: 60 },
+    (_value, index) =>
+      `:::plan_task{#t-${index + 1} serves="dispatch://${key}/spec#b-r-${(index % ISSUE_1196.requirements) + 1}"}\n${wordsOf(900, index + 9)}\n:::`
+  );
+  tasks.push(...paragraphs(blocks - tasks.length, 11, 320));
+  return `${tasks.join("\n\n")}\n`;
+}
+
+/** Older versions of `artifact` below the one it holds, so the newest stays the one the API wrote:
+ *  its numbers move up by `older`, and the older ones take 1 to `older`, each with an author and a
+ *  summary of the length INFRA-1196's carry. */
+function olderVersions(artifact: string, older: number, binary: boolean): string[] {
+  if (older <= 0) return [];
+  const id = sqlLiteral(artifact);
+  const authors = sqlLiteral(
+    JSON.stringify([{ id: "0000a253-ec00-7000-8000-000000001196", kind: "session" }])
+  );
+  return [
+    `update artifact_versions set number = number + ${older} where artifact_id = ${id}`,
+    `insert into artifact_versions (artifact_id, number, markdown, content, mime, size, sha256, authors, named, summary, created_at)
+     select v.artifact_id, g, ${binary ? "null" : `'Version ' || g || '.'`}, ${binary ? "v.content" : "null"},
+            v.mime, v.size, v.sha256, ${authors}::jsonb, g % 5 = 0,
+            'Version ' || g || ': ' || ${sqlLiteral(wordsOf(230, older))},
+            now() - (${older} - g + 1) * interval '1 hour'
+     from generate_series(1, ${older}) g
+     cross join (select * from artifact_versions where artifact_id = ${id} order by number desc limit 1) v`,
+  ];
+}
+
+/** `total` shared across `count` items as evenly as whole numbers allow, the first ones taking
+ *  one more. */
+function spread(total: number, count: number): number[] {
+  const shares = Array.from(
+    { length: count },
+    (_value, index) => Math.floor(total / count) + (index < total % count ? 1 : 0)
+  );
+  return shares;
+}
+
+/** The comments of the workload: roots and replies, a reply's thread its root's, and the
+ *  comments in an ask's thread naming that ask, their bodies at INFRA-1196's lengths, every
+ *  sixth linking to a child. */
+async function writeWorkloadComments(
+  key: string,
+  asks: readonly string[],
+  children: readonly string[]
+) {
+  const { count, lengths, onAsks, replies } = ISSUE_1196.comments;
+  const rows = Array.from({ length: count }, (_value, index) => {
+    const length = lengthAt(lengths, ((index * 7_919) % count) / count);
+    const link = index % 6 === 0 ? ` See dispatch://${children[index % children.length]}.` : "";
+    const body = `${wordsOf(Math.max(1, length), index)}${link}`;
+    const author =
+      index % 3 === 0
+        ? authorLiteral(plannerActor)
+        : authorLiteral({ id: SEED_READER, kind: "user" });
+    const ask = index < onAsks ? sqlLiteral(asks[index % asks.length] ?? "") : "null";
+    return `(${index + 1}, ${sqlLiteral(body)}, ${author}, ${ask})`;
+  });
+  const issue = sqlLiteral(key);
+  const roots = count - replies;
+  return writeCommentsWithEvents(
+    key,
+    count,
+    `source (n, body, author, ask_id) as (values ${rows.join(",\n")}),
+     roots as (
+       insert into comments (issue_key, author, body, ask_id, created_at)
+       select ${issue}, s.author::jsonb, s.body, s.ask_id::uuid, now() - (${count} - s.n) * interval '1 minute'
+       from source s where s.n <= ${roots}
+       returning id, author, body, reply_to, answers, ask_id, null::text as turn, created_at
+     ),
+     ranked as (select id, row_number() over (order by created_at) as r from roots),
+     replies as (
+       insert into comments (issue_key, author, body, reply_to, answers, ask_id, created_at)
+       select ${issue}, s.author::jsonb, s.body, ranked.id, ranked.id, s.ask_id::uuid,
+              now() - (${count} - s.n) * interval '1 minute'
+       from source s join ranked on ranked.r = 1 + (s.n % ${roots}) where s.n > ${roots}
+       returning id, author, body, reply_to, answers, ask_id, null::text as turn, created_at
+     ),
+     written as (select * from roots union all select * from replies)`
+  );
+}
+
+/**
+ * One issue of INFRA-1196's workload in a project of its own: its 82 children, each with a spec
+ * of 14 requirements; its spec, Verification document and plan of INFRA-1196's blocks; its other
+ * documents, its images and its files, with their versions; its asks, answered, declined and
+ * resolved as INFRA-1196's are; its checks' results, its messages and its comments. Its own
+ * documents link out to the children and their requirements, 1,230 nodes, and three documents of
+ * a child cite it from 4,611 blocks. It waits for the block index to take everything in, then
+ * reads each read back against production's bytes (`expectAtLeast`). Answers the issue.
+ */
+export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: string }> {
+  await createProject({ key: project, name: "One issue of a large workload" });
+  await awaitBlockIndexCursor();
+  const issue = await createIssue({
+    force: true,
+    project,
+    spec: sizedSpec(ISSUE_1196.requirements, ISSUE_1196.blocks.spec, 1),
+    title: "Measure the page an issue of the largest workload draws",
+  });
+  const key = issue.key;
+  const children = (
+    await tenAtATime(ISSUE_1196.children, (index) =>
+      createIssue({
+        force: true,
+        parent: key,
+        project,
+        spec: sizedSpec(CHILD_REQUIREMENTS, CHILD_REQUIREMENTS, 100 + index),
+        title: `Part ${index + 1}: ${wordsOf(80, index)}`,
+      })
+    )
+  ).map((child) => child.key);
+  const verification = await createIssueArtifact(key, {
+    content: sizedVerification(key, ISSUE_1196.blocks.verification),
+    name: "verification.md",
+  });
+  const plan = await createIssueArtifact(key, {
+    content: sizedPlan(key, ISSUE_1196.blocks.plan),
+    name: "plan.md",
+  });
+  // The nodes the workload's own documents link to: each child, and each requirement of its spec.
+  const targets = children.flatMap((child) => [
+    `dispatch://${child}`,
+    ...Array.from(
+      { length: CHILD_REQUIREMENTS },
+      (_value, index) => `dispatch://${child}/spec#b-r-${index + 1}`
+    ),
+  ]);
+  const others = ISSUE_1196.documentVersions.length - 3;
+  const perDocument = spread(Math.max(ISSUE_1196.links.out, targets.length), others);
+  let linked = 0;
+  const documents = await tenAtATime(others, (index) => {
+    const count = perDocument[index] ?? 0;
+    const from = perDocument.slice(0, index).reduce((sum, share) => sum + share, 0);
+    linked += count;
+    const body = Array.from(
+      { length: count },
+      (_value, offset) =>
+        `${wordsOf(LINKING_PARAGRAPH, from + offset)} See ${targets[(from + offset) % targets.length]}.`
+    );
+    return createIssueArtifact(key, {
+      content: `${body.join("\n\n") || wordsOf(320, index)}\n`,
+      name: `record-${String(index + 1).padStart(2, "0")}.md`,
+    });
+  });
+  if (linked < ISSUE_1196.links.out)
+    throw new Error(
+      `the workload's documents link to ${linked} nodes, short of ${ISSUE_1196.links.out}`
+    );
+  const uploads = await tenAtATime(ISSUE_1196.images.count + ISSUE_1196.files.count, (index) => {
+    const image = index < ISSUE_1196.images.count;
+    return uploadIssueFile(key, {
+      bytes: FIGURE_BYTES,
+      contentType: image ? "image/png" : "application/octet-stream",
+      name: image ? `figure-${index + 1}.png` : `trace-${index + 1}.bin`,
+    });
+  });
+  // The three citing documents, on the first child, each block linking to the workload or to a
+  // requirement of its spec.
+  await tenAtATime(Math.ceil(ISSUE_1196.links.in / CITING_BLOCKS), (part) =>
+    createIssueArtifact(children[0] ?? key, {
+      content: `${Array.from({ length: CITING_BLOCKS }, (_value, index) => {
+        const target =
+          (part * CITING_BLOCKS + index) % 2 === 0
+            ? `dispatch://${key}`
+            : `dispatch://${key}/spec#b-r-${(index % ISSUE_1196.requirements) + 1}`;
+        return `${wordsOf(LINKING_PARAGRAPH, part * CITING_BLOCKS + index)} Cites ${target}.`;
+      }).join("\n\n")}\n`,
+      name: `citations-${part + 1}.md`,
+    })
+  );
+  // Versions: the most to the spec, the Verification document and the plan, then the others in
+  // order; the images' and files' beyond their first spread over them.
+  const documentIds = [
+    issue.primary_artifact_id ?? "",
+    verification.artifact.id,
+    plan.artifact.id,
+    ...documents.map(({ artifact }) => artifact.id),
+  ];
+  const imageIds = uploads.slice(0, ISSUE_1196.images.count).map(({ artifact }) => artifact.id);
+  const fileIds = uploads.slice(ISSUE_1196.images.count).map(({ artifact }) => artifact.id);
+  const imageExtra = spread(ISSUE_1196.images.versions - ISSUE_1196.images.count, imageIds.length);
+  const fileExtra = spread(ISSUE_1196.files.versions - ISSUE_1196.files.count, fileIds.length);
+  await sql(
+    "begin",
+    ...documentIds.flatMap((id, index) =>
+      olderVersions(id, (ISSUE_1196.documentVersions[index] ?? 1) - 1, false)
+    ),
+    ...imageIds.flatMap((id, index) => olderVersions(id, imageExtra[index] ?? 0, true)),
+    ...fileIds.flatMap((id, index) => olderVersions(id, fileExtra[index] ?? 0, true)),
+    "commit"
+  );
+  const { answered, count, declined, lengths } = ISSUE_1196.asks;
+  const asks = await tenAtATime(count, async (index) => {
+    const ask = await createAsk(
+      key,
+      {
+        options: [
+          { label: "Ship" },
+          { label: "Hold" },
+          ...(index % 3 === 0 ? [{ label: "Split" }] : []),
+        ],
+        question: `${wordsOf(lengthAt(lengths, ((index * 31) % count) / count), index)}?`,
+      },
+      asPlanner
+    );
+    if (index < answered)
+      await answerAsk(ask.id, {
+        expected_edited_at: null,
+        selected: ["Ship"],
+        text: wordsOf(400, index),
+      });
+    else if (index < answered + declined) await declineAsk(ask.id, { note: wordsOf(200, index) });
+    else await resolveAsk(ask.id, { kind: "resolved", reason: wordsOf(200, index) }, asPlanner);
+    return ask.id;
+  });
+  const perCheck = [
+    ...Array(10).fill(22),
+    ...spread(ISSUE_1196.results - 220, ISSUE_1196.checks - 10),
+  ];
+  await tenAtATime(ISSUE_1196.checks, async (check) => {
+    for (let result = 0; result < (perCheck[check] ?? 0); result += 1) {
+      await recordCheckResult(key, {
+        check: `c-${check + 1}`,
+        commit: (check * 100 + result + 1).toString(16).padStart(40, "a"),
+        negative_control: wordsOf(350, check + result),
+        observed: wordsOf(1_080, check * 7 + result),
+        role: "tester",
+        run: `bun run test:web web/src/load-${check + 1}.test.ts ${wordsOf(150, result)}`,
+        surface: "cli",
+        verdict: result % 9 === 0 ? "fail" : "pass",
+      });
+    }
+  });
+  await tenAtATime(ISSUE_1196.messages, (index) =>
+    createMessage(
+      key,
+      { body: wordsOf(Math.ceil(ISSUE_1196.reads.messages / ISSUE_1196.messages), index) },
+      asPlanner
+    )
+  );
+  await writeWorkloadComments(key, asks, children);
+  await awaitBlockIndexDrained([key, ...children]);
+  const reads = ISSUE_1196.reads;
+  const paths: Record<keyof typeof reads, string> = {
+    artifacts: `/api/v1/issues/${key}/artifacts`,
+    asks: `/api/v1/issues/${key}/asks?state=all&thread=1`,
+    comments: `/api/v1/issues/${key}/comments`,
+    coverage: `/api/v1/issues/${key}/coverage`,
+    decisions: `/api/v1/issues/${key}/decisions`,
+    events: `/api/v1/issues/${key}/events?limit=200`,
+    issue: `/api/v1/issues/${key}`,
+    messages: `/api/v1/issues/${key}/messages`,
+    references: `/api/v1/issues/${key}/references?versions=latest`,
+    results: `/api/v1/issues/${key}/results`,
+  };
+  const measured = await Promise.all(
+    Object.entries(paths).map(async ([read, path]) => ({
+      bytes: await readBytes(path),
+      production: reads[read as keyof typeof reads],
+      read,
+    }))
+  );
+  console.log(
+    `page-reads seed ${key}: ${measured.map(({ bytes, production, read }) => `${read}=${bytes}/${production}`).join(" ")}`
+  );
+  const short = measured.filter(({ bytes, production }) => bytes < production);
+  if (short.length > 0) {
+    throw new Error(
+      `the seed falls short of production in ${short.map(({ bytes, production, read }) => `${read} (${bytes} of ${production} bytes)`).join(", ")}: grow it in each`
+    );
+  }
+  return { key };
 }

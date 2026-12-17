@@ -9,13 +9,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type {
-  Browser,
-  BrowserContext,
-  BrowserContextOptions,
-  CDPSession,
-  Page,
-} from "@playwright/test";
+import type { BrowserContext, CDPSession, Page } from "@playwright/test";
 
 import {
   FIRST_LOAD_BYTES_BOUND,
@@ -352,7 +346,8 @@ export interface FirstLoadPlan {
   kind: "issue" | "board";
   url: string;
   width: number;
-  context: BrowserContextOptions;
+  /** A new context, signed in and holding any preference the view reads, for each cold load. */
+  newContext: () => Promise<BrowserContext>;
   cpuRate: number;
   /** For a view a press opens: the act on the settled page at `url`. */
   press?: (page: Page) => Promise<void>;
@@ -364,10 +359,9 @@ export interface FirstLoadPlan {
 
 /** One cold load's reading in a new context. */
 export async function readOneLoad(
-  browser: Browser,
   plan: FirstLoadPlan
 ): Promise<PageReading & { requests: PageReadTotals["requests"] }> {
-  const context: BrowserContext = await browser.newContext(plan.context);
+  const context = await plan.newContext();
   try {
     await context.addInitScript(installObservers);
     const page = await context.newPage();
@@ -416,13 +410,9 @@ function ranked(values: readonly (number | null)[], rank: number): number | null
 /** A view's reading over `LOADS` cold loads: each figure the fourth smallest of its five. It
  *  writes the first load's request list to `test-results/page-reads/<view>.json`, each literal
  *  of `placeholders` written as its placeholder. */
-export async function readFirstLoad(
-  browser: Browser,
-  plan: FirstLoadPlan,
-  outputDir: string
-): Promise<PageReading> {
+export async function readFirstLoad(plan: FirstLoadPlan, outputDir: string): Promise<PageReading> {
   const loads: Awaited<ReturnType<typeof readOneLoad>>[] = [];
-  for (let load = 0; load < LOADS; load += 1) loads.push(await readOneLoad(browser, plan));
+  for (let load = 0; load < LOADS; load += 1) loads.push(await readOneLoad(plan));
   const pick = (figure: (load: PageReading) => number | null) =>
     ranked(loads.map(figure), READING_RANK);
   const requests = (loads[0]?.requests ?? []).map(({ method, path }) => ({
