@@ -1493,7 +1493,6 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	if err != nil {
 		return err
 	}
-	// The issue a link is taken by is named only to a caller that sees its project.
 	viewer, held := viewerFrom(ctx)
 	hides := held && !viewerSeesEveryRow(viewer)
 	owners := make(map[string]string, len(links))

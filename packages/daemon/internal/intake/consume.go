@@ -156,6 +156,21 @@ type ConsumerSpec struct {
 	// statement of the record counts it in), as the daemon's records wake a lane for every row
 	// they write. None (a test) wakes nothing, and the outbox's sweep finds the row.
 	WakeOutbox func(issue string, kind record.OutboxKind)
+	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
+	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
+	// or the retention, a message that did not decode, and a message the consumer moved past (the
+	// failure sweep). The event given up may have moved that issue's status, label or parent, which
+	// nothing else then tells the daemon, so the daemon reads that issue from Dispatch at once in its
+	// place (its issue reconcile). A message whose subject names no issue (a project's event) tells
+	// nothing. None (a test) tells nobody.
+	DispatchGivenUp func(issue string)
+	// DispatchGap is told when the Dispatch consumer is created where its stream may already have
+	// passed events it never delivered: created at the next message, since the pool keeps no position
+	// for it (DeliverNewPolicy), or at a stored position older than the stream's first message, which
+	// the stream has deleted the events after (createConsumer). Which issues those events moved is
+	// unknown, so the daemon reads every issue of its project from Dispatch (its issue reconcile).
+	// None (a test) tells nobody.
+	DispatchGap func()
 	// HandlerLimit is how long one message's handling may run before it is cut. A caller that
 	// sets none gets HandlerLimitFor(AckWait), which gives one AckWait to each bounded read a
 	// fact may make (boundedReadsPerFact names them) and one window more for the part nothing
@@ -612,7 +627,11 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	}
 	if !stored {
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
-		return stream.CreateConsumer(ctx, config)
+		consumer, err := stream.CreateConsumer(ctx, config)
+		if err == nil {
+			spec.toldOfGap(config.Durable)
+		}
+		return consumer, err
 	}
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
@@ -634,8 +653,18 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if first := info.State.FirstTime; start.Before(first.Truncate(time.Microsecond)) {
 		logger.Warn("intake: a missing durable consumer's last applied message is older than the stream's first message; events published between may have been missed: the daemon applied none of them, and nothing replays them, so an issue one of them would have moved waits for its next event",
 			"consumer", config.Durable, "start", start.UTC().Format(time.RFC3339Nano), "stream_first", first.UTC().Format(time.RFC3339Nano))
+		spec.toldOfGap(config.Durable)
 	}
 	return consumer, nil
+}
+
+// toldOfGap tells the spec's DispatchGap, where one is set, of the consumer durable created past a
+// gap (createConsumer), when it is the Dispatch consumer: only Dispatch's events move an issue's
+// status, label or parent.
+func (spec ConsumerSpec) toldOfGap(durable string) {
+	if spec.DispatchGap != nil && durable == dispatchConsumerName(spec.Project) {
+		spec.DispatchGap()
+	}
 }
 
 // DispatchTarget is the notification stream's own current last sequence, read fresh from

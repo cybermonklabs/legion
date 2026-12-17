@@ -284,7 +284,7 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 // answer of a key that does not exist, in the order that the reads under the locks ask: the
 // parent first (parentNotFound), then the targets in key order (issueWaitsInput.notFound). So such a
 // caller gets one answer, at one step, for a key that no issue holds and for a private key. A
-// viewer that does not see every row (viewerHidesRows, the viewer the sight gate carried on ctx)
+// viewer that does not see every row (referenceSeen, the viewer the sight gate carried on ctx)
 // is refused the same way a key that no issue holds or whose project it does not see. A caller
 // that names no project and sees every row is refused nothing here: the write's own read refuses a
 // key that no issue holds, inside the transaction. The lock step, a create's check before its
@@ -299,13 +299,13 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	if err != nil {
 		return nil, err
 	}
-	viewer, _ := viewerFrom(ctx)
+	seen := referenceSeen(ctx)
 	unseen := func(dependency dependencyKey) bool {
 		if caller != "" && (dependency.project == "" ||
 			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, dependency.project, dependency.private)) {
 			return true
 		}
-		return viewerHidesRows(ctx) && (dependency.project == "" || !slices.Contains(viewer.Sees, dependency.project))
+		return !seen(dependency.project)
 	}
 	namedTargets := named
 	if parent != "" {

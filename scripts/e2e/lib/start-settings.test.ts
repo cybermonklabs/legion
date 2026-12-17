@@ -44,8 +44,8 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
-  buildShfmtIn,
   controlPlantMark,
+  fetchShfmtIn,
   parseShellFile,
   parseShellText,
   type ShellNode,
@@ -55,11 +55,11 @@ import {
 
 rowWaits(libRowBoundMs);
 
-// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
-// `exit` handler, so a directory of the scan's own would outlive the run.
+// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
+// no `exit` handler, so a directory of the scan's own would outlive the run.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => buildShfmtIn(shfmtHome));
-afterAll(() => buildShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome));
+afterAll(() => fetchShfmtIn(undefined));
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 /** The password no setting of this repository holds, so a hit is this row's own leak. */

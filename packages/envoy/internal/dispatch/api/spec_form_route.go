@@ -69,11 +69,6 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	case documentPlays(artifact, model.ArtifactRoleVerification):
 		plays = model.ArtifactRoleVerification
 	}
-	// The judgment is every reader's; what this reader is told is held to it (specFormAnswerFor):
-	// a root it may not read is named to nobody, the list keeps no term or unread version of an
-	// issue it may not read, and a finding that names such an issue's document is told without
-	// those words (specform.Finding.Withheld). Every finding of the document read stays, so
-	// whether the gate refuses and the findings this reader is told agree.
 	root, held, list, err := specFormAnswerFor(r.Context(), pool, artifact.ID, document.root, document.findings, document.list)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
