@@ -1,0 +1,29 @@
+{
+  "repo": "acme/widgets",
+  "day": "2026-12-07",
+  "decisions": [],
+  "label_writes": [],
+  "design_gate_changes": [],
+  "events": [],
+  "issue_pulls": {},
+  "stagings_started": [],
+  "stagings_ended": [],
+  "activity": [],
+  "branch_rules": [
+    {
+      "type": "pull_request",
+      "parameters": {}
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "ci-ok"
+          }
+        ]
+      }
+    }
+  ],
+  "pull_requests": []
+}
