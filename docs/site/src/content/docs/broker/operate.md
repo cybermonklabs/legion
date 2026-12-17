@@ -3083,6 +3083,14 @@ shows both). A `429` that the Azure token endpoint answers and the proxy forward
 it keeps its call line at INFO, which names its answer id and its status, and writes no refusal
 line.
 
+A carried call whose answer stopped before its end still writes its one call line, with
+`aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
+carrying the call while its answer streamed. Its `status` is the status the command was sent and
+`upstream_status` the one the service answered, and its `cache` is as below. A call whose grant
+stopped carrying it also writes
+`airlock proxy: a carried call its grant no longer carries`, which says why it was ended; that line
+is no second call line. A call whose answer reached its end names no `aborted`.
+
 Each forwarded call also records `upstream_status`, the status that the service answered.
 A transport failure has no upstream status.
 The existing `status` field remains the status given to the caller.
@@ -3095,7 +3103,7 @@ Each GET to `api.github.com` also records `cache`:
 
 POSTs and calls to other hosts have no `cache` field.
 To count charged GitHub GETs, count calls where `upstream_status` exists and is not `304`, excluding `/rate_limit`.
-A transport failure counts nothing.
+A transport failure counts nothing. A call marked `aborted` counts like any other: the service answered it.
 
 Each credential the broker mints for a grant writes `broker: a token was minted for a call` at
 INFO: each token a minter makes on a release, one for each slot of its value (so one for each
@@ -3984,7 +3992,8 @@ What you do depends on how the database came to hold another file:
   written any other way, or that sits inside a quoted string or a function body, stops every start,
   naming the file and the line. A pull request that edits a migration main already holds without
   such lines, or whose lines do not begin with main's file's lines, in their order, then the one
-  naming main's file itself, fails CI's `envoy-go-build` job before it merges.
+  naming main's file itself, fails CI's `//packages/envoy:edited_migrations` check before it
+  merges.
 
 An image cannot accept a text it has never seen, so it refuses a database whose migration a later
 image applied from an edited text: one that an image with the edit created from empty, and a

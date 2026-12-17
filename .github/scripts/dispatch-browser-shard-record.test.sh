@@ -478,50 +478,6 @@ for file in "reading pane-rewriting.png" "100%20+hash#café.png"; do
     "$(same "$dir/source/full-shard-7/test-results/$file" "$dir/restored/test-results/full-shard-7/$file")"
 done
 
-# The shared action keeps the first invocation here before a daily fresh run overwrites
-# live Bazel testlogs. Its retained output, not that newer live file, belongs to this BEP.
-snapshot_fixture() {
-  local dir live snapshot
-  dir=$(native_output_fixture "$1")
-  live="$dir/live/testlogs/packages/dispatch/e2e_full_shard_7"
-  snapshot="$dir/testlogs/packages/dispatch/e2e_full_shard_7"
-  mkdir -p "$snapshot" "$dir/daily"
-  cp -R "$live/." "$snapshot/"
-  echo "fresh execution" > "$live/test.outputs/leg-report/blob-report/report-full-shard-7.zip"
-  echo "fresh attachment" > "$live/test.outputs/test-results/reading pane-rewriting.png"
-  echo "fresh escaped attachment" > "$live/test.outputs/test-results/100%20+hash#café.png"
-  echo "$dir"
-}
-
-echo "case: a daily comparison restores the first invocation's retained output"
-dir=$(snapshot_fixture retained-first)
-run_outputs "$dir" 1 full
-check "restores successfully" "$(is "$status" 0)"
-check "does not borrow the fresh invocation's live output" \
-  "$(is "$(cat "$dir/restored/leg-report/blob-report/report-full-shard-7.zip")" "full-shard-7 blob")"
-for file in "reading pane-rewriting.png" "100%20+hash#café.png"; do
-  check "restores the retained test-results/$file byte for byte" \
-    "$(same "$dir/source/full-shard-7/test-results/$file" "$dir/restored/test-results/full-shard-7/$file")"
-done
-
-echo "case: missing retained output cannot borrow an existing fresh output"
-dir=$(snapshot_fixture retained-missing)
-rm "$dir/testlogs/packages/dispatch/e2e_full_shard_7/test.outputs/leg-report/blob-report/report-full-shard-7.zip"
-run_outputs "$dir" 1 full
-check "fails" "$(is "$status" 1)"
-check "names the missing first-invocation output" \
-  "$(contains "$out" 'Bazel did not materialize test.outputs/leg-report/blob-report/report-full-shard-7.zip')"
-check "keeps the first invocation's available diagnostics" \
-  "$(is "$(cat "$dir/restored/dispatch-e2e-record/full-shard-7/weed.log")" "full-shard-7 store log")"
-
-echo "case: a daily run with no first-invocation snapshot is refused"
-dir=$(outputs_fixture no-retained-first full remote 7+)
-mkdir "$dir/daily"
-run_outputs "$dir" 1 full
-check "fails" "$(is "$status" 1)"
-check "names the missing first-invocation snapshot" \
-  "$(contains "$out" 'daily comparison has no retained first-invocation test outputs')"
-
 # The existing native CI invocation of this harness also covers the target lifecycle.
 bash "$script_dir/dispatch-browser-shard-suite.test.sh"
 

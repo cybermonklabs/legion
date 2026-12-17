@@ -7106,9 +7106,10 @@ value of the flag's form that is not so shaped is used, and may be printed, as g
 its path.
 `scripts/operator-token-minters.test.sh` runs every plant and control against a fake `kubectl`,
 `gcloud`, `curl` and `agent-secrets`. It runs whole, or one part (one of its row files) given the
-part's name, and `--parts` lists the parts; CI runs each part as a pool entry of its own. It needs
-bash 5.1 or later (it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to
-one CPU with `taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
+part's name, and `--parts` lists the parts; CI runs each part in a process of its own, in the Bazel
+target `//packages/envoy/infra/scripts:operator_token_minters_test`. It needs bash 5.1 or later
+(it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to one CPU with
+`taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
 
 A plugin release builds the sets from Envoy's names at its own commit, so a listener built from a
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
@@ -7158,9 +7159,10 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
-CI runs the unit and `natslive` tests in
-`.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests
-in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
+CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
+`core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of
+`.github/workflows/ci.yaml` at the repository root, and the `pulumilive` tests as
+`//packages/envoy/infra/host:host_pulumilive_test`, in its `test-x86_64` legs.
 
 A plugin release is cut by a commit that changes a file in a package directory that
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build

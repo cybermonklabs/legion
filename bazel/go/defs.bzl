@@ -246,8 +246,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
 
     A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
     tools and cacheable belong to this target. The public test runs the inner with args, env and
-    env_inherit, and carries the class, execution and daily-compare tags. Every Go test binary
-    takes -test.paniconexit0 first, as go test passes it. shared_inner leaves the args off the
+    env_inherit, and carries the class and execution tags. Every Go test binary takes
+    -test.paniconexit0 first, as go test passes it. shared_inner leaves the args off the
     inner, on the public test alone, so a go_test_part with shared runs the same binary with its
     own args (bazel/test-inventory.sh holds an inner's args to every test that runs it)."""
     all_files()
@@ -358,10 +358,9 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     env.pop("GO_TEST_RUN_FROM_BAZEL", None)
     given = service_env("go_test " + _label(name), services, env)
     run_env = {
-        "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
         "SERVICE_TEST_INNER": "$(rlocationpath %s)" % src,
     }
-    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh", "//.github/scripts:go-cpu-exec.py"])
+    run_data = merge_data([":" + inner], [src, "//bazel/go:service-test-run.sh"])
     run_data = merge_data(run_data, data)
     if tools:
         declared = tool_attributes(tools)
@@ -378,6 +377,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         visibility = ["//visibility:private"],
         target_compatible_with = attrs.get("target_compatible_with"),
     )
+
     # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable
     # (requires-network: even then), and service_test_tags then drops only the exits.
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), job_services)
@@ -418,7 +418,6 @@ def anchored(names):
 # part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags", "target_compatible_with"]
 _BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
-_OWN_TAGS = ["daily-compare"]
 
 def _of(name, of):
     """Return of's public test and its Go build rule, which differ only for a wrapper."""
@@ -445,14 +444,14 @@ def _service_inheritance(public):
     return _services_of(service), [tag[len(JOB_SERVICE_TAG):] for tag in tags if tag.startswith(JOB_SERVICE_TAG)]
 
 def _inherit(attrs, public, build, cacheable):
-    """Take only missing attributes. Pairing and opting out of external are each target's own."""
+    """Take only missing attributes. Opting out of external is each target's own."""
     for attr in _PART_INHERITS:
         service = _service_of(public)
         source = build if attr in _BUILD_INHERITS else (service if attr == "env_inherit" and service else public)
         if attr not in attrs and source.get(attr):
             value = source[attr]
             if attr == "tags":
-                value = [tag for tag in value if tag not in _OWN_TAGS and not (service and (tag == "block-network" or tag.startswith(JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
+                value = [tag for tag in value if not (service and (tag == "block-network" or tag.startswith(JOB_SERVICE_TAG))) and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
 def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, shared = False, **kwargs):
@@ -462,7 +461,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     attributes from its public test. A deadline is inherited unless this part gives its own;
     deadline = 0 gives it none, for a part that is no test run of its own (a rig's executable,
     which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
-    Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
+    Tools and check are per target. cacheable drops an inherited external tag,
     never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
     sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
     of's data plus test_files and pins.

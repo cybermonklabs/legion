@@ -1,16 +1,21 @@
-// Generate the source-module portion of browser test inputs:
-//   bun packages/dispatch/e2e/browser-imports.ts
-// Non-module inputs (fixtures, spawned programs, and built web assets) are declared separately.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+// The source-module portion of a browser spec group's inputs: its import closure, and what each
+// module of it reads by path (e2e/browser-reads.bzl). e2e/import-closure.bzl's action runs this
+// file over the files it declares, `bun browser-imports.ts <request.json>`, and copies the closure
+// into its output directory, which the group's targets take as data. Non-module inputs (fixtures,
+// spawned programs, and built web assets) are declared separately.
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type * as TypeScript from "typescript";
 
-// The override permits generation from an existing TypeScript installation without modifying the
-// checkout. Normal installs and the Bun test harness resolve the workspace's own dependency.
+// The action names the TypeScript module the declared install holds (//bazel/bun:typescript), by
+// its path from the execution root. The Bun test harness resolves the workspace's own dependency.
 const require = createRequire(import.meta.url);
-const ts: typeof TypeScript = require(process.env.BROWSER_IMPORT_TYPESCRIPT ?? "typescript");
+const ts: typeof TypeScript = require(
+  process.env.BROWSER_IMPORT_TYPESCRIPT
+    ? resolve(process.env.BROWSER_IMPORT_TYPESCRIPT)
+    : "typescript"
+);
 type Read = (path: string) => string | undefined;
 
 const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
@@ -284,94 +289,118 @@ function specsIn(dir: string): string[] {
   return result.sort();
 }
 
-export function renderManifest(e2e: string): string {
-  const packageDir = dirname(e2e);
+export type Stack = "stub" | "real";
+
+/** The Playwright config and the processes its stack starts beside the specs: the stub stack's
+ *  static server (the config's webServer command, run from packages/dispatch), or each Bun
+ *  listener of the real stack's table. */
+function stackRoots(e2e: string, stack: Stack, read: Read): string[] {
+  const config = join(e2e, "playwright.config.ts");
+  const configSource = read(config);
+  if (configSource === undefined) throw new Error(`Missing Playwright config ${config}`);
+  if (stack === "stub") return [config, join(dirname(e2e), stubRoot(configSource, config))];
+  const listeners = join(e2e, "harness-listeners.ts");
+  const listenerSource = read(listeners);
+  if (listenerSource === undefined) throw new Error(`Missing harness listener table ${listeners}`);
+  return [
+    config,
+    ...listenerRoots(listenerSource, listeners).map((specifier) => {
+      const path = resolveModule(specifier, listeners, read);
+      if (!path) throw new Error(`${listeners}: unresolved listener module ${specifier}`);
+      return path;
+    }),
+  ];
+}
+
+/** The modules a spec group runs: its specs, the config and its stack's processes, and every module
+ *  they import, transitively, as sorted absolute paths. */
+export function groupClosure(
+  e2e: string,
+  specs: readonly string[],
+  stack: Stack,
+  read: Read,
+  cache = new Map<string, string[]>()
+): string[] {
+  return moduleClosure([...stackRoots(e2e, stack, read), ...specs], read, cache, e2e);
+}
+
+/** Every module some group can run, each from packages/dispatch: the closure of every spec of
+ *  this tree on both stacks, read from the checkout. */
+export function harnessModules(e2e: string): string[] {
   const read: Read = (path) =>
     existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
-  const cache = new Map<string, string[]>();
-  const label = (path: string): string => {
-    const name = relative(packageDir, path);
-    if (name.startsWith("../envoy/internal/dispatch/pmdoc/"))
-      return "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch";
-    if (name.startsWith("../"))
-      throw new Error(`Module outside packages/dispatch requires a Bazel label: ${path}`);
-    return name;
-  };
   const specs = specsIn(e2e);
   if (!specs.length) throw new Error(`No browser specs found in ${e2e}`);
-  const config = join(e2e, "playwright.config.ts");
-  const listeners = join(e2e, "harness-listeners.ts");
-  const configSource = read(config);
-  const listenerSource = read(listeners);
-  if (configSource === undefined || listenerSource === undefined)
-    throw new Error("Missing Playwright config or harness listener table");
-  const stub = join(packageDir, stubRoot(configSource, config));
-  const real = listenerRoots(listenerSource, listeners).map((specifier) => {
-    const path = resolveModule(specifier, listeners, read);
-    if (!path) throw new Error(`${listeners}: unresolved listener module ${specifier}`);
-    return path;
-  });
-  moduleClosure([config, stub, ...real, ...specs], read, cache, e2e);
-  // Several pmdoc paths map to one existing filegroup; union their edges.
-  const graph = new Map<string, Set<string>>();
-  for (const [path, direct] of cache) {
-    const name = label(path);
-    let edges = graph.get(name);
-    if (!edges) {
-      edges = new Set();
-      graph.set(name, edges);
-    }
-    for (const dependency of direct) edges.add(label(dependency));
-  }
-  const specNames = specs.map(label);
-  let out = `# Generated by bun packages/dispatch/e2e/browser-imports.ts; do not edit.\n# Source modules only; other runtime inputs are declared separately.\n\nE2E_SPECS = ${JSON.stringify(specNames, null, 4)}\n\n_E2E_IMPORTS = {\n`;
-  for (const name of [...graph.keys()].sort()) {
-    out += `    ${JSON.stringify(name)}: ${JSON.stringify([...graph.get(name)!].sort())},\n`;
-  }
-  out += `}\n\n`;
-  out += `_E2E_STUB_ROOTS = ${JSON.stringify([label(stub)])}\n_E2E_REAL_ROOTS = ${JSON.stringify(real.map(label))}\n\n`;
-  out += `def e2e_modules(specs, stack):
-    """Return source modules for these specs and the stub or real stack.
+  const cache = new Map<string, string[]>();
+  const modules = new Set([
+    ...groupClosure(e2e, specs, "stub", read, cache),
+    ...groupClosure(e2e, specs, "real", read, cache),
+  ]);
+  return [...modules].map((path) => relative(dirname(e2e), path)).sort();
+}
 
-    A spec this manifest does not name yet (one added since it was last generated) gets the whole
-    harness, //packages/dispatch:e2e_shared_inputs, beside itself: the package still loads, and its
-    group's inputs hold everything the spec could read, so a cached pass cannot stand on an edit
-    it reads. e2e/__tests__/browser-imports.test.ts fails until the manifest is generated again
-    (bun packages/dispatch/e2e/browser-imports.ts), which narrows the group to the spec's imports.
-    """
-    if stack not in ["stub", "real"]:
-        fail("Unknown browser stack: " + stack)
-    seen = {}
-    pending = []
-    known = [spec for spec in specs if spec in E2E_SPECS]
-    unknown = [spec for spec in specs if spec not in E2E_SPECS]
-    roots = _E2E_STUB_ROOTS if stack == "stub" else _E2E_REAL_ROOTS
-    for root in ["e2e/playwright.config.ts"] + roots + known:
-        if root not in seen:
-            seen[root] = True
-            pending.append(root)
-    # Every pass visits at least one previously unseen vertex. The graph is finite and cycles
-    # cannot enqueue a vertex twice; the bound is therefore sufficient even for a cyclic graph.
-    for _ in range(len(_E2E_IMPORTS)):
-        if not pending:
-            break
-        following = []
-        for path in pending:
-            for dep in _E2E_IMPORTS[path]:
-                if dep not in seen:
-                    seen[dep] = True
-                    following.append(dep)
-        pending = following
-    if pending:
-        fail("Browser import graph did not converge")
-    if unknown:
-        return sorted(seen.keys()) + sorted(unknown) + ["//packages/dispatch:e2e_shared_inputs"]
-    return sorted(seen.keys())
-`;
-  return out;
+/** What e2e/import-closure.bzl asks of its action, in the JSON file it writes. */
+export interface ClosureRequest {
+  /** The directory, from the root, that holds the harness's e2e/ and the specs: packages/dispatch. */
+  readonly directory: string;
+  readonly stack: Stack;
+  /** The group's specs, from the directory. */
+  readonly specs: readonly string[];
+  /** What a module reads by path beside its imports (e2e/browser-reads.bzl): the module from the
+   *  directory, and each file it reads from the root. */
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  /** Each file the action declares: its path from the root, and its path from the execution root. */
+  readonly files: Readonly<Record<string, string>>;
+  /** The output directory, from the execution root. */
+  readonly out: string;
+}
+
+/** The files a group's targets hold, each from the root under root: its import closure and what
+ *  each module of the closure reads by path. */
+export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
+  const packageDir = join(root, request.directory);
+  const closure = groupClosure(
+    join(packageDir, "e2e"),
+    request.specs.map((spec) => join(packageDir, spec)),
+    request.stack,
+    read
+  );
+  const inputs = new Set<string>();
+  for (const path of closure) {
+    inputs.add(relative(root, path));
+    for (const file of request.reads[relative(packageDir, path)] ?? []) inputs.add(file);
+  }
+  return [...inputs].sort();
+}
+
+/** The action's work, from the execution root: copies the group's inputs into the output directory
+ *  at their paths from the root, and returns those paths. */
+export function writeGroupInputs(request: ClosureRequest, root: string): string[] {
+  // The walk reads the files the action declares and no other, sandboxed or not: an import of any
+  // other file is unresolved and fails the action, so the output never rests on an undeclared file.
+  const sources = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!sources.has(name)) {
+      const file = request.files[name];
+      sources.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+    }
+    return sources.get(name);
+  };
+  const inputs = groupInputs(request, root, read);
+  for (const path of inputs) {
+    const file = request.files[path];
+    if (file === undefined)
+      throw new Error(`${path} is read by the closure but is no input of the action`);
+    const target = join(root, request.out, path);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(root, file), target);
+  }
+  return inputs;
 }
 
 if (import.meta.main) {
-  const e2e = dirname(fileURLToPath(import.meta.url));
-  writeFileSync(join(e2e, "browser-imports.bzl"), renderManifest(e2e));
+  const [requestPath] = process.argv.slice(2);
+  if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
+  writeGroupInputs(JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest, process.cwd());
 }
