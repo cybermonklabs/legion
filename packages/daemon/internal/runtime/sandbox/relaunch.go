@@ -625,7 +625,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
-	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.stopBound()))
+	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
 		// The pod this launch waited on has ended — gone, replaced, terminal, or its init container
@@ -655,7 +655,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// role never run side by side.
 	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
-		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
+		// The stop's answer can wait past the grace for role-init's removal of the session's
+		// copies (stopBound), which the start's own deadline does not hold.
+		stopping, stopped := r.clock.WithDeadline(bounded, deadline.Add(r.stopBound()))
+		err := r.launchers.stop(stopping, spec.Claim, string(pod.UID), r.stopFrame(stale))
+		stopped()
+		if err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
 	}
