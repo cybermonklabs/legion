@@ -303,14 +303,15 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	// The runner always has a store, as the daemon's outbox does: every executor these tests run
-	// keeps its row's first publish there (firstPublish), and the controller notice reads the
-	// registered controller from it (controllerHolds).
+	// The runner always has a store and a tree store, as the daemon's outbox does: every executor
+	// these tests run keeps its row's first publish in the store (firstPublish), and the controller
+	// notice reads the registered controller from it (controllerHolds). A role message the listener
+	// answers with no holder reads the claim's open resume from the tree store (wokenMessageOwed).
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)
 		publisher.holds(legionController, opts.controllerSession)
 	}
-	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, nil, nil, nil, nil, "legion", "LEGION", t.TempDir(), "", nil, ownActs{}, opts.launched, cmp.Or(opts.log, quietLogger()))
+	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, outboxTreeStore(t, pool), nil, nil, nil, "legion", "LEGION", t.TempDir(), "", nil, ownActs{}, opts.launched, cmp.Or(opts.log, quietLogger()))
 	return sup, publisher, runner
 }

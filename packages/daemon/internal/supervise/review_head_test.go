@@ -76,6 +76,7 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 // head once it is ready. A task for the head the process was launched for is sent at once, with
 // no relaunch.
 func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	h.wantPrompts(1)
@@ -111,6 +112,7 @@ func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 }
 
 func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "reviewer", Email: "reviewer@example.com"}, nil
@@ -140,6 +142,7 @@ func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 // record that holds no head (an issue with no pull request) holds no task back, and a record that
 // cannot be read holds the task back, unsent and with no relaunch, until it answers.
 func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
+	t.Parallel()
 	t.Run("after a restart, at the same head", func(t *testing.T) {
 		h, _ := newReviewerHarness(t, "head-1")
 		h.reach(StateIdle)
@@ -243,6 +246,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 // retirement, which is owed and ends the decision at its settle. Once the store takes writes again,
 // the reviewer's next round raises the relaunch at the new head and goes to the relaunched process.
 func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateWorking)
 	h.store.fail("RetireDelivery", ErrOtherDelivery)
@@ -285,6 +289,7 @@ func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
 // had moved on. Here the relaunch is raised for head-2, the record moves to head-3 before the
 // launch reads it, and back to head-2 before anything is sent at head-3.
 func TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	recorded.set("head-2")
@@ -310,6 +315,7 @@ func TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother(t *testin
 // Only a reviewer's task asks for the head: every other role works the issue's shared workspace,
 // which every push reaches, and its task reads no record of a head.
 func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
@@ -334,6 +340,7 @@ func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
 // it holds, and once the record's head has moved it does not, and the reviewer's relaunch at the
 // record's head is raised, so the message goes to the process that relaunch starts.
 func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *testing.T) {
+	t.Parallel()
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || !holds {
@@ -361,6 +368,7 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 // again for the record's head, on the same session, and the next process is told why and named
 // the head, though the turn left nothing running. Nothing is sent to the old process.
 func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testing.T) {
+	t.Parallel()
 	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	h, recorded := newReviewerHarness(t, launched)
 	h.reach(StateIdle)
@@ -397,6 +405,7 @@ func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testi
 
 // The same turn at the head the process was launched at asks the record and relaunches nothing.
 func TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing(t *testing.T) {
+	t.Parallel()
 	const launched = "1111111111111111111111111111111111111111"
 	h, recorded := newReviewerHarness(t, launched)
 	h.reach(StateIdle)
@@ -415,6 +424,7 @@ func TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing(t *testing.T) {
 
 // The end of another role's turn reads no head and relaunches nothing, however the record moved.
 func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
@@ -498,6 +508,7 @@ func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
 }
 
 func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
+	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	for _, role := range []string{"security-reviewer", "critic"} {
 		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
@@ -547,6 +558,7 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 // the deployment's review role of its name records no head, its task goes to the process it runs,
 // and its phase task adopts the working copy. The role's definition is read once for each launch.
 func TestAPlanReviewRoleRelaunchesAtTheNewReviewHeadAndAdoptsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		deployed, planned plan.Type
@@ -646,6 +658,7 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 // in the process it runs; changed from testing to review, it adopts nothing, and the process is
 // started again at the recorded head before it is handed the task, as a review role's launch is.
 func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		from, to plan.Type
@@ -709,6 +722,7 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 // question's word, for the plan's critic of type testing with no identity minted. Where the store
 // does not say what the role is, the turn is not taken, and the task goes again.
 func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItNeitherAdoptsNorReviews(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		typ      plan.Type

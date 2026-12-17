@@ -170,11 +170,11 @@ const cutReadsWindowStream = 3 << 32
 // records the meaning statement it sent, bound to the cut as the store sends it
 // (cutReadsMeaningStatement): searchAsOfMeaningScopedQuery, the statement the read path picks at
 // a cut for one project once the fill is done. It then runs that statement as EXPLAIN (ANALYZE,
-// BUFFERS, FORMAT JSON) with the arguments it was sent with, under the meaning scan's settings,
-// once to warm the buffers and once to count them, and reads each meaning arm of the kinds union
-// (meaningArms) for the shared buffers its subtree and its walk hit and read and the windows its
-// test checked. A block a node reads twice counts twice, and a hit counts as a read does, so the
-// count is the plan's work and not the cache's state.
+// BUFFERS, TIMING OFF, FORMAT JSON) with the arguments it was sent with, under the meaning scan's
+// settings (cutReadsArmBlocks), once to warm the buffers and then to count them, and reads each
+// meaning arm of the kinds union (meaningArms) for the shared buffers its subtree and its walk hit
+// and read and the windows its test checked. A block a node reads twice counts twice, and a hit
+// counts as a read does, so the count is the plan's work and not the cache's state.
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -697,18 +697,24 @@ type cutReadsCorpus struct {
 }
 
 // newCutReadsCorpus answers a database of its own that holds the corpus buildCutReadsCorpus builds
-// at counts and ties, cloned from a template of that corpus (storetest.OpenFilled) which the first
-// test to ask for it builds, so the tests of this file and of search_as_of_oracle_test.go that read
-// the same corpus share one build.
+// at counts and ties, cloned from a template of that corpus (cutReadsCorpusFilled).
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, storetest.Filled{
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+}
+
+// cutReadsCorpusFilled is the template of the corpus buildCutReadsCorpus builds at counts and ties,
+// which the first test to ask for it builds (storetest.OpenFilled), so the tests of this file and
+// of search_as_of_oracle_test.go that read the same corpus share one build. t is the test that asks
+// for it, which fails where its build fails.
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
 		Fill: func(_ context.Context, database *store.Store) error {
 			buildCutReadsCorpus(t, database, counts, ties)
 			return nil
 		},
-	}))
+	}
 }
 
 // newUnsharedCutReadsCorpus is newCutReadsCorpus, with no ties, for a corpus only one test reads: it
@@ -743,10 +749,12 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 // (loadCutReadsWindows). With ties, forty windows of each kind of the project with the most issues
 // take one vector, nearer the query's than any other, before the vector indexes are built, and the
 // creating event of the comment of that project's first comment window becomes an edit's before
-// the keyword table's fill. It then fills the keyword table past the cut (fillTextVersionsPast),
-// builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
-// done, turns autovacuum off for every table of its database outside the system catalogs, then
-// vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
+// the keyword table's fill. The windows are written with the triggers that copy them into
+// meaning_vectors turned off (cutReadsMirrorTriggers says why). It then fills the keyword table
+// past the cut (fillTextVersionsPast), builds the vector indexes again (asOfSyntheticFinish),
+// records the embeddings project_key fill done, turns autovacuum off for every table of its
+// database outside the system catalogs, then vacuums and analyzes every table so later vacuums
+// cannot change index-only scans' reads.
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -762,6 +770,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
+	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	if ties {
 		for _, kind := range searchIndexedKinds {
@@ -783,6 +792,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			t.Fatalf("make one retained comment without a creating event: rows=%d err=%v", tag.RowsAffected(), err)
 		}
 	}
+	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -817,6 +827,20 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }
+
+// cutReadsMirrorTriggers is the triggers on embeddings that copy a window into meaning_vectors
+// (migration 20261212052521) and that buildCutReadsCorpus's writes of its windows fire: the row
+// triggers of an insert and of an update of a vector, which run meaning_vectors_sync for each
+// window, and the update's statement trigger. meaning_vectors_sync plans its statements again for
+// each row it is called for, so with them on the copy of the corpus's windows is most of its build.
+// The build turns them off for its writes of the windows and on again after
+// (setEmbeddingsTriggers), so the corpus's windows
+// have no copy in meaning_vectors, and every write after the build, a test's own, is copied as
+// production copies it. No statement these tests measure reads meaning_vectors: a search at a cut
+// walks embeddings (searchAsOfWindows), and the copy serves the search of the present alone. The
+// triggers write no row of embeddings, so the windows and every table a search at a cut reads are
+// the same with them off.
+var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
 
 // cutReadsTableStates is, for the test's log, each table whose size and statistics decide the
 // cut's plan (a hash join over one sequential read of issues, or a probe of issues_pkey for each
@@ -1382,18 +1406,20 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 	return b.String()
 }
 
-// cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning
-// scan's settings in one transaction: one warm-up run and two counted runs (explainSearchSamples),
-// behind the fence explainSearchSamples puts around counted runs that count shared buffers. The
-// fence makes the transaction hold a lock on each TOAST table and its index to its end, so a
-// detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog
-// caches land in that run. It answers each meaning arm by its window kind
+// cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) under
+// the meaning scan's settings in one transaction: one warm-up run and two counted runs
+// (explainSearchSamples), behind the fence explainSearchSamples puts around counted runs that
+// count shared buffers. The fence makes the transaction hold a lock on each TOAST table and its
+// index to its end, so a detoast in a counted run takes no fresh lock, which would let a reset of
+// the backend's catalog caches land in that run. It answers each meaning arm by its window kind
 // (meaningArms), with every field and the reads by scan taken from the one counted run whose root
 // read the fewest shared buffers, first on a tie, and with the blocks of the catalogs each counted
 // run read (cutReadsArm.catalogReads): anything but zeros there means a reset reached a counted
 // run all the same, as one still can where a run parses an SQL function's text body
 // (explainSearchSamples says where). The second counted run is there for the check that both runs
-// agree on their plan and row work.
+// agree on their plan and row work. Nothing here reads a node's time, so the runs leave out
+// EXPLAIN's clock reads around each row of each node (TIMING OFF): ANALYZE still counts each
+// node's rows, loops and buffers, the figures every caller reads.
 //
 // An arm's issue reads are the loops of its scans of the issues table whose alias is not
 // present_issue's: the issues shadow's, which every arm but the issue arm reads after its walk for
@@ -1413,7 +1439,7 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
 	const warmups, countedRuns = 1, 2
-	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns)
+	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

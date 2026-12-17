@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# These tests judge the host's scheduling, interrupt, quota or tracing behavior.
+# These tests judge the host's scheduling, interrupt or tracing behavior.
 _HOST_TESTS = [
     "TestABeginThatFindsNoTracerMemoryIsUnknown",
     "TestACommitThatEndsAfterTheCaptureIsInsideTheTrace",
@@ -9,8 +9,6 @@ _HOST_TESTS = [
     "TestAHeldClockDroppedWhileItIsReadStillReadsTheThread",
     "TestAMeasureInAParallelTestStopsBeforeItMeasures",
     "TestAMeasureUnderGoTestTraceSaysSo",
-    "TestAQuotasReadingSeesASleepAsASleep",
-    "TestAQuotasThrottlingReadsAsAWaitForACPU",
     "TestARigProblemHidesNoViolation",
     "TestASleepAfterARuntimeHandoffIsNotErasedByIt",
     "TestASoftirqReadOfAClockDroppedWhileItIsReadCountsNothing",
@@ -26,6 +24,13 @@ _HOST_TESTS = [
     "TestRuleTwoReadsTheStatementsTheCodeMade",
     "TestTheRigCountsTheSoftirqsItsPinnedCPURuns",
     "TestTheTracersEventsInAWindowTouchNoFreshPage",
+]
+
+# These tests judge how the host's kernel counts a CPU quota's throttling
+# (xidwindow_quota_linux_test.go).
+_QUOTA_TESTS = [
+    "TestAQuotasReadingSeesASleepAsASleep",
+    "TestAQuotasThrottlingReadsAsAWaitForACPU",
 ]
 
 go_library(
@@ -128,7 +133,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_HOST_TESTS),
+        anchored(_HOST_TESTS + _QUOTA_TESTS),
     ],  # keep
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
@@ -159,9 +164,10 @@ go_test(
     }),
 )
 
-# These checks observe the runner and are not cacheable. The part also runs without the race
-# detector, where its trace and quota measurements need an unloaded runner, so it is exclusive.
-# The whole-package alone target below also runs them and requires the quota checks to execute.
+# The host rows without the race detector, alone (exclusive), where their trace and gap
+# measurements need an unloaded machine. They run on the Postgres server storetest_test's
+# services start, in the sandbox, and judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT), so a
+# machine that cannot judge them fails them by name.
 go_test_part(
     name = "storetest_host_test",
     of = "storetest_test",
@@ -169,6 +175,23 @@ go_test_part(
         "-test.run",
         anchored(_HOST_TESTS),
     ],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = ["exclusive"],
+)
+
+# The quota rows, alone (exclusive) and without the race detector. They start a child under a CPU
+# quota through `sudo -n systemd-run` with the runner's python3, and sudo runs in no user
+# namespace, which the sandbox is, so they run outside it and on every run. They read no
+# database.
+go_test_part(
+    name = "storetest_quota_test",
+    of = "storetest_test",
+    args = [
+        "-test.run",
+        anchored(_QUOTA_TESTS),
+    ],
+    deadline = 600,
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     services = [],
     tags = [
         "exclusive",
@@ -177,27 +200,20 @@ go_test_part(
     ],
 )
 
-# The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
-# its xid window rows judge their gaps.
+# The rest of the package without the race detector, alone (exclusive) in the plain build, where
+# its xid window rows judge their gaps, on the Postgres server storetest_test's services start,
+# in the sandbox.
 # keep
 go_test_part(
     name = "storetest_alone_test",
     of = "storetest_test",
-    args = [],
+    args = [
+        "-test.skip",
+        anchored(_HOST_TESTS + _QUOTA_TESTS),
+    ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    # It starts no server of its own, unlike storetest_test: its tests use the Postgres server
-    # DISPATCH_TEST_DATABASE_URL names, which the job runs, so no input of the test's action holds
-    # that server's state and no pass of it is reused. These tags replace the ones it would take
-    # from storetest_test, so they name external again.
-    services = [],
-    # no-sandbox: its quota rows start a child under a CPU quota through `sudo -n systemd-run`
-    # (xidwindow_quota_linux_test.go), and sudo runs in no user namespace, which the sandbox is.
-    tags = [
-        "exclusive",
-        "external",
-        "no-sandbox",
-    ],
+    tags = ["exclusive"],
 )
 
 # A file the tests of another package read, named in the data of that test:

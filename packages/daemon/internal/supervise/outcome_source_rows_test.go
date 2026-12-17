@@ -24,6 +24,7 @@ import (
 // struct whose one field holds them — and must report nothing anywhere in the copy, so no row
 // passes on a copy the analysis would report anyway.
 func TestOutcomeSourceFindsEachPlantedShape(t *testing.T) {
+	t.Parallel()
 	fileset := gotoken.NewFileSet()
 	imports := outcomeImporter(t, fileset)
 	bridge := checkOutcomeSource(t, fileset, imports, claudebridgePath, outcomeDirs[claudebridgePath])

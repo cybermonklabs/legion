@@ -17,7 +17,7 @@ import (
 func TestOpenTestBucketAndRemoveBucket(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(testnats.SeedOnly("")))
+	client, err := bus.Connect([]string{url}, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
 	require.NoError(t, err)
 	t.Cleanup(func() { bustest.Close(t, client) })
 	js := client.JS()

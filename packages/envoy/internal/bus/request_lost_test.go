@@ -757,7 +757,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe the subscriber that never answers: %v", err)
 	}
-	if err := silent.Flush(); err != nil {
+	if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber that never answers: %v", err)
 	}
 	link := newReconnectAfterTheAnswer(t, uri)
@@ -1224,8 +1224,9 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				}
 				// The reply is the only message this connection can receive. Its read loop must
 				// finish enqueueing it before it processes EOF and reconnects after the cut.
-				testwait.Eventually(t, "the response to reach the request connection", func() bool {
-					return conn.Stats().InMsgs > incomingBefore
+				testwait.Until(t, "the response to reach the request connection", func() (uint64, bool) {
+					in := conn.Stats().InMsgs
+					return in, in > incomingBefore
 				})
 			}
 			relay.refuse.Store(row.refuse)
