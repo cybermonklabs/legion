@@ -319,7 +319,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 		}
 		var row stored
 		if err := database.Pool.QueryRow(context.Background(),
-			`select attempt_count, next_attempt_at from embeddings where kind = 'issue' and id = 'THWR-1'`,
+			`select attempt_count, claimed_until from embeddings_claims where kind = 'issue' and id = 'THWR-1'`,
 		).Scan(&row.attempts, &row.due); err != nil {
 			t.Errorf("read THWR-1 as its WARN is written: %v", err)
 		}
@@ -328,7 +328,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 
 	mustExec(t, database.Pool, `create function refuse_retry() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses every retry write'; end $$`)
-	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embeddings
+	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embeddings_claims
 		for each row execute function refuse_retry()`)
 	_, failed, blocked, throttled, err := ProcessBatch(context.Background(), deps)
 	if err != nil || !blocked || !throttled || failed != 1 {
@@ -341,7 +341,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 		t.Errorf("a refused retry write left %d throttled-group WARN lines (%v), want none: no retry was scheduled", len(lines), attrsOf(lines[0]))
 	}
 
-	mustExec(t, database.Pool, `drop trigger refuse_retry on embeddings`)
+	mustExec(t, database.Pool, `drop trigger refuse_retry on embeddings_claims`)
 	forceEligible(t, database, "issue", "THWR-1")
 	if _, _, blocked, throttled, err := ProcessBatch(context.Background(), deps); err != nil || blocked || !throttled {
 		t.Fatalf("ProcessBatch with the retry write allowed = %v, %v, %v; want not blocked, throttled", blocked, throttled, err)
@@ -385,13 +385,16 @@ func bedrockClientFor(server *httptest.Server) *embed.BedrockClient {
 	return embed.NewBedrockWithConfig(embedtest.BedrockConfig(), embed.WithBaseEndpoint(server.URL))
 }
 
-// embeddingStates is each issue row's id with whether it is embedded, its confirmed failures and
+// embeddingStates is each issue row's id with whether it is embedded, its confirmed failures - its
+// claim's while a claim holds it at its text, which a retry writes, else the row's own - and
 // whether it is dead.
 func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, embedded_hash is not distinct from content_hash, confirmed_failures, dead
-		from embeddings where kind = 'issue'`)
+		select e.id, e.embedded_hash is not distinct from e.content_hash, coalesce(c.confirmed_failures, e.confirmed_failures), e.dead
+		from embeddings e
+		left join embeddings_claims c on c.kind = e.kind and c.id = e.id and c.content_hash = e.content_hash
+		where e.kind = 'issue'`)
 	if err != nil {
 		t.Fatalf("read rows: %v", err)
 	}

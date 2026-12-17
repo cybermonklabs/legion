@@ -52,8 +52,8 @@ const cacheReplayRange = `select pg_prewarm(c.oid, $2, 'main', $3::bigint,
 	from pg_class c
 	where c.oid = $1::oid and pg_relation_size(c.oid) / current_setting('block_size')::bigint > $3::bigint`
 
-// cacheReplayTables are the tables whose primary keys the replay loads after the vector and
-// keyword indexes. They are the tables whose pages, or whose indexes' pages, were among the
+// cacheReplayTables are the tables whose primary keys the replay loads after the vector, keyword
+// and queue indexes. They are the tables whose pages, or whose indexes' pages, were among the
 // twenty relations holding the most of shared_buffers at the end of the measured window of the
 // recipe's cold restart and of its cold failover (pg_buffercache, short-transactions.sh cold-case
 // --case restart and --case failover), on the fixture sized from production's census
@@ -63,12 +63,22 @@ var cacheReplayTables = []string{
 	"graph_tuples", "refs", "artifact_versions", "ask_blocks", "asks", "refs_forms_owed",
 }
 
+// cacheReplayIndexes are the indexes the replay loads by name, after the search indexes and before
+// the primary keys: the embedding queue's batch read, the first statement of each of its passes,
+// walks embeddings_pending (embedqueue's claimBoundStatement), and on the recipe's fixture a walk
+// of it from its head, past the entries of embedded rows that a vacuum had not removed, read 10,586
+// pages from storage, past the read's 3.5 s bound, so a queue started cold claimed nothing until
+// its passes had read the index in. The search indexes come first because a search answers 503
+// until they are warm, while a batch read its bound ends leaves the pages it read in memory, so the
+// queue's next passes read the rest.
+var cacheReplayIndexes = []string{"embeddings_pending"}
+
 // cacheReplayRelations lists what the replay loads, in the order it loads it: the valid HNSW
 // indexes, found by their access method, so the partitions of meaning_vectors are among them; the
-// valid bm25 indexes, pg_textsearch's access method; then the primary keys of the tables $1 names
-// that exist. Each list runs from its smallest relation, so the small indexes a request reads
-// first are warm before the largest is read. A relation with no storage, a partitioned index, has
-// no block to load.
+// valid bm25 indexes, pg_textsearch's access method; the indexes $2 names that exist; then the
+// primary keys of the tables $1 names that exist. Each list runs from its smallest relation, so the
+// small indexes a request reads first are warm before the largest is read. A relation with no
+// storage, a partitioned index, has no block to load.
 const cacheReplayRelations = `with listed as (
 		select i.indexrelid as oid, case am.amname when 'hnsw' then 1 else 2 end as list
 		from pg_index i
@@ -76,7 +86,11 @@ const cacheReplayRelations = `with listed as (
 		join pg_am am on am.oid = c.relam
 		where am.amname in ('hnsw', 'bm25') and i.indisvalid and i.indisready and c.relkind = 'i'
 		union all
-		select i.indexrelid, 3
+		select to_regclass(n)::oid, 3
+		from unnest($2::text[]) n
+		where to_regclass(n) is not null
+		union all
+		select i.indexrelid, 4
 		from pg_index i
 		join pg_class c on c.oid = i.indexrelid
 		where i.indisprimary and c.relkind = 'i'
@@ -89,7 +103,7 @@ const cacheReplayRelations = `with listed as (
 	order by l.list, pg_relation_size(l.oid), l.oid::regclass::text`
 
 // cacheReplayLists names each list of cacheReplayRelations, as the replay's lines name it.
-var cacheReplayLists = map[int]string{1: "hnsw", 2: "bm25", 3: "primary key"}
+var cacheReplayLists = map[int]string{1: "hnsw", 2: "bm25", 3: "queue", 4: "primary key"}
 
 // The modes of pg_prewarm the replay loads a relation in: into shared_buffers, or into the
 // operating system's page cache by a read of each block.
@@ -156,12 +170,12 @@ type cacheReplay struct {
 	// its shared_buffers.
 	postmasterStart func(ctx context.Context) (time.Time, error)
 	sharedBuffers   func(ctx context.Context) (int64, error)
-	tables          []string
+	tables, indexes []string
 	rangeBlocks     int64
 }
 
 func newCacheReplay(pool *Pool) *cacheReplay {
-	replay := &cacheReplay{pool: pool, clock: clock.Real(), tables: cacheReplayTables, rangeBlocks: cacheReplayRangeBlocks}
+	replay := &cacheReplay{pool: pool, clock: clock.Real(), tables: cacheReplayTables, indexes: cacheReplayIndexes, rangeBlocks: cacheReplayRangeBlocks}
 	replay.postmasterStart = func(ctx context.Context) (time.Time, error) {
 		var started time.Time
 		err := pool.QueryRow(ctx, `select pg_postmaster_start_time()`).Scan(&started)
@@ -279,7 +293,7 @@ func (r *cacheReplay) replay(ctx context.Context) error {
 
 // relations reads the list the replay loads (cacheReplayRelations).
 func (r *cacheReplay) relations(ctx context.Context) ([]replayRelation, error) {
-	rows, err := r.pool.Query(ctx, cacheReplayRelations, r.tables)
+	rows, err := r.pool.Query(ctx, cacheReplayRelations, r.tables, r.indexes)
 	if err != nil {
 		return nil, fmt.Errorf("list the relations to replay: %w", err)
 	}
