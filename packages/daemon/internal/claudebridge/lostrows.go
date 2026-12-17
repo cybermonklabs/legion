@@ -2,6 +2,7 @@ package claudebridge
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -54,6 +56,18 @@ import (
 // writes (JournalRepairOwed) and done only once a read of the synced file holds every row after
 // its parent (JournalRepairDone); a crash between leaves the next start to finish it, writing each
 // row once.
+//
+// A start that writes or finishes a repair also writes what Claude Code's resume needs to hold the
+// repaired rows (continuity), read from the file and the rows it writes as Claude Code 2.1.310 and
+// 2.1.311 read them (claudeResume). A row whose parent no source keeps, a row Claude Code never
+// showed whose write failed while the rows after it landed, ends a resume unless a row lies at most
+// 5s before it: before each such row the start writes a gap row under a uuid of Legion's own
+// (gapRows). Claude Code resumes from its last last-prompt row's leaf, which it writes only as it
+// writes the session's metadata and which may be older than the repaired rows, or from the file's
+// last row, where the repaired rows go: where that is an older row than the newest whose resume
+// holds the repaired rows, the start writes a last-prompt row naming that one (leafRow). Each is
+// written once and done with the repair: the next start reads the file, finds them and writes
+// neither again.
 
 // What an observed row's line shows.
 const (
@@ -72,15 +86,25 @@ const (
 	// cutCallText is the result Claude Code 2.1.310 and 2.1.311 write, as an error and with
 	// toolDenialKind "interrupted", for a call when they resume a turn a kill cut during it.
 	cutCallText = "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]"
+
+	// labelGapRow and labelLeaf are the repair a gap row's label names and a last-prompt row's
+	// (gapRows, leafRow), and gapRowText the gap row's content. Claude Code 2.1.310 and 2.1.311
+	// resume through a system row of subtype informational and leave it, its content and its
+	// label out of the next model request.
+	labelGapRow = "gap_row"
+	labelLeaf   = "leaf"
+	gapRowText  = "A row Claude Code never printed is missing here; Legion's repair restored the rows before it."
 )
 
-// foldSpace, displaySpace and cutCallSpace are the namespaces of the name-based ids a repair gives
-// a fold, from its delivery's uuid, an answer with no message id, from its row's uuid, and the
-// result row of a call a kill cut, from the call's id.
+// foldSpace, displaySpace, cutCallSpace and gapSpace are the namespaces of the name-based ids a
+// repair gives a fold, from its delivery's uuid, an answer with no message id, from its row's uuid,
+// the result row of a call a kill cut, from the call's id, and a gap row, from the uuid of the row
+// it stands before.
 var (
 	foldSpace    = uuid.MustParse("8d3a6e21-4c9f-4b07-a5e2-71f0c4b9d816")
 	displaySpace = uuid.MustParse("c41b7f59-02de-4e83-9a6c-5d2e8f3b1a47")
 	cutCallSpace = uuid.MustParse("0c1f66ff-66a6-4a8d-bd3d-394ae319280b")
+	gapSpace     = uuid.MustParse("ac30e1cd-f0c8-4d4b-b17e-33c77f2ee981")
 )
 
 // stdoutRow is what observeRow and the repair read of a line of Claude Code's stdout.
@@ -269,7 +293,10 @@ type lostRowTarget struct {
 // repairLostRows writes, before Claude Code starts, each row an observed_row record of j names that
 // no main transcript file holds, or finishes a repair a crash cut short. A row of a turn the
 // stopped-turn repair owns, one it owes (owedStoppedTurns) or has made (JournalRecoveryRepaired),
-// is left to that repair; a frame with only a recovery_row record whose turn ran on is not.
+// is left to that repair; a frame with only a recovery_row record whose turn ran on is not. With
+// its rows it writes what a resume of Claude Code needs to hold them (continuity): a gap row before
+// each row whose parent no source keeps, and a last-prompt row where Claude Code would resume from
+// another row than the newest that holds them.
 func (b *bridge) repairLostRows(j *Journal) {
 	if j == nil {
 		return
@@ -318,6 +345,13 @@ func (b *bridge) repairLostRows(j *Journal) {
 	targets = append(targets, lost.cutTurns(b, observed, file)...)
 	lost.reportUnanswered(b, targets)
 	path := files[file].path
+	lostCount := len(targets)
+	var leaf json.RawMessage
+	if repaired := lost.repairedRows(targets, owing, file); len(repaired) > 0 {
+		var gaps []lostRowTarget
+		gaps, leaf = lost.continuity(b.log.Printf, files[file], targets, repaired, b.cfg.SessionID)
+		targets = append(targets, gaps...)
+	}
 	var due []string
 	for _, t := range targets {
 		due = append(due, t.observed)
@@ -327,11 +361,18 @@ func (b *bridge) repairLostRows(j *Journal) {
 			b.log.Printf("the start writes no lost row: the repair it owes cannot be recorded first: %v", err)
 			return
 		}
-		lines := make([]json.RawMessage, len(targets))
-		for i, t := range targets {
-			lines[i] = t.line
+	}
+	if len(targets) > 0 || leaf != nil {
+		lines := make([]json.RawMessage, 0, len(targets)+1)
+		for _, t := range targets {
+			lines = append(lines, t.line)
 		}
-		b.log.Printf("the start writes %d lost rows into %s before Claude Code starts, each labelled as Legion's, from the rows Claude Code showed on its stdout", len(targets), path)
+		if leaf != nil {
+			lines = append(lines, leaf)
+		}
+		if lostCount > 0 {
+			b.log.Printf("the start writes %d lost rows into %s before Claude Code starts, each labelled as Legion's, from the rows Claude Code showed on its stdout", lostCount, path)
+		}
 		if err := appendRepairRows(path, !files[file].lineEnds, lines); err != nil {
 			b.log.Printf("the start's lost rows could not be written and synced, and the repair stays owed: %v", err)
 			return
@@ -368,11 +409,183 @@ func (b *bridge) repairLostRows(j *Journal) {
 	if len(wrote) == 0 {
 		return
 	}
+	if gaps, leaf := after.continuity(nil, reread, nil, wrote, b.cfg.SessionID); len(gaps) > 0 || leaf != nil {
+		b.log.Printf("a read of %s holds the repaired rows, and lacks a row a resume of Claude Code needs to hold them, and the repair stays owed", path)
+		return
+	}
 	if err := j.Append(JournalRecord{Kind: JournalRepairDone, Rows: wrote, Path: path, Size: reread.size}); err != nil {
 		b.log.Printf("the lost rows are in %s, and the repair's record is not durable, so the next start records it: %v", path, err)
 		return
 	}
 	b.log.Printf("the lost rows are repaired: a read of %s holds each after its parent", path)
+}
+
+// repairedRows is the uuid of each row the repair writes, targets, and of each row an open repair
+// of the journal names, owing, that the repair's file holds or the repair writes.
+func (l *lostRows) repairedRows(targets []lostRowTarget, owing map[string]bool, file int) []string {
+	rows := make([]string, 0, len(targets)+len(owing))
+	for _, t := range targets {
+		rows = append(rows, t.uuid)
+	}
+	for _, o := range orderedKeys(owing) {
+		if row, at, ok := l.resolve(o); ok && at == file && !slices.Contains(rows, row) {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// continuity is what the repair writes after targets, the rows it writes into f, so a resume of
+// Claude Code holds the repaired rows, those of repaired: the gap rows (gapRows) and the
+// last-prompt row (leafRow), nil where it needs none. logf says what it writes and what it leaves
+// as it is; a read that checks a written repair passes none.
+func (l *lostRows) continuity(logf func(string, ...any), f transcriptFileRows, targets []lostRowTarget, repaired []string, session string) ([]lostRowTarget, json.RawMessage) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	planned := make([]repairRow, 0, len(targets))
+	for _, t := range targets {
+		if r, ok := parseRepairRow(t.line); ok {
+			planned = append(planned, r)
+		}
+	}
+	c := newClaudeResume(f, planned)
+	gaps := l.gapRows(logf, c, f.path, session)
+	need := make(map[string]bool)
+	for _, u := range repaired {
+		if i, ok := c.held(u); ok && (c.rows[i].Type == "user" || c.rows[i].Type == "assistant") {
+			need[u] = true
+		}
+	}
+	if len(need) == 0 {
+		return gaps, nil
+	}
+	return gaps, leafRow(logf, c, f.path, need, session)
+}
+
+// gapRowOf is the uuid of the gap row before row.
+func gapRowOf(row string) string {
+	return uuid.NewSHA1(gapSpace, []byte(row)).String()
+}
+
+// gapRowOut is a gap row as the repair writes it, in the layout of Claude Code's informational
+// system rows.
+type gapRowOut struct {
+	ParentUUID  string      `json:"parentUuid"`
+	IsSidechain bool        `json:"isSidechain"`
+	UserType    string      `json:"userType"`
+	CWD         string      `json:"cwd,omitempty"`
+	SessionID   string      `json:"sessionId"`
+	GitBranch   string      `json:"gitBranch,omitempty"`
+	Type        string      `json:"type"`
+	Subtype     string      `json:"subtype"`
+	Content     string      `json:"content"`
+	Level       string      `json:"level"`
+	IsMeta      bool        `json:"isMeta"`
+	UUID        string      `json:"uuid"`
+	Timestamp   string      `json:"timestamp"`
+	Legion      repairLabel `json:"legion"`
+}
+
+// gapRows is a gap row before each main row of c of Claude Code's own whose parent no source keeps,
+// not the transcript, the rows the repair writes or the journal's observed rows, and that no row
+// lies within claudeResumeStep before, where Claude Code's resume would end. Claude Code writes rows
+// it never shows on its stdout, a turn's closing stop-hook summary, a hook's note, a token reminder
+// or a made-up answer among them, and a failed write can lose one while the rows after it reach the
+// file; a resume then holds none of the rows before the gap, the repaired ones among them. The gap
+// row, a system row under a uuid of Legion's own, rests on the row Claude Code's step back would go
+// on from with no limit in time, the closest at or before the row that does not descend from it,
+// and its time is 1 ms before the row's, so the step back finds it. The rows are taken in time
+// order, each step back seeing the gap rows planned before it; one the transcript holds already is
+// not written again, and makes the step back reach.
+func (l *lostRows) gapRows(logf func(string, ...any), c *claudeResume, path, session string) []lostRowTarget {
+	var orphans []int
+	for i, r := range c.rows {
+		p := r.parent()
+		if _, kept := c.held(p); c.at[r.UUID] != i || r.IsSidechain || r.Legion != nil || p == "" || kept || l.observed[p] {
+			continue
+		}
+		orphans = append(orphans, i)
+	}
+	slices.SortStableFunc(orphans, func(x, y int) int { return cmp.Compare(c.ms[x], c.ms[y]) })
+	var gaps []lostRowTarget
+	for _, o := range orphans {
+		r := c.rows[o]
+		id := gapRowOf(r.UUID)
+		if _, written := c.held(id); written {
+			continue
+		}
+		if !c.timed[o] {
+			logf("row %s of %s names parent %s, which no source keeps, and holds no time a resume can step back from, so the start writes no gap row before it", r.UUID, path, r.parent())
+			continue
+		}
+		before, ok := c.stepBack(o, c.below(r.UUID), -1)
+		switch {
+		case !ok:
+			logf("row %s of %s names parent %s, which no source keeps, and no row lies before it in time, so the start writes no gap row before it", r.UUID, path, r.parent())
+			continue
+		case c.ms[o]-c.ms[before] <= claudeResumeStep:
+			continue
+		}
+		parent := c.rows[before]
+		out := gapRowOut{ParentUUID: parent.UUID, UserType: "external", CWD: parent.CWD, SessionID: session, GitBranch: parent.GitBranch, Type: "system",
+			Subtype: "informational", Content: gapRowText, Level: "info", UUID: id, Timestamp: transcriptTime(time.UnixMilli(c.ms[o] - 1)),
+			Legion: repairLabel{Repair: labelGapRow, Missing: r.parent()}}
+		data, err := json.Marshal(out)
+		g := new(repairRow)
+		if err != nil || json.Unmarshal(data, g) != nil {
+			continue
+		}
+		c.add(g)
+		gaps = append(gaps, lostRowTarget{observed: id, uuid: id, parent: parent.UUID, line: data, cwd: parent.CWD, gitBranch: parent.GitBranch, timestamp: out.Timestamp})
+		logf("the start writes Legion's gap row %s into %s before row %s, whose parent %s no source keeps: Claude Code's resume goes on past a missing parent only to a row at most 5s before it, and the closest is row %s, %s before; the gap row rests on that row 1ms before row %s, so a resume holds the rows before the gap; the missing row stays lost; producer: Claude Code, which writes a turn's closing summary, a hook's note, a token reminder or a made-up answer and never shows it on its stdout",
+			id, path, r.UUID, r.parent(), parent.UUID, time.Duration(c.ms[o]-c.ms[before])*time.Millisecond, r.UUID)
+	}
+	return gaps
+}
+
+// leafRowOut is a last-prompt row as the repair writes it, in the layout Claude Code writes one
+// with no prompt in.
+type leafRowOut struct {
+	Type      string      `json:"type"`
+	LeafUUID  string      `json:"leafUuid"`
+	SessionID string      `json:"sessionId"`
+	Legion    repairLabel `json:"legion"`
+}
+
+// leafRow is the last-prompt row the repair writes, labelled as Legion's, naming the newest main
+// user or assistant row of c whose resume holds every row of need (rightLeaf), where Claude Code's
+// own leaf rule (claudeResume.leaf) resumes from an older row or tells none. Claude Code writes its
+// last-prompt rows only as it writes the session's metadata, not at each turn, so its last one may
+// name a row older than the repaired rows past a later row, and with none it resumes from the
+// file's last row, where the repair writes. It is nil where Claude Code resumes from that row
+// already, where the file holds the repair's row naming it already, and where Claude Code resumes
+// from a newer row whose resume lacks a repaired row, as after a person went back in the
+// conversation: naming an older row would drop the newer ones.
+func leafRow(logf func(string, ...any), c *claudeResume, path string, need map[string]bool, session string) json.RawMessage {
+	right := c.rightLeaf(need)
+	if right == "" {
+		logf("no user or assistant row of %s has a resume that holds every repaired row, so the start writes no last-prompt row; consequence: a resume lacks some of them", path)
+		return nil
+	}
+	resumed := c.leaf()
+	switch {
+	case resumed == right:
+		return nil
+	case slices.ContainsFunc(c.prompts, func(p lastPrompt) bool { return p.ours && p.leaf == right }):
+		logf("%s holds Legion's last-prompt row naming row %s already, and Claude Code's leaf rule resumes from row %s; the start writes that row once", path, right, cmpOr(resumed, "none"))
+		return nil
+	case resumed != "" && c.newer(resumed, right):
+		logf("Claude Code's leaf rule resumes %s from row %s, newer than row %s, the newest row whose resume holds every repaired row, so the start writes no last-prompt row; consequence: a resume lacks repaired rows", path, resumed, right)
+		return nil
+	}
+	data, err := json.Marshal(leafRowOut{Type: "last-prompt", LeafUUID: right, SessionID: session, Legion: repairLabel{Repair: labelLeaf}})
+	if err != nil {
+		return nil
+	}
+	logf("the start writes Legion's last-prompt row naming row %s into %s: Claude Code's leaf rule resumes the repaired file from row %s, and row %s is the newest row whose resume holds every repaired row",
+		right, path, cmpOr(resumed, "none"), right)
+	return data
 }
 
 // journalEntriesOf is records as journal entries, for a reader of entries.
@@ -945,9 +1158,11 @@ func (l *lostRows) reportUnanswered(b *bridge, targets []lostRowTarget) {
 
 // reportOrphans logs each row of Claude Code's own whose parent no file holds and no repair wrote:
 // a row Claude Code writes and never shows on its stdout, a reminder, an attachment, a notice or a
-// marker, was lost, and no source keeps it.
+// marker, was lost, and no source keeps it. A resume goes on past it through the gap row a repair
+// wrote before it, or to a row at most claudeResumeStep before it, and otherwise stops there.
 func (l *lostRows) reportOrphans(b *bridge) {
 	for _, f := range l.files {
+		var c *claudeResume
 		for _, r := range f.rows {
 			parent := r.parent()
 			if r.IsSidechain || r.Legion != nil || parent == "" {
@@ -956,7 +1171,20 @@ func (l *lostRows) reportOrphans(b *bridge) {
 			if _, ok := l.present[parent]; ok {
 				continue
 			}
-			b.log.Printf("row %s of %s names parent %s, which no source keeps; producer: Claude Code, which writes such a row, a reminder, an attachment, a notice or a marker, and never shows it on its stdout; sources inspected: the restored transcript and the journal's observed rows; consequence: a resume and the view stop at row %s and lose the conversation before it, and that row fails until it is reviewed", r.UUID, f.path, parent, r.UUID)
+			consequence := "a resume and the view stop at row " + r.UUID + " and lose the conversation before it"
+			if gap, ok := l.rowOf[gapRowOf(r.UUID)]; ok && gap.gap() {
+				consequence = "the row is lost, and a resume and the view go on past it through Legion's gap row " + gap.UUID + " to row " + gap.parent()
+			} else {
+				if c == nil {
+					c = newClaudeResume(f, nil)
+				}
+				if i, ok := c.held(r.UUID); ok {
+					if j, ok := c.stepBack(i, map[string]bool{r.UUID: true}, claudeResumeStep); ok {
+						consequence = "the row is lost, and a resume and the view go on past it to row " + c.rows[j].UUID + ", at most 5s before it"
+					}
+				}
+			}
+			b.log.Printf("row %s of %s names parent %s, which no source keeps; producer: Claude Code, which writes such a row, a reminder, an attachment, a notice or a marker, and never shows it on its stdout; sources inspected: the restored transcript and the journal's observed rows; consequence: %s, and that row fails until it is reviewed", r.UUID, f.path, parent, consequence)
 		}
 	}
 }
@@ -1058,7 +1286,7 @@ func (f transcriptFileRows) labelled(uuid string) (repairRow, bool) {
 
 // transcriptLastRow is the uuid of the last row of the session's main transcript as Claude Code
 // starts, the row Claude Code shows before the first one it shows: the last row with a uuid of the
-// longest main file, read back from its end, "" where none can be read.
+// longest main file, read back from its end, past any gap row (chained), "" where none can be read.
 func (cfg Config) transcriptLastRow() string {
 	var row string
 	size := int64(-1)
@@ -1074,7 +1302,7 @@ func (cfg Config) transcriptLastRow() string {
 		}
 		for len(data) > 0 {
 			end := bytes.LastIndexByte(bytes.TrimRight(data, "\n"), '\n')
-			if r, ok := parseRepairRow(data[end+1:]); ok && r.UUID != "" {
+			if r, ok := parseRepairRow(data[end+1:]); ok && r.UUID != "" && !r.gap() {
 				row, size = r.UUID, info.Size()
 				return nil
 			}
