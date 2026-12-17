@@ -212,12 +212,15 @@ _ROW_PROGRAMS = {
 
 # daemon-pane.go and its test binary, built in this checkout's daemon module as daemon-pane.ts
 # builds them (`go build -overlay`, `go test -c -vet=off -overlay`) by an action Bazel caches, which
-# reads the daemon module's modules from the declared tree (@go_module_proxy) and no network. A
-# call for another checkout's module or another overlay builds its own.
+# reads the daemon module's modules from the declared tree (@go_module_proxy) and no network; and
+# the program again against the daemon less its key plan_guidance (key-table-without.sh, which
+# daemon-pane.ts keyTableWithout makes the same table with). A call for another checkout's module
+# or another overlay builds its own.
 daemon_pane_programs(
     name = "daemon_pane_programs",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.go",
+        "scripts/skill-scenarios/key-table-without.sh",
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//:go_work",
         "//packages/daemon:daemon_pane_go_srcs",
