@@ -58,17 +58,17 @@ number is the whole key.
 
 The job's check run is named `private-names`, and rule 9 of
 .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly
-or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that
+or as a literal of its name expression, but ci.yaml's job of that name (a job of a workflow that
 runs only when another calls it posts its check under the caller job's name, so it carries none),
 and that check fails a pull request's ci-ok. The rule holds in a pull request that leaves rule 9
 as main has it: a pull request runs its own copy of the rule, and a name built another way (a
 `format()` call, a matrix value) is not read, so the review of a pull request's workflow files
 holds back a hostile one.
-ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as
-`private-names (schedule)`, and on the first attempt of the merge bot's dispatch as
+ci.yaml's job of that name runs on the daily run as `private-names (schedule)`, and on the first
+attempt of the merge bot's dispatch as
 `private-names (dispatch)`; the staging dispatch's `ci-ok (dispatch)`, which the bot reads, requires
 that public scan to pass. On every other run GitHub skips it and its check run carries its name
-expression's text. Rule 9 reads that four-arm name beside the job's `if:` of its three conditions,
+expression's text. Rule 9 reads that three-arm name beside the job's `if:` of its two conditions,
 and workflow_paths.py holds both (rule 13). So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
@@ -111,8 +111,8 @@ list is checked against it.
 The head's files and the pull request's title, body, branch name, commit messages, issue comments,
 reviews and review comments are checked at each of the types above. An issue comment, review or
 review comment posted after the last of those events is not checked against the list before the
-merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group
-pr-title is public-only. Such text is public from the moment it is posted, and the squash merge
+merge: `pull_request_target` does not run on a comment or a review, and no check of a merge
+group's text reads the list. Such text is public from the moment it is posted, and the squash merge
 takes the title alone, so the merge publishes nothing it adds.
 
 ## Where the list comes from

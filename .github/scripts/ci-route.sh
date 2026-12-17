@@ -11,7 +11,7 @@
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
-#   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
+#   group         a workflow_dispatch of a refs/heads/force-march/ ref that
 #                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a
 #                 refs/heads/gh-readonly-queue/main/ ref (a merge group's final tree) that sets
@@ -20,8 +20,8 @@
 #                 also carry merge-bot-staging true; ci-route.sh refuses one that does not (below);
 #                 first attempt or re-run: every required test, slow included, without the targets
 #                 tagged merge-group-excluded; Bazel's test cache answers the tests the change did
-#                 not touch (root R6). Every job starts. A merge group's or the bot's re-run attempt
-#                 starts them too, and ci-ok fails it: such a run is tested once.
+#                 not touch (root R6). Every job starts. The bot's re-run attempt starts them too,
+#                 and ci-ok fails it: such a run is tested once.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.
@@ -31,7 +31,8 @@
 #   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
 #                 included. `targets` and that job start.
 # Refused, with an ::error:: naming why, and exit 1:
-#   * an event ci.yaml does not run on;
+#   * an event ci.yaml does not run on, a merge group among them: the merge bot tests each group
+#     on its own ref;
 #   * a job no route starts (only the work jobs below can be named);
 #   * two-builds-previous beside a job, on main, or on a train dispatch;
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
@@ -91,10 +92,9 @@ route() {
 
 case $event in
   pull_request) route pull_request "a pull request" ;;
-  merge_group) route group "a merge group" ;;
   schedule) route full "the daily run" ;;
   workflow_dispatch) ;;
-  *) refuse "ci.yaml runs on pull_request, merge_group, schedule and workflow_dispatch, not on $event" ;;
+  *) refuse "ci.yaml runs on pull_request, schedule and workflow_dispatch, not on $event" ;;
 esac
 
 train=

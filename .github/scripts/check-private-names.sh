@@ -137,14 +137,14 @@
 # PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
-# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
+# private-names job on the scheduled run and the merge bot's dispatch; over the
 # built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
 # docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
 # plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
 # tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
-# a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
-# is edited); and in its tests, the Bazel tests check_private_names_test,
+# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft and
+# when a draft is marked ready, and pr-title.yaml when the pull request is edited); and in its
+# tests, the Bazel tests check_private_names_test,
 # check_private_names_terms_test and check_private_names_port_test,
 # which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
 # these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here

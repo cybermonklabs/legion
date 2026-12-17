@@ -56,10 +56,9 @@
 # <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
 # and 2 when a git read is UNKNOWN or check-private-names.sh exits 2.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
-# a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
-# where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
-# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the event ci.yaml does not run on
+# a pull request that is not a draft and when a draft is marked ready; that job's own check run
+# carries the verdict as pr-title. It runs in pr-title.yaml when a pull request is edited, the event
+# ci.yaml does not run on
 # (.github/ci-notes/ci-job-targets.md#routes-and-events says why it runs on no
 # other); its tests are in check-private-names.test.sh, and those of the term list in
 # check-private-names-terms.test.sh.

@@ -1,11 +1,11 @@
 name: Judge the failed test legs against the group's change
 description: >-
-  ci-ok's reading of its own merge group or merge-bot staging run where a test job failed
+  ci-ok's reading of its own merge-bot staging run where a test job failed
   (.github/scripts/ci-ok-untouched.sh, which runs `merge-bot-check untouched` through Bazel): pass
   when every failed job is a test leg whose verdict alone failed and whose failed targets the
   group's change does not reach, so ci-ok-judge.sh may pass the run while those legs stay failed.
-  Its output verdict is pass, fail or unknown; only pass admits anything. Only a merge group lands
-  on a pass: the merge bot still splits a staging group whose run concluded failure. Bazel reads the R2 remote
+  Its output verdict is pass, fail or unknown; only pass admits anything. ci.yaml runs on no merge
+  group, so no group lands on a pass alone: the merge bot still splits a staging group whose run concluded failure. Bazel reads the R2 remote
   cache, where the test legs' builds left merge-bot-check's packages: measured on ubuntu-24.04-arm
   (run 49885015249), setting up Bazel and building it took 22 s and 25 s, against 8 s and 42 s for
   setup-go and a cold go build. The reading is kept as the artifact ci-ok-untouched, which holds
