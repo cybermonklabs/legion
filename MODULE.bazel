@@ -6,13 +6,26 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
-# rules_go's compile and link actions reserve Bazel's default 250 MB of memory, and the largest
-# packages' compiles peak at 5 to 8 GB, so four ran at once on a 16 GB CI runner and ran it out of
-# memory. The patch has each reserve memory by its size (the patch's comments give the measurements).
+# rules_go's compile, nogo and link actions reserve Bazel's default 250 MB of memory, and the
+# largest packages' compiles peak at 5 to 8 GB, so four ran at once on a 16 GB CI runner and ran it
+# out of memory. The first patch has each reserve memory by its size (the patch's comments give the
+# measurements). The second is rules_go 0.66.0's nogo_main.go call of golang.org/x/tools'
+# internal facts.NewDecoder, which takes a package lookup too in the x/tools the modules require,
+# v0.54.0, against which go_deps builds nogo: 0.65.0's call, written for its own v0.51.0, does not
+# compile. The third drops nogo's //nolint comments, which go vet never honored, so no comment can
+# silence a vet analyzer. The fourth gives the analyzers what go vet gives them beside the compiled
+# files: the declared sources the build constraints exclude, whose build tags and directives the
+# buildtag and directive analyzers check (a file of another platform, such as a _windows.go, that no
+# vet variant compiles), and the non-Go sources (rules_go 0.66.0's part of it).
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
-    patches = ["//patches:rules_go-action-memory.patch"],
+    patches = [
+        "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-nogo-facts-decoder.patch",
+        "//patches:rules_go-nogo-no-nolint.patch",
+        "//patches:rules_go-nogo-vet-files.patch",
+    ],
     version = "0.65.0",
 )
 
@@ -433,6 +446,17 @@ npm_pinned_tarball(
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+
+# go vet's analyzers on each compile of a package of the modules go vet covers (bazel/go/vet.bzl,
+# VET_MODULES). Every other Go package, external ones included, is analyzed only for the facts
+# the vetted packages import, as go vet does with a package's dependencies.
+go_sdk.nogo(
+    includes = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+    nogo = "//bazel/go:vet",
+)
 
 # The modules go.work and its modules' go.sum files name, and those of the nats-server release
 # forced-order.sh builds a hooked copy of that no module links (bazel/tools/nats-server-modules), as

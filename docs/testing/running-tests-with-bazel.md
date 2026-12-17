@@ -18,8 +18,8 @@ A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
 A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it, and the tag alone places it; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 
-`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
-It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
+rules_go's `go_test` runs no vet, so go vet's analyzers run as nogo (`bazel/go/vet.bzl`): beside each compile of a package of `packages/daemon` and `packages/envoy`, as a validation of the target that compiles it, so a finding fails the build of every target that builds the package and Bazel keeps each package's result until its inputs change.
+The `go_vet` targets of those modules' BUILD files build their packages for the platforms and tags no test leg builds: every package for linux untagged, with the test files a race-only or tagged test's own build leaves out (`//packages/envoy:nogo_linux`), every package and test for darwin/arm64 under each tag set `.github/scripts/go_build_tags.py` derives, and the modellive, moto, `cipher_no_<kind>`, e2e and live-test tags.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
