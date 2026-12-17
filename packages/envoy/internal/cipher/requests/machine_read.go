@@ -880,7 +880,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	outcome := ""
 	if key, keyed := scopeKeyOf(secretType, spend, scope); airlock && keyed {
 		var taken, shared bool
-		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now(), func(minting context.Context) (secrets.Minted, error) {
+		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
 			return mint(minting, request)
 		})
 		switch {

@@ -5,13 +5,13 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -294,7 +294,8 @@
- 	held.check = check
- 	c.mu.Unlock()
+@@ -308,7 +308,8 @@
+ 		c.mu.Unlock()
+ 	}()
  
 -	alive, err := confirm(ctx, token)
 +	alive, err := false, error(nil) // MUTANT: no confirm.
 +	_ = confirm
  
- 	var names []string
  	c.mu.Lock()
+ 	defer c.mu.Unlock()

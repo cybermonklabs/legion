@@ -7,6 +7,8 @@
 package proxy
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -294,5 +296,27 @@ func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T)
 	}
 	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) == ended {
 		t.Errorf("the read after the drop reached the service as %+v; want it under a new token", carried)
+	}
+}
+
+// panickingRefuser is a broker whose check of a scope's token GitHub refused panics.
+type panickingRefuser struct{}
+
+func (panickingRefuser) ScopeTokenRefused(context.Context, string) []string {
+	panic("the check broke")
+}
+
+// TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised: the check the proxy runs on a
+// goroutine of its own after GitHub's 401 panics, and the proxy logs it at ERROR with its stack
+// rather than letting it end the process.
+//
+// The named revert: drop the recover, and the panic ends the test binary.
+func TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised(t *testing.T) {
+	logs := newLogCapture()
+	s := New(Options{Grants: newFakeGrants(), Log: slog.New(logs)})
+	s.scopeTokenRefused(t.Context(), panickingRefuser{}, "ghs_refused")
+	lines := logs.lines(scopeTokenCheckPanickedMessage)
+	if len(lines) != 1 || lines[0].fields["error"] != "the check broke" || lines[0].fields["stack"] == nil || lines[0].fields["stack"] == "" {
+		t.Errorf("the panicked check logged %+v; want one line naming the panic, with its stack", lines)
 	}
 }

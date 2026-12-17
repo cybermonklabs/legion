@@ -5,12 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -301,7 +301,7 @@
- 	held.check = nil
- 	switch {
- 	case err != nil || alive:
+@@ -313,7 +313,7 @@
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+ 	if err != nil || alive {
 -		held.quietUntil = now.Add(ConfirmAgainAfter)
 +		held.quietUntil = now.Add(1 << 62) // MUTANT: never confirmed again.
- 	case c.held[key] == held:
- 		delete(c.held, key)
- 		names = slices.Clone(held.names)
+ 		return nil
+ 	}
+ 	if c.held[key] != held {

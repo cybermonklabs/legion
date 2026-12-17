@@ -5,13 +5,13 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -303,8 +303,7 @@
- 	case err != nil || alive:
- 		held.quietUntil = now.Add(ConfirmAgainAfter)
- 	case c.held[key] == held:
--		delete(c.held, key)
--		names = slices.Clone(held.names)
-+		// MUTANT: never dropped.
+@@ -319,8 +319,7 @@
+ 	if c.held[key] != held {
+ 		return nil
  	}
- 	c.mu.Unlock()
- 	close(check.done)
+-	delete(c.held, key)
+-	return slices.Clone(held.names)
++	return nil // MUTANT: never dropped.
+ }
+ 
+ // ScopeTokenRefused is the airlock proxy's report that GitHub answered 401 to a call that carried

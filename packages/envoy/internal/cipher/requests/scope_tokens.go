@@ -11,6 +11,7 @@ package requests
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -107,20 +108,14 @@ type scopeTokens struct {
 
 // scopeToken is one scope's token, the minter's whole answer (the slots it fills, by its value,
 // and what the permissions' cut left out), and the names whose releases it was minted for or
-// served, a reread of any of which drops it (drop). check is the confirm in flight after GitHub
-// refused the token (refused), and quietUntil the time before which a refusal of it asks GitHub
-// nothing.
+// served, a reread of any of which drops it (drop). checking says a confirm of it is in flight
+// after GitHub refused it (refused), and quietUntil is the time before which a refusal of it asks
+// GitHub nothing.
 type scopeToken struct {
 	minted     secrets.Minted
 	names      []string
-	check      *scopeCheck
+	checking   bool
 	quietUntil time.Time
-}
-
-// scopeCheck is one confirm that a scope's token GitHub refused has ended, which every refusal of
-// that token while it runs waits for (refused).
-type scopeCheck struct {
-	done chan struct{}
 }
 
 // ConfirmAgainAfter is how long a confirm that did not drop a scope's token stands: GitHub
@@ -169,8 +164,13 @@ func live(minted secrets.Minted, now time.Time) bool {
 // mint's error: the mint of the same stored value for the same scope, so what its own mint would
 // have answered. A mint runs to the deadline of the release that started it whatever that
 // release's caller does (withoutCaller), since other releases may be waiting for it, and a token
-// it mints after every caller has gone is held for the next release.
-func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, now time.Time, mint func(context.Context) (secrets.Minted, error)) (_ secrets.Minted, served, shared bool, _ error) {
+// it mints after every caller has gone is held for the next release. A mint that panics settles
+// its waiters with errScopeMintPanicked and holds nothing, so the next release of the scope mints,
+// and its panic goes on to the release's caller. clock is read when the release arrives, for
+// whether a held token is live, and again once the mint returns, for when its MintedGrace ends: a
+// slow mint's token is as new as its answer.
+func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, clock func() time.Time, mint func(context.Context) (secrets.Minted, error)) (_ secrets.Minted, served, shared bool, _ error) {
+	now := clock()
 	c.mu.Lock()
 	if held := c.held[key]; held != nil && live(held.minted, now) {
 		held.names = withNames(held.names, names)
@@ -207,10 +207,23 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, n
 	c.fills[key] = fill
 	c.mu.Unlock()
 
+	settled := false
+	defer func() {
+		if settled {
+			return
+		}
+		c.mu.Lock()
+		delete(c.fills, key)
+		fill.err = errScopeMintPanicked
+		c.mu.Unlock()
+		close(fill.done)
+	}()
 	minting, stop := withoutCaller(ctx)
+	defer stop()
 	minted, err := mint(minting)
-	stop()
+	mintedAt := clock()
 
+	settled = true
 	c.mu.Lock()
 	delete(c.fills, key)
 	fill.minted, fill.err = minted, err
@@ -225,12 +238,16 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, n
 		if c.held == nil {
 			c.held = map[scopeKey]*scopeToken{}
 		}
-		c.held[key] = &scopeToken{minted: minted, names: fill.names, quietUntil: now.Add(MintedGrace)}
+		c.held[key] = &scopeToken{minted: minted, names: fill.names, quietUntil: mintedAt.Add(MintedGrace)}
 	}
 	c.mu.Unlock()
 	close(fill.done)
 	return minted, false, shared, err
 }
+
+// errScopeMintPanicked is what the releases waiting for a scope's mint answer when that mint
+// panicked: the release that ran it carries the panic itself.
+var errScopeMintPanicked = errors.New("the mint of the scope's token panicked")
 
 // drop forgets every token held for a scope a release of name was minted for or served, and keeps
 // any mint in flight for such a scope from being held: the next release of such a scope mints from
@@ -264,10 +281,11 @@ func withNames(held, names []string) []string {
 // broker holds, it asks confirm whether GitHub still honours it, once for the scope however many
 // refusals arrive together, and drops the scope's token only when GitHub confirms it ended, so the
 // next release of the scope mints. It answers the names the dropped token was minted for or
-// served, whose values the proxy then drops too, to the one refusal that ran the confirm, and none
-// to every other refusal, for a token it does not hold, within the token's quiet period
-// (MintedGrace after its mint, ConfirmAgainAfter after a confirm that did not drop it), or for a
-// confirm that answered 200 or nothing that says the token ended.
+// served, whose values the proxy then drops too, to the one refusal that ran the confirm. Every
+// other refusal answers none at once: one that arrives while that confirm is in flight, one for a
+// token it does not hold, one within the token's quiet period (MintedGrace after its mint,
+// ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
+// nothing that says the token ended.
 func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
@@ -278,37 +296,31 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 			break
 		}
 	}
-	if held == nil || now.Before(held.quietUntil) {
+	if held == nil || held.checking || now.Before(held.quietUntil) {
 		c.mu.Unlock()
 		return nil
 	}
-	if check := held.check; check != nil {
-		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-check.done:
-		}
-		return nil
-	}
-	check := &scopeCheck{done: make(chan struct{})}
-	held.check = check
+	held.checking = true
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		held.checking = false
+		c.mu.Unlock()
+	}()
 
 	alive, err := confirm(ctx, token)
 
-	var names []string
 	c.mu.Lock()
-	held.check = nil
-	switch {
-	case err != nil || alive:
+	defer c.mu.Unlock()
+	if err != nil || alive {
 		held.quietUntil = now.Add(ConfirmAgainAfter)
-	case c.held[key] == held:
-		delete(c.held, key)
-		names = slices.Clone(held.names)
+		return nil
 	}
-	c.mu.Unlock()
-	close(check.done)
-	return names
+	if c.held[key] != held {
+		return nil
+	}
+	delete(c.held, key)
+	return slices.Clone(held.names)
 }
 
 // ScopeTokenRefused is the airlock proxy's report that GitHub answered 401 to a call that carried

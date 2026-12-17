@@ -10,12 +10,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -894,11 +896,23 @@ type scopeTokenRefuser interface {
 	ScopeTokenRefused(ctx context.Context, token string) []string
 }
 
+// scopeTokenCheckPanickedMessage is logged, at ERROR, when the broker's check of a scope's token
+// GitHub refused panicked, followed by error= and stack=. Nothing was dropped, and the next
+// refusal of the token checks it again.
+const scopeTokenCheckPanickedMessage = "airlock: the check of a scope's token GitHub refused panicked"
+
 // scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
 // bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
 // token of, so the next call of each grant of that scope reads its grant again and is served a
 // token minted anew.
 func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string) {
+	// It runs on a goroutine of its own, where a panic would end the broker: net/http recovers
+	// one only on a handler's own goroutine.
+	defer func() {
+		if p := recover(); p != nil {
+			s.log.Error(scopeTokenCheckPanickedMessage, "error", fmt.Sprint(p), "stack", string(debug.Stack()))
+		}
+	}()
 	check, cancel := s.grantReads(ctx)
 	defer cancel()
 	names := refuser.ScopeTokenRefused(check, token)
