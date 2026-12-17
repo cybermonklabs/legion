@@ -1147,12 +1147,15 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if again := stores(t, shared, issue, reversedTour(first)); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
-				// The daemon's own token republishes the stored pairs and changes no pair.
-				if marked := stores(t, daemon, issue, first); marked != revision {
-					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", marked, revision)
+				// The daemon's own token republishes the stored pairs and changes no pair; the route
+				// writes no daemon_proven, so each pair keeps its default, false.
+				if republished := stores(t, daemon, issue, first); republished != revision {
+					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", republished, revision)
 				}
 				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first)
-				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set daemon_proven = false where issue_key = $1`)
+				// daemon_proven is a column outside the set: changing it, false to true, leaves the
+				// revision.
+				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set daemon_proven = true where issue_key = $1`)
 				requireRevision(t, issue, revision, "an update of daemon_proven alone")
 			})
 
