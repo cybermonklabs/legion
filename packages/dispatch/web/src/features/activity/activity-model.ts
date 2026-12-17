@@ -300,6 +300,8 @@ function describe(
       });
       if (outcome === "not-yet-known")
         return "could not tell whether a message reached the session";
+      if (outcome === "taken")
+        return "took a message whose transcript record was not saved";
       // A message the listener holds for a session that is not running, or keeps for a role's
       // next session, is not delivered yet. A failed one reads as a mention's does: the delete's
       // words mark a send the post's delete ended, and any other failure a send that did not

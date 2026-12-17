@@ -746,6 +746,7 @@ function AgentThreadBody({
       latest !== undefined &&
       (outcome === "pending" ||
         outcome === "not-yet-known" ||
+        outcome === "taken" ||
         outcome === "unconfirmed" ||
         outcome === "refused")
     ) {
