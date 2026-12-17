@@ -8,6 +8,23 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The C compiler's identity (build_cache.bzl): the script @go_build_cache runs when Bazel fetches
+# it, its build_cache action runs again, and the go tool's control runs (LEGION_GO_CC_ID_SCRIPT).
+# keep
+exports_files(
+    ["cc-id.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: cc-id.sh over a stand-in gcc that writes 1 MB after its version line, one with no
+# version, one that names no cc1 file, a PATH with no gcc, and 100 runs over the runner's own gcc
+# (cc-id.test.sh's header).
+harness_test(
+    name = "cc_id_test",
+    src = "cc-id.test.sh",
+    data = ["cc-id.sh"],
+)
+
 # The status command that stamps the contract entries' order (--workspace_status_command), which
 # scripts/daemon-contract-order.test.sh tests.
 # keep

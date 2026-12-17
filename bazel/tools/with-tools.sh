@@ -41,12 +41,33 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
   # are the ones go.sum pins (so no checksum database is asked), and caches of this test's own:
   # a host GOMODCACHE, GOCACHE, GOPATH, GOPROXY, GOFLAGS, GOWORK or go env file, and a go.mod that
   # asks for another toolchain, reach nothing. GOWORK is reset to finding the go.work above the
-  # working directory, which a test may still name itself.
+  # working directory, which a test may still name itself. The GOCACHE starts with the entries of
+  # the shared build cache (LEGION_GO_CACHE, bazel/go/build_cache.bzl), the packages outside this
+  # repository's modules compiled with their modules in /tmp/legion-go-modcache: go keys a module's
+  # package by its directory, so a build here reuses them where its GOMODCACHE is that path too.
+  # That path is the test's own only where its /tmp is, as under linux-sandbox, which mounts an
+  # empty directory of its own there: where /tmp is neither empty nor that mount, or the path is
+  # there already, the modules go under TEST_TMPDIR, and the tree serves the standard library
+  # alone. Each entry is a link to the runfile, in directories of the test's own where go writes
+  # its new entries: a copy of the tree added 18 to 48 s to each test that runs this go, and timed
+  # two out. go reads through the links, keeps an output it finds there with the content it would
+  # write, and ignores its failure to touch a read-only entry's mtime; trim.txt says it trimmed
+  # now, so it removes no link as unused.
   tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
+  modcache=$tmp/modcache
+  if [ ! -e /tmp/legion-go-modcache ] && {
+    [ -z "$(ls -A /tmp 2>/dev/null)" ] ||
+      awk '$5 == "/tmp" && $4 ~ /\/_hermetic_tmp$/ {found = 1} END {exit !found}' /proc/self/mountinfo 2>/dev/null
+  }; then
+    modcache=/tmp/legion-go-modcache
+  fi
   export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
-    GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
-  mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
+    GOMODCACHE="$modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
+  mkdir -p "$GOMODCACHE" "$GOPATH" "$GOCACHE"
+  cache=$(cd "${LEGION_GO_CACHE:?the go tool names its build cache in LEGION_GO_CACHE}" && pwd -P)
+  cp -Rs "$cache/." "$GOCACHE/"
+  date +%s >"$GOCACHE/trim.txt"
 fi
 
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then

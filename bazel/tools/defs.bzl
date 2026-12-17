@@ -30,9 +30,13 @@ which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bu
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
 reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/module_proxy.bzl),
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
-tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
-GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner.
+tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, GOCACHE and GOPATH
+under the test's own $TEST_TMPDIR, and GOMODCACHE at /tmp/legion-go-modcache where the test's /tmp
+is its own, as linux-sandbox gives it, else under $TEST_TMPDIR, so no module, toolchain or
+build-cache byte comes from the runner. It holds @go_build_cache//:build_cache too, the packages
+outside this repository's modules that its Go files import, compiled once by Bazel with that same
+GOMODCACHE (bazel/go/build_cache.bzl), which with-tools.sh links into that GOCACHE
+(LEGION_GO_CACHE), and the C compiler identity it is keyed on (LEGION_GO_CC_ID).
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
@@ -67,7 +71,12 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "go": struct(
         path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
+        files = {
+            "LEGION_GO_CACHE": "@go_build_cache//:build_cache",
+            "LEGION_GO_CC_ID": "@go_build_cache//:cc_id.txt",
+            "LEGION_GO_CC_ID_SCRIPT": "//bazel/go:cc-id.sh",
+            "LEGION_GO_PROXY": "@go_module_proxy//:proxy",
+        },
         data = ["//:go_work"],
     ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).

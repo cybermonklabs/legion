@@ -352,13 +352,13 @@ harness_test(
 
 # Job test-arm64: forced-order.sh's refusal harness, with the declared go (bazel/tools/defs.bzl's go
 # tool) in harness.sh's copy of the target's declared files. Its summary case runs go test -race in
-# a module of its own against the hooked nats-server, which forced-order.sh copies out of a module
-# cache of the test's own, filled from the go tool's module tree (@go_module_proxy, which holds the
-# release the workspace links), and patches with internal/testnats/testdata/hooked. Its other cases
-# run forced-order.sh on packages/envoy's hooktest packages, which go builds from the declared
-# sources (forced_order_test_go_srcs) and the workspace and module files the go tool holds
-# (//:go_work), as the sibling forced_order_*_test targets run it. Its race builds compile their C
-# with the runner's gcc, and the script runs the runner's patch and jq, whose bytes
+# a module of its own against the hooked nats-server, which forced-order.sh copies out of the test's
+# module cache (bazel/tools/with-tools.sh), filled from the go tool's module tree (@go_module_proxy,
+# which holds the release the workspace links), and patches with internal/testnats/testdata/hooked.
+# Its other cases run forced-order.sh on packages/envoy's hooktest packages, which go builds from
+# the declared sources (forced_order_test_go_srcs) and the workspace and module files the go tool
+# holds (//:go_work), as the sibling forced_order_*_test targets run it. Its race builds compile
+# their C with the runner's gcc, and the script runs the runner's patch and jq, whose bytes
 # LEGION_RUNNER_TOOLS holds. It reads no file it does not declare and reaches no network, so it
 # runs in the sandbox and Bazel can reuse its result.
 tool_harness_test(
