@@ -392,68 +392,80 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 	return statements, nil
 }
 
-// RefuseGuarded durably removes the refused clients' suffixes from every stored blob of room - its
-// stored rows, its prune checkpoint and its snapshots - under the room's lock, the advisory lock
-// their appends take, and returns the first refused clock of each client it refused first. Only a
-// client's first refusal rewrites or reports it: a later one finds the client recorded and leaves
-// the blobs as that refusal left them.
-//
-// It takes the room's lock before it opens any transaction (refusalRoomLock, whose waits are
-// tries, each its own implicit transaction) and holds it to its commit. Every writer of these
-// blobs, of their markers and of doc_refused_clients takes that lock, so what it reads under the
-// lock stays as it read it until it commits, and it reads with no transaction open: the clients
-// already recorded (unrefusedClients), then each blob in a statement of its own, cut once that
-// statement has ended (refusedBlobRewrites). Its write transaction then records the clients,
-// deletes and trims their markers and rewrites the blobs the cuts changed: no read of the history
-// and no decode runs in it. A rewrite of a folded row changes its xmin, so a compaction that read
-// the row before this drops its write.
+// RefuseGuarded, control: main's form, which waits for the room's lock inside its transaction
+// (lockDocumentRoom after Begin) and reads and cuts every stored blob inside it.
 func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) ([]crdt.ID, error) {
+	tx, err := p.pool().Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin refusing a guarded document part: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		return nil, err
+	}
 	var won []crdt.ID
-	err := p.refusalRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		from, err := unrefusedClients(ctx, conn, room, refusedClocks(items))
-		if err != nil || len(from) == 0 {
-			return err
-		}
-		ranges := make(map[crdt.ClientID][]crdt.ClockRange, len(from))
-		for client, clock := range from {
-			ranges[client] = refusedSuffix(clock)
-		}
-		writes, err := refusedBlobRewrites(ctx, conn, room, ranges)
+	from := refusedClocks(items)
+	for _, client := range slices.Sorted(maps.Keys(from)) {
+		clock := from[client]
+		result, err := tx.Exec(ctx, `
+			insert into doc_refused_clients (artifact_id, client, from_clock, cause)
+			values ($1, $2, $3, $4) on conflict do nothing
+		`, room, int64(uint64(client)), int64(clock), fmt.Sprint(cause))
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("record the document's refused client: %w", err)
 		}
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin refusing a guarded document part: %w", err)
-		}
-		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
-			return err
-		}
-		for _, client := range slices.Sorted(maps.Keys(from)) {
-			clock := from[client]
-			result, err := tx.Exec(ctx, `
-				insert into doc_refused_clients (artifact_id, client, from_clock, cause)
-				values ($1, $2, $3, $4) on conflict do nothing
-			`, room, int64(uint64(client)), int64(clock), fmt.Sprint(cause))
-			if err != nil {
-				return fmt.Errorf("record the document's refused client: %w", err)
-			}
-			if result.RowsAffected() == 0 {
-				continue
-			}
+		if result.RowsAffected() > 0 {
 			won = append(won, crdt.ID{Client: client, Clock: clock})
+		}
+	}
+	if len(won) > 0 {
+		ranges := make(map[crdt.ClientID][]crdt.ClockRange, len(won))
+		for _, id := range won {
+			ranges[id.Client] = refusedSuffix(id.Clock)
 			if _, err := tx.Exec(ctx, `
 				delete from doc_guarded_ranges where artifact_id = $1 and client = $2 and clock >= $3
-			`, room, int64(uint64(client)), int64(clock)); err != nil {
-				return fmt.Errorf("delete refused document markers: %w", err)
+			`, room, int64(uint64(id.Client)), int64(id.Clock)); err != nil {
+				return nil, fmt.Errorf("delete refused document markers: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
 				update doc_guarded_ranges set length = $3 - clock
 				where artifact_id = $1 and client = $2 and clock < $3 and clock + length > $3
-			`, room, int64(uint64(client)), int64(clock)); err != nil {
-				return fmt.Errorf("trim a refused document marker: %w", err)
+			`, room, int64(uint64(id.Client)), int64(id.Clock)); err != nil {
+				return nil, fmt.Errorf("trim a refused document marker: %w", err)
 			}
+		}
+		rows, err := tx.Query(ctx, `
+			select 'update', version, '', update from doc_updates where artifact_id = $1
+			union all select 'checkpoint', ceiling, '', state from doc_checkpoints where artifact_id = $1
+			union all select 'snapshot', version, name, state from doc_snapshots where artifact_id = $1
+		`, room)
+		if err != nil {
+			return nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
+		}
+		var writes []refusedBlob
+		for rows.Next() {
+			var write refusedBlob
+			var update []byte
+			if err := rows.Scan(&write.kind, &write.version, &write.name, &update); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("read a document blob to remove a refused part: %w", err)
+			}
+			if len(update) == 0 {
+				continue
+			}
+			kept, cut, err := cutRanges(update, ranges)
+			if err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("remove a refused part from a stored document blob: %w", err)
+			}
+			if cut != nil {
+				write.kept = kept
+				writes = append(writes, write)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read document blobs to remove a refused part: %w", err)
 		}
 		for _, write := range writes {
 			var err error
@@ -466,16 +478,12 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 				_, err = tx.Exec(ctx, `update doc_snapshots set state = $3 where artifact_id = $1 and name = $2`, room, write.name, write.kept)
 			}
 			if err != nil {
-				return fmt.Errorf("rewrite a document blob without its refused part: %w", err)
+				return nil, fmt.Errorf("rewrite a document blob without its refused part: %w", err)
 			}
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit refusing a guarded document part: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit refusing a guarded document part: %w", err)
 	}
 	return won, nil
 }
