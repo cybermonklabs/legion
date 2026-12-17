@@ -7417,7 +7417,7 @@ So a minute's quota not more than that prompt and the reply bound could serve no
 The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota that paces the group's deployment is not more than it.
 That quota is the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment.
 Where it names none, it is the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` if the group's deployment is the answerer's under the limiter's key: an `azure` group whose endpoint has the host of `DISPATCH_AZURE_CHAT_ENDPOINT` and whose deployment is `DISPATCH_AZURE_CHAT_DEPLOYMENT`.
-The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool (`going.LeastCallRunes`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
+The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool, its schema included (`going.LeastCallChars`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
 A quota for a deployment that no set group, no test model and not the answerer names is not held to one.
 Set well more, since each call also carries its text: the group serves at most about ceiling / (bound + prompt) calls a minute.
 

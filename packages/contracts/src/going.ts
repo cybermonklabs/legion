@@ -3,15 +3,6 @@
  * holds, and the answer is streamed to the browser as server-sent events. Every name, code and
  * bound of that stream is declared here once, and generated into Go (`contracts.Going*`), so the
  * server that writes a frame and the page that reads it cannot drift apart.
- *
- * The frames' shapes (`GoingDecisionEvent`, `GoingBlockEvent`, `GoingRosterEvent` and their
- * parts) are written by hand here and in Go (`going_decision.go`, `going/blocks.go`,
- * `going_reads.go`), since a frame union is no OpenAPI response.
- * `fixtures/going/` holds the two together: the server's own Go test writes each frame's data
- * there from the server's types and fails where a fixture differs from them
- * (`go test ./internal/dispatch/api -run TestTheGoingFrameFixturesAreWhatTheServerWrites -update`
- * in `packages/envoy` rewrites them), and `going.test.ts` holds every fixture to the types below
- * key for key, so a field one side gains or loses fails a test.
  */
 
 /** The frame carrying the next piece of the answer's text, in the order the model wrote it.
@@ -79,40 +70,18 @@ export const GOING_EVENT_WAIT = "wait";
 
 export const GOING_EVENT_END = "end";
 
-/** The error frame ending a failed short-answer stream. Its data names an error-frame code.
- *  Background runs instead carry their state and reason in an `end` frame.
+/** The frame ending a stream that failed, carrying one of the `GOING_ERROR_*` codes.
  *  Generated into Go as `contracts.GoingEventError`. */
 export const GOING_EVENT_ERROR = "error";
-
-/** The frame carrying what the decision model chose before the answer is written: the action of
- *  the catalogue, the line on top that action gives, and what the words are about. It is the
- *  stream's first frame when a decision model is configured and answered, and the stream carries
- *  none otherwise, nor for words the fast tier answers with their hit. Generated into Go as
- *  `contracts.GoingEventDecision`. */
-export const GOING_EVENT_DECISION = "decision";
-
-/** The frame carrying one typed block drawn beside the answer, filled from a read the server
- *  serves, after the answer's text frames. Generated into Go as `contracts.GoingEventBlock`. */
-export const GOING_EVENT_BLOCK = "block";
-
-/** The frame saying how fresh the roster an answer read was, written when the run read it.
- *  Generated into Go as `contracts.GoingEventRoster`. */
-export const GOING_EVENT_ROSTER = "roster";
 
 /** The error code of a run whose window (`GOING_RUN_MS`) ended while a model call waited on its
  *  reply: the model did not reply. Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
 export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
 
-/** The error-frame code of a short answer with no text model configured.
- *  A background run created or resumed without an answering model also fails with this end reason.
- *  The page explains this failure instead of offering a retry.
- *  Generated into Go as `contracts.GoingErrorNoModelConfigured`. */
+/** The error code of a deployment with no text model configured, which is the one failure the
+ *  page explains rather than retries. Generated into Go as
+ *  `contracts.GoingErrorNoModelConfigured`. */
 export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
-
-/** The end-reason prefix of a background run that cannot start or resume because its agent's
- *  configured chat quota is unavailable. The full reason is the capability's agent_unavailable.
- *  This is not a short-answer error-frame code. Generated into Go as `contracts.GoingErrorAgentUnavailable`. */
-export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
 
 /** The error code of a run the model service refused or failed; it names no detail, because a
  *  model service's own text is not shown to a reader. Generated into Go as
@@ -125,35 +94,12 @@ export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
  *  the run. Generated into Go as `contracts.GoingErrorAnswerWithdrawn`. */
 export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 
-/** The error code of a run withdrawn only by its own deletes: every comment or issue message it
- *  was given that no longer stands was deleted by a `dispatch_delete_comment` or
- *  `dispatch_delete_message` call of this same run. Its answer may quote that post, so every read
- *  of the run's stream gives its plan frames and this end alone, and its plan reads as an ended
- *  run's, with no summary and each deleted post's value marked deleted with no part of its body.
- *  A run another writer's delete withdrew ends with `GOING_ERROR_ANSWER_WITHDRAWN`. Generated
- *  into Go as `contracts.GoingErrorAnswerWithdrawnByRun`. */
-export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
-
-/** The error code of a run that the server ended because it shut down while the run answered:
- *  the server stores this frame as the run's ending, then stops its answer, so a reader on any
- *  pod reads it in place of an ending the run never reached. A run whose server died with no
- *  ending stored ends with it too, stored by the reader on another pod or by the server's sweep
- *  that finds the run past its window. The text frames the run stored before it stand. Asking
- *  again answers it on a server that runs. Generated into Go as
- *  `contracts.GoingErrorServerRestarted`. */
-export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
-
-/** The error code of a run its author stopped (`POST /api/v1/going/requests/{id}/cancel`): the
- *  server stores this frame as the run's ending with the cancel, then stops its answer, so a
- *  reader on any pod reads the frames the run stored and then this ending, and its stream ends at
- *  once. A run that had already ended keeps its own ending. Generated into Go as
- *  `contracts.GoingErrorAnswerStopped`. */
+/** The error code of a run its author stopped: the run's context was cancelled with no cause
+ *  naming another ending (`going.Stop`). Generated into Go as `contracts.GoingErrorAnswerStopped`. */
 export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
 
-/** The error code of a run that a newer question of the same person replaced: the server stores
- *  this frame as the run's ending as the newer question takes its place, then stops its answer,
- *  so a reader on any pod reads the frames the run stored and then this ending, and its stream
- *  ends at once. Generated into Go as `contracts.GoingErrorAnswerSuperseded`. */
+/** The error code of a run that a newer question of the same person replaced. Generated into Go
+ *  as `contracts.GoingErrorAnswerSuperseded`. */
 export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
 
 /** The error code of a run that ended with no model call waiting on its reply, so Dispatch was
@@ -199,9 +145,7 @@ export const GOING_WORDS_MAX = 2000;
  *  `packages/envoy/going/agent` gives one model call), so no call the background agent's own
  *  bound of one call would let finish is cut. No card a person waits on meets it: its end ends
  *  the stream with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and
- *  with `GOING_ERROR_SERVER_BUSY` where none does. It is the run record's `ends_at`, by which a
- *  reader or the server's sweep ends a run whose pod died, with `GOING_ERROR_SERVER_RESTARTED`. A
- *  server's `DISPATCH_GOING_RUN_WINDOW` sets another. Generated into Go as
+ *  with `GOING_ERROR_SERVER_BUSY` where none does. Generated into Go as
  *  `contracts.GoingRunWindow`. */
 export const GOING_RUN_MS = 1_200_000;
 
@@ -279,116 +223,10 @@ export interface GoingEndEvent {
   readonly data: { readonly words: number; readonly items: number };
 }
 
-/** A short-answer stream's final error frame, with the code of its failure. */
+/** The stream ended with a failure, named by one of the `GOING_ERROR_*` codes. */
 export interface GoingErrorEvent {
   readonly event: typeof GOING_EVENT_ERROR;
   readonly data: { readonly code: string };
-}
-
-/** What the words are about, as the decision model chose: the item the bar's context chip names
- *  (`page`), items the words name themselves (`named`), or nothing in particular (`none`). */
-export type GoingDecidedContext = "page" | "named" | "none";
-
-/** The line on top of the bar's list, as the decision model's action gives it: `ask` for no
- *  action, `file` (File as a new issue) for the create of an issue, `do` for any other action. */
-export type GoingLine = "ask" | "do" | "file";
-
-/** What the decision model chose before the answer was written. `action` is the catalogue
- *  action's name, or `none` for words that ask for nothing to change; `line` is the line on top
- *  it gives. */
-export interface GoingDecisionEvent {
-  readonly event: typeof GOING_EVENT_DECISION;
-  readonly data: {
-    readonly action: string;
-    readonly line: GoingLine;
-    readonly context: GoingDecidedContext;
-  };
-}
-
-/** The seven kinds of block an answer may draw. */
-export type GoingBlockKind =
-  | "chart"
-  | "progress"
-  | "table"
-  | "issue_list"
-  | "agent_status"
-  | "metric"
-  | "timeline";
-
-/** The part of every block's spec that names the read filling it: `source` is the read tool
- *  (`read_progress`, `read_architecture`, `read_project_activity`, `read_delivery` or
- *  `read_roster`), `params` the arguments the server ran it with, and `table` the table of its
- *  answer the block's rows come from. A spec names fields and never carries a number. */
-export interface GoingBlockSource {
-  readonly source: string;
-  readonly params: Readonly<Record<string, unknown>>;
-  readonly table: string;
-}
-
-/** A chart: one series of at least two points, `x` the field along the axis (a week, a status, a
- *  component, a day) and `y` the numeric field plotted, drawn as bars or a line. */
-export interface GoingChartSpec extends GoingBlockSource {
-  readonly x: string;
-  readonly y: string;
-  readonly mark: "bar" | "line";
-}
-
-/** A table: the rows' `columns`, in order. */
-export interface GoingTableSpec extends GoingBlockSource {
-  readonly columns: readonly string[];
-}
-
-/** A metric: one number, the one row's `field`, named by `label`, and at most one comparison,
- *  the row's `compare` field named by `compare_label`; both absent for none. No axes, no series. */
-export interface GoingMetricSpec extends GoingBlockSource {
-  readonly field: string;
-  readonly label: string;
-  readonly compare?: string;
-  readonly compare_label?: string;
-}
-
-/** Progress: one bar per row, named by its `label` field, `done` of `total`. */
-export interface GoingProgressSpec extends GoingBlockSource {
-  readonly label: string;
-  readonly done: string;
-  readonly total: string;
-}
-
-/** Fields shared by every block frame: its title, and its rows, the records the server's own
- *  read of the spec's source answered, cut to the fields the block draws. Every number a block
- *  shows is a value of these rows. */
-interface GoingBlockFrame<K extends GoingBlockKind, S> {
-  readonly kind: K;
-  readonly title: string;
-  readonly spec: S;
-  readonly rows: readonly Readonly<Record<string, unknown>>[];
-}
-
-/** One block drawn beside the answer, after the answer's text frames and outside its word cut.
- *  `issue_list` rows carry `key`, `title` and `status`; `agent_status` rows `session_id`,
- *  `title`, `state`, `open_asks` and `last_activity`; `timeline` rows `at` (RFC3339), `lane`
- *  and `label`; every other kind's rows carry the fields its spec names. */
-export type GoingBlockData =
-  | GoingBlockFrame<"chart", GoingChartSpec>
-  | GoingBlockFrame<"table", GoingTableSpec>
-  | GoingBlockFrame<"metric", GoingMetricSpec>
-  | GoingBlockFrame<"progress", GoingProgressSpec>
-  | GoingBlockFrame<"issue_list", GoingBlockSource>
-  | GoingBlockFrame<"agent_status", GoingBlockSource>
-  | GoingBlockFrame<"timeline", GoingBlockSource>;
-
-/** The frame carrying one typed block, filled from a read the server serves. */
-export interface GoingBlockEvent {
-  readonly event: typeof GOING_EVENT_BLOCK;
-  readonly data: GoingBlockData;
-}
-
-/** How fresh the roster the answer read was: `age_ms` since Dispatch's copy of the listener's
- *  session list was read, from the live roster (`live`) or from the stored rows alone because the
- *  live roster was unavailable (`stored`). */
-export interface GoingRosterEvent {
-  readonly event: typeof GOING_EVENT_ROSTER;
-  readonly data: { readonly age_ms: number; readonly source: "live" | "stored" };
 }
 
 /** Every frame a reader of the stream sees; `end` and `error` are the two that end it. */
@@ -400,8 +238,5 @@ export type GoingEvent =
   | GoingNoneEvent
   | GoingReplaceEvent
   | GoingWaitEvent
-  | GoingDecisionEvent
-  | GoingBlockEvent
-  | GoingRosterEvent
   | GoingEndEvent
   | GoingErrorEvent;

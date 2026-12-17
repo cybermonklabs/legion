@@ -5,14 +5,15 @@
 // that limiter: a caller whose ceiling is under the deployment's rate leaves the rest of the rate
 // to the others, and a caller whose ceiling is the rate can take all of it.
 //
-// A deployment's rate is, in order: the quota a caller's own setting states for its exact key
-// (Share.StatesQuota, the answerer's chat tokens-per-minute setting), else its quota from
-// DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas), else the largest ceiling any caller sets.
-// So where no quota is set, the caller with the largest ceiling can hold back every other caller
-// of its deployment. A quota above each caller's ceiling leaves each of them a part. An external
-// reservation is then subtracted only from its full deployment key. Each limiter holds a
-// minute's effective tokens as its burst. Calls reserve estimates before they are made (Charge);
-// callers that settle actual usage charge any excess as debt (Caller.Owe).
+// A deployment's rate is, in order: its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas),
+// else the quota a caller's own setting states for it (Share.StatesQuota, the answerer's
+// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE), else the largest ceiling any caller sets for it. So
+// where no quota is set, the caller with the largest ceiling can hold back every other caller of
+// its deployment; a quota above each caller's ceiling leaves each of them a part. Each limiter, the
+// deployment's and each caller's, holds a minute's tokens as its burst, as
+// embed.RateLimitedEmbedder's quota does, and is charged with a call's estimated tokens before
+// the call is made (Charge); a caller that settles a call's actual usage charges what passed its
+// estimate as debt (Caller.Owe).
 package modelpace
 
 import (
@@ -60,10 +61,6 @@ type Config struct {
 	// Quotas is each deployment's tokens-per-minute quota, by the deployment's name
 	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS).
 	Quotas map[string]int
-	// ExternalReservations leaves these tokens a minute to another process, keyed by the full
-	// deployment, after choosing its quota. A positive quota always leaves at least one token
-	// for this process; a deployment with no quota remains unlimited.
-	ExternalReservations map[Deployment]int
 	// Now replaces time.Now.
 	Now func() time.Time
 	// Sleep waits d, or until ctx is done, which it answers with ctx's error; nil uses the
@@ -74,10 +71,9 @@ type Config struct {
 // Pacer holds the process's limiter of each deployment its callers joined. Build one at boot
 // and hand it to every caller of a model, so callers of one deployment share its limiter.
 type Pacer struct {
-	quotas               map[string]int
-	now                  func() time.Time
-	externalReservations map[Deployment]int
-	sleep                func(context.Context, time.Duration) error
+	quotas map[string]int
+	now    func() time.Time
+	sleep  func(context.Context, time.Duration) error
 
 	mu          sync.Mutex
 	deployments map[Deployment]*deployment
@@ -92,25 +88,16 @@ type deployment struct {
 	stated int
 	// ceiling is the largest ceiling any caller of it sets.
 	ceiling int
-	// reserved is the tokens a minute excluded from this exact key by Config.ExternalReservations.
-	reserved int
 }
 
 // tokensPerMinute is the deployment's rate, 0 where nothing sets one.
 func (d *deployment) tokensPerMinute() int {
-	tokens := cmp.Or(d.stated, d.quota, d.ceiling)
-	if tokens <= 0 {
-		return 0
-	}
-	return max(tokens-d.reserved, 1)
+	return cmp.Or(d.quota, d.stated, d.ceiling)
 }
 
 // New builds a Pacer that holds no deployment yet.
 func New(cfg Config) *Pacer {
-	p := &Pacer{
-		quotas: cfg.Quotas, externalReservations: cfg.ExternalReservations,
-		now: cfg.Now, sleep: cfg.Sleep, deployments: map[Deployment]*deployment{},
-	}
+	p := &Pacer{quotas: cfg.Quotas, now: cfg.Now, sleep: cfg.Sleep, deployments: map[Deployment]*deployment{}}
 	if p.now == nil {
 		p.now = time.Now
 	}
@@ -127,8 +114,9 @@ type Share struct {
 	// limiter; zero or less sets no ceiling of its own, and the deployment's limiter alone paces
 	// it.
 	TokensPerMinute int
-	// StatesQuota says a positive TokensPerMinute states the quota for this exact deployment
-	// key, ahead of Config.Quotas' by-name value and before its external reservation.
+	// StatesQuota says TokensPerMinute is the deployment's quota too, as the answerer's
+	// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is: the deployment's rate where Config.Quotas names
+	// none for it.
 	StatesQuota bool
 }
 
@@ -149,7 +137,7 @@ func (p *Pacer) Join(share Share) *Caller {
 	defer p.mu.Unlock()
 	d := p.deployments[share.Deployment]
 	if d == nil {
-		d = &deployment{quota: p.quotas[share.Deployment.Name], reserved: max(p.externalReservations[share.Deployment], 0)}
+		d = &deployment{quota: p.quotas[share.Deployment.Name]}
 		p.deployments[share.Deployment] = d
 	}
 	before := d.tokensPerMinute()

@@ -21,9 +21,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // answerOutputTokens is the most tokens one model call of a run may write. The answer itself is
@@ -1552,8 +1552,8 @@ func (r *answerRun) noAnswerBesideNoBlock(last bool) error {
 }
 
 // issueKeys are the issue keys a text writes, such as DEMO-7, each a whole word, in the shape
-// Dispatch writes a key in (chips.IssueKeyShape).
-var issueKeys = regexp.MustCompile(`\b` + chips.IssueKeyShape + `\b`)
+// Dispatch writes a key in (text.IssueKeyShape).
+var issueKeys = regexp.MustCompile(`\b` + dispatchtext.IssueKeyShape + `\b`)
 
 // noAnswerAfterNamedRows is check's refusal of an answer of no answer where a read the run made
 // returned rows that name an issue the words name: an issue key the words write stands in the
@@ -2159,11 +2159,10 @@ func isDeadline(ctx context.Context, err error) bool {
 }
 
 // Stop says why a caller stopped a run: Code is the error code of the ending the caller stored
-// for it, such as contracts.GoingErrorAnswerStopped, contracts.GoingErrorAnswerSuperseded or
-// contracts.GoingErrorServerRestarted. A caller cancels the run's context with it as the cause
-// (context.WithCancelCause), and a stream writer that refuses a frame because the run was
-// stopped under it hands back an error that wraps it; either way the run logs that code as a stop
-// (faultCode, Run) and ends with it.
+// for it, such as contracts.GoingErrorAnswerStopped or contracts.GoingErrorAnswerSuperseded. A
+// caller cancels the run's context with it as the cause (context.WithCancelCause), and a stream
+// writer that refuses a frame because the run was stopped under it hands back an error that wraps
+// it; either way the run logs that code as a stop (faultCode, Run) and ends with it.
 type Stop struct {
 	Code string
 }
