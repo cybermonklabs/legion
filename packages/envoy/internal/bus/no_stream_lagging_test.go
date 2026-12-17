@@ -109,6 +109,38 @@ func (r *routingStreams) reads() []streamInfoRead {
 	return slices.Clone(r.recorded)
 }
 
+// awaitDroppedInterest waits until no member of c routes subject and the meta leader answers
+// "stream not found" for stream: the state in which the next write draws ErrNoStreamResponse.
+//
+// It waits with Eventually, whose minute is this package's bounded wait, rather than with Until,
+// whose only end is the test binary's deadline. A healthy cluster drops its interest in
+// milliseconds (this row takes 2.9 s whole, 3.5 s beside sixteen busy loops, 10 runs each, build
+// Job infra-legion-slowtest-zkqz9), and a run where a member never dropped it waited 27m59.9s in
+// #9993's merge group (run 49950897272): that wait ended at the binary's deadline, which failed
+// the 343 other rows of this package that were still to run. Each new reading goes to the test's
+// log, so a give-up names the members that still routed the subject and what the stream read
+// answered.
+func awaitDroppedInterest(t *testing.T, c *testnats.Cluster, admin nats.JetStreamContext, stream, subject string) {
+	t.Helper()
+	last := ""
+	testwait.Eventually(t, "all cluster members to drop interest and report stream gone after deletion", func() bool {
+		without := c.WithoutInterest(subject)
+		_, err := admin.StreamInfo(stream)
+		var routing []string
+		for i := range c.Servers {
+			if !slices.Contains(without, c.Name(i)) {
+				routing = append(routing, c.Name(i))
+			}
+		}
+		reading := fmt.Sprintf("members still routing %s: %v; the read of %s answered %v", subject, routing, stream, err)
+		if reading != last {
+			t.Log(reading)
+			last = reading
+		}
+		return len(routing) == 0 && errors.Is(err, nats.ErrStreamNotFound)
+	})
+}
+
 // A put through a usable bucket handle on a stock three-member cluster, made after the bucket's
 // stream is deleted, draws "no response from stream", and once the stream is recreated inside that
 // first send it is sent again, stored and read back. The delete is waited for until no member
@@ -195,17 +227,7 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}
-	testwait.Until(t, "all cluster members to drop interest and report stream gone after deletion", func() (string, bool) {
-		without := len(c.WithoutInterest("$KV." + bucket + ".a"))
-		if without != len(c.Servers) {
-			return fmt.Sprintf("%d of %d members had dropped interest", without, len(c.Servers)), false
-		}
-		_, err := adminJS.StreamInfo(stream)
-		if !errors.Is(err, nats.ErrStreamNotFound) {
-			return fmt.Sprintf("every member had dropped interest, and the stream read answered %v", err), false
-		}
-		return "every member had dropped interest and the stream was gone", true
-	})
+	awaitDroppedInterest(t, c, adminJS, stream, "$KV."+bucket+".a")
 
 	var gateMu sync.Mutex
 	releaseHold := func() {}
