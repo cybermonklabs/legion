@@ -18,9 +18,12 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/poolguard",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -37,6 +40,7 @@ go_test(
         "membership_test.go",
         "person_test.go",
         "principal_test.go",
+        "standing_test.go",
     ],
     embed = [":identity"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
