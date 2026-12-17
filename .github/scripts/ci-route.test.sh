@@ -1528,22 +1528,20 @@ class Gate(unittest.TestCase):
         self.assertEqual(verdict.verdict(results, decision="tested-before").returncode, 1)
         self.assertEqual(verdict.verdict(results, decision="testing-now").returncode, 0)
 
-    def test_targets_reads_decides_cancels_and_uploads_in_that_order_on_a_pull_request(self):
+    def test_targets_selects_then_gates_then_uploads_on_a_pull_request(self):
+        # The gate (ci-targets/gate.sh) reads the pull request, decides and cancels, after the
+        # selection and before its upload, on the pull_request route alone, and holds the token.
         document = load(CI_TEXT)
         targets = document["jobs"]["targets"]
         self.assertEqual(targets["permissions"], {"contents": "read", "pull-requests": "read", "actions": "write"})
         steps = targets["steps"]
         order = [index for index, step in enumerate(steps) if any(word in str(step.get("run", "")) + str(step.get("with", ""))
-                 for word in ("targets.py select", "pr-state.sh", "targets.py gate", "cancel-runs.sh", "'name': 'ci-targets'"))]
-        self.assertEqual([steps[index].get("id") or steps[index].get("name") for index in order], [
-            "select", "Read the pull request's head, labels and review", "gate",
-            "Cancel the runs of this pull request that the decision replaces", "Keep the selection for the legs and ci-ok"])
-        # The token reaches the read and the cancel alone; the gate's steps run on the pull_request route.
-        self.assertEqual([step.get("name") or step.get("id") for step in steps if "GH_TOKEN" in (step.get("env") or {})],
-                         ["Read the pull request's head, labels and review",
-                          "Cancel the runs of this pull request that the decision replaces"])
-        for index in order[1:4]:
-            self.assertEqual(steps[index]["if"], "steps.route.outputs.route == 'pull_request'")
+                 for word in ("targets.py select", "ci-targets/gate.sh", "'name': 'ci-targets'"))]
+        self.assertEqual([steps[index].get("id") or steps[index].get("name") for index in order],
+                         ["select", "gate", "Keep the selection for the legs and ci-ok"])
+        self.assertEqual(steps[order[1]]["if"], "steps.route.outputs.route == 'pull_request'")
+        self.assertEqual([step.get("id") or step.get("name") for step in steps if "GH_TOKEN" in (step.get("env") or {})],
+                         ["gate"])
         self.assertEqual(targets["outputs"]["legs"], "${{ steps.gate.outputs.legs || steps.select.outputs.legs }}")
         self.assertEqual(targets["outputs"]["timeouts"],
                          "${{ steps.gate.outputs.timeouts || steps.select.outputs.timeouts }}")
