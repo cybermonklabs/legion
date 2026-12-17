@@ -63,7 +63,7 @@ function rowsOf(tables: string): Map<string, string[][]> {
   return rows;
 }
 
-test("a candidate's row reads the open's own request at the start its mark gives, and counts presses at the bound and without a figure apart", () => {
+test("a candidate's row reads the open's own request, which the browser starts after the start its mark gives, and counts presses at the bound and without a figure apart", () => {
   const candidate = pressDirectory(
     { side: "candidate", builtCommit: "1ca4ab8c0571289403913d7a", runId: "run-candidate" },
     [
@@ -87,7 +87,7 @@ test("a candidate's row reads the open's own request at the start its mark gives
           resources: [
             resource("/api/v1/me/replies?issue=PRESS-1&limit=200", 1002, 1003, 400),
             resource("/api/v1/comments/earlier", 1004, 1006, 900),
-            resource("/api/v1/comments/opened", 1010, 1020, 7000),
+            resource("/api/v1/comments/opened", 1011.2, 1020, 7000),
           ],
         },
       },
@@ -108,7 +108,7 @@ test("a candidate's row reads the open's own request at the start its mark gives
               request_start_ms: 20,
             },
           },
-          resources: [resource("/api/v1/comments/opened", 2020, 2040, 9000)],
+          resources: [resource("/api/v1/comments/opened", 2021.5, 2040, 9000)],
         },
       },
       {
@@ -137,12 +137,26 @@ test("a candidate's row reads the open's own request at the start its mark gives
   const rows = rowsOf(causeTables([candidate]));
 
   expect(rows.get("candidate at `1ca4ab8c0571`, first presses")).toEqual([
-    ["desktop", "decision", "0", "0", "1", "-", "-", "-", "-", "-", "-"],
-    ["desktop", "issue-comment", "2", "1", "0", "15", "15", "8000", "30", "60", "element"],
+    ["desktop", "decision", "0", "0", "1", "0", "0", "-", "-", "-", "-", "-", "-"],
+    [
+      "desktop",
+      "issue-comment",
+      "2",
+      "1",
+      "0",
+      "2",
+      "0",
+      "16",
+      "14",
+      "8000",
+      "30",
+      "60",
+      "element",
+    ],
   ]);
 });
 
-test("a base's row, whose mark gives no request start, reads the first request on the mark's route after the press", () => {
+test("a base's row, whose mark gives no request start, reads the one request on the mark's route after the press", () => {
   const base = pressDirectory(
     { side: "base", builtCommit: "64a377ca414d9c62", runId: "run-base" },
     [
@@ -165,7 +179,7 @@ test("a base's row, whose mark gives no request start, reads the first request o
           resources: [
             resource("/api/v1/issues/PRESS-1/comments", 480, 495, 1),
             resource("/api/v1/issues/PRESS-1/comments/elsewhere", 510, 515, 2),
-            resource("/api/v1/issues/PRESS-1/comments", 600, 650, 3),
+            resource("/api/v1/issues/PRESS-1/comments/elsewhere", 600, 650, 3),
             resource("/api/v1/issues/PRESS-1/comments", 530, 560, 50000),
           ],
         },
@@ -176,6 +190,88 @@ test("a base's row, whose mark gives no request start, reads the first request o
   const rows = rowsOf(causeTables([base]));
 
   expect(rows.get("base at `64a377ca414d`, repeated presses")).toEqual([
-    ["phone", "issue-comment", "1", "0", "0", "30", "30", "50000", "30", "90", "frame_bound"],
+    [
+      "phone",
+      "issue-comment",
+      "1",
+      "0",
+      "0",
+      "1",
+      "0",
+      "30",
+      "30",
+      "50000",
+      "30",
+      "90",
+      "frame_bound",
+    ],
+  ]);
+});
+
+test("a press where two requests could each be the open's own read is counted apart and left out of the medians, on either build", () => {
+  const open = (index: number, inputAt: number, start: number | undefined, starts: number[]) => ({
+    layout: "desktop",
+    kind: "issue-comment",
+    sequence: "first",
+    index,
+    ms: 40 + index * 10,
+    noFigure: null,
+    outcome: "completed",
+    record: {
+      inputAt,
+      mark: {
+        context: {
+          render_source: "element",
+          request_route: "/api/v1/comments/{id}",
+          ...(start === undefined ? {} : { request_start_ms: start }),
+        },
+      },
+      resources: starts.map((at) => resource(`/api/v1/comments/c${at}`, at, at + 10, 100 + at)),
+    },
+  });
+  const candidate = pressDirectory(
+    { side: "candidate", builtCommit: "1ca4ab8c0571289403913d7a", runId: "run-candidate" },
+    [open(1, 1000, 10, [1010.5, 1012]), open(2, 2000, 10, [2011, 2030])]
+  );
+  const base = pressDirectory(
+    { side: "base", builtCommit: "64a377ca414d9c62", runId: "run-base" },
+    [open(1, 1000, undefined, [1020, 1040]), open(2, 2000, undefined, [2020])]
+  );
+
+  const rows = rowsOf(causeTables([candidate, base]));
+
+  expect(rows.get("candidate at `1ca4ab8c0571`, first presses")).toEqual([
+    [
+      "desktop",
+      "issue-comment",
+      "2",
+      "0",
+      "0",
+      "1",
+      "1",
+      "11",
+      "10",
+      "2111",
+      "39",
+      "55",
+      "element",
+    ],
+  ]);
+  expect(rows.get("base at `64a377ca414d`, first presses")).toEqual([
+    [
+      "desktop",
+      "issue-comment",
+      "2",
+      "0",
+      "0",
+      "1",
+      "1",
+      "20",
+      "10",
+      "2120",
+      "30",
+      "55",
+      "element",
+    ],
   ]);
 });

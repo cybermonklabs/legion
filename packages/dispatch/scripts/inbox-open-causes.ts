@@ -13,9 +13,12 @@
  * - n: the presses with a figure (`report.json`'s `ms`, from the judge's end rule);
  * - at bound, no figure: the presses that ended at the open's bound, and those the judge gives no
  *   figure with its reason (a kind the build cannot complete);
- * - before read: the press to the start of the open's own read, the request the mark names by its
- *   route (`request_route`), taken at `request_start_ms` where the mark gives it and else as the
- *   first request after the press on that route; a dash where the mark names no read;
+ * - reads, two reads: of the presses with a figure, those whose own read was found, and those
+ *   where two requests could each be it, which are counted here and left out of the medians;
+ * - before read: the press to the start of the open's own read, the request on the route the
+ *   mark names (`request_route`): where the mark gives its start (`request_start_ms`), the one
+ *   request on that route that starts within `START_WINDOW_MS` after it, and else the one request
+ *   on that route after the press; a dash where the mark names no read;
  * - read: that request's start to the end of its response;
  * - decoded bytes: its decoded body;
  * - read to mark: the end of its response to the end of the figure;
@@ -58,6 +61,7 @@ interface Row {
   readonly ending: "figure" | "bound" | "none";
   readonly mark?: number;
   readonly source: string;
+  readonly twoReads: boolean;
   readonly read?: {
     readonly before: number;
     readonly took: number;
@@ -68,7 +72,10 @@ interface Row {
 
 const usage = "usage: bun scripts/inbox-open-causes.ts <press directory>...";
 
-/** The request start a candidate's mark gives is read within this much of a resource's. */
+/** The mark's request start is the client's own, taken before the browser starts the fetch, so a
+ *  press's own read starts up to this much after it (a few milliseconds in the gate records) and
+ *  never more than `START_TOLERANCE_MS` before it. */
+const START_WINDOW_MS = 5;
 const START_TOLERANCE_MS = 1;
 
 function readJson<T>(path: string): T {
@@ -89,22 +96,26 @@ function pathOf(url: string): string {
   }
 }
 
-/** The open's own read in `record`: the request on the mark's route, at the start the mark gives
- *  where it gives one, else the first one after the press. */
-function ownRead(record: PressRecord): Resource | undefined {
+/** The open's own read in `record`: the one request on the mark's route within the window after
+ *  the start the mark gives, or where it gives none the one such request after the press;
+ *  `"two reads"` where more than one could be it. */
+function ownRead(record: PressRecord): Resource | "two reads" | undefined {
   const context = record.mark?.context;
   const route = context?.request_route;
   if (route === undefined) return undefined;
   const pattern = routePattern(route);
-  const onRoute = (record.resources ?? []).filter(
-    (resource) => resource.startTime >= record.inputAt && pattern.test(pathOf(resource.name))
-  );
   const start = context?.request_start_ms;
-  if (start !== undefined) {
-    const at = record.inputAt + start;
-    return onRoute.find((resource) => Math.abs(resource.startTime - at) <= START_TOLERANCE_MS);
-  }
-  return onRoute.sort((left, right) => left.startTime - right.startTime)[0];
+  const at = record.inputAt + (start ?? 0);
+  const candidates = (record.resources ?? []).filter(
+    (resource) =>
+      resource.startTime >= record.inputAt &&
+      pattern.test(pathOf(resource.name)) &&
+      (start === undefined ||
+        (resource.startTime >= at - START_TOLERANCE_MS &&
+          resource.startTime <= at + START_WINDOW_MS))
+  );
+  if (candidates.length > 1) return "two reads";
+  return candidates[0];
 }
 
 function median(values: readonly number[]): number | undefined {
@@ -160,8 +171,9 @@ export function causeTables(directories: readonly string[]): string {
         ending,
         mark: figure,
         source: record.mark?.context?.render_source ?? "-",
+        twoReads: read === "two reads",
         read:
-          read === undefined || figure === undefined
+          read === undefined || read === "two reads" || figure === undefined
             ? undefined
             : {
                 before: read.startTime - record.inputAt,
@@ -195,9 +207,9 @@ export function causeTables(directories: readonly string[]): string {
         ""
       );
       lines.push(
-        "| Layout | Kind | n | At bound | No figure | Before read | Read | Decoded bytes | Read to mark | Mark | Source |"
+        "| Layout | Kind | n | At bound | No figure | Reads | Two reads | Before read | Read | Decoded bytes | Read to mark | Mark | Source |"
       );
-      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
       for (const [key, rows] of [...byKind].sort(([left], [right]) => left.localeCompare(right))) {
         const [layout, kind] = key.split(" ");
         const figures = rows.filter((row) => row.ending === "figure");
@@ -205,7 +217,7 @@ export function causeTables(directories: readonly string[]): string {
         const reads = figures.flatMap((row) => (row.read === undefined ? [] : [row.read]));
         const marks = figures.flatMap((row) => (row.mark === undefined ? [] : [row.mark]));
         lines.push(
-          `| ${layout} | ${kind} | ${figures.length} | ${count("bound")} | ${count("none")} | ${cell(median(reads.map((read) => read.before)))} | ${cell(median(reads.map((read) => read.took)))} | ${cell(median(reads.map((read) => read.bytes)))} | ${cell(median(reads.map((read) => read.toMark)))} | ${cell(median(marks))} | ${mostCommon(figures.map((row) => row.source))} |`
+          `| ${layout} | ${kind} | ${figures.length} | ${count("bound")} | ${count("none")} | ${reads.length} | ${figures.filter((row) => row.twoReads).length} | ${cell(median(reads.map((read) => read.before)))} | ${cell(median(reads.map((read) => read.took)))} | ${cell(median(reads.map((read) => read.bytes)))} | ${cell(median(reads.map((read) => read.toMark)))} | ${cell(median(marks))} | ${mostCommon(figures.map((row) => row.source))} |`
         );
       }
       lines.push("");
