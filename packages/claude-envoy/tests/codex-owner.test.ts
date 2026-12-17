@@ -558,28 +558,59 @@ describe("the owner of a codex process's Envoy session", () => {
     WAITING_ROW_TIMEOUT_MS,
   )
 
+  // Both racers register, and each reads the owner only once both have, and stays alive until both
+  // have read: so each read sees the other live. A fixed sleep let a loaded machine start the
+  // second after the first had exited, and each then rightly owned alone.
   test("two server processes racing for a dead owner's place: exactly one owns", async () => {
     for (let run = 0; run < 10; run++) {
       const directory = join(root, `race-${run}`)
       await registerServer(directory, 2 ** 22 + 17, "dead")
-      const racer = () =>
-        Bun.spawn(
+      const racer = () => {
+        const child = Bun.spawn(
           [
             process.execPath,
             "-e",
             `const m = await import(${JSON.stringify(ownerModule)});
-             const self = await m.registerServer(${JSON.stringify(directory)}, process.pid, null);
-             await Bun.sleep(50);
+             const lines = console[Symbol.asyncIterator]();
+             await m.registerServer(${JSON.stringify(directory)}, process.pid, null);
+             process.stdout.write("registered\\n");
+             await lines.next();
              const owner = await m.currentOwner(${JSON.stringify(directory)});
-             process.stdout.write(owner?.pid === process.pid ? "owner" : "standby");
-             await Bun.sleep(300);`,
+             process.stdout.write(owner?.pid === process.pid ? "owner\\n" : "standby\\n");
+             await lines.next();`,
           ],
-          { stdout: "pipe" },
+          { stdin: "pipe", stdout: "pipe" },
         )
+        const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader()
+        let buffered = ""
+        /** The racer's next line on stdout. */
+        const next = async (): Promise<string> => {
+          while (!buffered.includes("\n")) {
+            const { value, done } = await reader.read()
+            if (done) throw new Error(`racer ${child.pid} ended before its line (${buffered})`)
+            buffered += value
+          }
+          const end = buffered.indexOf("\n")
+          const line = buffered.slice(0, end)
+          buffered = buffered.slice(end + 1)
+          return line
+        }
+        /** Lets the racer past its next wait on stdin. */
+        const go = (): void => {
+          void child.stdin.write("\n")
+          void child.stdin.flush()
+        }
+        return { child, next, go }
+      }
       const a = racer()
       const b = racer()
-      const said = [await new Response(a.stdout).text(), await new Response(b.stdout).text()]
-      await Promise.all([a.exited, b.exited])
+      expect([await a.next(), await b.next()]).toEqual(["registered", "registered"])
+      a.go()
+      b.go()
+      const said = [await a.next(), await b.next()]
+      void a.child.stdin.end()
+      void b.child.stdin.end()
+      await Promise.all([a.child.exited, b.child.exited])
       expect(said.sort()).toEqual(["owner", "standby"])
     }
   }, 60_000)
