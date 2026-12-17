@@ -15126,7 +15126,6 @@ func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonRe
 			if records == nil && ls[i].Key != rs[i].Key {
 				continue
 			}
-			c.binder.pairRow(table, ls[i].Key, rs[i].Key)
 			res.Bindings = append(res.Bindings, records...)
 			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, ls[i].Key), Kind: "partial-completion-change", Source: identifierPartialCompletionsSource})
 		}
