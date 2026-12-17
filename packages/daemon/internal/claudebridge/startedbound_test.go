@@ -25,13 +25,16 @@ func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.
 	later := r.dialInbox()
 	later.writeLine(map[string]any{"id": "later", "uuid": otherUUID, "message": "dispatch-later", "content": "script queued"})
 	r.logged("Envoy delivery later waits")
-	clock.raise(unreadBound)
+	// The clock's ceiling is absolute: the frame's pass bound ends a bound after its lapse.
+	clock.raise(2 * unreadBound)
 	r.waitFor("the later Send to be handed over past the undecided frame", func() bool { return r.writes(otherUUID) == 1 })
-	// Its bound starts once the bridge reads its queued row, which no log line marks, so the clock
+	// Its bound starts once the bridge reads its queued row, which no log line marks, so the ceiling
 	// moves a bound at a time until that bound decides it; a stopped bound never does.
 	decided := "Envoy delivery later is undecided: it stayed queued with no turn running for " + unreadBound.String()
+	ceiling := 2 * unreadBound
 	r.waitFor("the later Send to be undecided at its own bound", func() bool {
-		clock.raise(unreadBound)
+		ceiling += unreadBound
+		clock.raise(ceiling)
 		return strings.Contains(r.log.String(), decided)
 	})
 	if n := r.writes(otherUUID); n != 1 {
