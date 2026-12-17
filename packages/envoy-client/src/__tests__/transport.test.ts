@@ -10,6 +10,7 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
@@ -1499,6 +1500,7 @@ describe("EnvoyClient", () => {
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
     // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
     // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
+    useRowGuard(10_000);
     jest.useFakeTimers();
     const paths: string[] = [];
     const started = Date.now();
@@ -1540,7 +1542,7 @@ describe("EnvoyClient", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
-  });
+  }, 10_000);
 
   test("an unrecorded takeover retries the original soft claim of a predecessor", async () => {
     const paths: string[] = [];

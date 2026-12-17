@@ -18,6 +18,7 @@
 
 import { describe, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -37,6 +38,28 @@ import { registerWithRelay } from "../relay-registration";
 const { started, standIn, opened } = relaySocketFixtures("listener-relay");
 
 const encoder = new TextEncoder();
+
+/** Runs `body` on Bun's fake clock, which holds the relay's waits and deadlines and the stand-ins'
+ *  timers; sockets and HTTP run in real time, on turns of the event loop. */
+async function onFakeClock(body: () => Promise<void>): Promise<void> {
+  jest.useFakeTimers();
+  try {
+    await body();
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+/** Moves the fake clock through `wait`, the wait before the relay's next open, and reads that the
+ *  relay asks for that open's headers at its end and not a millisecond before: it asks inside the
+ *  timer that starts the open (`asks`, `Heard.asks`). */
+function asksAfter(asks: { count: number }, wait: number): void {
+  const before = asks.count;
+  jest.advanceTimersByTime(wait - 1);
+  expect({ wait, asks: asks.count }).toEqual({ wait, asks: before });
+  jest.advanceTimersByTime(1);
+  expect({ wait, asks: asks.count }).toEqual({ wait, asks: before + 1 });
+}
 
 describe("a relay socket", () => {
   test("hands the host a frame, and the host's done goes back on the frame's reply", async () => {
@@ -102,52 +125,45 @@ describe("a relay socket", () => {
   test("closed 4403 reopens with a fresh token after 1 s, then 2 s", async () => {
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    const closedAt = Date.now();
-    server.close(4403, "credential_refused");
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () => `no reopen after the 4403 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.close(4403, "credential_refused");
-    await until(
-      () => logs.filter((line) => line.includes("4403")).length === 2,
-      5_000,
-      () => `the second 4403 close was not logged; the log holds ${JSON.stringify(logs)}`
-    );
+    const asks = { count: 0 };
+    const logged = () => logs.filter((line) => line.includes("4403"));
+    await onFakeClock(async () => {
+      await opened(server, "ses_a", { logs, asks });
+      server.close(4403, "credential_refused");
+      await turnsUntil("the 4403 close", () => logged().length === 1);
+      asksAfter(asks, 1_000);
+      await turnsUntil("the reopen after the 4403 close", () => opens(server).length === 2);
+      server.close(4403, "credential_refused");
+      await turnsUntil("the second 4403 close", () => logged().length === 2);
+    });
     // The waits are the logged ones (`relayReopenDelay`), and the first was waited out.
-    expect(logs.filter((line) => line.includes("4403"))).toEqual([
+    expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (4403 credential_refused); it opens again in 1000 ms",
       "the listener's relay socket for ses_a closed (4403 credential_refused); it opens again in 2000 ms",
     ]);
-    expect((opens(server)[1]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(1_000);
     const [first, second] = opens(server);
     expect(second?.token).not.toBe(first?.token);
   });
 
   test("closed 1013 reopens after 5 s, then 10 s, on the token it holds", async () => {
+    useRowGuard(30_000);
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    const closedAt = Date.now();
-    server.close(1013, "broker_unavailable");
-    await until(
-      () => opens(server).length === 2,
-      15_000,
-      () => `no reopen after the 1013 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.close(1013, "broker_unavailable");
-    await until(
-      () => logs.filter((line) => line.includes("1013")).length === 2,
-      5_000,
-      () => `the second 1013 close was not logged; the log holds ${JSON.stringify(logs)}`
-    );
-    expect(logs.filter((line) => line.includes("1013"))).toEqual([
+    const asks = { count: 0 };
+    const logged = () => logs.filter((line) => line.includes("1013"));
+    await onFakeClock(async () => {
+      await opened(server, "ses_a", { logs, asks });
+      server.close(1013, "broker_unavailable");
+      await turnsUntil("the 1013 close", () => logged().length === 1);
+      asksAfter(asks, 5_000);
+      await turnsUntil("the reopen after the 1013 close", () => opens(server).length === 2);
+      server.close(1013, "broker_unavailable");
+      await turnsUntil("the second 1013 close", () => logged().length === 2);
+    });
+    expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 5000 ms",
       "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 10000 ms",
     ]);
-    expect((opens(server)[1]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(5_000);
     expect(new Set(opens(server).map((upgrade) => upgrade.token)).size).toBe(1);
   }, 30_000);
 
@@ -272,20 +288,18 @@ describe("a relay socket", () => {
   test("a 1013 after a 4403 waits 5 s, not 10 s: each close counts its own run of waits", async () => {
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    server.close(4403, "credential_refused");
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () => `no reopen after the 4403 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.close(1013, "broker_unavailable");
-    await until(
-      () => logs.some((line) => line.includes("1013")),
-      5_000,
-      () => `the 1013 close was not logged; the log holds ${JSON.stringify(logs)}`
-    );
-    expect(logs.filter((line) => line.includes("1013"))).toEqual([
+    const asks = { count: 0 };
+    const logged = (code: string) => logs.filter((line) => line.includes(code));
+    await onFakeClock(async () => {
+      await opened(server, "ses_a", { logs, asks });
+      server.close(4403, "credential_refused");
+      await turnsUntil("the 4403 close", () => logged("4403").length === 1);
+      asksAfter(asks, 1_000);
+      await turnsUntil("the reopen after the 4403 close", () => opens(server).length === 2);
+      server.close(1013, "broker_unavailable");
+      await turnsUntil("the 1013 close", () => logged("1013").length === 1);
+    });
+    expect(logged("1013")).toEqual([
       "the listener's relay socket for ses_a closed (1013 broker_unavailable); it opens again in 5000 ms",
     ]);
   });
@@ -295,20 +309,18 @@ describe("a relay socket", () => {
     // socket opens, so a repeat within a minute waits 1 s doubling to a minute.
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    server.close(1001, "going_away");
-    await until(
-      () => opens(server).length === 2,
-      5_000,
-      () => `no reopen after the first 1001 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.close(1001, "going_away");
-    await until(
-      () => logs.filter((line) => line.includes("1001")).length === 2,
-      5_000,
-      () => `the second 1001 close was not logged; the log holds ${JSON.stringify(logs)}`
-    );
-    expect(logs.filter((line) => line.includes("1001"))).toEqual([
+    const logged = () => logs.filter((line) => line.includes("1001"));
+    await onFakeClock(async () => {
+      await opened(server, "ses_a", { logs });
+      server.close(1001, "going_away");
+      await turnsUntil("the first 1001 close", () => logged().length === 1);
+      // Bun's fake clock runs a 0 ms timer only once it moves, by a millisecond at least.
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the reopen after the first 1001 close", () => opens(server).length === 2);
+      server.close(1001, "going_away");
+      await turnsUntil("the second 1001 close", () => logged().length === 2);
+    });
+    expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (1001 going_away); it opens again in 0 ms",
       "the listener's relay socket for ses_a closed (1001 going_away); it opens again in 1000 ms",
     ]);
@@ -319,25 +331,21 @@ describe("a relay socket", () => {
     // fault, so it is told in the log and waited on as any other close is.
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    const closedAt = Date.now();
-    server.refuseFrame("ses_a");
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () => `no reopen after the 1008 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.refuseFrame("ses_a");
-    await until(
-      () => logs.filter((line) => line.includes("1008")).length === 2,
-      5_000,
-      () => `the second 1008 close was not logged; the log holds ${JSON.stringify(logs)}`
-    );
-    expect(logs.filter((line) => line.includes("1008"))).toEqual([
+    const asks = { count: 0 };
+    const logged = () => logs.filter((line) => line.includes("1008"));
+    await onFakeClock(async () => {
+      await opened(server, "ses_a", { logs, asks });
+      server.refuseFrame("ses_a");
+      await turnsUntil("the 1008 close", () => logged().length === 1);
+      asksAfter(asks, 1_000);
+      await turnsUntil("the reopen after the 1008 close", () => opens(server).length === 2);
+      server.refuseFrame("ses_a");
+      await turnsUntil("the second 1008 close", () => logged().length === 2);
+    });
+    expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (1008 bad_frame: one of the frames sent since its last pong, none); it opens again in 1000 ms",
       "the listener's relay socket for ses_a closed (1008 bad_frame: one of the frames sent since its last pong, none); it opens again in 2000 ms",
     ]);
-    expect((opens(server)[1]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(1_000);
     expect(new Set(opens(server).map((upgrade) => upgrade.token)).size).toBe(1);
     expect(logs.filter((line) => line.includes("answered bad_frame"))).toEqual([
       "the listener's relay socket for ses_a answered bad_frame",
@@ -396,21 +404,25 @@ describe("a relay socket", () => {
     // While the listener cannot ask the broker it refuses every upgrade 503. Bun names the status
     // in its error event (`Expected 101 status code: 503`), so the wait goes on doubling from the
     // 1013's 5 s and the token in hand is presented again: the broker's absence is no fault of it.
+    useRowGuard(30_000);
     const server = standIn();
     const logs: string[] = [];
-    await opened(server, "ses_a", { logs });
-    const trades = server.tradesAsked;
-    server.refuseUpgrades = 503;
-    const closedAt = Date.now();
-    server.close(1013, "broker_unavailable");
+    const asks = { count: 0 };
     const refused = () => server.upgrades.filter((upgrade) => upgrade.status === 503);
-    await until(
-      () => refused().length >= 1 && logs.some((line) => line.includes("HTTP 503")),
-      15_000,
-      () =>
-        `the stand-in refused ${refused().length} upgrades 503; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    expect((refused()[0]?.at ?? 0) - closedAt).toBeGreaterThanOrEqual(5_000);
+    let trades = 0;
+    await onFakeClock(async () => {
+      await opened(server, "ses_a", { logs, asks });
+      trades = server.tradesAsked;
+      server.refuseUpgrades = 503;
+      server.close(1013, "broker_unavailable");
+      await turnsUntil("the 1013 close", () => logs.some((line) => line.includes("1013")));
+      asksAfter(asks, 5_000);
+      await turnsUntil(
+        "the upgrade refused 503",
+        () => refused().length >= 1 && logs.some((line) => line.includes("HTTP 503")),
+        { state: () => `upgrades ${JSON.stringify(server.upgrades)}` }
+      );
+    });
     expect(server.tradesAsked - trades).toBe(0);
     expect(new Set(server.upgrades.map((upgrade) => upgrade.token)).size).toBe(1);
     expect(logs.filter((line) => line.includes("1013") || line.includes("503"))).toEqual([
@@ -422,33 +434,32 @@ describe("a relay socket", () => {
   test("an upgrade refused 401 trades a fresh token; one refused 429 opens again on the token it holds", async () => {
     // 401 and 403 say the token was the cause, so the next open trades for a fresh one and the
     // waits run as after 4403; any other status says nothing against the token.
+    useRowGuard(40_000);
     const server = standIn();
-    await opened(server, "ses_a");
-    const trades = server.tradesAsked;
     const refusedWith = (status: number) =>
       server.upgrades.filter((upgrade) => upgrade.status === status);
-    server.refuseUpgrades = 429;
-    server.close(1012, "listener_stopping");
-    await until(
-      () => refusedWith(429).length >= 2,
-      10_000,
-      () =>
-        `the stand-in refused ${refusedWith(429).length} upgrades 429; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.refuseUpgrades = 401;
-    await until(
-      () => refusedWith(401).length >= 2,
-      10_000,
-      () =>
-        `the stand-in refused ${refusedWith(401).length} upgrades 401; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.refuseUpgrades = undefined;
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () =>
-        `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
-    );
+    // What this row reads is which token each upgrade presents, not the waits between them, so
+    // the fake clock moves a millisecond a turn through those waits.
+    const step = {
+      each: () => jest.advanceTimersByTime(1),
+      state: () => `upgrades ${JSON.stringify(server.upgrades)}`,
+    };
+    let trades = 0;
+    await onFakeClock(async () => {
+      await opened(server, "ses_a");
+      trades = server.tradesAsked;
+      server.refuseUpgrades = 429;
+      server.close(1012, "listener_stopping");
+      await turnsUntil("two upgrades refused 429", () => refusedWith(429).length >= 2, step);
+      server.refuseUpgrades = 401;
+      await turnsUntil("two upgrades refused 401", () => refusedWith(401).length >= 2, step);
+      server.refuseUpgrades = undefined;
+      await turnsUntil(
+        "the socket to open once upgrades are taken again",
+        () => opens(server).length === 2,
+        step
+      );
+    });
     const held = opens(server)[0]?.token;
     // Refused 429: the token it held, both times; the first 401 is still presented that token.
     expect(
@@ -463,25 +474,29 @@ describe("a relay socket", () => {
   }, 40_000);
 
   test("an upgrade refused 403 trades a fresh token, and waits 1 s, then 2 s, as after 4403", async () => {
+    useRowGuard(30_000);
     const server = standIn();
-    await opened(server, "ses_a");
-    const trades = server.tradesAsked;
     const refused = () => server.upgrades.filter((upgrade) => upgrade.status === 403);
-    server.refuseUpgrades = 403;
-    server.close(1012, "listener_stopping");
-    await until(
-      () => refused().length >= 2,
-      10_000,
-      () =>
-        `the stand-in refused ${refused().length} upgrades 403; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    server.refuseUpgrades = undefined;
-    await until(
-      () => opens(server).length === 2,
-      10_000,
-      () =>
-        `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
-    );
+    // The stand-in stamps each upgrade on the fake clock, which moves a millisecond a turn, so the
+    // gaps the row reads below are at least the waits the relay set.
+    const step = {
+      each: () => jest.advanceTimersByTime(1),
+      state: () => `upgrades ${JSON.stringify(server.upgrades)}`,
+    };
+    let trades = 0;
+    await onFakeClock(async () => {
+      await opened(server, "ses_a");
+      trades = server.tradesAsked;
+      server.refuseUpgrades = 403;
+      server.close(1012, "listener_stopping");
+      await turnsUntil("two upgrades refused 403", () => refused().length >= 2, step);
+      server.refuseUpgrades = undefined;
+      await turnsUntil(
+        "the socket to open once upgrades are taken again",
+        () => opens(server).length === 2,
+        step
+      );
+    });
     const held = opens(server)[0]?.token;
     const [first, second] = refused();
     // The 1012 says nothing against the token, so the first upgrade after it presents it.
@@ -538,21 +553,19 @@ describe("a relay socket", () => {
     const logs: string[] = [];
     // Never traded or checked: the listener here answers nothing, so any token will do.
     const token = fixtureSecret("relay");
-    let asks = 0;
+    const asks = { count: 0 };
     // The upgrade's deadline and the wait before the next open are timers on Bun's fake clock, and
     // the socket is real. The clock moves a millisecond a turn up to the deadline, so a deadline
     // that ran out sooner would have its close told by then, and stands while the row waits for
-    // the close; the next open asks for its headers inside the timer that starts it, so the row
-    // reads that wait to the millisecond.
-    jest.useFakeTimers();
-    try {
+    // the close.
+    await onFakeClock(async () => {
       const relay = new ListenerRelay({
         url: `http://127.0.0.1:${silent.port}`,
         session: "ses_a",
         credential: {
           scheme: "DPoP",
           headers: async () => {
-            asks += 1;
+            asks.count += 1;
             return { Authorization: `DPoP ${token}`, DPoP: "a-proof" };
           },
           secret: () => token,
@@ -572,14 +585,9 @@ describe("a relay socket", () => {
       expect(logs).toEqual([
         "the listener's relay socket for ses_a could not be opened: the upgrade was not answered within 20 s; it is tried again in 1000 ms, the wait doubling to a minute while it fails",
       ]);
-      jest.advanceTimersByTime(999);
-      expect(asks).toBe(1);
-      jest.advanceTimersByTime(1);
-      expect(asks).toBe(2);
+      asksAfter(asks, 1_000);
       await turnsUntil("the relay's second connection", () => connections === 2);
-    } finally {
-      jest.useRealTimers();
-    }
+    });
   });
 
   test("a subject it does not carry closes that subscription alone, logged once", async () => {
@@ -712,8 +720,7 @@ describe("a relay socket", () => {
     // between 7.5 s and 15 s after the refusal (`RETRY_FIRST_WAIT_MS`,
     // @legion/cipher-client/token-client), on the same clock, which stands still while a trade or
     // a socket is under way: so the ask at 7 s trades nothing and the one at 15 s trades.
-    jest.useFakeTimers();
-    try {
+    await onFakeClock(async () => {
       let outcome: string | undefined;
       void opened(server, "ses_a", { asks, answers, outage, boundMs: 50_000 }).then(
         () => {
@@ -728,19 +735,12 @@ describe("a relay socket", () => {
         await turnsUntil(`the credential's answer to ask ${ask}`, () => answers.count >= ask);
         await turn();
       };
-      const asksAfter = (wait: number) => {
-        const before = asks.count;
-        jest.advanceTimersByTime(wait - 1);
-        expect({ wait, asks: asks.count }).toEqual({ wait, asks: before });
-        jest.advanceTimersByTime(1);
-        expect({ wait, asks: asks.count }).toEqual({ wait, asks: before + 1 });
-      };
       await answered(1);
       expect(told).toHaveLength(1);
       // Asked again after 1 s, then 2 s: still refused, and told no second time.
-      asksAfter(1_000);
+      asksAfter(asks, 1_000);
       await answered(2);
-      asksAfter(2_000);
+      asksAfter(asks, 2_000);
       await answered(3);
       expect(told).toHaveLength(1);
       expect(told[0]).toContain(
@@ -748,20 +748,18 @@ describe("a relay socket", () => {
       );
       server.trades = "mint";
       const traded = server.tradesAsked;
-      asksAfter(4_000);
+      asksAfter(asks, 4_000);
       await answered(4);
       expect({ trades: server.tradesAsked - traded, outcome }).toEqual({
         trades: 0,
         outcome: undefined,
       });
-      asksAfter(8_000);
+      asksAfter(asks, 8_000);
       await turnsUntil("the socket to open once the broker trades", () => outcome !== undefined);
       expect(outcome).toBe("open");
       expect(server.tradesAsked - traded).toBe(1);
       expect(opens(server)).toHaveLength(1);
-    } finally {
-      jest.useRealTimers();
-    }
+    });
     // The socket's open ends no outage; the registration the open lets the host make is accepted,
     // and that ends the outage the failed trade told, once.
     await registerOnce(outage, () => false);
@@ -916,8 +914,7 @@ describe("a relay socket", () => {
     // is real: the clock moves only once the socket is open, so the check runs at the times the
     // client set (two unanswered pings, at 10 s and 20 s, end it at 30 s) however long the socket
     // took to open, and it logs as it ends the socket, so each step reads the log at once.
-    jest.useFakeTimers();
-    try {
+    await onFakeClock(async () => {
       const relay = new ListenerRelay({
         url: `http://127.0.0.1:${deaf.port}`,
         session: "ses_a",
@@ -954,9 +951,7 @@ describe("a relay socket", () => {
       await turnsUntil("the socket opened again", () => upgrades === 2, {
         state: () => `upgrades ${upgrades}, log ${JSON.stringify(logs)}`,
       });
-    } finally {
-      jest.useRealTimers();
-    }
+    });
   });
 
   test("a frame that is no JSON, and a msg whose headers are no map of lists, are dropped and logged once; later frames go on", async () => {
