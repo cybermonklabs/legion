@@ -38,13 +38,15 @@ export interface StepAnchor {
 
 /** One row the stream projected, and what it goes out by: the uuid of the row the mod appended,
  *  whose place the follower gives, the step it belongs to, or nothing, for the publisher's own
- *  place. */
+ *  place; and whether the transcript may project the row as an event of its own
+ *  (`projectedByTranscript`), so that the row never goes out with the mod's words. */
 export type ProjectedRow = [
   subject: string,
   message: StreamInput,
   streaming: boolean,
   dispatchId: string | undefined,
   anchor: string | StepAnchor | undefined,
+  transcriptOwned: boolean,
 ]
 
 export interface ClaudePlacementOptions {
@@ -70,10 +72,11 @@ export interface ClaudePlacementOptions {
  * reads it: Claude Code writes a row a plugin appends during a request only with that request's
  * response, seconds after the mod reports it, and a row that went out sooner would move once its
  * line was read. When the follower reads that line and publishes an event of the row's own, the
- * mod's projection of the row as an event does not go out at all: the transcript's event holds the
- * public words, the mod's may not, and the publisher keeps the first event of an id it is given.
- * A row the transcript projects itself (`projectedByTranscript`) goes out without the mod's words
- * on every path that releases it, and does not go out early when a row reported after it is read.
+ * mod's projection of the row as an event does not go out at all, whether it waits for the line or
+ * is reported after it: the transcript's event holds the public words, the mod's may not, and the
+ * publisher keeps the first event of an id it is given. A row the transcript may project itself
+ * (`projectedByTranscript`) goes out without the mod's words on every path that releases it, and
+ * does not go out early when a row reported after it is read.
  * The mod is expected to report rows in the order Claude Code writes them, so a held row the
  * follower has not read by the time it reads a row reported after it is taken for one Claude Code
  * never wrote - a note in a response a Stop cut short, which the row the Stop writes then follows -
@@ -112,9 +115,10 @@ export class ClaudePlacement {
   readonly #unplacedSteps = new Map<string, StepAnchor>()
   /** The events the follower published, which a mod row of the same id does not repeat. */
   readonly #transcriptRows = new Set<string>()
-  /** The rows the transcript projects as events of their own (`projectedByTranscript`), by uuid:
-   *  the mod's copy of such a row never carries its words. */
-  readonly #transcriptOwned = new Set<string>()
+  /** The rows the follower read that carry an event of their own, which goes out through `record`
+   *  or, while it catches up, `backfill`: a copy of the mod's of the same row, held or reported
+   *  later, does not go out in its place. */
+  readonly #followerEvents = new Set<string>()
   /** The follower's chain, and the newest place this stream has given any frame: a row or a step
    *  that went out before the follower placed its first row. */
   #timeline: TimelineChain = { lastSlot: undefined, placed: undefined }
@@ -137,9 +141,6 @@ export class ClaudePlacement {
     message: StreamInput,
     source: Extract<ModEvent, { kind: "append" | "step" }>,
   ): string | StepAnchor | undefined {
-    if (source.kind === "append" && projectedByTranscript(source)) {
-      rememberBounded(this.#transcriptOwned, source.uuid, AGENT_STREAM_SEEN_ROWS_MAX)
-    }
     if (source.at === undefined || !Number.isFinite(source.at)) return undefined
     if (source.kind === "append") {
       const { uuid } = source
@@ -231,10 +232,8 @@ export class ClaudePlacement {
       this.#awaitingPosition.delete(uuid)
       for (const target of waiting) this.#placeTarget(target, position)
     }
-    // The follower's own event of the row goes out instead (`record`, `backfill`).
-    for (const row of this.#takeHeld(uuid) ?? []) {
-      if (!ownEvent || row[1].role !== "event") this.publish(row)
-    }
+    if (ownEvent) rememberBounded(this.#followerEvents, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
+    for (const row of this.#takeHeld(uuid) ?? []) this.publish(row)
     return position
   }
 
@@ -290,9 +289,9 @@ export class ClaudePlacement {
     this.#options.publisher.backfill(this.#options.framesSubject(), rows)
   }
 
-  /** Whether the follower published the row `uuid` as an event of the transcript's own. */
+  /** Whether the follower read the row `uuid` as an event of the transcript's own. */
   transcriptHolds(uuid: string): boolean {
-    return this.#transcriptRows.has(uuid)
+    return this.#transcriptRows.has(uuid) || this.#followerEvents.has(uuid)
   }
 
   /** The place below which a restore of `read` draws the rows: the rows the follower read before
@@ -319,7 +318,7 @@ export class ClaudePlacement {
     this.#slots.clear()
     this.#unplacedSteps.clear()
     this.#transcriptRows.clear()
-    this.#transcriptOwned.clear()
+    this.#followerEvents.clear()
     this.#timeline = { lastSlot: undefined, placed: undefined }
     this.#newest = undefined
     this.#stepAnchor = undefined
@@ -349,17 +348,17 @@ export class ClaudePlacement {
     }
   }
 
-  /** Records `row` with the publisher, unless the follower published the event it repeats. A row
-   *  the transcript projects itself goes out without the mod's words: nothing the transcript's
-   *  event leaves out reaches the wire, whichever release sends the row. */
+  /** Records `row` with the publisher, unless it repeats an event the follower read or published.
+   *  A row the transcript may project itself goes out without the mod's words, so nothing that
+   *  projection leaves out reaches the wire, whichever release sends the row. */
   #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
-    const [subject, message, streaming, dispatchId] = row
+    const [subject, message, streaming, dispatchId, , transcriptOwned] = row
     if (message.role !== "event") {
       return this.#options.publisher.record(subject, message, streaming, dispatchId, position)
     }
-    if (this.#transcriptRows.has(message.id)) return false
+    if (this.transcriptHolds(message.id)) return false
     const { content: _words, ...wordless } = message
-    const shown = this.#transcriptOwned.has(message.id) ? wordless : message
+    const shown = transcriptOwned ? wordless : message
     return this.#options.publisher.record(subject, shown, streaming, dispatchId, position)
   }
 
@@ -395,11 +394,11 @@ export class ClaudePlacement {
 
   /** Publishes at the publisher's own place every held row reported before the one reported
    *  `reportedAt`, whose line the follower has read: Claude Code is expected never to write them.
-   *  A row the transcript projects itself waits on: if Claude Code writes it after all, the
+   *  A row the transcript may project itself waits on: if Claude Code writes it after all, the
    *  follower's event of it is what goes out. */
   #releaseReportedBefore(reportedAt: number): void {
     for (const [uuid, held] of this.#held) {
-      if (held.reportedAt < reportedAt && !this.#transcriptOwned.has(uuid)) {
+      if (held.reportedAt < reportedAt && !held.rows.some((row) => row[5])) {
         this.#releaseUnplaced(uuid)
       }
     }
@@ -417,13 +416,14 @@ export class ClaudePlacement {
 }
 
 /**
- * Whether the transcript projects the row the mod reported as an event of its own
+ * Whether the transcript may project the row the mod reported as an event of its own
  * (`readClaudeTranscriptEvent`): an attachment the engine delivered, or a task notification. The
  * transcript's event keeps only the words it makes public, and the mod's copy can hold the rest,
  * such as a local path, so the mod's copy never goes out with its words, in whatever order the
- * mod's report and Claude Code's write arrive.
+ * mod's report and Claude Code's write arrive. Where the transcript projects no event of the row
+ * after all, the row goes out as the mod's copy without its words.
  */
-function projectedByTranscript(source: Extract<ModEvent, { kind: "append" }>): boolean {
+export function projectedByTranscript(source: Extract<ModEvent, { kind: "append" }>): boolean {
   if (source.origin.kind !== "engine") return false
   return (
     source.message.type === "attachment" ||

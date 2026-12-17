@@ -1492,6 +1492,7 @@ for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
       }
     })
 
+    // More deliveries than the bound wait, each one a row the transcript projects itself.
     test("goes out without the mod's words when more rows wait than the bound", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
@@ -1506,14 +1507,65 @@ for (const [kind, delivery] of Object.entries(ENGINE_DELIVERIES)) {
         await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
         live.mod.push(
           oldest.report,
-          ...Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX }, (_, index) =>
-            reportedPrompt(`waiting-${index}`, 60_000 + index),
+          ...Array.from(
+            { length: AGENT_STREAM_SEEN_ROWS_MAX },
+            (_, index) => delivery(`waiting-${index}`, 60_000 + index).report,
           ),
         )
         await waitFor(
           async () => placesById(live.frames(SESSION)).has("e:oldest"),
           "the oldest held row",
         )
+        expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+      } finally {
+        live.runner.stop()
+        live.mod.close()
+      }
+    })
+
+    test("keeps waiting while more deliveries than the bound come and go", async () => {
+      const configDir = await transcriptState()
+      const path = transcriptPath(configDir, SESSION)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, "")
+      const live = running(undefined, SESSION, {
+        now: () => 90_000,
+        transcript: { configDir, sessionId: SESSION },
+      })
+      const batches = 6
+      const perBatch = Math.ceil(AGENT_STREAM_SEEN_ROWS_MAX / (batches - 1))
+      try {
+        await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+        live.mod.push(
+          delivery("never-written", 1_001).report,
+          stepAt("turn-0", "A step.", 1_002, true),
+        )
+        await waitFor(
+          async () => placesById(live.frames(SESSION)).has("a:turn-0:0"),
+          "the first read-through",
+        )
+        // Each batch's rows are written, and the follower reads them, before the next batch, so
+        // no more rows wait at once than the bound.
+        for (let batch = 1; batch <= batches; batch += 1) {
+          const at = 2_000 + batch * perBatch
+          const rows = Array.from({ length: perBatch }, (_, index) =>
+            delivery(`batch-${batch}-${index}`, at + index),
+          )
+          live.mod.push(
+            ...rows.map(({ report }) => report),
+            stepAt(`turn-${batch}`, "A step.", at + perBatch, true),
+          )
+          await waitFor(
+            async () => placesById(live.frames(SESSION)).has(`a:turn-${batch}:0`),
+            `batch ${batch}'s read-through`,
+          )
+          await appendFile(path, rows.map(({ line }) => line).join(""))
+          await waitFor(
+            async () => placesById(live.frames(SESSION)).has(`e:batch-${batch}-${perBatch - 1}`),
+            `batch ${batch}'s last row`,
+          )
+        }
+        expect(placesById(live.frames(SESSION)).has("e:never-written")).toBe(false)
         expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
       } finally {
         live.runner.stop()
