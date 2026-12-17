@@ -349,7 +349,11 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 			busy = append(busy, reason)
 		}
 		if exists("related_checks") && exists("search_term_totals") {
-			rows, err := s.Pool.Query(ctx, identifierTermStatsRefreshesOwedQuery)
+			served, err := s.servingSince()
+			if err != nil {
+				t.Fatalf("%s R4 window: read when the serving process registered, which bounds the related-terms refreshes owed: %v", label, err)
+			}
+			rows, err := s.Pool.Query(ctx, identifierTermStatsRefreshesOwedQuery, served)
 			if err != nil {
 				t.Fatalf("%s R4 window: read the related-terms refreshes owed: %v", label, err)
 			}
@@ -1067,18 +1071,25 @@ func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 // cancelled or failed its search may or may not have reached.
 var identifierRelatedCheckRefreshStarters = []string{"timeout", "cancelled", "search_failed"}
 
-// identifierTermStatsRefreshesOwedQuery is each project a recorded related check may have started a
-// refresh of (identifierRelatedCheckRefreshStarters) that holds no search_term_totals row yet: the
-// refresh writes its stats and its totals row in one transaction (refreshSearchTermStats,
-// api/related_terms.go:315-352 at B), on the server's lifetime, not the request's (:434-450).
-var identifierTermStatsRefreshesOwedQuery = `select distinct c.project_key from public.related_checks c
-	where (c.search is not null or c.reason = any('{` + strings.Join(identifierRelatedCheckRefreshStarters, ",") + `}'::text[]))
-	  and not exists (select from public.search_term_totals t where t.project_key = c.project_key)
-	order by 1`
+// identifierTermStatsOwedSQL holds for a related_checks row c whose refresh something running will
+// commit: a check that started, or may have started, the refresh of its project
+// (identifierRelatedCheckRefreshStarters), whose project holds no search_term_totals row yet, and
+// that the serving process recorded, at or after its registration ($1, identifierRoleStack's
+// servingSince). The refresh writes its stats and its totals row in one transaction
+// (refreshSearchTermStats, api/related_terms.go:315-352 at B), on the lifetime of the process whose
+// check started it (ensureSearchTermStats, :434-450), so a check an earlier process recorded
+// started a refresh that process's stop lost, and nothing running commits it.
+var identifierTermStatsOwedSQL = `(c.search is not null or c.reason = any('{` + strings.Join(identifierRelatedCheckRefreshStarters, ",") + `}'::text[]))
+	and c.created_at >= $1
+	and not exists (select from public.search_term_totals t where t.project_key = c.project_key)`
 
-// identifierTermStatsRefreshesOwed is the busy reason of a database where a related check started
-// a refresh whose project still holds no totals row (projects), one a seed or an earlier case
-// started that could otherwise land inside the next window.
+// identifierTermStatsRefreshesOwedQuery is each project a related check owes a refresh of
+// (identifierTermStatsOwedSQL).
+var identifierTermStatsRefreshesOwedQuery = `select distinct c.project_key from public.related_checks c where ` + identifierTermStatsOwedSQL + ` order by 1`
+
+// identifierTermStatsRefreshesOwed is the busy reason of a database where a related check of the
+// serving process started a refresh whose project still holds no totals row (projects), one a seed
+// or an earlier case started that could otherwise land inside the next window.
 func identifierTermStatsRefreshesOwed(projects []string) (string, bool) {
 	if len(projects) == 0 {
 		return "", false
@@ -3921,6 +3932,43 @@ func TestIdentifierDeliveryOwedSQLWaitsOnlyForAttemptsSomethingRunningEnds(t *te
 		}
 		if owed := n == 1; owed != c.owed {
 			t.Errorf("%s: counted=%t, want %t", c.name, owed, c.owed)
+		}
+	}
+}
+
+// TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded holds the opening
+// settle's related-terms wait (identifierTermStatsOwedSQL) to a real database's reading of the
+// serving process's registration: a check that searched, or timed out, after the process registered
+// owes its project's refresh, and one an earlier process recorded before it, whose refresh that
+// process's stop lost, does not.
+func TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the settle's database: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	var registered time.Time
+	if err := conn.QueryRow(ctx, `select now() - interval '1 minute'`).Scan(&registered); err != nil {
+		t.Fatalf("read the registration moment: %v", err)
+	}
+	for _, c := range []struct {
+		name, search, reason, madeAgo string
+		owed                          bool
+	}{
+		{"searched after the serving process registered", "'searched'", "null", "10 seconds", true},
+		{"timed out after it registered", "null", "'timeout'", "10 seconds", true},
+		{"searched before it registered, on an earlier process", "'searched'", "null", "2 minutes", false},
+		{"timed out before it registered", "null", "'timeout'", "2 minutes", false},
+	} {
+		var n int
+		query := `select count(*) from (values ('IDRF', now() - interval '` + c.madeAgo + `', ` + c.search + `::text, ` + c.reason + `::text)) as c(project_key, created_at, search, reason) where ` + identifierTermStatsOwedSQL
+		if err := conn.QueryRow(ctx, query, registered).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if owed := n == 1; owed != c.owed {
+			t.Errorf("%s: owed=%t, want %t", c.name, owed, c.owed)
 		}
 	}
 }
