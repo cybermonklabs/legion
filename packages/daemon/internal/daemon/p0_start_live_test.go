@@ -21,8 +21,8 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// the daemon's Go targets run this package in the race legs, daemon-go-race-legs of
-// .github/workflows/ci-job-daemon-go.yaml, whose check runs are `daemon-go / daemon-go-race (daemon <n>)`.
+// the daemon's Bazel targets run this package under the race detector (daemon_test and
+// daemon_group1_test to daemon_group5_test), in the test legs of .github/workflows/ci.yaml.
 package daemon
 
 import (
@@ -188,7 +188,7 @@ type stateAnswer struct {
 func (r *p0StartLive) fetchState() *stateAnswer {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s, want 200", status, body)
 	}

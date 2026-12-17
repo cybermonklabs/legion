@@ -1,9 +1,10 @@
 # A test in Dispatch's smaller packages runs beside the others
 
-These 18 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
+These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
+  `internal/dispatch/mergebot/mergebotstore`,
   `internal/dispatch/processes`, `internal/dispatch/redeliver`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
   `internal/dispatch/textversions`;
@@ -13,7 +14,7 @@ These 18 packages of `packages/envoy` hold to [the rule above](a-test-in-a-packa
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
-The eleven of them whose tests open a database (architecture, duty, events, files, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
+Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:
@@ -33,7 +34,7 @@ Settlement tests wait for a scheduling decision from a completed pass that match
 Filing alone precedes verify-mode publication and is not an absence witness.
 Every test of the package runs in parallel beside the others.
 
-`cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
+`cmd/dispatch` follows the same rule for the tests of its untagged files, which `//packages/envoy/cmd/dispatch:dispatch_test` and its parts run, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 

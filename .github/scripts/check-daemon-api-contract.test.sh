@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
 # the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
-# under the group, which lint's base step hands the check as DAEMON_API_CONTRACT_BASE; a merge
-# group's run without it is refused, and the payload's base_sha, the head of the group ahead, is
-# never read) and a pull request's (the merge ref's first parent, fetched without blobs into a
-# checkout one commit deep, as CI's is); a base, a head or an event the check cannot read; and the
-# no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which the comparisons with a
-# base refuse nothing and the rules that read HEAD still refuse.
+# under the group, which ci.yaml's targets job finds and with-legion-base.sh hands the check as
+# DAEMON_API_CONTRACT_BASE; a merge group's run without it is refused, and the payload's base_sha,
+# the head of the group ahead, is never read) and a pull request's (the merge ref's first parent,
+# fetched without blobs into a checkout one commit deep, as CI's is); a base, a head or an event the
+# check cannot read; and the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which
+# the comparisons with a base refuse nothing and the rules that read HEAD still refuse.
 #
 # Each case builds a miniature repository under a temporary directory: a base commit holding two
 # numbered entries, one entry with its fixture, the frozen records, the state goldens, two
@@ -19,7 +19,7 @@
 # written into this file.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_daemon_api_contract_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -36,11 +36,6 @@ export GIT_AUTHOR_NAME=contract-test GIT_AUTHOR_EMAIL=contract-test@example.inva
 export GIT_COMMITTER_NAME=contract-test GIT_COMMITTER_EMAIL=contract-test@example.invalid
 # The cases with no base set the no-base fact themselves.
 unset CI_COMPARISON_KIND
-
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
 
 api=packages/daemon/internal/api
 fixtures=packages/contracts/fixtures/daemon-api
@@ -151,7 +146,7 @@ commit "$root"
 run_check "$root"
 refused "a numbered entry added"
 check "names the file, the line and the header" \
-  "$(contains "$out" "^::error file=packages/daemon/internal/api/version.go::packages/daemon/internal/api/version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE (base), does not hold")"
+  "$(contains "$out" "^::error file=packages/daemon/internal/api/version.go::packages/daemon/internal/api/version.go:10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE (base), does not hold")"
 check "says what to do instead" \
   "$(contains "$out" 'a contract change after them is an entry: .scripts/daemon-contract-entry.sh <slug>. writes its file')"
 check "names L" "$(contains "$out" 'The numbered entries end at L = 2')"
@@ -161,7 +156,7 @@ version_go | sed 's|^// 2: |// 3: |' > "$root/$api/version.go"
 commit "$root"
 run_check "$root"
 refused "a numbered entry renumbered"
-check "names the new number" "$(contains "$out" "version.go${colon}7: \`// 3:\` is a numbered entry that the base")"
+check "names the new number" "$(contains "$out" "version.go:7: \`// 3:\` is a numbered entry that the base")"
 # shellcheck disable=SC2016 # the backticks are the refusal's own text, not a substitution
 check "names the number that went" \
   "$(contains "$out" 'the numbered entry `// 2:` (line 7 on the base, DAEMON_API_CONTRACT_BASE (base)) is gone from this file')"
@@ -171,7 +166,7 @@ put "$root" "$api/version.go" "$(version_go '' $'//\n// 2: a second entry at the
 commit "$root"
 run_check "$root"
 refused "a second entry at a number the base holds"
-check "names the second header" "$(contains "$out" "version.go${colon}10: \`// 2:\` is a numbered entry that the base")"
+check "names the second header" "$(contains "$out" "version.go:10: \`// 2:\` is a numbered entry that the base")"
 
 root=$(repository entry-reordered)
 {
@@ -509,7 +504,7 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this merge group\" hands a merge group, and GITHUB_EVENT_NAME is unset")"
+check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base ci.yaml's targets job finds, and GITHUB_EVENT_NAME is unset")"
 
 # checkout <root> <commit> <name>: what actions/checkout makes of <commit> of the miniature, one
 # commit deep, with the real script linked in. The miniature serves a fetch without blobs and of
@@ -540,8 +535,9 @@ run_event() {
 # The queue builds the second group on the head of the first, which the second group's payload
 # names as its base_sha. Compared with it, the second group holds its own entry alone, a fragment,
 # and passes; the queue may then land the first entry's numbered entry on the second group's pass.
-# So a merge group's base is main's commit under the group, which lint's base step finds and hands
-# the check as DAEMON_API_CONTRACT_BASE, and the check never reads the payload's base_sha.
+# So a merge group's base is main's commit under the group, which ci.yaml's targets job finds and
+# with-legion-base.sh hands the check as DAEMON_API_CONTRACT_BASE, and the check never reads the
+# payload's base_sha.
 root=$(repository group-behind)
 base=$(git -C "$root" rev-parse base)
 git -C "$root" checkout -q -b gh-readonly-queue/main/pr-1-base
@@ -555,8 +551,8 @@ printf '{"merge_group":{"base_sha":"%s"}}\n' "$ahead" > "$root.json"
 echo "case: a merge group whose run names no DAEMON_API_CONTRACT_BASE is refused, its payload's base_sha, the head of the group ahead, unread"
 run_event "$root" merge_group
 check "exits 1" "$(is "$status" 1)"
-check "names lint's base step" \
-  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which the lint job's step \"Find main's commit under this merge group\" finds")"
+check "names where the base comes from" \
+  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands this check")"
 check "it does not compare with the head of the group ahead" "$(is "$(contains "$out" "($ahead)")" false)"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
@@ -568,7 +564,7 @@ status=$?
 set -e
 refused "the second group, which lands the first entry's numbered entry too"
 check "it names the numbered entry against main's commit" \
-  "$(contains "$out" "version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
+  "$(contains "$out" "version.go:10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
 
 echo "case: a pull request's merge ref, the base branch moved on since GitHub built it"
 root=$(repository pull)

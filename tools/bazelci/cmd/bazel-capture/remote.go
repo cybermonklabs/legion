@@ -3,22 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -108,8 +101,7 @@ func (br *bazelRemote) stop() {
 
 // seed puts every entry of a Bazel disk cache (cas/<xx>/<hash>, ac/<xx>/<hash>) into
 // bazel-remote through its HTTP API, CAS blobs first because bazel-remote checks that an
-// ActionResult's blobs are there: the path an uploader of bazel-new takes into the bucket that
-// each job's bazel-remote reads.
+// ActionResult's blobs are there.
 func (br *bazelRemote) seed(ctx context.Context, rec *recorder, diskCache string) error {
 	count := map[string]int{}
 	for _, kind := range []string{"cas", "ac"} {
@@ -145,126 +137,4 @@ func (br *bazelRemote) seed(ctx context.Context, rec *recorder, diskCache string
 	}
 	rec.note("PUT each file of %s into bazel-remote's HTTP API at %s/cas/<hash> (%d) and then %s/ac/<hash> (%d)", diskCache, br.httpURL, count["cas"], br.httpURL, count["ac"])
 	return nil
-}
-
-// recordingBackend is a stand-in of the HTTP proxy backend bazel-remote writes to
-// (--http_proxy.url): it keeps each object bazel-remote PUTs, answers GET and HEAD from what it
-// holds, and logs every request.
-type recordingBackend struct {
-	mu       sync.Mutex
-	objects  map[string][]byte
-	requests []string
-	lastPut  time.Time
-	server   *http.Server
-	listener net.Listener
-}
-
-func startRecordingBackend() (*recordingBackend, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
-	b := &recordingBackend{objects: map[string][]byte{}, listener: l}
-	b.server = &http.Server{Handler: b, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = b.server.Serve(l) }()
-	return b, nil
-}
-
-func (b *recordingBackend) url() string { return "http://" + b.listener.Addr().String() }
-
-func (b *recordingBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/")
-	status := http.StatusOK
-	var body []byte
-	switch r.Method {
-	case http.MethodPut:
-		data, err := io.ReadAll(r.Body)
-		if err != nil {
-			status = http.StatusBadRequest
-			break
-		}
-		b.mu.Lock()
-		b.objects[name] = data
-		b.lastPut = time.Now()
-		b.mu.Unlock()
-	case http.MethodGet, http.MethodHead:
-		b.mu.Lock()
-		data, ok := b.objects[name]
-		b.mu.Unlock()
-		if !ok {
-			status = http.StatusNotFound
-		}
-		body = data
-	default:
-		status = http.StatusMethodNotAllowed
-	}
-	b.mu.Lock()
-	b.requests = append(b.requests, fmt.Sprintf("%s /%s %d", r.Method, name, status))
-	b.mu.Unlock()
-	if status == http.StatusOK && r.Method == http.MethodGet {
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		w.WriteHeader(status)
-		_, _ = w.Write(body)
-		return
-	}
-	w.WriteHeader(status)
-}
-
-// quiet waits until no PUT has come for the span given, after at least one, so bazel-remote's
-// asynchronous uploads have drained.
-func (b *recordingBackend) quiet(ctx context.Context, span time.Duration) error {
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		b.mu.Lock()
-		last := b.lastPut
-		b.mu.Unlock()
-		if !last.IsZero() && time.Since(last) >= span {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errors.New("bazel-remote's uploads to the recording backend did not settle within 5 minutes")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-}
-
-func (b *recordingBackend) stop() { _ = b.server.Close() }
-
-// bucketObject is one object of objects.json.
-type bucketObject struct {
-	Name   string `json:"name"`
-	Bytes  int    `json:"bytes"`
-	SHA256 string `json:"sha256"`
-}
-
-// write writes each object's bytes under dir/objects/<name>, objects.json (name, length,
-// SHA-256, sorted by name) and requests.txt (every request in the order it came).
-func (b *recordingBackend) write(dir string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	list := make([]bucketObject, 0, len(b.objects))
-	for _, name := range slices.Sorted(maps.Keys(b.objects)) {
-		data := b.objects[name]
-		sum := sha256.Sum256(data)
-		list = append(list, bucketObject{Name: name, Bytes: len(data), SHA256: hex.EncodeToString(sum[:])})
-		path := filepath.Join(dir, "objects", filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			return err
-		}
-	}
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "objects.json"), append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "requests.txt"), []byte(strings.Join(b.requests, "\n")+"\n"), 0o644)
 }

@@ -65,10 +65,13 @@ const rollupsPerQuery = 100
 // record for head`, with repository, pr and sha, the head as its row names it, as the repair line
 // names it (noteRepair). Then one line sums the read, `ci reconcile start: records read`:
 // heads_inspected, the heads whose record it read and judged; records_missing, those of them the
-// bucket holds no record of; records_uncarried, those whose record exists and carries nothing on
-// by itself (cistore's Carriage.Carried, whichever listener the pass runs beside); and complete,
-// whether it judged every head. A read of the heads that found none logs that line with every
-// count at zero, complete.
+// bucket holds no record of; records_uncarried, those with a record found of which none carries
+// the head on by itself by its own rule (cistore's HeadRecord, whose Carriage.Carried judges that
+// one record, whichever listener the pass runs beside); and complete, whether it judged every
+// head. A read of the heads that found none logs that line with every count at zero, complete.
+// The counts judge records one at a time and fold none: a head the start read counts carried can
+// still be one the look before its read (carriesHead, cistore's Writer.CarriesHead) answers
+// uncarried, and that look, not this read, decides whether the pass reads it.
 //
 // The bucket keys a record by the name GitHub gives its repository, in GitHub's letter case, and
 // also by a row's own lower-cased spelling where a pass wrote it before a read taught it GitHub's
@@ -202,10 +205,12 @@ const (
 // read's alone: the heads with no record first, newest first, then the rest, newest first. Each
 // head is in it once.
 //
-// A carried head whose record waits on an end and whose rollup concluded is marked
-// (unreadHead.readCarried), so the pass reads it whole rather than stamping it, and records the end
-// GitHub says has come. Every later pass takes the heads up in the batch's own order and stamps
-// every carried head with no read.
+// A head the start read found carried, whose record waits on an end and whose rollup concluded, is
+// marked (unreadHead.readCarried), so the pass reads it whole rather than stamping it, and records
+// the end GitHub says has come. Every later pass takes the heads up in the batch's own order. In
+// every pass a head not so marked is stamped with no read only where the look before a read
+// (carriesHead) answers carried: the start read's record-level answer decides this order and the
+// rollups asked, not the stamp.
 func startOrder(heads []unreadHead, records []startRecord, classes []rollupClass) []unreadHead {
 	classOf := func(i int) rollupClass {
 		if classes == nil {
@@ -262,8 +267,9 @@ func (read *rollupRead) fail(err error) {
 }
 
 // readRollups asks GitHub, on its GraphQL API, for the CI rollup (statusCheckRollup) of the
-// commit of each head of heads the start read did not find carried, and of each carried head
-// whose record waits on an end, and answers each head's class by its index in heads (startOrder),
+// commit of each head of heads the start read did not find carried, judging its records one at
+// a time (readStart), and of each carried head whose record waits on an end, and answers each
+// head's class by its index in heads (startOrder),
 // or nil where it asked about none. A head whose repository name GitHub does not allow is not
 // asked about. It asks about none where it has nothing to decide: no head, or one head whose
 // record does not carry it, which the pass reads whatever its rollup says. A lone carried head

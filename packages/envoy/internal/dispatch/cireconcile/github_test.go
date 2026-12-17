@@ -1,13 +1,9 @@
 package cireconcile
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -23,16 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+type object = map[string]any
+
 // fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
-// token mint, and over them the three reads this package makes of a commit -- its check runs,
-// check suites and commit statuses -- each paged as GitHub pages them, each answered with an ETag
-// of its own, and each recorded with the route it was answered by. It answers GitHub's GraphQL
-// query of commits' CI rollups too (graphQLRoute), from the same check runs and statuses.
+// token mint, the named-pull read, and the three reads this package makes of a commit -- its check
+// runs, check suites and commit statuses -- each paged as GitHub pages them, each answered with an
+// ETag of its own, and each recorded with the route it was answered by. It answers GitHub's
+// GraphQL query of commits' CI rollups too (graphQLRoute), from the same check runs and statuses.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -50,6 +47,9 @@ type fakeGitHub struct {
 	// is not always the full_name the answer gives: a repository read under a name it has been
 	// renamed from answers with the name GitHub gives it now.
 	repos map[string]fakeRepository
+	// pulls holds raw named-pull answers by "owner/repo#number". Raw bodies allow missing fields,
+	// wrong numbers and malformed JSON; answerStatus controls the status independently.
+	pulls map[string]string
 	// runs, suites and statuses are keyed by "owner/repo@sha".
 	runs     map[string][]object
 	suites   map[string][]object
@@ -88,6 +88,9 @@ type fakeGitHub struct {
 	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
 	// nothing, and the answer waits for its caller's end.
 	stalled func()
+	// beforeAnswer lets a test hold an HTTP read while another real writer changes its evidence.
+	// serve copies it under mu and calls it without the lock.
+	beforeAnswer func(*http.Request)
 	// queried is called as the stand-in is sent a GraphQL query, before it answers it, with no
 	// lock held: a test that makes GitHub take time over a query moves its own clock there
 	// (atGraphQL). Nil calls nothing.
@@ -101,11 +104,16 @@ type fakeGitHub struct {
 	answerCodes map[string]int
 	// countable makes every answer a route gives name GitHub's core counter and its reset, as
 	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
-	countable bool
-	// suspended is the App's other installations GitHub mints no token for, as it refuses one for
-	// a suspended installation: each id, as its path names it, and the account it is on
-	// (suspendInstallation). The installation list names each after the stand-in's own one.
-	suspended map[string]string
+	countable  bool
+	unmintable map[string]unmintableInstallation
+	// arrived is what runs when the next request to one path arrives, before it is answered
+	// (onRequest): a test's step taken while a read of GitHub is in flight.
+	arrived map[string]func()
+}
+
+type unmintableInstallation struct {
+	account   string
+	suspended bool
 }
 
 // fakeRepository is what GET /repos/{owner}/{repo} answers: the name GitHub itself gives the
@@ -138,6 +146,7 @@ const (
 	installationRoute = "GET /repos/{owner}/{repo}/installation"
 	tokenRoute        = "POST /app/installations/{id}/access_tokens"
 	repositoryRoute   = "GET /repos/{owner}/{repo}"
+	pullRoute         = "GET /repos/{owner}/{repo}/pulls/{number}"
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
@@ -157,6 +166,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		installID: 1,
 		clock:     clocktest.New(harnessStart),
 		repos:     map[string]fakeRepository{},
+		pulls:     map[string]string{},
 		runs:      map[string][]object{},
 		suites:    map[string][]object{},
 		statuses:  map[string][]object{},
@@ -171,7 +181,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		failOnce:        map[string]int{},
 		stalls:          map[string]struct{}{},
 		answerCodes:     map[string]int{},
-		suspended:       map[string]string{},
+		unmintable:      map[string]unmintableInstallation{},
+		arrived:         map[string]func(){},
 	}
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -193,10 +204,14 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	})
 	f.mux.HandleFunc(tokenRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		_, suspended := f.suspended[r.PathValue("id")]
+		installation, refused := f.unmintable[r.PathValue("id")]
 		f.mu.Unlock()
-		if suspended {
-			http.Error(w, `{"message":"This installation has been suspended"}`, http.StatusForbidden)
+		if refused {
+			message := "Resource not accessible by integration"
+			if installation.suspended {
+				message = "This installation has been suspended"
+			}
+			http.Error(w, fmt.Sprintf(`{"message":%q}`, message), http.StatusForbidden)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
@@ -248,15 +263,23 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		f.answer(w, r, map[string]any{"full_name": repository.fullName, "id": repository.id})
 	})
-	// The App's installations: the one that covers every repository the stand-in knows, and after
-	// it each suspended one (suspendInstallation). The list GET /app/installations answers under
-	// the App's JWT, and the repositories GET /installation/repositories answers under the first
-	// one's token.
+	f.mux.HandleFunc(pullRoute, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number")
+		f.mu.Lock()
+		body, known := f.pulls[key]
+		f.mu.Unlock()
+		if !known {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		installID := f.installID
 		granted := maps.Clone(f.granted)
-		suspended := maps.Clone(f.suspended)
+		unmintable := maps.Clone(f.unmintable)
 		f.mu.Unlock()
 		if r.URL.Query().Get("page") != "1" {
 			f.encode(w, []any{})
@@ -266,15 +289,19 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"id": installID, "app_id": 1, "app_slug": "cireconcile-test",
 			"account": map[string]any{"login": gitHubOwner}, "permissions": granted,
 		}}
-		for _, id := range slices.Sorted(maps.Keys(suspended)) {
+		for _, id := range slices.Sorted(maps.Keys(unmintable)) {
 			number, err := strconv.ParseInt(id, 10, 64)
 			if err != nil {
-				f.t.Errorf("a suspended installation's id %q is no number: %v", id, err)
+				f.t.Errorf("invalid installation id %q: %v", id, err)
 			}
-			installations = append(installations, map[string]any{
+			entry := map[string]any{
 				"id": number, "app_id": 1, "app_slug": "cireconcile-test",
-				"account": map[string]any{"login": suspended[id]}, "permissions": granted,
-			})
+				"account": map[string]any{"login": unmintable[id].account}, "permissions": granted,
+			}
+			if unmintable[id].suspended {
+				entry["suspended_at"] = "2026-11-30T00:00:00Z"
+			}
+			installations = append(installations, entry)
 		}
 		f.encode(w, installations)
 	})
@@ -294,14 +321,14 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		runs := f.runs[commitKey(r)]
 		f.mu.Unlock()
-		page := onePage(r, runs)
+		page := onePage(w, r, runs)
 		f.answer(w, r, map[string]any{"total_count": len(runs), "check_runs": page})
 	})
 	f.mux.HandleFunc(checkSuitesRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		suites := f.suites[commitKey(r)]
 		f.mu.Unlock()
-		page := onePage(r, suites)
+		page := onePage(w, r, suites)
 		f.answer(w, r, map[string]any{"total_count": len(suites), "check_suites": page})
 	})
 	f.mux.HandleFunc(statusRoute, func(w http.ResponseWriter, r *http.Request) {
@@ -319,7 +346,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"state":       combinedState(statuses),
 			"sha":         r.PathValue("sha"),
 			"total_count": len(statuses),
-			"statuses":    onePage(r, statuses),
+			"statuses":    onePage(w, r, statuses),
 		})
 	})
 	// GitHub's CI rollup of commits, one aliased field of the query for each: field h<i> names
@@ -500,7 +527,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
+	arrived := f.arrived[r.URL.Path]
+	delete(f.arrived, r.URL.Path)
+	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
+	if arrived != nil {
+		arrived()
+	}
+	if beforeAnswer != nil {
+		beforeAnswer(r)
+	}
 	if queried != nil {
 		queried()
 	}
@@ -572,8 +608,7 @@ func (f *fakeGitHub) encode(w http.ResponseWriter, payload any) {
 	}
 }
 
-// onePage is the slice of items the request's per_page and page name, as GitHub pages a listing.
-func onePage[T any](r *http.Request, items []T) []T {
+func onePage[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
 	perPage := queryNumber(r.URL.Query(), "per_page", 30)
 	page := queryNumber(r.URL.Query(), "page", 1)
 	if perPage < 1 {
@@ -586,6 +621,9 @@ func onePage[T any](r *http.Request, items []T) []T {
 	if from >= len(items) {
 		return nil
 	}
+	if from+perPage < len(items) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
 	return items[from:min(from+perPage, len(items))]
 }
 
@@ -597,23 +635,7 @@ func queryNumber(values url.Values, name string, fallback int) int {
 	return number
 }
 
-// appKeyPEM is the PEM of the one App key every client of this test binary signs with: each
-// harness's, each replica's and each counted one's (fakeGitHub.client). No route of the stand-in
-// reads the App's JWT (the installation lookup, the token mint and the installation list, which
-// GitHub answers under it, answer any), and githubtest.Server compares a bearer only where its Spec
-// names a Token, which client's names none: so one key changes no test's verdict, while a fresh
-// 2048-bit key for every client costs tens to hundreds of milliseconds each, the time
-// rsa.GenerateKey takes to find its primes. TestMain makes it before any test runs, so no test's
-// own time carries it.
-var appKeyPEM = sync.OnceValues(func() (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
-})
-
-// client is a githubapp.Client on the binary's App key (appKeyPEM), pointed at this stand-in,
+// client is a githubapp.Client on githubtest's per-binary App key, pointed at this stand-in,
 // obeying and recording the shared rate limits as every Dispatch process's client does, with
 // options added. It reads a limit's wait against the stand-in's clock, the one each reset is
 // stamped from, so the wait it reads and records is exactly the one the stand-in names. Each call
@@ -621,13 +643,10 @@ var appKeyPEM = sync.OnceValues(func() (string, error) {
 // clock, so only the test's own step or its give-up ends a call the stand-in holds (stall).
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	text, err := appKeyPEM()
-	if err != nil {
-		f.t.Fatalf("generate App key: %v", err)
-	}
+	_, text := githubtest.Key(f.t)
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
 	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
-		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t))}
+		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
@@ -644,6 +663,22 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
+}
+
+// setPull makes one named-pull read answer with these fields.
+func (f *fakeGitHub) setPull(repository string, number int64, state, sha string) {
+	f.t.Helper()
+	body, err := json.Marshal(object{"number": number, "state": state, "head": object{"sha": sha}})
+	if err != nil {
+		f.t.Fatalf("encode a named pull request: %v", err)
+	}
+	f.setPullBody(repository, number, string(body))
+}
+
+func (f *fakeGitHub) setPullBody(repository string, number int64, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pulls[repository+"#"+strconv.FormatInt(number, 10)] = body
 }
 
 // setCheckRuns makes the check runs of one commit exactly these, which changes the ETag of the
@@ -723,6 +758,15 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// onRequest runs step when the next request to path arrives, on the stand-in's own goroutine and
+// before the request is answered, and for no request after it: a test's step taken while the
+// caller waits on GitHub's answer, as a push GitHub delivers while a read of the head is in flight.
+func (f *fakeGitHub) onRequest(path string, step func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.arrived[path] = step
 }
 
 // atGraphQL makes the stand-in call queried as it is sent each GraphQL query, before it answers
@@ -833,13 +877,10 @@ func (f *fakeGitHub) installationID() int64 {
 	return f.installID
 }
 
-// suspendInstallation adds an installation of the App, of id, on account, for which GitHub mints
-// no token: the installation list names it, and a token mint for it is answered 403, as GitHub
-// answers one for a suspended installation.
-func (f *fakeGitHub) suspendInstallation(id int64, account string) {
+func (f *fakeGitHub) refuseInstallationMint(id int64, account string, suspended bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.suspended[strconv.FormatInt(id, 10)] = account
+	f.unmintable[strconv.FormatInt(id, 10)] = unmintableInstallation{account, suspended}
 }
 
 // forgetRequests empties the request log, so what a test asserts on afterwards is what the

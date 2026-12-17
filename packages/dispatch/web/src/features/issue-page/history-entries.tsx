@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -28,6 +27,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { Identifier, Time } from "../steps/StepsTab";
@@ -226,9 +226,11 @@ export function Entry({
         <span className="min-w-40 flex-1 break-words" data-node-words="">
           {head}
           {/* `main`'s line links a document's name in the application's link blue, which
-              Details draws in no line: those two lines are the history's own. So is a line that
-              names a block by its node's words, where `main`'s names it by its id. */}
-          {entry.event.type === "artifact.created" || entry.event.type === "artifact.renamed" ? (
+              Details draws in no line: those three lines are the history's own. So is a line
+              that names a block by its node's words, where `main`'s names it by its id. */}
+          {entry.event.type === "artifact.created" ||
+          entry.event.type === "artifact.renamed" ||
+          entry.event.type === "artifact.restored" ? (
             <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
           ) : entry.block === undefined ? (
             <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
@@ -649,10 +651,12 @@ function Turn({
       <div className={WORDS} data-node-words="">
         {turn.deleted === null ? (
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={turn.body}
             source={textSourceOf(turn.kind, turn.id, issueKey)}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
+            wholeText
           />
         ) : (
           <DeletedLine deleted={turn.deleted} />

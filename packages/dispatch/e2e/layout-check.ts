@@ -96,6 +96,13 @@ type LayoutSheetWindow = Window & { __layoutPinnedSheetInstall?: LayoutSheetInst
 
 const pinnedPages = new WeakSet<Page>();
 
+/** Each pinned face's file by its path under `e2e/fonts/`, read the first time a page of this
+ *  worker asks for it and answered from here after that: the files are committed and do not
+ *  change during a run. Only the read is kept: each request a document sends still reaches the
+ *  page's routes, so one registered after this (the 404 for one face in
+ *  `e2e/layout-measure.stub.e2e.ts`) still answers it first. */
+const faceFiles = new Map<string, Buffer>();
+
 /** Adds the layout sheet to every document the page loads from now on, before its first frame,
  *  and answers the faces' requests from `e2e/fonts/`; once per page. An init script, not a style
  *  tag added after the load: a page can replace its document after `page.goto` returns - a
@@ -113,10 +120,12 @@ async function installLayoutSheet(page: Page): Promise<void> {
       await route.fulfill({ body: `no pinned face ${asked}`, status: 404 });
       return;
     }
-    await route.fulfill({
-      body: readFileSync(new URL(`./fonts/${face.dir}/${face.file}`, import.meta.url)),
-      contentType: "font/ttf",
-    });
+    let body = faceFiles.get(asked);
+    if (body === undefined) {
+      body = readFileSync(new URL(`./fonts/${asked}`, import.meta.url));
+      faceFiles.set(asked, body);
+    }
+    await route.fulfill({ body, contentType: "font/ttf" });
   });
   await page.addInitScript(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
 }
@@ -164,7 +173,8 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
  *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
  *  resolves either way, so each face is asked for by its family and weight. That downloads every
  *  face, drawn or not, so it is `pinFontFaces`' check, made by a row before its text draws, and
- *  not a layout reading's (`expectDrawnInPinnedFaces`). */
+ *  not a layout reading's (`expectDrawnInPinnedFaces`). The faces are asked for together, since
+ *  no load waits on another, and each that did not load is named in `PINNED_FACES`' order. */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   // One read is enough: the page awaits each face's own load before it answers, and the
   // verdict below is the original assertion.
@@ -186,22 +196,12 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
         fontSetSize?: number;
         fontSetStatus?: string;
       };
-      const missing: string[] = [];
-      const diagnostics: LoadDiagnostic[] = [];
-      for (const { family, weight } of faces) {
-        let returned: FontFace[] | undefined;
-        let rejection: unknown;
-        try {
-          const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-          if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
-            missing.push(`${family} ${weight}`);
-          }
-          returned = loaded;
-        } catch (error) {
-          missing.push(`${family} ${weight} (load rejected)`);
-          rejection = error;
-        }
-
+      const diagnose = (
+        family: string,
+        weight: number,
+        returned: FontFace[] | undefined,
+        rejection: unknown
+      ): LoadDiagnostic => {
         // Each diagnostic read follows the verdict and cannot prevent another field's read.
         const diagnostic: LoadDiagnostic = {
           family,
@@ -280,10 +280,37 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
         try {
           diagnostic.fontSetStatus = document.fonts.status;
         } catch {}
-        diagnostics.push(diagnostic);
+        return diagnostic;
+      };
+      // The faces load together, since no load waits on another. Each face's verdict, then its
+      // diagnostic, is read when its own load settles, and both lists keep the faces' order.
+      const results = await Promise.all(
+        faces.map(async ({ family, weight }) => {
+          let missing: string | null = null;
+          let returned: FontFace[] | undefined;
+          let rejection: unknown;
+          try {
+            const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
+            if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
+              missing = `${family} ${weight}`;
+            }
+            returned = loaded;
+          } catch (error) {
+            missing = `${family} ${weight} (load rejected)`;
+            rejection = error;
+          }
+          return { missing, diagnostic: diagnose(family, weight, returned, rejection) };
+        })
+      );
+      const missing: string[] = [];
+      for (const result of results) {
+        if (result.missing !== null) missing.push(result.missing);
       }
       // Only a failure's message prints the diagnostics, so a pass sends none back.
-      return { unloaded: missing, diagnostics: missing.length > 0 ? diagnostics : [] };
+      return {
+        unloaded: missing,
+        diagnostics: missing.length > 0 ? results.map((result) => result.diagnostic) : [],
+      };
     },
     { faces: PINNED_FACE_NAMES, sheetId: LAYOUT_SHEET_ID }
   );
@@ -512,8 +539,42 @@ export async function loadRetryingNetworkChange(
   }
 }
 
+/** Puts the pointer on a point of the page that holds no link, chosen in the document drawn now,
+ *  and fails when no candidate point is free of one. A state is acted on with the pointer, which
+ *  would otherwise rest where it clicked through every later load and width: a reference link
+ *  drawn under it opens the hover card (`RefPreview.tsx`), whose prefetch the next load cuts off,
+ *  so the recording keeps an answer with no body, and the reading measures the card with the
+ *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
+ *  state's own action left it. */
+async function parkPointer(page: Page): Promise<void> {
+  // One read of the document as drawn now is enough: the load before it has settled, and nothing
+  // moves a link under a corner or an edge until the next load or the state's own action.
+  const point = await page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const candidates: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [width - 1, 0],
+      [0, height - 1],
+      [width - 1, height - 1],
+      [Math.floor(width / 2), height - 1],
+      [Math.floor(width / 2), 0],
+    ];
+    for (const [x, y] of candidates) {
+      const element = document.elementFromPoint(x, y);
+      if (element === null || element.closest("a[href]") === null) return { x, y };
+    }
+    return undefined;
+  });
+  if (point === undefined) {
+    throw new Error("no corner or edge point of the page is free of a link to rest the pointer on");
+  }
+  await page.mouse.move(point.x, point.y);
+}
+
 /** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
- *  `requests`. The layout sheet is already in every document the page loads
+ *  `requests`, with the pointer off every link of the document before the load and of the one
+ *  after it (`parkPointer`). The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
  *  and the settle wait follows the page to that document. */
 async function loadSettled(
@@ -522,6 +583,7 @@ async function loadSettled(
   address: string,
   requests: RouteAnsweredRequests
 ): Promise<void> {
+  await parkPointer(page);
   await loadRetryingNetworkChange(
     () => page.goto(address),
     async () =>
@@ -531,6 +593,48 @@ async function loadSettled(
         ?.failure()?.errorText
   );
   await waitForRouteSettled(page, route, requests);
+  await parkPointer(page);
+}
+
+/** One width of `LAYOUT_WIDTHS`. */
+type LayoutWidth = (typeof LAYOUT_WIDTHS)[number];
+
+/** The widths a route marked `reuseWide` reads by resizing the page it read at the width before,
+ *  rather than by loading it fresh: the two past the wide layout's first width, 1280 px
+ *  (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`). Every width query the app reads switches at
+ *  1280 px or below (`web/src/features/shell/useDialog.ts`, `issue-page/IssuePresets.tsx`,
+ *  `issue-page/contents-frame.tsx`, `issue-page/identity-block.ts`,
+ *  `web/src/components/SelectionBar.tsx`), and so does the one read of the document's width
+ *  `doc/ProofDocument.tsx` makes as it opens an editor, so 1280, 1440 and 1920 px stand on one
+ *  side of each of them. 360, 900 and 1280 px load fresh on every route: the two compact widths
+ *  and the first wide one are each read on a cold load. */
+const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920]);
+
+/**
+ * Waits until the page has drawn a resize to `width` and done what drawing it starts: the first
+ * rendering step at the new width, which delivers every size observer's and `resize` listener's
+ * callback, and then one animation frame, which runs every frame callback those callbacks queued.
+ * The step is read through a size observer of this wait's own, made after the page's, so in that
+ * step its callback runs after theirs; the frame is asked for after it, so its callback runs after
+ * every one they asked for. Under the clock `checkLayout` pins (`setFixedTime`) the page's
+ * `requestAnimationFrame` is Playwright's own timer, which runs frame callbacks in the order they
+ * were asked for, so the frame keeps that order without being a frame the browser draws.
+ * `e2e/__tests__/resize-drawn.test.ts` holds both waits.
+ */
+export async function resizeDrawn(page: Page, width: number): Promise<void> {
+  await page.evaluate(async (width) => {
+    const drawn = Promise.withResolvers<void>();
+    const observer = new ResizeObserver(() => {
+      if (window.innerWidth !== width) return;
+      observer.disconnect();
+      drawn.resolve();
+    });
+    observer.observe(document.documentElement);
+    await drawn.promise;
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+  }, width);
 }
 
 /** Reads the settled page: the pinned faces it draws loaded in the document that is current now
@@ -549,8 +653,8 @@ export function requiredGroupsOf(
   return [...(route.requiredGroups ?? []), ...(state?.requiredGroups ?? [])];
 }
 
-/** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
- *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
+/** A route row's time budget, which follows `checkLayout`'s readings: one per width of the plain
+ *  page, and one per width in each of its states. Six seconds a reading is twice what one cost
  *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
  *  Playwright's 60 s); a route of few readings keeps that 60 s. */
 export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
@@ -558,10 +662,27 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
   return Math.max(60_000, readings * 6_000);
 }
 
-/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then,
- *  for each of its states, loaded fresh again, settled, acted on and settled again. Fails once,
- *  after every reading, with every failure `judgeReading` found. */
+/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then
+ *  each of its states acted on and settled again. The first state acts on the page the plain
+ *  reading has just read, since that reading changes nothing the state draws: `measureLayout`
+ *  only reads. Each later state acts on the page loaded fresh again, so it draws over nothing an
+ *  earlier state opened. Fails once, after every reading, with every failure `judgeReading`
+ *  found.
+ *
+ *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
+ *  width before, resized and settled again, where that reading's viewport was its width: the
+ *  document's width (`LayoutReading.viewport`, `document.documentElement.clientWidth`) is the
+ *  width `ProofDocument.tsx` read as it opened its editor, so a page that read another width at
+ *  1280 px may have decided on the compact side, and the next width loads fresh instead. A
+ *  route with states is refused the mark, since a state leaves a drawer or a selection open on
+ *  the page the next width would resize. Every reading is taken and judged the same either way. */
 export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {
+  if (route.reuseWide === true && (route.states?.length ?? 0) > 0) {
+    throw new Error(
+      `${route.name} is marked reuseWide and has states: a state leaves a drawer or a selection ` +
+        "open, so a route with states loads fresh at every width"
+    );
+  }
   await route.prepare?.(page.context());
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
@@ -575,20 +696,33 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const address = route.path(seed);
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
+  // Whether the plain reading just taken read the width the viewport was set to, which a resize
+  // to the next width needs.
+  let readItsWidth = false;
   for (const width of LAYOUT_WIDTHS) {
+    const resized = route.reuseWide === true && RESIZED_WIDTHS.has(width) && readItsWidth;
     // This reading starts at a new width. Do not resize under the pointer left by the last click.
     await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
-    await loadSettled(page, route, address, requests);
+    if (resized) {
+      // The page draws the new width, and what its observers and listeners draw for it
+      // (`resizeDrawn`), before it settles again.
+      await resizeDrawn(page, width);
+      await waitForRouteSettled(page, route, requests);
+    } else {
+      await loadSettled(page, route, address, requests);
+    }
     const plain = { route: route.name, width };
+    const reading = await measureSettledPage(page);
+    readItsWidth = reading.viewport === width;
     failures.push(
-      ...judgeReading(plain, await measureSettledPage(page), {
+      ...judgeReading(plain, reading, {
         groups: requiredGroupsOf(route),
         minElements,
       })
     );
-    for (const state of route.states ?? []) {
-      await loadSettled(page, route, address, requests);
+    for (const [index, state] of (route.states ?? []).entries()) {
+      if (index > 0) await loadSettled(page, route, address, requests);
       await state.act(page, seed);
       await waitForRouteSettled(page, route, requests);
       const acted = { route: route.name, state: state.name, width };

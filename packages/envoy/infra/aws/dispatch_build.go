@@ -30,6 +30,7 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
+	ids                                             pulumi.AnyOutput
 	network                                         taskNetwork       // the network the component made, when it made one
 	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	vpcId                                           pulumi.StringOutput
@@ -43,7 +44,7 @@ type dispatchBuild struct {
 	signInClient                                    *cognito.UserPoolClient
 	files, assets, migration, backupBucket          *s3.Bucket
 	backupKey                                       *kms.Key
-	bootstrap, census, assetCopy                    *local.Command
+	bootstrap, assetCopy                            *local.Command
 	targetGroup                                     *dispatchTargetGroup
 	service                                         *ecs.Service
 	backfillTask, restoreTask, backupTask           *ecs.TaskDefinition
@@ -69,7 +70,9 @@ func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
 // build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
-	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
+	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
+	b.account = caller.AccountId()
+	b.ids = callerIDs(caller, b.region, b.secretAdministrators())
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
@@ -85,9 +88,11 @@ func (b *dispatchBuild) build() error {
 	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
-	if b.args.AlarmTopicArn != nil {
-		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
-	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	topic := alarmTopicSettings{name: b.s.name, tags: b.tags("")}
+	if b.s.encryptAlarmTopic {
+		topic.key = &alarmTopicKey{ids: b.ids, protect: b.s.protect, disposable: b.s.disposable}
+	}
+	if b.alarmTopic, err = resolveAlarmTopic(b.ctx, b.args.AlarmTopicArn, topic, b.child); err != nil {
 		return err
 	}
 	if err := b.newRoles(); err != nil {

@@ -22,18 +22,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // trailerLegion is a `legion` for a test's commands: a two-line script that runs this test binary
-// as legion (testMainEnv). So the environment of a command that runs it can hold no LEGION_*
-// variable.
+// as legion (testMainEnv) under copyGORACE. So the environment of a command that runs it can hold
+// no LEGION_* variable, nor GORACE.
 func trailerLegion(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "legion")
-	writeTrailerScript(t, path, testMainEnv+"=1 exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
+	writeTrailerScript(t, path, testMainEnv+"=1 GORACE="+shellprefix.Literal(copyGORACE)+" exec "+shellprefix.Literal(legionCopy(t))+" \"$@\"\n")
 	return path
 }
 
@@ -585,7 +586,7 @@ func TestGitWrapperInstallsAPanesTrailers(t *testing.T) {
 	log := filepath.Join(host, "calls")
 	writeTrailerScript(t, filepath.Join(host, "git"), trailerLogging(log)+"exec "+shellprefix.Literal(git)+" \"$@\"\n")
 	root := t.TempDir()
-	if err := workerbin.Install(root, legion, host+":"+filepath.Dir(git)); err != nil {
+	if err := workerbin.Install(root, legion, host+":"+filepath.Dir(git), paneuser.Modes{}); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)
 	}
 	path := workerbin.LauncherDir(root) + ":" + host + ":" + trailerPath(git)

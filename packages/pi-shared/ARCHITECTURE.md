@@ -1,50 +1,66 @@
 # Pi Shared architecture
 
-`@legion/pi-shared` is a private workspace package, never published, that both Oh My Pi plugins compile in: `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`.
-claude-envoy's bundles inline it too.
-`AGENTS.md` says how to work in it.
+`@legion/pi-shared` is a private package, never published, holding what Legion's agent plugins must do alike.
+Both Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
+This file owns the interface between the two Oh My Pi plugins and the rules both follow.
+`AGENTS.md` has the rules for changing the interface.
 
-## Components
+## Parts
 
-- `src/interface.ts`: the in-process interface between the two plugins.
+- The plugin interface (`src/interface.ts`), below.
 
-- The Legion modules that pi-legion and claude-envoy's MCP server both run:
-  the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
+- The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
+  pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
+  They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
 
-- `src/role-skills.json` is the only role skill catalog: each role's skills, and the Legion skills pi-legion ships.
-  `src/role-skills.ts` reads it, and holds the one model-invocation policy (`MODEL_INVOKED`): the community skills whose release keeps them for a person's command, whose `disable-model-invocation` line pi-legion's collections and claude-envoy's build both drop from a row's copy.
+- The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
-- `src/accept-user-turn.ts`: the one way a person's message from Dispatch becomes the user's own turn, which every host runs.
-
-- `src/agent-stream.ts`: the session's side of Dispatch's live view of an agent.
-
-- `test/`: the harness for each plugin's real Oh My Pi tests, the mock host's agent registry, and the skills guard.
-
-- `src/daemon-client.ts` owns the plugin's reader of the daemon's answers.
-  It reads every response through `@legion/contracts/legion-api` schemas; the Go daemon owns the answer shape.
-
-- `src/legion-claim-core.ts` registers the session with the daemon and claims the Envoy role using the daemon-minted token.
-  `src/claim-first-turn-bound.ts` bounds that deferred claim: the session's first turn or 30 seconds by default, whichever comes first.
-
-- `src/jj-attribution.ts` adds the session and role commit trailers through the pane's jj overlay, with the deployment's `Dispatch:` trailer where configured; roles do not write those trailers themselves.
-
-## Dependency rules
-
-- Code both plugins need goes here.
-  Neither plugin's shipped code imports the other's (`test/cross-imports.ts` is the check).
-
-- The Legion modules here read no host type, so each harness stays a thin adapter over them.
+- The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
 ## The interface between the plugins
 
-- Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import: the one object lives on `globalThis` under a `Symbol.for` key that both copies compute.
+- Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import:
+  the one object lives on `globalThis` under a `Symbol.for` key both copies compute.
 
-- pi-envoy publishes into it from its factory (`publishEnvoyPluginInterface`); pi-legion reads it at `session_start` (`readEnvoyPluginInterface`) and refuses to run when it is absent or at another version.
+- pi-envoy publishes into it from its factory; pi-legion reads it at `session_start` and refuses to run when it is absent or at another version.
 
-- `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair of plugins whose versions differ.
+- `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects.
+  The two plugins install and release separately, so the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
-  Oh My Pi re-binds every extension factory for each in-process `task` subagent.
+  Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.
+
+## Invariants
+
+- Neither plugin's shipped code imports the other's (`test/cross-imports.ts`):
+  each bundles alone, so the import would inline a second instance of the sibling's state.
+  Code both need goes here.
+
+- Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
+  Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
+
+- A person's message becomes the user's own turn only through `acceptUserTurn`, which every host runs.
+  Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
+
+- `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
+  Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
+
+- A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
+
+- The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
+
+- The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.
+
+## Build and deploy
+
+Each plugin's bundle inlines this package; nothing builds it alone.
+A change here releases pi-envoy, pi-legion and claude-envoy, whose version arguments in `.github/workflows/release.yaml` name it.
+
+## Where to start
+
+- `src/interface.ts`
+
+- `src/accept-user-turn.ts`
 
 ## Component notes
 

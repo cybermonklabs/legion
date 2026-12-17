@@ -1847,23 +1847,22 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 }
 
-// The base the run's tree lands onto, DISPATCH_MIGRATION_BASE (CI's migration-base step sets it
-// from .github/scripts/edited-migrations-base.sh), and DISPATCH_MIGRATION_HEAD agree in both
-// orders over the seed's rows. Outside GitHub Actions an unset DISPATCH_MIGRATION_HEAD defaults
-// to HEAD; on GitHub Actions both variables are required so a dropped workflow env fails loudly.
-// Both sets are read with git from the real checkout, not Bazel's runfiles tree; the CI step
-// fetches the base there and passes both commits through the test's environment.
+// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
+// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base CI names in
+// LEGION_BASE_SHA (.github/scripts/with-legion-base.sh), which the test leg holds in its checkout;
+// the head is DISPATCH_MIGRATION_HEAD where set, else the checkout's HEAD, the commit the leg
+// tests. Both sets are read with git from the real checkout, not Bazel's runfiles tree.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	commit := os.Getenv("DISPATCH_MIGRATION_BASE")
 	if commit == "" {
-		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE names no commit: set it to the base the run's tree lands onto, the commit .github/scripts/edited-migrations-base.sh prints (in a checkout, git merge-base HEAD origin/main)")
+		commit = os.Getenv("LEGION_BASE_SHA")
+	}
+	if commit == "" {
+		testdb.SkipOutsideCI(t, "neither DISPATCH_MIGRATION_BASE nor LEGION_BASE_SHA names a commit: set one to the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)")
 	}
 	head := os.Getenv("DISPATCH_MIGRATION_HEAD")
 	if head == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal("DISPATCH_MIGRATION_HEAD names no commit on GitHub Actions: pass the checked-out commit so the comparison reads the run's head explicitly")
-		}
 		head = "HEAD"
 	}
 	ctx := context.Background()
@@ -1904,7 +1903,7 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		return set
 	}
 	base, headSet := migrationsAt("base", commit, true), migrationsAt("head", head, false)
-	t.Logf("apply order: base %s (DISPATCH_MIGRATION_BASE), head %s; both sets read with git from %s/migrations", commit, head, dir)
+	t.Logf("apply order: base %s, head %s; both sets read with git from %s/migrations", commit, head, dir)
 	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)

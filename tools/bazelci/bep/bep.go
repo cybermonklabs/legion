@@ -1,14 +1,14 @@
 // Package bep reads Bazel's newline-delimited JSON build-event stream (--build_event_json_file)
-// and holds the invocation artifact that each CI job's collector writes from it: the results
-// directory's manifest.json and its report associations (artifact.go), and Bundle, the collector
-// itself (bundle.go).
+// and validates captured invocation artifacts: the results directory's manifest.json and its
+// report associations (artifact.go).
 //
 // The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
-// in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, TargetConfigured,
-// TargetCompleted (or its Aborted payload), each TestResult whole (its full
-// BuildEventId.TestResultId and every testActionOutput reference), TestSummary and
-// BuildFinished, each with the ordinal of its event: the event's line in the stream, from 0.
+// in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, the "command
+// options" of the StructuredCommandLine labelled canonical, TargetConfigured, TargetCompleted (or
+// its Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
+// testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
+// the event's line in the stream, from 0.
 package bep
 
 import (
@@ -35,9 +35,12 @@ type Stream struct {
 	// file appears only inside a --default_override=<n>:<command>=<flag> value, and for a
 	// single-valued flag a later occurrence overrides an earlier one. StructuredCommandLine
 	// "canonical", which BuildStarted announces in the same stream, records the flags that took
-	// effect; this reader does not keep it. The reader does not interpret Args. Nil means the
-	// stream holds no such event.
-	CommandLine   *CommandLine
+	// effect; Canonical keeps them. The reader does not interpret Args. Nil means the stream
+	// holds no such event.
+	CommandLine *CommandLine
+	// Canonical is the StructuredCommandLine labelled canonical: the options after Bazel
+	// expanded every --config and rc file, as the command ran them.
+	Canonical     *CanonicalCommandLine
 	Configured    []Configured
 	Completed     []Completed
 	TestResults   []TestResult
@@ -67,6 +70,13 @@ type Started struct {
 type CommandLine struct {
 	Event int
 	Args  []string
+}
+
+// CanonicalCommandLine is the "command options" section of a StructuredCommandLine: each
+// option's combinedForm, in the event's order.
+type CanonicalCommandLine struct {
+	Event   int
+	Options []string
 }
 
 // Configured is TargetConfigured.
@@ -159,10 +169,11 @@ type TestResult struct {
 	CachedLocally bool
 	ExecutionInfo ExecutionInfo
 	// Start and Duration are the attempt's testAttemptStart and testAttemptDuration, or their
-	// testAttemptStartMillisEpoch and testAttemptDurationMillis forms where the event has only
-	// those; zero where it has neither.
-	Start    time.Time
-	Duration time.Duration
+	// millisecond forms where the event has only those; zero where it has neither.
+	// HasDuration distinguishes an explicit zero duration from a missing duration.
+	Start       time.Time
+	Duration    time.Duration
+	HasDuration bool
 	// Outputs are the testActionOutput references, in the event's order.
 	Outputs  []File
 	Warnings []string
@@ -313,8 +324,11 @@ type eventIDJSON struct {
 		Label         string             `json:"label"`
 		Configuration *configurationJSON `json:"configuration"`
 	} `json:"testSummary"`
-	BuildFinished *struct{} `json:"buildFinished"`
-	BuildMetrics  *struct{} `json:"buildMetrics"`
+	BuildFinished         *struct{} `json:"buildFinished"`
+	BuildMetrics          *struct{} `json:"buildMetrics"`
+	StructuredCommandLine *struct {
+		CommandLineLabel string `json:"commandLineLabel"`
+	} `json:"structuredCommandLine"`
 }
 
 type eventJSON struct {
@@ -325,6 +339,16 @@ type eventJSON struct {
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
 	} `json:"started"`
+	StructuredCommandLine *struct {
+		Sections []struct {
+			SectionLabel string `json:"sectionLabel"`
+			OptionList   *struct {
+				Option []struct {
+					CombinedForm string `json:"combinedForm"`
+				} `json:"option"`
+			} `json:"optionList"`
+		} `json:"sections"`
+	} `json:"structuredCommandLine"`
 	UnstructuredCommandLine *struct {
 		Args []string `json:"args"`
 	} `json:"unstructuredCommandLine"`
@@ -341,13 +365,13 @@ type eventJSON struct {
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		Status                      string    `json:"status"`
-		StatusDetails               string    `json:"statusDetails"`
-		CachedLocally               bool      `json:"cachedLocally"`
-		TestAttemptStart            string    `json:"testAttemptStart"`
-		TestAttemptDuration         string    `json:"testAttemptDuration"`
-		TestAttemptStartMillisEpoch int64Text `json:"testAttemptStartMillisEpoch"`
-		TestAttemptDurationMillis   int64Text `json:"testAttemptDurationMillis"`
+		Status                      string     `json:"status"`
+		StatusDetails               string     `json:"statusDetails"`
+		CachedLocally               bool       `json:"cachedLocally"`
+		TestAttemptStart            string     `json:"testAttemptStart"`
+		TestAttemptDuration         string     `json:"testAttemptDuration"`
+		TestAttemptStartMillisEpoch int64Text  `json:"testAttemptStartMillisEpoch"`
+		TestAttemptDurationMillis   *int64Text `json:"testAttemptDurationMillis"`
 		ExecutionInfo               *struct {
 			TimeoutSeconds int32  `json:"timeoutSeconds"`
 			Strategy       string `json:"strategy"`
@@ -462,6 +486,23 @@ func (s *Stream) event(line []byte) error {
 			return fmt.Errorf("a second BuildStarted, after event %d", s.Started.Event)
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
+	case id.StructuredCommandLine != nil && id.StructuredCommandLine.CommandLineLabel == "canonical":
+		if s.Canonical != nil {
+			return fmt.Errorf("a second canonical StructuredCommandLine, after event %d", s.Canonical.Event)
+		}
+		// A canonical event with no payload is kept as no command line, never as one with no options.
+		if p := e.StructuredCommandLine; p != nil {
+			c := &CanonicalCommandLine{Event: n, Options: []string{}}
+			for _, section := range p.Sections {
+				if section.SectionLabel != "command options" || section.OptionList == nil {
+					continue
+				}
+				for _, option := range section.OptionList.Option {
+					c.Options = append(c.Options, option.CombinedForm)
+				}
+			}
+			s.Canonical = c
+		}
 	case id.UnstructuredCommandLine != nil:
 		if e.UnstructuredCommandLine == nil {
 			return errors.New("an UnstructuredCommandLine id with no unstructuredCommandLine payload")
@@ -491,7 +532,12 @@ func (s *Stream) event(line []byte) error {
 			}
 			r.StatusDetails, r.CachedLocally, r.Outputs, r.Warnings = p.StatusDetails, p.CachedLocally, p.TestActionOutput, p.Warning
 			var err error
-			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), int64(p.TestAttemptDurationMillis)); err != nil {
+			var durationMillis int64
+			if p.TestAttemptDurationMillis != nil {
+				durationMillis = int64(*p.TestAttemptDurationMillis)
+			}
+			r.HasDuration = p.TestAttemptDuration != "" || p.TestAttemptDurationMillis != nil
+			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), durationMillis); err != nil {
 				return fmt.Errorf("TestResult %+v: %w", r.ID, err)
 			}
 			if x := p.ExecutionInfo; x != nil {

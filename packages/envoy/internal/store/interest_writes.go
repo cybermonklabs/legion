@@ -569,7 +569,7 @@ func (r *Registry) ReadLaneHolders(ctx context.Context, topics ...[]string) (Lan
 // (bus.KeyValue.GetFromLeader) instead of whichever copy of the bucket a direct get reaches, so it
 // answers the newest claim the bucket took, also one written a moment ago. ctx bounds the whole
 // read, and so does its connection (bus.BoundedOn): a read whose connection is lost before the
-// leader answers fails at the reconnect rather than waiting out ctx, since nats.go fails no
+// leader answers fails at the drop rather than waiting out ctx, since nats.go fails no
 // request its connection drops. It answers as RoleClaim answers: a zero claim for a role no record
 // claims (a marker included), the record's revision on the claim, ErrMalformedRoleClaim for a
 // record that is not a claim, and the refusal of a key NATS refuses (bus.ErrRefused). A role
@@ -622,9 +622,10 @@ func (h LaneHolders) heldBy(sessionID string) []string {
 // Keeps reports whether a row of sessionID keeps topic, one its stored row or its known-session
 // record names: whether topic reaches no private stream subject that is not the session's own
 // (bus.ReachesPrivateStreamSubject), the session holding the controller roles h names it the
-// holder of. It is the store's half of the one judgment of a stored topic (cmd/listener's
-// storedTopicFiltered, which every filter built from a stored row and a publish's recipient count
-// make), whose other half is whether the consumer filter can take the topic at all. A controller
+// holder of. It is one of the two questions cmd/listener asks of a stored topic, both where it
+// builds a consumer filter from a stored row (sessionDelivery.storedRowFilter, before
+// sessionFilter) and where it counts a publish's recipients (recipientJudgment.filtered, beside
+// filterTakes); the other is whether the consumer filter can take the topic at all. A controller
 // notice lane whose role h weighed no claim of is held by nobody here, so a caller reads the
 // holders of every lane its answer turns on: a filter build those of every lane the row names, and
 // the recipient count that of the lane it publishes on, the one lane that can match its subject,
