@@ -85,3 +85,46 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 		}
 	}
 }
+
+// mergedPullRequests numbers GitHub's pull requests merged from from to end, end excluded. Each
+// search covers at most one day: searchPRs refuses a search past GitHub's 1000-result cap, so a
+// day at the cap is a refusal, never a partial population.
+func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, end time.Time) ([]int, error) {
+	const searchTime = "2006-01-02T15:04:05-07:00"
+	var numbers []int
+	seen := map[int]bool{}
+	for start := from; start.Before(end); {
+		until := start.Add(24 * time.Hour)
+		if until.After(end) {
+			until = end
+		}
+		prs, err := c.searchPRs(ctx, repo, "is:merged merged:"+start.UTC().Format(searchTime)+".."+until.Add(-time.Second).UTC().Format(searchTime))
+		if err != nil {
+			return nil, err
+		}
+		for _, pr := range prs {
+			if pr.Number <= 0 || seen[pr.Number] {
+				return nil, fmt.Errorf("merged pull-request search has an unreadable or repeated number %d", pr.Number)
+			}
+			seen[pr.Number] = true
+			numbers = append(numbers, pr.Number)
+		}
+		start = until
+	}
+	return numbers, nil
+}
+
+// goalRunJobs reads the jobs of every attempt of each run, for job-minutes. A run whose jobs cannot
+// be read keeps the error; job-minutes gate nothing, so the collection goes on.
+func (c *apiClient) goalRunJobs(ctx context.Context, repo string, runs []workflowRun) []goalRunJobs {
+	read := make([]goalRunJobs, 0, len(runs))
+	for _, run := range runs {
+		jobs, err := pageList[goalJob](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=all", repo, run.ID), "jobs")
+		row := goalRunJobs{Run: run.ID, Jobs: jobs}
+		if err != nil {
+			row = goalRunJobs{Run: run.ID, ReadError: err.Error()}
+		}
+		read = append(read, row)
+	}
+	return read
+}

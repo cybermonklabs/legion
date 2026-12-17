@@ -1,17 +1,32 @@
 package main
 
 import (
+	"bytes"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
+// TestGoalFromFile runs each recorded week through goal. A failing week fails for its own fault
+// only: its one FAIL line names the fault and nothing is UNKNOWN; an UNKNOWN week names its fault
+// on every UNKNOWN line and fails nothing; a passing week prints neither. week.json passes, and each
+// fixture of R10's rules changes it in the one way that breaks its rule (top-starved.json is
+// generated: its highest-ranked pull request stays ready and unmerged all week while 700 lower
+// ones each merge within an hour). The kept evidence rules keep their fixtures on the same week.
 func TestGoalFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []fixtureCase{
-		{"week-pass", 0, ""},
-		{"median-31", 1, "median"},
-		{"cancelled-20", 1, "cancelled"},
-		{"earlier-ready-head", 1, "median"},
-		{"new-failure", 1, "//tests:new"},
+		{"week", 0, ""},
+		{"median-2h06m", 1, "top-ranked 10% median wait 2h6m0s exceeds 2h"},
+		{"top-starved", 1, "#1 has waited"},
+		{"below-floor", 1, "merges a day"},
+		{"backlog-grew", 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
+		{"cancelled-20pct", 1, "1 of 5 group runs cancelled"},
+		{"new-failed-test", 1, "added failed target //tests:new"},
+		{"empty-week", 3, "no ready pull request"},
+		{"earlier-ready-head", 1, "top-ranked 10% median wait 4h30m0s exceeds 2h"},
 		{"known-failure", 0, ""},
 		{"known-target-other-key", 1, "//tests:new"},
 		{"incomplete-record", 3, "record"},
@@ -24,6 +39,154 @@ func TestGoalFromFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			checkFixture(t, "goal", tc)
+			var stdout, stderr bytes.Buffer
+			run(t.Context(), []string{"goal", "--from-file", filepath.Join("testdata", "goal", tc.name+".json")}, &stdout, &stderr)
+			var failures, unknowns []string
+			for _, line := range strings.Split(stderr.String(), "\n") {
+				if strings.HasPrefix(line, "FAIL: ") {
+					failures = append(failures, line)
+				}
+				if strings.HasPrefix(line, "UNKNOWN: ") {
+					unknowns = append(unknowns, line)
+				}
+			}
+			switch tc.code {
+			case 0:
+				if len(failures)+len(unknowns) != 0 {
+					t.Errorf("a passing week reports %q and %q", failures, unknowns)
+				}
+			case 1:
+				if len(failures) != 1 || !strings.Contains(failures[0], tc.fault) || len(unknowns) != 0 {
+					t.Errorf("want one FAIL naming %q and no UNKNOWN; got %q and %q", tc.fault, failures, unknowns)
+				}
+			case 3:
+				if len(failures) != 0 || len(unknowns) == 0 {
+					t.Errorf("want UNKNOWN naming %q and no FAIL; got %q and %q", tc.fault, failures, unknowns)
+				}
+				for _, line := range unknowns {
+					if !strings.Contains(line, tc.fault) {
+						t.Errorf("an UNKNOWN of another fault: %q", line)
+					}
+				}
+			}
+		})
+	}
+}
+
+// goal --from takes the cutover's time, RFC 3339, not a date: a date is a usage error (exit 2),
+// and a time passes the arguments and reaches the reads, which here fail (exit 3).
+func TestGoalFromIsTheCutoverTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		from string
+		code int
+	}{
+		{"2026-12-09", 2},
+		{"2026-12-09T05:00:00", 2},
+		{"2026-12-09T05:00:00Z", 3},
+		{"2026-12-09T06:00:00+01:00", 3},
+	} {
+		t.Run(tc.from, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", tc.from, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
+			if code != tc.code {
+				t.Fatalf("--from %s exit=%d, want %d: %s%s", tc.from, code, tc.code, &stdout, &stderr)
+			}
+			if tc.code == 2 && !strings.Contains(stderr.String(), "RFC 3339") {
+				t.Errorf("--from %s refusal does not name RFC 3339: %s", tc.from, &stderr)
+			}
+		})
+	}
+}
+
+// A ready pull request is ranked at its first ready record. Where that record is a left-out row
+// made before the groups read answered its rank, the pull request takes the rank of its earliest
+// record that has one, and the report counts it; a rank never recorded, not read or redacted is
+// UNKNOWN, never ranked. The top-ranked 10% is chosen by delivery rank (mergewindow.CompareRank),
+// not by number: with #3 ranked above #1 and merged 2h06m after it became ready, the median fails,
+// as it would not if #1 were taken. A staging in flight makes its members ready: with no group
+// listing them, week.json's pull requests are first ready at the staging's start, 06:05.
+func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
+	t.Parallel()
+	one, two := 1, 2
+	leftOutUnranked := func(r *goalRecord) {
+		r.Groups[1].LeftOut = []goalLeftOut{{Number: 1, Head: r.Groups[1].Members[0].Head, Reason: "beyond_size"}}
+		r.Groups[1].Members = r.Groups[1].Members[1:]
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*goalRecord)
+		fault   string
+		summary string
+	}{
+		{"a left-out row recorded before ranks takes a later record's rank", leftOutUnranked, "", "1 take their rank from another"},
+		{"no record ranks it", func(r *goalRecord) {
+			leftOutUnranked(r)
+			r.Stagings[0].Members[0].Rank = nil
+		}, "#1 has no recorded rank", ""},
+		{"a rank not read", func(r *goalRecord) { r.Groups[1].Members[0].Rank = &goalRank{Unread: "the Dispatch issue of #1"} }, "#1's rank was not read", ""},
+		{"a redacted rank", func(r *goalRecord) { r.Groups[1].Members[0].Rank = &goalRank{Known: true, HasIssue: true} }, "#1's rank is redacted", ""},
+		{"ranked by delivery rank, not number or board rank alone", func(r *goalRecord) {
+			r.Groups[1].Members[0].Rank = &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-1", Project: "ACME", ResolvedPriority: &two, BoardRank: "a0"}
+			r.Groups[1].Members[2].Rank = &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-3", Project: "ACME", ResolvedPriority: &one, BoardRank: "a9"}
+			late := r.Groups[1].PassAt.Add(2*time.Hour + 6*time.Minute)
+			r.PullRequests[2].MergedAt = &late
+		}, "top-ranked 10% median wait 2h6m0s exceeds 2h", ""},
+		{"a staging in flight makes its members ready", func(r *goalRecord) { r.Groups[1].Members = nil }, "", "3 ready pull requests; median wait 55m0s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[goalRecord](t, "goal", "week")
+			tc.change(&r)
+			out := checkGoal(&r, options{})
+			faults := append(slices.Clone(out.failures), out.unknown...)
+			if tc.fault == "" && len(faults) != 0 {
+				t.Fatalf("want a pass; got %q", faults)
+			}
+			for _, fault := range faults {
+				if !strings.Contains(fault, tc.fault) {
+					t.Errorf("a fault other than %q: %q", tc.fault, fault)
+				}
+			}
+			if tc.fault != "" && len(faults) == 0 {
+				t.Errorf("want %q; got a pass: %q", tc.fault, out.summary)
+			}
+			if summary := strings.Join(out.summary, "\n"); !strings.Contains(summary, tc.summary) {
+				t.Errorf("the report omits %q: %s", tc.summary, summary)
+			}
+		})
+	}
+}
+
+// A group leaves a pull request out and it stays ready only for beyond_size, waits_for_cap and
+// stack_not_proven (a stacked layer whose stack is not yet proved, a reason the bot gains later):
+// backlog-grew.json's #4, left out at the window's last group, is ready and not merged at the end
+// for each of those, and for check_not_passed it is not ready, so nothing is waiting at the end.
+func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		reason string
+		ready  bool
+	}{
+		{"beyond_size", true},
+		{"waits_for_cap", true},
+		{"stack_not_proven", true},
+		{"check_not_passed", false},
+		{"waits_for_layer", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[goalRecord](t, "goal", "backlog-grew")
+			r.Groups[1].LeftOut[0].Reason = tc.reason
+			out := checkGoal(&r, options{})
+			summary := strings.Join(out.summary, "\n")
+			if tc.ready && (len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "1 at the end") || !strings.Contains(summary, "4 ready pull requests")) {
+				t.Fatalf("#4 left out %s is not ready: failures %q, unknown %q, report %s", tc.reason, out.failures, out.unknown, summary)
+			}
+			if !tc.ready && (len(out.unknown)+len(out.failures) != 0 || !strings.Contains(summary, "3 ready pull requests")) {
+				t.Fatalf("#4 left out %s counts as ready: failures %q, unknown %q, report %s", tc.reason, out.failures, out.unknown, summary)
+			}
 		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -233,53 +234,92 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	for i := range 1400 {
 		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
 	}
+	weekBeforeRun := workflowRun{ID: 4000, Event: "merge_group", HeadSHA: "earlier-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-3 * 24 * time.Hour)}
 	var saturated atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/search/issues":
-			_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":1}]}`)
-		case "/repos/acme/widgets/pulls/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "head": map[string]string{"sha": fixture.PullRequests[0].Head}, "created_at": fixture.PullRequests[0].CreatedAt, "merged_at": fixture.PullRequests[0].MergedAt, "merge_commit_sha": "landed-c"})
-		case "/api/v2/merge-bot/groups":
+		path := r.URL.Path
+		switch {
+		case path == "/search/issues":
+			// One day of merges: merged:<start>..<last second>, inclusive.
+			_, window, _ := strings.Cut(r.URL.Query().Get("q"), "merged:")
+			lower, upper, _ := strings.Cut(window, "..")
+			start, err1 := time.Parse(time.RFC3339, lower)
+			last, err2 := time.Parse(time.RFC3339, upper)
+			if err1 != nil || err2 != nil {
+				t.Errorf("merged search names no time window: %q", r.URL.Query().Get("q"))
+			}
+			items := []map[string]int{}
+			for _, pr := range fixture.PullRequests {
+				if pr.MergedAt != nil && !pr.MergedAt.Before(start) && !pr.MergedAt.After(last) {
+					items = append(items, map[string]int{"number": pr.Number})
+				}
+			}
+			if start.Equal(fixture.From.Add(-goalWeek)) {
+				for _, number := range fixture.MergedBefore {
+					items = append(items, map[string]int{"number": number})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
+		case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
+			for _, pr := range fixture.PullRequests {
+				if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", pr.Number) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "created_at": pr.CreatedAt, "merged_at": pr.MergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+					return
+				}
+			}
+			t.Errorf("unexpected pull request %s", path)
+			http.NotFound(w, r)
+		case path == "/api/v2/merge-bot/groups":
 			groups := []groupRecord{}
 			for _, g := range fixture.Groups {
-				if g.PassAt.Format("2006-01-02") == r.URL.Query().Get("day") {
+				if g.PassAt.Format(time.DateOnly) == r.URL.Query().Get("day") {
 					groups = append(groups, g)
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
-		case "/api/v2/merge-bot/staging":
-			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": fixture.Stagings})
-		case "/api/v2/merge-bot/tree-checks":
+		case path == "/api/v2/merge-bot/staging":
+			stagings := []stagingRead{}
+			for _, s := range fixture.Stagings {
+				if s.StartedAt.Format(time.DateOnly) == r.URL.Query().Get("day") {
+					stagings = append(stagings, s)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
+		case path == "/api/v2/merge-bot/tree-checks":
 			checks := []treeCheck{}
 			if r.URL.Query().Get("day") == "2026-12-09" {
 				checks = append(checks, fixture.Landed[0].Check)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
-		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
+		case path == "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
 			if saturated.Load() {
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})
 				return
 			}
-			serveCappedGoalRuns(t, w, r, fixture.Runs)
-		case "/repos/acme/widgets/actions/artifacts":
+			serveCappedGoalRuns(t, w, r, append(slices.Clone(fixture.Runs), weekBeforeRun))
+		case path == "/repos/acme/widgets/actions/artifacts":
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
-		case "/repos/acme/widgets/actions/runs/700":
+		case path == "/repos/acme/widgets/actions/runs/700":
 			_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
-		case "/repos/acme/widgets/actions/runs/201/attempts/1":
+		case path == "/repos/acme/widgets/actions/runs/201/attempts/1":
 			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
-		case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
+		case path == "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
 			jobs := fixture.Landed[0].Evidence.Jobs
 			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
-		case "/repos/acme/widgets/actions/runs/201/artifacts":
+		case strings.HasPrefix(path, "/repos/acme/widgets/actions/runs/") && strings.HasSuffix(path, "/jobs"):
+			if r.URL.Query().Get("filter") != "all" {
+				t.Errorf("job-minutes read %s without every attempt", r.URL)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []goalJob{{ID: 1, Status: "completed", StartedAt: fixture.From, CompletedAt: fixture.From.Add(30 * time.Minute)}}})
+		case path == "/repos/acme/widgets/actions/runs/201/artifacts":
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
-		case "/repos/acme/widgets/actions/artifacts/701/zip":
+		case path == "/repos/acme/widgets/actions/artifacts/701/zip":
 			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
-		case "/repos/acme/widgets/actions/artifacts/702/zip":
+		case path == "/repos/acme/widgets/actions/artifacts/702/zip":
 			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
-		case "/repos/acme/widgets/git/commits/landed-c", "/repos/acme/widgets/git/commits/staged-c":
+		case path == "/repos/acme/widgets/git/commits/landed-c", path == "/repos/acme/widgets/git/commits/staged-c":
 			_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
@@ -289,9 +329,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	record := filepath.Join(t.TempDir(), "goal.json")
+	from := fixture.From.Format(time.RFC3339)
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
 	}
 	b, err := os.ReadFile(record)
 	if err != nil {
@@ -304,6 +345,13 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if len(collected.Runs) != 1400 {
 		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
 	}
+	if len(collected.PullRequests) != 3 || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 2 || len(collected.Stagings) != 1 {
+		t.Fatalf("collected pull requests %+v, merged the week before %v, %d groups and %d stagings; want the 3 merged, %v, 2 and 1",
+			collected.PullRequests, collected.MergedBefore, len(collected.Groups), len(collected.Stagings), fixture.MergedBefore)
+	}
+	if len(collected.JobWeeks) != 2 || len(collected.JobWeeks[0].Runs) != 1 || len(collected.JobWeeks[1].Runs) != 1400 || !strings.Contains(stdout.String(), "group-run job-minutes, the window: 42000 over 1400 runs") {
+		t.Fatalf("job weeks %d, stdout %s; want the week before's run and the window's 1400, 30 minutes each", len(collected.JobWeeks), &stdout)
+	}
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
@@ -312,7 +360,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	saturated.Store(true)
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }

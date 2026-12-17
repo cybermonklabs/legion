@@ -84,7 +84,7 @@ var subcommands = []subcommand{
 		collectHandover, checkHandover),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
-	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
+	newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no landed tree adds a failed test.\nEvidence: Dispatch's recorded groups and stagings back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover, group runs and their job-minutes, exact-tree job artifacts and the main record at merge time.",
 		collectGoal, checkGoal),
 	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
 		collectPrivateNames, checkPrivateNames),
@@ -165,7 +165,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
-		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
+		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
 		fs.IntVar(&o.days, "days", 7, "number of days")
 	case "untouched":
 		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
@@ -209,11 +209,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		switch command.name {
 		case "writer", "private-names":
 			dateFlag, date = "day", o.day
-		case "goal":
-			dateFlag, date = "from", o.from
 		}
 		if _, err := time.Parse(time.DateOnly, date); dateFlag != "" && err != nil {
 			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
+			return 2
+		}
+		if _, err := time.Parse(time.RFC3339, o.from); command.name == "goal" && err != nil {
+			_, _ = fmt.Fprintln(stderr, "--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
 			return 2
 		}
 		if (command.name == "github-groups" || command.name == "handover") && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {

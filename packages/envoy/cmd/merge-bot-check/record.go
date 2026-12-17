@@ -177,26 +177,23 @@ type githubGroupsRecord struct {
 }
 
 type groupRecord struct {
-	ID      string    `json:"id"`
-	PassAt  time.Time `json:"pass_at"`
-	Members []struct {
-		Number int    `json:"number"`
-		Head   string `json:"head"`
-	} `json:"members"`
-	LeftOut []struct {
-		Number int    `json:"number"`
-		Reason string `json:"reason"`
-	} `json:"left_out"`
+	ID      string        `json:"id"`
+	PassAt  time.Time     `json:"pass_at"`
+	Members []goalMember  `json:"members"`
+	LeftOut []goalLeftOut `json:"left_out"`
 }
 
 type stagingDay struct {
 	Stagings []stagingRead `json:"stagings"`
 }
 type stagingRead struct {
-	ID     string `json:"id"`
-	SHA    string `json:"sha"`
-	Tree   string `json:"tree"`
-	Pushes []struct {
+	ID        string       `json:"id"`
+	SHA       string       `json:"sha"`
+	Tree      string       `json:"tree"`
+	StartedAt time.Time    `json:"started_at"`
+	EndedAt   *time.Time   `json:"ended_at"`
+	Members   []goalMember `json:"members"`
+	Pushes    []struct {
 		N   int   `json:"n"`
 		Run int64 `json:"run"`
 	} `json:"pushes"`
@@ -239,14 +236,20 @@ type recordPublication struct {
 	Data        json.RawMessage                  `json:"data"`
 }
 
+// goalRecord is goal's input. PullRequests holds GitHub's facts of every pull request merged in the
+// window or ready at any time in it, MergedBefore the numbers of GitHub's pull requests merged in
+// the 7 days before From (nil where unread), and JobWeeks the jobs of the group runs of that week
+// and of the window, for the job-minutes the report prints.
 type goalRecord struct {
 	Repo         string         `json:"repo"`
 	From         time.Time      `json:"from"`
 	Days         int            `json:"days"`
 	FirstGroupAt time.Time      `json:"first_group_at"`
 	PullRequests []pullRequest  `json:"pull_requests"`
+	MergedBefore []int          `json:"merged_before"`
 	Groups       []groupRecord  `json:"groups"`
 	Runs         []workflowRun  `json:"runs"`
+	JobWeeks     []goalJobWeek  `json:"job_weeks"`
 	Stagings     []stagingRead  `json:"stagings"`
 	Landed       []landedRecord `json:"landed"`
 }

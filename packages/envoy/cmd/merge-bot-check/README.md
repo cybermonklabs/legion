@@ -7,7 +7,7 @@ go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
-go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
+go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -49,13 +49,30 @@ Both help forms accept `-h` and exit successfully without reading an API.
   A wrong row takes precedence over UNKNOWN in the exit
   status. Use a Dispatch token that can see every project: a narrower token
   redacts checks and cannot give a clean result.
-- `goal` checks the first-ready-to-merge median and cancellation fraction. It
-  reads readiness across heads and days, including days before the window.
-  Workflow runs use separate push and merge-group queries for each UTC day.
-  A daily slice at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
-  Failed targets must occur at the same input key in the complete main record
-  selected at the landed commit's merge time. Evidence comes from the exact
-  tree's bound staging run or its own CI run, never a later descendant.
+- `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
+  (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
+  request is ready at a time when the latest recorded group at or before it lists the pull
+  request as a member or leaves it out `beyond_size`, `waits_for_cap` or `stack_not_proven`, or
+  when it is a member of a staging in flight then. The population is every pull request ready
+  and not merged at any time in the window. Each one's first ready record, read back to its
+  creation, gives its first ready time and its delivery rank; a left-out row recorded before the
+  groups read answered ranks takes the rank of the pull request's earliest record that has one,
+  and the report counts those. A rank not read, redacted or never recorded gives UNKNOWN, so use
+  a Dispatch token that sees every project. A wait runs from the first ready time to GitHub's
+  `merged_at`, or to the window's end. The check fails when the top-ranked 10% (rounded up, by
+  `mergewindow.CompareRank`) wait over 2 hours at the median; when, at any hourly reading, the
+  oldest of them ready and not merged has waited over 4 hours; when merges a day fall below the
+  smaller of the week before's merges a day and the window's newly ready pull requests a day;
+  when more pull requests are ready and not merged at the end than at the start; when 20% or
+  more of group runs are cancelled; or when a landed tree adds a failed test not on `main`'s
+  record. A window with no ready pull request gives UNKNOWN. The report also prints the median
+  wait of the merged pull requests and each week's group-run job-minutes, UNKNOWN where a job
+  cannot be read; these gate nothing.
+  Merged pull requests come from one GitHub search per day, and workflow runs from separate push
+  and merge-group queries per day. A day at GitHub's 1,000-result limit gives UNKNOWN rather
+  than a partial verdict. Failed targets must occur at the same input key in the complete main
+  record selected at the landed commit's merge time. Evidence comes from the exact tree's bound
+  staging run or its own CI run, never a later descendant.
 
 ## In ci.yaml: a failure the group did not cause
 
