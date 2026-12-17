@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `merge-bot-check required-set` also reads ruleset 12331919's history back to the latest write
+  that made `merge-bot` required, and fails when that write changed `max_entries_to_build` or
+  `max_entries_to_merge`, or leaves them other than 5 and 10. A history GitHub refuses is UNKNOWN.
+time: 2026-12-17T17:47:32Z
+custom:
+  Issue: INFRA-7964
