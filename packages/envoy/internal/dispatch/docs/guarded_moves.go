@@ -495,10 +495,6 @@ type guardMoveFind func(ctx context.Context, p *PgVersioned) ([]guardLanding, er
 func (s *Service) moveGuardsLater(room string, find guardMoveFind) {
 	s.guardMovesMu.Lock()
 	defer s.guardMovesMu.Unlock()
-	if finds, pending := s.roomMoves[room]; pending {
-		s.roomMoves[room] = append(finds, find)
-		return
-	}
 	if !s.admit(&s.guardMoves) {
 		return
 	}
