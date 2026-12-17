@@ -242,14 +242,16 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
-// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// (scanTimestampsInUTC), carries sessionSettings and sends its notices to the handler its borrower
+// registered, if any (routeNotice). A pool of a size or shape of its own, such as a test's pool of
+// one connection, starts from it, or from Pool.Config, never from the bare URL.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.OnNotice = routeNotice
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }

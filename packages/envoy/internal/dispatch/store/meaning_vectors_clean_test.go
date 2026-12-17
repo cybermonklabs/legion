@@ -193,6 +193,99 @@ func TestACleanLeavesAPartitionAnotherProcessIsCleaning(t *testing.T) {
 	}
 }
 
+// TestACleanHoldsNoConnectionOutsideItsPool holds CleanMeaningVectorPartition to a connection of
+// the shared pool, so a clean adds none to ConnectionsPerProcess however long its VACUUM runs. The
+// store's pool has two connections, the test holds one, and another login holds LABL's partition
+// against VACUUM, so the clean's partition VACUUM waits. While it waits, the pool has nothing to
+// lend (an acquire bounded at 500 ms fails), and pg_stat_activity, read on a connection of the
+// test's own, lists two of the store's connections. Once the lock is released the clean answers
+// MeaningVectorCleaned, which it can read only from its connection's notices, and the pool lends a
+// connection again: the control that the clean worked on the connection it took.
+func TestACleanHoldsNoConnectionOutsideItsPool(t *testing.T) {
+	t.Parallel()
+	const budget = 2
+	db := seedLabelProject(t, openTestStoreWithPool(t, poolOf(budget)))
+	ctx := context.Background()
+	index := labelGraph(t, db, nil)
+	other := otherLogin(t, db)
+	execFixture(t, ctx, db, "let the other login lock LABL's partition", `grant all on meaning_vectors_p_labl to `+other.Config().User)
+	blocker, err := other.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(ctx) }()
+	if _, err := blocker.Exec(ctx, `lock table meaning_vectors_p_labl in share update exclusive mode`); err != nil {
+		t.Fatalf("hold LABL's partition against VACUUM: %v", err)
+	}
+	own := db.Pool.Config().ConnConfig
+	own.RuntimeParams["application_name"] = testOwnConnections
+	reader, err := pgx.ConnectConfig(ctx, own)
+	if err != nil {
+		t.Fatalf("connect a connection of the test's own: %v", err)
+	}
+	defer func() { _ = reader.Close(context.Background()) }()
+	listed := func() int {
+		t.Helper()
+		var n int
+		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and backend_type = 'client backend' and usename = current_user and application_name <> $1`,
+			testOwnConnections).Scan(&n); err != nil {
+			t.Fatalf("count the store's connections: %v", err)
+		}
+		return n
+	}
+	held, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	type outcome struct {
+		clean MeaningVectorClean
+		err   error
+	}
+	cleaned := make(chan outcome, 1)
+	go func() {
+		clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait)
+		cleaned <- outcome{clean, err}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		var waiting int
+		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where application_name = $1 and `+lockwaittest.WaitingOn("relation")+` and query ilike 'vacuum%meaning_vectors_p_labl%'`,
+			MeaningVectorPassApplicationName).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the clean's VACUUM of LABL's partition never waited on the other login's lock")
+		}
+	}
+	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	extra, err := db.Pool.Acquire(bounded)
+	cancel()
+	if err == nil {
+		t.Errorf("while the clean's VACUUM waited, the pool lent a connection beside the test's, and pg_stat_activity listed %d of the store's connections: the clean holds one outside the pool", listed())
+		extra.Release()
+	} else if n := listed(); n != budget {
+		t.Errorf("while the clean's VACUUM waited, pg_stat_activity listed %d of the store's connections, want the pool's %d", n, budget)
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-cleaned; got.err != nil || got.clean.Outcome != MeaningVectorCleaned {
+		t.Fatalf("control: once the lock was released the clean answered %+v, %v; want MeaningVectorCleaned", got.clean, got.err)
+	}
+	bounded, cancel = context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	again, err := db.Pool.Acquire(bounded)
+	if err != nil {
+		t.Fatalf("control: after the clean the pool lent no connection: %v", err)
+	}
+	again.Release()
+}
+
 // TestVacuumRemovableCutoffReadsOnlyAReportThatShowsTheCopiesGone holds the reading of VACUUM
 // (VERBOSE)'s report, in PostgreSQL 18's words, to the partition's own message: the TOAST table's
 // message beside it is not the partition's, and a report that names no cutoff for the partition,
