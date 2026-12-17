@@ -82,9 +82,10 @@ const podUser = 1000
 // runtimeOwned are the variables reserved for the runtime, which a launch spec and the operator's
 // pod may not set. DISPATCH_TOKEN_FILE stays owned under dispatch_token_broker, since a launch into
 // a kept pod without an exchange identity carries the transition token behind it. Claude Code's
-// configuration-directory and cron variables and claudelaunch.SessionVariable are owned in every
-// pod: an operator that could place a Claude Code worker's configuration directory, let the clock
-// prompt it or name another session for its launcher to keep would be undoing the launch. The rest
+// configuration-directory and cron variables, claudelaunch.SessionVariable and
+// claudelaunch.SaveGateVariable are owned in every pod: an operator that could place a Claude Code
+// worker's configuration directory, let the clock prompt it, name another session for its launcher
+// to keep or turn its bridge's save gate on or off would be undoing the launch. The rest
 // of Claude Code's own variables stay the operator's to set. runtime.SessionExclusiveVariable is
 // owned in every pod: an operator that could set it could turn off what holds a resumed role to the
 // session the daemon recorded.
@@ -102,7 +103,8 @@ var runtimeOwned = func() map[string]bool {
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
-		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
+		claudelaunch.SessionVariable: true, claudelaunch.SaveGateVariable: true,
+		ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
