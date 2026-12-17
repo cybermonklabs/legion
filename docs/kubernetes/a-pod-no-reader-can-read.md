@@ -112,7 +112,7 @@ Where no shim was asked, start one role of the issue in the pod before anyone as
 Choose a role other than the reviewer.
 The architect that owns the issue, or the controller, uses `resume_agent`.
 The daemon refuses an architect's resume of an agent of an issue that another architect owns with 403 `ISSUE_NOT_OWNED`, by the owner rule of `confirm_pod_release` below.
-The architect's resume lifts every suspension but the operator's, as the controller's does.
+The architect's resume lifts only a suspension the daemon placed: a suspension the controller or the operator placed refuses it, 409 `SUSPENDED_BY_CONTROLLER` or `SUSPENDED_BY_OPERATOR`, naming the placer, who resumes it.
 An operator uses `legion claims resume --claim <token>`.
 Once that role's turn ends and the pod is idle, read the pod's observation again.
 A read caused by that start that finds the evidence the last notice carried sends no notice; one that finds other evidence, such as a shim's refusal, tells the architect again.

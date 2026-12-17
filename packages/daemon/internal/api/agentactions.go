@@ -15,8 +15,9 @@ import (
 // machine's published view as every operator request on an agent reads it (claimRequest).
 //
 // SuspendedBy and SuspensionHeldBy say who holds a suspension over the agent: `controller` for
-// one the controller placed, which its own resume, and that of the architect that owns the issue,
-// lift, and `operator` for the operator's, which only the operator lifts (suspendedByOperator).
+// one the controller placed, which its own resume lifts and the resume of the architect that owns
+// the issue does not (SUSPENDED_BY_CONTROLLER), and `operator` for the operator's, which only the
+// operator lifts (suspendedByOperator).
 // These four routes are the one session-facing
 // surface that names a suspender. The state does not, and must not: a session parses the state
 // with the schema of its own plugin's contract, and a key added there refuses the whole state in
@@ -115,7 +116,7 @@ var (
 		startsTheAgent: true,
 		architectOwns:  true,
 		ownAct:         "resumes the agents",
-		reaches:        "A resume reaches a suspended agent: the controller's, and that of the architect that owns the issue, every one but one the operator's own suspension holds",
+		reaches:        "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
 	}
 )
 
@@ -161,19 +162,78 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 // resumeAgent is the agent door's `legion claims resume` (resumeEvent): the suspended agent starts
 // again in the session its claim records. The controller's resume_agent lifts every suspension
 // but the operator's own, which only the operator lifts (agentDoor, supervise.RequestResume.By,
-// supervise.Claim.HeldAgainst), and so does the resume_agent of the architect that owns the issue,
-// which asks with the controller's source (agentAction.architectOwns). While the project is paused
-// its event builder refuses it PROJECT_PAUSED, before the event is posted, and nothing of the
-// claim changes (refusedWhilePaused), as the operator's resume is (resumeEvent): an agent the
-// pause stopped is the pause's to bring back at the project's resume, and no agent action undoes
-// the pause.
+// supervise.Claim.HeldAgainst). The resume_agent of the architect that owns the issue asks with the
+// controller's source (agentAction.architectOwns), but it lifts only a suspension the daemon placed
+// on its issue's claims (architectLifts); a suspension the controller or the operator placed, or
+// one whose placer the record does not hold, stands against it (refusedPastThePlacer). While the
+// project is paused its event builder refuses it PROJECT_PAUSED, before the event is posted, and
+// nothing of the claim changes (refusedWhilePaused), as the operator's resume is (resumeEvent): an
+// agent the pause stopped is the pause's to bring back at the project's resume, and no agent
+// action undoes the pause.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
-		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
+		view := target.machine.View().Claim
+		if s.refusedWhilePaused(w, r, "resume", view) {
+			return nil, false
+		}
+		if target.architect != "" && s.refusedPastThePlacer(w, r, target, view.State, view.SuspendedBy, view.SuspensionHeld, view.SuspensionHeldBy) {
 			return nil, false
 		}
 		return supervise.RequestResume{Claim: target.token, By: target.by}, true
 	})
+}
+
+// suspendedByController is the refusal of the resume of the architect that owns the issue where a
+// suspension the daemon did not place holds the agent (refusedPastThePlacer), 409: the controller's
+// decision stands against the architect as the operator's stands against both.
+const suspendedByController = "SUSPENDED_BY_CONTROLLER"
+
+// architectLifts is whether the resume of the architect that owns the issue lifts a suspension
+// placed by by: one the daemon placed on the issue's claims, the workflow's own suspend, a root's
+// exit or an idle pod's release. The controller's and the operator's decisions, and a suspension
+// whose placer the record does not hold (supervise.SuspendedByUnknown), stand against it.
+func architectLifts(by supervise.SuspendSource) bool {
+	switch by {
+	case supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased:
+		return true
+	}
+	return false
+}
+
+// refusedPastThePlacer answers the resume of the architect that owns the issue (target.architect)
+// where a suspension it does not lift holds the agent, landed or held for its turn, and reports
+// whether it did: 409 SUSPENDED_BY_CONTROLLER, naming the placer, and nothing of the claim changes.
+// The operator's suspension is left to the door's own refusal (SUSPENDED_BY_OPERATOR), which names
+// the operator's resume as what lifts it.
+func (s *server) refusedPastThePlacer(w http.ResponseWriter, r *http.Request, target claimTarget, state supervise.ClaimState,
+	landedBy supervise.SuspendSource, held bool, heldBy supervise.SuspendSource) bool {
+	placer := supervise.SuspendSource("")
+	switch {
+	case held && heldBy != supervise.SuspendedByOperator && !architectLifts(heldBy):
+		placer = heldBy
+	case state == supervise.StateSuspended && landedBy != supervise.SuspendedByOperator && !architectLifts(landedBy):
+		placer = landedBy
+	default:
+		return false
+	}
+	s.writeFailure(w, r, http.StatusConflict, suspendedByController, fmt.Sprintf(
+		"%s is held by a suspension that %s placed, which the architect's resume does not lift, so a resume by %s %s. "+
+			"The architect lifts only a suspension the daemon placed on its issue's agents; ask %s to resume it",
+		target.token, placerName(placer), target.caller(), nothingChanged, placerName(placer)))
+	return true
+}
+
+// placerName is who placed a suspension, in the words a refusal names it by.
+func placerName(by supervise.SuspendSource) string {
+	switch by {
+	case supervise.SuspendedByController:
+		return "the project's controller"
+	case supervise.SuspendedByOperator:
+		return "the operator"
+	case supervise.SuspendedByUnknown, "":
+		return "a placer this daemon's record does not name (a suspension older than that record), whom the operator or the controller stands for"
+	}
+	return fmt.Sprintf("the daemon (%s)", by)
 }
 
 // retryAgent is the agent door's plain `legion claims retry` (retryStart), with no fresh

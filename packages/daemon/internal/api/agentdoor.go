@@ -84,8 +84,9 @@ type ClaimRequest struct {
 // architectOwns is whether the grant of the architect that owns the issue opens the action too,
 // beside the controller's: the resume's alone (agentDoor, podOwner). That architect acts on its
 // own issue's pod itself, and the resume of a role of that issue is how it gets a role to push
-// the work in the pod where none runs, so it resumes the agents of the issue it owns with the
-// controller's reach. ownAct is what the refusal of another issue's architect says an architect
+// the work in the pod where none runs, so it resumes the agents of the issue it owns. It lifts only
+// a suspension the daemon placed (resumeAgent, architectLifts): the controller's and the operator's
+// decisions stand against it. ownAct is what the refusal of another issue's architect says an architect
 // does of its own issue only (ISSUE_NOT_OWNED).
 type agentAction struct {
 	name                 string

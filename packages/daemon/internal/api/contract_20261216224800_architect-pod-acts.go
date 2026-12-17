@@ -15,9 +15,11 @@ package api
 // and for an issue the daemon records nothing of 404 `ISSUE_NOT_FOUND`; a phase worker's grant is
 // refused 403 `CONTROLLER_OR_ARCHITECT_REQUIRED` on the three routes, where each answered 403
 // `CONTROLLER_REQUIRED` before. Each refusal is a Failure and records nothing. The architect's
-// resume has the controller's reach: it lifts every suspension but the operator's, the controller's
-// own included, and the operator's suspension refuses it 409 `SUSPENDED_BY_OPERATOR`, in a sentence
-// that names the architect. The other five actions on an agent still take the controller's grant
+// resume lifts only a suspension the daemon placed on its issue's agents (the workflow's own
+// suspend, a root's exit, an idle pod's release): a suspension the controller placed, or one whose
+// placer the record does not hold, refuses it 409 `SUSPENDED_BY_CONTROLLER`, in a sentence that
+// names the placer, and the operator's refuses it 409 `SUSPENDED_BY_OPERATOR`, in a sentence that
+// names the architect. The other five actions on an agent still take the controller's grant
 // alone, and refuse every other grant 403 `CONTROLLER_REQUIRED`. A round the architect asked for
 // records the reasons `the issue's architect asked for the replacement of this pod`, which its ask
 // to each role states, and keeps its terms at a daemon's boot as a round the controller asked for

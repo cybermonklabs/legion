@@ -1299,8 +1299,9 @@ export function createLegionTool(deps: {
         "Use confirm_pod_release only after a person answers Done in Dispatch on an ask that names the exact pod uid. " +
         "Do not confirm a release on your own judgment. " +
         "Use resume_agent (issue, role) when a notice about the pod tells you that no role of the issue runs in the pod, " +
-        "or when your work needs a suspended agent of the issue. Your resume_agent lifts every suspension but the operator's, " +
-        "the controller's own included, as the controller's does. " +
+        "or when your work needs a suspended agent of the issue. Your resume_agent lifts only a suspension the daemon placed " +
+        "(the workflow's own suspend, a root's exit, an idle pod's release). It is refused for a suspension the controller " +
+        "placed (SUSPENDED_BY_CONTROLLER) or the operator placed (SUSPENDED_BY_OPERATOR); the answer names who placed it and resumes it. " +
         "The sentences on these operations below apply to you too. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
