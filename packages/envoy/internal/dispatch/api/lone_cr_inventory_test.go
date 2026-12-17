@@ -49,7 +49,10 @@ type identifierEntry struct {
 	// AnsweredBy maps a lone-CR form to the entry on the same route whose refusal answers that form
 	// first.
 	AnsweredBy map[string]string `json:"answeredBy"`
-	Ordinary   struct {
+	// Compat is each lone-CR form the route still answers with the refusal it gave before the
+	// lone-CR refusals.
+	Compat   []identifierCompat `json:"compat"`
+	Ordinary struct {
 		Status int `json:"status"`
 	} `json:"ordinary"`
 	Boundary string `json:"boundary"`
@@ -59,6 +62,14 @@ type identifierEntry struct {
 	// Via is, for an entry of row 1 or 2, the shared boundary functions its request passes through
 	// on its branch, in call order; nil where the inventory names none.
 	Via []string `json:"via"`
+}
+
+// identifierCompat is a compatibility form of an entry and what its answer stores: the effects it
+// names, and its key's row where the key keeps the answer (KeyStoresAnswer).
+type identifierCompat struct {
+	Form            string   `json:"form"`
+	Effects         []string `json:"effects"`
+	KeyStoresAnswer bool     `json:"keyStoresAnswer"`
 }
 
 type identifierRoute struct {

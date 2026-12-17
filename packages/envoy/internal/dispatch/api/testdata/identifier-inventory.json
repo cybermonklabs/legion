@@ -102,10 +102,10 @@
         "distinctMountsIncludingHead": 192
       },
       "3": {
-        "refuses": 6,
+        "refuses": 8,
         "compat": 0,
         "reads": 0,
-        "entries": 6,
+        "entries": 8,
         "distinctMountsIncludingHead": 6
       },
       "4": {
@@ -236,14 +236,14 @@
       }
     },
     "totals": {
-      "entries": 906,
-      "refuses": 455,
+      "entries": 908,
+      "refuses": 457,
       "compat": 133,
       "reads": 318,
       "refusesWithoutControl": 12,
       "testHookEntries": 6,
       "headEntries": 159,
-      "warningBuildReads": 836,
+      "warningBuildReads": 838,
       "warningBuildAbsent": 40,
       "warningBuildIgnores": 30,
       "unreachableEntries": 8
@@ -30549,21 +30549,51 @@
         "warningCode": ""
       },
       "noControl": "",
-      "answeredBy": {},
+      "answeredBy": {
+        "only": "r03-put-api-v2-asks-id-followers-session-id-path-session-id-blank"
+      },
       "unreachable": false,
-      "compat": [
-        {
-          "form": "only",
-          "status": 400,
-          "code": "FOLLOWER_INPUT",
-          "effects": [],
-          "keyStoresAnswer": true
-        }
-      ],
+      "compat": [],
       "ordinary": { "status": 200 },
       "boundary": "ask_followers.go followerPathSession",
       "via": [],
       "notes": "The path check runs before the actor; DELETE needs a preexisting member, else 404 is a false control."
+    },
+    {
+      "id": "r03-put-api-v2-asks-id-followers-session-id-path-session-id-blank",
+      "row": 3,
+      "method": "PUT",
+      "pattern": "/api/v2/asks/{id}/followers/{session_id}",
+      "version": 2,
+      "field": "path:session_id",
+      "branch": "blank",
+      "class": "refuses",
+      "code": "FOLLOWER_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "reads",
+      "warningSince": "",
+      "effects": [
+        "ask_followers",
+        "events:ask.follower_added",
+        "events:ask.follower_removed",
+        "request_keys"
+      ],
+      "control": {
+        "form": "only",
+        "forms": ["only"],
+        "warningStatus": 400,
+        "warningCode": "FOLLOWER_INPUT"
+      },
+      "noControl": "W and B warn of the lone CR (warnOfALoneCR, ask_followers.go:131 at 6cece6d2) and then refuse the session_id that trims to nothing 400 FOLLOWER_INPUT, follower session id is required (ask_followers.go:132-136 at 6cece6d2), so neither accepts this form. Each claims the Idempotency-Key before its handler runs and stores that refusal in request_keys, whose path column is the request's decoded path with its lone CR (request_keys.go claimRequestKey). That stored row is the negative control: H refuses the form before the claim (lone_cr_keyed.go loneCRCheckFollowerOrSubscriber) and stores no row.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": { "status": 200 },
+      "boundary": "lone_cr_keyed.go loneCRCheckFollowerOrSubscriber",
+      "via": [],
+      "notes": "Only a request that carries an Idempotency-Key: one without stores nothing and keeps the route's blank-id refusal, 400 FOLLOWER_INPUT follower session id is required (followerPathSession)."
     },
     {
       "id": "r03-delete-api-v2-asks-id-followers-session-id-path-session-id",
@@ -30593,21 +30623,51 @@
         "warningCode": ""
       },
       "noControl": "",
-      "answeredBy": {},
+      "answeredBy": {
+        "only": "r03-delete-api-v2-asks-id-followers-session-id-path-session-id-blank"
+      },
       "unreachable": false,
-      "compat": [
-        {
-          "form": "only",
-          "status": 400,
-          "code": "FOLLOWER_INPUT",
-          "effects": [],
-          "keyStoresAnswer": true
-        }
-      ],
+      "compat": [],
       "ordinary": { "status": 204 },
       "boundary": "ask_followers.go followerPathSession",
       "via": [],
       "notes": "The path check runs before the actor; DELETE needs a preexisting member, else 404 is a false control."
+    },
+    {
+      "id": "r03-delete-api-v2-asks-id-followers-session-id-path-session-id-blank",
+      "row": 3,
+      "method": "DELETE",
+      "pattern": "/api/v2/asks/{id}/followers/{session_id}",
+      "version": 2,
+      "field": "path:session_id",
+      "branch": "blank",
+      "class": "refuses",
+      "code": "FOLLOWER_INPUT",
+      "status": 400,
+      "keyed": true,
+      "testHook": false,
+      "warningBuild": "reads",
+      "warningSince": "",
+      "effects": [
+        "ask_followers",
+        "events:ask.follower_added",
+        "events:ask.follower_removed",
+        "request_keys"
+      ],
+      "control": {
+        "form": "only",
+        "forms": ["only"],
+        "warningStatus": 400,
+        "warningCode": "FOLLOWER_INPUT"
+      },
+      "noControl": "W and B warn of the lone CR (warnOfALoneCR, ask_followers.go:131 at 6cece6d2) and then refuse the session_id that trims to nothing 400 FOLLOWER_INPUT, follower session id is required (ask_followers.go:132-136 at 6cece6d2), so neither accepts this form. Each claims the Idempotency-Key before its handler runs and stores that refusal in request_keys, whose path column is the request's decoded path with its lone CR (request_keys.go claimRequestKey). That stored row is the negative control: H refuses the form before the claim (lone_cr_keyed.go loneCRCheckFollowerOrSubscriber) and stores no row.",
+      "answeredBy": {},
+      "unreachable": false,
+      "compat": [],
+      "ordinary": { "status": 204 },
+      "boundary": "lone_cr_keyed.go loneCRCheckFollowerOrSubscriber",
+      "via": [],
+      "notes": "Only a request that carries an Idempotency-Key: one without stores nothing and keeps the route's blank-id refusal, 400 FOLLOWER_INPUT follower session id is required (followerPathSession). The ordinary form needs a preexisting member, else 404 is a false control."
     },
     {
       "id": "r03-put-api-v1-comments-id-followers-session-id-path-session-id",

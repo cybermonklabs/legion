@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,6 +99,60 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestNoCompatFormStoresItsLoneCR holds each compatibility form of the inventory, a lone-CR form a
+// route still answers with the refusal it gave before, to storing nothing that can hold the lone CR
+// (compatFormsThatStoreTheirLoneCR). A form it names is refused before it stores anything instead,
+// by an entry of its own that answers the form for its old entry (answeredBy).
+func TestNoCompatFormStoresItsLoneCR(t *testing.T) {
+	t.Parallel()
+	if stored := compatFormsThatStoreTheirLoneCR(readIdentifierInventory(t).Entries); len(stored) > 0 {
+		t.Errorf("compat forms whose stored effects can hold their lone CR (%d):\n\t%s", len(stored), strings.Join(stored, "\n\t"))
+	}
+
+	t.Run("only what can hold the value fails", func(t *testing.T) {
+		kept := []identifierCompat{{Form: "only", KeyStoresAnswer: true}}
+		for _, row := range []struct {
+			entry identifierEntry
+			fails bool
+		}{
+			{identifierEntry{ID: "a path value its key keeps", Field: "path:session_id", Compat: kept}, true},
+			{identifierEntry{ID: "a path value its key effect keeps", Field: "path:session_id", Compat: []identifierCompat{{Form: "only", Effects: []string{"request_keys"}}}}, true},
+			{identifierEntry{ID: "a query value its key keeps", Field: "?session", Compat: kept}, false},
+			{identifierEntry{ID: "a body value its key keeps", Field: "actor.id", Compat: kept}, false},
+			{identifierEntry{ID: "a path value no key keeps", Field: "path:session_id", Compat: []identifierCompat{{Form: "only"}}}, false},
+			{identifierEntry{ID: "a body value whose form appends an event", Field: "actor.id", Compat: []identifierCompat{{Form: "only", Effects: []string{"events:ask.follower_added"}}}}, true},
+		} {
+			if got := compatFormsThatStoreTheirLoneCR([]identifierEntry{row.entry}); (len(got) > 0) != row.fails {
+				t.Errorf("%s: named %q, want it named %t", row.entry.ID, got, row.fails)
+			}
+		}
+	})
+}
+
+// compatFormsThatStoreTheirLoneCR names each compat form of entries whose answer stores something
+// that can hold the lone CR it was sent. A key that keeps the answer (keyStoresAnswer, or a
+// request_keys effect) stores its row, whose path is the request's decoded path (claimRequestKey):
+// it holds a path value's lone CR, while the body and the query reach only request_digest, a hash,
+// and the answer, a refusal, shows a lone-CR identifier only in lonecr.Diagnostic's words. Any other
+// effect is a write of the refused request that the inventory does not show leaves the value out.
+func compatFormsThatStoreTheirLoneCR(entries []identifierEntry) []string {
+	var stored []string
+	for _, entry := range entries {
+		for _, compat := range entry.Compat {
+			keyRow := compat.KeyStoresAnswer || slices.Contains(compat.Effects, "request_keys")
+			if keyRow && strings.HasPrefix(entry.Field, "path:") {
+				stored = append(stored, fmt.Sprintf("%s: compat form %q is kept under its key, whose row's path holds the lone CR", entry.named(), compat.Form))
+			}
+			for _, effect := range compat.Effects {
+				if effect != "request_keys" {
+					stored = append(stored, fmt.Sprintf("%s: compat form %q stores %s", entry.named(), compat.Form, effect))
+				}
+			}
+		}
+	}
+	return stored
 }
 
 // loneCRRowSymbols is, by row, each shared entry function of rows 1 and 2 that a reachable refusal

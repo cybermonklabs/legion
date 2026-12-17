@@ -91,7 +91,7 @@ func loneCRActSessionRefusal(field, value, provenSession string) error {
 }
 
 func loneCRFollowerRefusal(sent string) error {
-	if strings.TrimSpace(sent) == "" || !lonecr.HoldsALoneCR(sent) {
+	if !lonecr.HoldsALoneCR(sent) {
 		return nil
 	}
 	return newLoneCRFieldError(apicode.FollowerInput, "session_id")

@@ -125,18 +125,20 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 // followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
 // the route compares with the caller's own session, and the exact key it follows, unfollows or
 // records a comment thread's choice under, in the row and in the event. A blank id is 400
-// FOLLOWER_INPUT. A lone carriage return in the raw path value is refused before trimming.
-// ok is false once it has written the refusal. The ask follower routes of both versions and the
-// comment thread's read it here.
+// FOLLOWER_INPUT, even one blank but for a lone carriage return: a write with no key stores nothing
+// of it, and the keyed layer refuses that value for its lone CR before it stores the path under the
+// key (loneCRCheckFollowerOrSubscriber). Any other lone carriage return in the raw path value is
+// refused before trimming. ok is false once it has written the refusal. The ask follower routes of
+// both versions and the comment thread's read it here.
 func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
 	sent := r.PathValue("session_id")
-	if err := loneCRFollowerRefusal(sent); err != nil {
-		writeAPIError(w, r, err)
-		return "", false
-	}
 	sessionID := strings.TrimSpace(sent)
 	if sessionID == "" {
 		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return "", false
+	}
+	if err := loneCRFollowerRefusal(sent); err != nil {
+		writeAPIError(w, r, err)
 		return "", false
 	}
 	return sessionID, true

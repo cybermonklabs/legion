@@ -174,6 +174,9 @@ func loneCRCheckCorrection(r *http.Request, caller model.Actor, human bool, supp
 
 func loneCRCheckFollowerOrSubscriber(r *http.Request, caller model.Actor, human bool, supplied *model.Actor, sessionID string, checkPath bool) error {
 	if checkPath {
+		// A path blank but for a lone CR is refused here too: followerPathSession answers it as a
+		// blank id only after the key is claimed, and the key's row holds the path as sent
+		// (claimRequestKey).
 		if err := loneCRFollowerRefusal(r.PathValue("session_id")); err != nil {
 			return err
 		}
