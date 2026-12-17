@@ -22,7 +22,8 @@ import (
 
 // Edge is the broker's edge as RegisterEdge mounts it: the listener BROKER_EDGE_LISTEN_ADDR binds,
 // which a caller outside the deployment's private network reaches through a public load balancer,
-// and which serves the device login and nothing else of the broker.
+// and which serves the device login, and the entitlement view's notification receiver where the
+// broker keeps that view, and nothing else of the broker.
 type Edge struct {
 	// URL is BROKER_EDGE_URL, the broker's address as a caller of the edge reaches it: the
 	// audience a login's request object made there names, and the URL every DPoP proof sent
@@ -59,16 +60,20 @@ const edgeLoginKeyPrefix = "edge:"
 
 // edgeRoutes are the rows of routes() the edge mounts, by method and pattern, each with the gate
 // it runs first: the device authorization and the token endpoint, gated on the caller's address,
-// on a form body and on what each refuses at the edge, and the health check, which the load
-// balancer's own probe calls with no address to read and spends nothing.
+// on a form body and on what each refuses at the edge; the health check, which the load
+// balancer's own probe calls with no address to read and spends nothing; and the entitlement
+// view's notification receiver, which Google calls and which refuses every push whose channel
+// token is not the broker's before it reads anything (entitlement.View.Receive).
 var edgeRoutes = map[string]func(Edge, http.ResponseWriter, *http.Request) bool{
-	http.MethodPost + " " + deviceAuthorizationPath: edgeDeviceGate,
-	http.MethodPost + " " + tokenPath:               edgeTokenGate,
-	http.MethodGet + " /healthz":                    nil,
+	http.MethodPost + " " + deviceAuthorizationPath:      edgeDeviceGate,
+	http.MethodPost + " " + tokenPath:                    edgeTokenGate,
+	http.MethodGet + " /healthz":                         nil,
+	http.MethodPost + " " + entitlementNotificationsPath: nil,
 }
 
 // RegisterEdge mounts the broker's edge on mux: of the broker's route table, POST
-// /v1/oauth/device_authorization, POST /v1/oauth/token and GET /healthz, and no other, each
+// /v1/oauth/device_authorization, POST /v1/oauth/token, GET /healthz and, where the broker keeps
+// the entitlement view, POST /v1/entitlement/notifications, and no other, each
 // served by the handler the broker's own address serves it with, on a server of the edge's own.
 // That server's buckets are its own, so a flood at the edge spends nothing a caller of the
 // broker's own address is held to; every bucket keys on the address edgeClientAddress reads, and
@@ -151,7 +156,7 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	for _, route := range routes() {
 		pattern := route.Method + " " + route.Pattern
 		gate, mounted := edgeRoutes[pattern]
-		if !mounted {
+		if !mounted || deps.Entitlement == nil && route.Pattern == entitlementNotificationsPath {
 			continue
 		}
 		next := s.handle(route)

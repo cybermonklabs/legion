@@ -1,9 +1,9 @@
 // Package groups reads the members of the Google groups the broker's policy names, so a member of
 // a group that owns a secret decides its requests, and a group entry in a secret's requesters
-// admits its members' sessions. It reads each group once an hour with the Directory API's
-// members.list, nested members included, with the token of a reader account the deployment names
-// (token.go), and keeps the last good members; a group whose last good read is more than two
-// hours old, or that was never read, admits nobody.
+// admits its members' sessions. It reads each group once an hour (Reader.Every) with the Directory
+// API's members.list, nested members included, with the token of a reader account the deployment
+// names (token.go), and keeps the last good members; a group whose last good read is more than two
+// hours old (Reader.StaleAfter), or that was never read, admits nobody.
 package groups
 
 import (
@@ -25,17 +25,15 @@ import (
 )
 
 const (
-	// ReadEvery is how often Run reads every wanted group.
+	// ReadEvery is how often Run reads every wanted group, for a Reader whose Every is zero.
 	ReadEvery = time.Hour
 	// StaleAfter is how old a group's last good read may be and the group still admit its
-	// members: two hourly reads, so one failed read keeps the members and the second admits
-	// nobody.
+	// members, for a Reader whose StaleAfter is zero: two hourly reads, so one failed read keeps
+	// the members and the second admits nobody.
 	StaleAfter = 2 * time.Hour
 	// ReadMessage is the log line each group's read writes, with the group, the members the
 	// reader holds for it after the read, and the result: ok, or what refused the read.
 	ReadMessage = "group members read"
-	// Scope is the one scope of the directory token: it reads a group's members and nothing else.
-	Scope = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
 )
 
 // googleDirectoryURL is Google's Directory API, the base URL a Reader reads when BaseURL is empty.
@@ -53,14 +51,19 @@ const readTimeout = time.Minute
 // BaseURL is the Directory API's (BROKER_DIRECTORY_URL), Google's when empty; HTTP its client,
 // http.DefaultClient when nil, which follows no redirect; Source the directory token
 // (NewTokenSource); Now the clock that dates each read, time.Now when nil; Log where each read's
-// line goes, slog.Default() when nil. Start gives it the broker's serving context. Every method may
-// be called from any goroutine.
+// line goes, slog.Default() when nil. Every is how often Run reads every wanted group and
+// StaleAfter how old a group's last good read may be and the group still admit its members,
+// ReadEvery and StaleAfter when zero: a reader that answers membership at most ten minutes old sets
+// both. Each field is set before Start, which gives it the broker's serving context. Every method
+// may be called from any goroutine.
 type Reader struct {
-	BaseURL string
-	HTTP    *http.Client
-	Source  oauth2.TokenSource
-	Now     func() time.Time
-	Log     *slog.Logger
+	BaseURL    string
+	HTTP       *http.Client
+	Source     oauth2.TokenSource
+	Now        func() time.Time
+	Log        *slog.Logger
+	Every      time.Duration
+	StaleAfter time.Duration
 
 	mu sync.Mutex
 	// ctx is the serving context Start was given, which every read Want starts runs on, and nil
@@ -73,8 +76,8 @@ type Reader struct {
 	// WaitReads waits on the idle of the moment it looks, and no Add ever meets a Wait.
 	running int
 	idle    chan struct{}
-	// every and readTimeout are ReadEvery and readTimeout unless a test sets them.
-	every, readTimeout time.Duration
+	// readTimeout bounds one group's read: the package's readTimeout unless a test sets it.
+	readTimeout time.Duration
 }
 
 // group is one wanted group: the members its last good read kept, when that read was, and
@@ -170,10 +173,10 @@ func (r *Reader) ReadAll(ctx context.Context) {
 	}
 }
 
-// Run calls ReadAll every ReadEvery until ctx ends. A group's first read is Want's, so Run reads
-// nothing when it starts.
+// Run calls ReadAll at every tick of Every until ctx ends. A group's first read is Want's, so Run
+// reads nothing when it starts.
 func (r *Reader) Run(ctx context.Context) {
-	ticker := time.NewTicker(cmp.Or(r.every, ReadEvery))
+	ticker := time.NewTicker(cmp.Or(r.Every, ReadEvery))
 	defer ticker.Stop()
 	for {
 		select {
@@ -186,10 +189,10 @@ func (r *Reader) Run(ctx context.Context) {
 }
 
 // Membership answers, from one look at group under the reader's lock, whether its last good read
-// listed login, whatever that read's age, and whether that read is fresh: StaleAfter old or newer.
-// A group no load names, or never read, answers false and false. The two answers come from one
-// look so a read landing between two calls cannot pair one read's members with another's age.
-// Both logins are compared as record.CanonicalLogin forms.
+// listed login, whatever that read's age, and whether that read is fresh: the reader's StaleAfter
+// old or newer. A group no load names, or never read, answers false and false. The two answers
+// come from one look so a read landing between two calls cannot pair one read's members with
+// another's age. Both logins are compared as record.CanonicalLogin forms.
 func (r *Reader) Membership(group, login string) (listed, fresh bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -223,9 +226,9 @@ func (r *Reader) groupsListing(login string, freshOnly bool) []string {
 	return names
 }
 
-// fresh reports whether g's last good read is StaleAfter old or newer; r.mu is held.
+// fresh reports whether g's last good read is the reader's StaleAfter old or newer; r.mu is held.
 func (r *Reader) fresh(g *group) bool {
-	return !g.readAt.IsZero() && !r.now().After(g.readAt.Add(StaleAfter))
+	return !g.readAt.IsZero() && !r.now().After(g.readAt.Add(cmp.Or(r.StaleAfter, StaleAfter)))
 }
 
 func (r *Reader) now() time.Time {

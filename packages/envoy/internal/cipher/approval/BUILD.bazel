@@ -70,6 +70,7 @@ go_test(
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/hold/holdtest",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauthstore",

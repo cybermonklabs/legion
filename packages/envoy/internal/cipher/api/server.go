@@ -161,10 +161,11 @@ type Deps struct {
 	// Its routes, every one under /approve and /signin/, are mounted only when it is set, so a
 	// broker that signs nobody in, and a test rig that wires no page, answer each of them 404.
 	Approval *approval.Page
-	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide), which cmd/cipherd builds where BROKER_PROJECT_ACCESS_URL is set, on
-	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
-	// holds nobody.
+	// Hold is the check of a person at each use (hold.Gate.Decide): whether the entitlement view
+	// entitles them, where cmd/cipherd keeps one (BROKER_ENTITLEMENT_GROUPS), and then whether
+	// Dispatch holds their credentials until they sign in again, where BROKER_PROJECT_ACCESS_URL is
+	// set, on the Dispatch client the token exchange asks. Nil is a broker with neither, which
+	// refuses nobody.
 	Hold *hold.Gate
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
@@ -202,6 +203,16 @@ type Deps struct {
 	// entry lists and no others, and refuses every other account. cmd/cipherd reads them whether or
 	// not it runs the NATS auth service. Nil lists none, where that route answers no caller.
 	EdgeListeners []EdgeListener
+	// Entitlement is the broker's entitlement view (entitlement.View), which cmd/cipherd builds
+	// where BROKER_ENTITLEMENT_GROUPS is set: GET /v1/entitlement and POST
+	// /v1/entitlement/notifications are mounted only when it is set.
+	Entitlement EntitlementView
+	// Membership answers POST /v1/entitlement/membership from the group reader cmd/cipherd builds
+	// for the groups BROKER_ENTITLEMENT_CALLERS lists; the route is mounted only when it is set.
+	Membership MembershipReader
+	// EntitlementCallers is BROKER_ENTITLEMENT_CALLERS, keyed by account: the callers of the two
+	// entitlement routes a caller token authenticates, each with what its entry lets it read.
+	EntitlementCallers map[identity.Account]EntitlementCaller
 	// ProjectRepositories reads Dispatch's answer for GET /v1/project-repositories, fresh on
 	// every call (projectrepos.Client, at BROKER_PROJECT_ACCESS_URL with the account token
 	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
@@ -372,6 +383,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
+		if deps.Entitlement == nil && (route.Pattern == entitlementListPath || route.Pattern == entitlementNotificationsPath) ||
+			deps.Membership == nil && route.Pattern == entitlementMembershipPath {
+			continue
+		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
 	}
 }
@@ -470,6 +485,11 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
+	case authEntitlement:
+		if s.refuseAccountAddress(w, r) {
+			return caller{}, false
+		}
+		return s.entitlementCaller(w, r)
 	case authEdgeListener:
 		if s.refuseAccountAddress(w, r) {
 			return caller{}, false
@@ -525,6 +545,8 @@ func (c caller) answerCaller(route routeHandler) (class, id string) {
 		return answer.CallerService, "operator@" + c.operator
 	case authEdgeListener:
 		return answer.CallerEdgeListener, c.edge.Account.Address
+	case authEntitlement:
+		return answer.CallerAccount, c.entitlement.Name
 	case authSignIn:
 		if c.signIn.Login == "" {
 			return answer.CallerUnauthenticated, ""
@@ -648,15 +670,18 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 	return s.refuseHeld(w, r, operator)
 }
 
-// refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
-// session's enrollment or a machine login's credential names, and writes the refusal when it does
-// or cannot tell, reporting whether it refused, by the gate's Verdict: 403 MEMBERSHIP_HELD naming
-// the person in the gate's words for hold.Held, and 503 HOLD_UNCHECKABLE, saying why in fixed
-// words, for every kind that decides nothing, a held answer the gate could not keep among them
-// (hold.Verdict.Words). The gate's own error goes to the log alone. No person (an unmapped pod's
-// enrollment, a service's login) is asked nothing, and neither is anyone on a broker with no
-// gate. The codes are written here, not taken from hold.Verdict.Refusal, because broker-refgen
-// reads each refusal's code from writeError's own argument.
+// refuseHeld asks the hold gate (Deps.Hold) whether person, the operator a session's enrollment or
+// a machine login's credential names, may be served, and writes the refusal when they may not or
+// the gate cannot tell, reporting whether it refused, by the gate's Verdict and in its words
+// (hold.Verdict.Refusal): 403 MEMBERSHIP_HELD for hold.Held; 403 NOT_ENTITLED for a person the
+// entitlement view does not entitle, logged at INFO; 503 ENTITLEMENT_UNCHECKABLE, with the view's
+// reason, for one it cannot tell of; and 503 HOLD_UNCHECKABLE, saying why in fixed words, for
+// every other kind that decides nothing, a held answer the gate could not keep among them. A check
+// that decides nothing logs the gate's own error at ERROR, and no answer carries it. No person (an
+// unmapped pod's enrollment, a service's login) is asked nothing, and neither is anyone on a broker
+// with no gate. Each refusal is written with its status and code spelled here, the ones
+// hold.Verdict.Refusal answers, rather than taken from it, because broker-refgen reads each
+// refusal's status and code from writeError's own arguments.
 func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person string) bool {
 	if person == "" {
 		return false
@@ -666,6 +691,12 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 		return false
 	case hold.Held:
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
+	case hold.NotEntitled:
+		slog.Info("broker: a person is not entitled, so their credential is refused", "person", person)
+		writeError(w, http.StatusForbidden, "NOT_ENTITLED", v.Words())
+	case hold.EntitlementUnknown:
+		slog.Error("broker: whether a person is entitled cannot be read, so their credential is refused", "person", person, "error", v.Err)
+		writeError(w, http.StatusServiceUnavailable, "ENTITLEMENT_UNCHECKABLE", v.Words())
 	default:
 		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())

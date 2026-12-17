@@ -101,6 +101,7 @@ go_test(
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/hold/holdtest",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",

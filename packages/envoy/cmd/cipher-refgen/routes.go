@@ -160,6 +160,7 @@ var credentialLabels = map[string]string{
 	"accountAuth":      "Caller ServiceAccount token",
 	"serviceAuth":      "Service login ServiceAccount token",
 	"edgeListenerAuth": "Edge listener identity token",
+	"entitlementAuth":  "Entitlement caller identity token",
 	"signInAuth":       "Broker sign-in session",
 	"operatorAuth":     "NATS writer hold operator's platform token",
 }

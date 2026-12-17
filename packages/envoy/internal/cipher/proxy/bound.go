@@ -1084,14 +1084,16 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // says nothing about the grant, and a database failover must cut no WebSocket and no stream the
 // airlock carries.
 //
-// The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
+// The hold is read as a request reads it (holdRefusal) but for three things: any answer that holds
 // the person ends the call, a held answer the broker could not keep among them (hold.HeldUnkept),
-// since that answer still says Dispatch holds them; and of the checks that decide nothing, one
-// whose person's last not-held answer has passed its deadline (hold.DeadlinePassed) ends the call
-// too, 503 HOLD_UNCHECKABLE in fixed words, since that deadline is the bound the broker serves the
-// person to and a call opened before it must not outlive it. Every other check that decides
-// nothing - Dispatch refusing the broker's own account, an answer the broker can neither ask for
-// nor read - leaves the call to the reads after it, logged, as a read that failed does.
+// since that answer still says Dispatch holds them; a person the entitlement view does not entitle
+// (hold.NotEntitled) ends it, 403 NOT_ENTITLED in the gate's words; and of the checks that decide
+// nothing, one whose person's last not-held answer has passed its deadline (hold.DeadlinePassed)
+// ends the call too, 503 HOLD_UNCHECKABLE in fixed words, since that deadline is the bound the
+// broker serves the person to and a call opened before it must not outlive it. Every other check
+// that decides nothing - Dispatch refusing the broker's own account, an answer the broker can
+// neither ask for nor read, a person the entitlement view cannot tell of - leaves the call to the
+// reads after it, logged, as a read that failed does.
 // The hold is asked whatever the connection read answers: of the operator that read names, and,
 // when the read fails with no refusal of the grant, of the operator the call was admitted under
 // (connInfo.grant). A read that fails so is the requests package's project check that cannot ask
@@ -1141,7 +1143,8 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 
 // carryHold is carryRefusal's hold of operator, the person a carried call's grant acts for, by the
 // gate's Verdict: nil for no person (an unmapped pod's grant, a service's) and while the gate
-// serves them, else the cut a held answer or a passed deadline makes, as carryRefusal says.
+// serves them, else the cut a held answer, a person the entitlement view does not entitle or a
+// passed deadline makes, as carryRefusal says.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
@@ -1151,10 +1154,15 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 		return nil
 	case hold.Held, hold.HeldUnkept:
 		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
+	case hold.NotEntitled:
+		status, code, words := v.Refusal()
+		return &cutCall{status, code, words}
 	case hold.DeadlinePassed:
 		s.logHoldUnread(ctx, operator, v.Err)
 		status, code, words := v.Refusal()
 		return &cutCall{status, code, words}
+	case hold.EntitlementUnknown:
+		s.log.Error(entitlementUnreadable, "person", operator, "error", v.Err)
 	default:
 		// Every other check that decides nothing — Dispatch refusing the broker's own account
 		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)

@@ -827,12 +827,13 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	redirect(w, http.StatusSeeOther, to)
 }
 
-// refuseHeld asks the hold gate whether Dispatch holds login, the signed-in approver, and answers
-// the page's refusal when it does or cannot tell, reporting whether it refused, by the gate's
-// Verdict and in its words (hold.Verdict.Refusal): 403 for hold.Held, and 503 for every kind that
-// decides nothing, a held answer the gate could not keep among them, saying why in fixed words and
-// logging the gate's own error, which can carry the database's user, name and address, alone. A
-// broker with no gate holds nobody.
+// refuseHeld asks the hold gate whether login, the signed-in approver, may decide, and answers the
+// page's refusal when they may not or the gate cannot tell, reporting whether it refused, by the
+// gate's Verdict and in its words (hold.Verdict.Refusal): 403 for hold.Held, and for a person the
+// entitlement view does not entitle (hold.NotEntitled); and 503 for every kind that decides
+// nothing, a held answer the gate could not keep and a person the view cannot tell of among them,
+// saying why in fixed words and logging the gate's own error, which can carry the database's user,
+// name and address, alone. A broker with no gate holds nobody.
 func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) bool {
 	v := p.cfg.Hold.Decide(r.Context(), login)
 	status, code, words := v.Refusal()
@@ -841,6 +842,11 @@ func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) 
 		return false
 	case hold.Held:
 		writeMessage(w, status, code, say("Held", words+".", "Nothing was decided."))
+	case hold.NotEntitled:
+		writeMessage(w, status, code, say("Not entitled", words+".", "Nothing was decided."))
+	case hold.EntitlementUnknown:
+		slog.Error("approval page: whether the approver is entitled cannot be read, so nothing was decided", "login", login, "error", v.Err)
+		writeMessage(w, status, code, say("Unavailable", strings.ToUpper(words[:1])+words[1:]+".", "Nothing was decided. Try again shortly."))
 	default:
 		slog.Error("approval page: whether Dispatch holds the approver cannot be read, so nothing was decided", "login", login, "error", v.Err)
 		writeMessage(w, status, code, say("Unavailable", strings.ToUpper(words[:1])+words[1:]+".", "Nothing was decided. Try again shortly."))

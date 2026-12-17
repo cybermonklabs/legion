@@ -55,8 +55,9 @@ import (
 // person: still active, since a hold revokes nothing, and refused by the resource server after its
 // own checks. A person the gate serves until a deadline is answered with that deadline
 // (not_held_until, Unix seconds rounded down), past which the resource server keeps no such answer,
-// and one whose deadline has passed is answered with a not_held_until every clock is past. Any other
-// case the gate cannot tell is *HoldUncheckableError, never an answer.
+// and one whose deadline has passed is answered with a not_held_until every clock is past. A person
+// the broker's entitlement view does not entitle is answered not active, as a token the broker does
+// not honour. Any other case the gate cannot tell is *HoldUncheckableError, never an answer.
 //
 // A token narrowed to reading is answered with its narrowed project scope, its scope (read, or
 // read person) and its cut (AsOf), and its end is decided again at every introspection: the store
@@ -206,13 +207,15 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 // HoldAnswer is answer with v, the hold gate's verdict on the person it names, mapped onto it as
 // the broker's introspection answers: Held set for hold.Held; for hold.Served, NotHeldUntil set to
 // the deadline the gate serves the person until, in Unix seconds rounded down so no reader keeps
-// the answer later than the gate serves it; and for hold.DeadlinePassed, active and not held with
+// the answer later than the gate serves it; for hold.DeadlinePassed, active and not held with
 // NotHeldUntil oauthwire.NotHeldUntilPassed, so every reader refuses the token as a deadline
 // passed, as it refuses one whose kept answer lapsed: the Envoy listener 503 BROKER_UNAVAILABLE
 // with Retry-After: 60, and the NATS auth service under deadline_passed (Dispatch reads neither
-// field yet). Every other kind decides nothing, a held answer the gate could not keep among them,
-// and is *HoldUncheckableError, with no answer. It is exported for the NATS auth service's tests,
-// which introspect sessions no broker store holds.
+// field yet); and for hold.NotEntitled, RFC 7662's {"active":false} and nothing else, the answer
+// of a token the broker does not honour, which every reader refuses. Every other kind decides
+// nothing, a held answer the gate could not keep and a person the entitlement view cannot tell of
+// among them, and is *HoldUncheckableError, with no answer. It is exported for the NATS auth
+// service's tests, which introspect sessions no broker store holds.
 func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {
 	switch v.Kind {
 	case hold.Served:
@@ -223,15 +226,18 @@ func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Intro
 		answer.Held = true
 	case hold.DeadlinePassed:
 		answer.NotHeldUntil = oauthwire.NotHeldUntilPassed
+	case hold.NotEntitled:
+		return oauthwire.Introspection{}, nil
 	default:
 		return oauthwire.Introspection{}, &HoldUncheckableError{Verdict: v}
 	}
 	return answer, nil
 }
 
-// HoldUncheckableError is Introspect's failure when the hold gate cannot tell whether Dispatch
-// holds the person a live token names (Verdict). Its text is the one the introspection route
-// answers 503 HOLD_UNCHECKABLE with, naming the person and why in fixed words
+// HoldUncheckableError is Introspect's failure when the hold gate cannot tell whether a live
+// token's person may be served (Verdict): whether Dispatch holds them, or whether the entitlement
+// view entitles them. Its text is the one the introspection route answers 503 with, under the
+// verdict's own code (hold.Verdict.Refusal), naming the person and why in fixed words
 // (hold.Verdict.Words); it wraps the gate's own error, which is for the log alone.
 type HoldUncheckableError struct {
 	Verdict hold.Verdict

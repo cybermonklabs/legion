@@ -196,9 +196,10 @@ type ExchangeConfig struct {
 	// trade that names one, since nothing could say the person may see it; an entry's token it
 	// mints as before, the operator's own setting having chosen its project.
 	Projects projectaccess.Access
-	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
-	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
+	// Hold is the check of a person at each use (hold.Gate.Decide): whether the entitlement view
+	// entitles them, and whether Dispatch holds their credentials until they sign in again, on the
+	// Dispatch client Projects is, so the two share one cache of person answers. Nil is a broker
+	// with neither, which refuses nobody.
 	Hold *hold.Gate
 	// Clock is the clock the exchange reads the moment its project check returned, the moment a
 	// lifetime its decision held a token to counts from (StartAccessLifetime). Nil is the real
@@ -1392,10 +1393,12 @@ func personOf(session *oauthstore.ExchangeSession) string {
 // heldRefusal is the token endpoint's answer for a credential of person, whose hold the gate
 // (ExchangeConfig.Hold) is asked here and the caller applies once the credential's own checks have
 // passed, by the gate's Verdict: nil for a person the gate serves, for no person and on a broker
-// with no gate; membership_held, naming the person in the gate's words, for hold.Held; and for
-// every kind that decides nothing, a held answer the gate could not keep among them, server_error
-// saying why in fixed words (hold.Verdict.Words), or refusedByDispatch when Dispatch refused the
-// broker's own account. The gate's own error goes to the log alone.
+// with no gate; membership_held, naming the person in the gate's words, for hold.Held; RFC 6749's
+// access_denied, in the gate's words, for a person the entitlement view does not entitle, and
+// temporarily_unavailable, with the view's reason, for one it cannot tell of; and for every other
+// kind that decides nothing, a held answer the gate could not keep among them, server_error saying
+// why in fixed words (hold.Verdict.Words), or refusedByDispatch when Dispatch refused the broker's
+// own account. The gate's own error goes to the log alone.
 func (p *Provider) heldRefusal(ctx context.Context, person string) error {
 	if person == "" {
 		return nil
@@ -1408,6 +1411,20 @@ func (p *Provider) heldRefusal(ctx context.Context, person string) error {
 			ErrorField:       oauthwire.MembershipHeld,
 			DescriptionField: v.Words(),
 			CodeField:        http.StatusBadRequest,
+		}).WithWrap(v.Err).WithDebugError(v.Err)
+	case hold.NotEntitled:
+		// The gate's words alone, as membership_held's, so a client prints why with no library
+		// sentence before it.
+		return (&oauth2.RFC6749Error{
+			ErrorField:       "access_denied",
+			DescriptionField: v.Words(),
+			CodeField:        http.StatusForbidden,
+		}).WithWrap(v.Err).WithDebugError(v.Err)
+	case hold.EntitlementUnknown:
+		return (&oauth2.RFC6749Error{
+			ErrorField:       "temporarily_unavailable",
+			DescriptionField: v.Words(),
+			CodeField:        http.StatusServiceUnavailable,
 		}).WithWrap(v.Err).WithDebugError(v.Err)
 	case hold.BrokerRefused:
 		return refusedByDispatch(v.Err)

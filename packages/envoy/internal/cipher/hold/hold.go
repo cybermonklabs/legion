@@ -1,6 +1,9 @@
-// Package hold is the broker's one check of whether Dispatch holds a person's credentials until
-// they sign in again: Gate.Decide, which each point that serves a person's credential asks, and
-// whose Verdict it switches on. It asks Dispatch's person route through
+// Package hold is the broker's one check of whether a person's credentials may be served: whether
+// the broker's entitlement view (internal/cipher/entitlement) entitles them, and whether Dispatch
+// holds them until they sign in again. Gate.Decide is what each point that serves a person's
+// credential asks, and its Verdict is what that point switches on. The view answers in memory and
+// is asked first, so a person it refuses or cannot tell of is refused without Dispatch being asked.
+// The gate asks Dispatch's person route through
 // internal/cipher/projectaccess, whose client keeps every answer it fetches in person_standing
 // (internal/cipher/store, projectaccess.Client.Keep), so that while Dispatch cannot be asked the
 // gate answers from the last answer Dispatch gave (projectaccess.Client.KeptHold): a person last
@@ -25,6 +28,7 @@
 package hold
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,11 +37,29 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/entitlement"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+// errNotEntitled is a person the entitlement view refuses (entitlement.NotEntitled).
+var errNotEntitled = errors.New("hold: the person is not entitled")
+
+// entitlementUnknown is a person the entitlement view cannot tell of (entitlement.Unknown), with
+// the view's reason, fixed words that decode hands a refused caller.
+type entitlementUnknown struct{ person, reason string }
+
+func (e *entitlementUnknown) Error() string {
+	return "hold: whether " + e.person + " is entitled cannot be read: " + e.reason
+}
+
+// EntitlementView is the broker's view of who is entitled (entitlement.View): Check answers in
+// memory, with no I/O, of a person as record.CanonicalLogin spells them.
+type EntitlementView interface {
+	Check(person string) entitlement.Verdict
+}
 
 // errHeld is a person whose credentials Dispatch holds until they sign in again.
 var errHeld = errors.New("hold: Dispatch holds this person's credentials until they sign in again")
@@ -90,11 +112,14 @@ const maxRemembered = 4096
 
 // Config is what a Gate is built from.
 type Config struct {
+	// Entitlement is the broker's entitlement view, which the gate asks of every person before
+	// Dispatch; nil is no view.
+	Entitlement EntitlementView
 	// Access asks Dispatch's person route (BROKER_PROJECT_ACCESS_URL): the client the token
 	// exchange asks too, so the two share one cache of person answers and one call per person.
 	// It keeps each answer it fetches (projectaccess.Client.Keep), which the gate answers from
 	// while Dispatch cannot be asked; a client that keeps nothing holds every such check
-	// uncheckable.
+	// uncheckable. Nil is no Dispatch to ask, whose part of the check serves everyone.
 	Access *projectaccess.Client
 	// Log is where the gate's WARN and ERROR lines go; nil is slog.Default().
 	Log *slog.Logger
@@ -120,12 +145,14 @@ type Config struct {
 	RequireDeadline bool
 }
 
-// Gate is the check. A nil *Gate is a broker with no Dispatch to ask, and holds nobody.
+// Gate is the check. A nil *Gate is a broker with neither an entitlement view nor Dispatch to ask,
+// and holds nobody.
 type Gate struct {
-	access    *projectaccess.Client
-	log       *slog.Logger
-	unchecked *metrics.Counter
-	now       func() time.Time
+	entitlement EntitlementView
+	access      *projectaccess.Client
+	log         *slog.Logger
+	unchecked   *metrics.Counter
+	now         func() time.Time
 	// clock is Config.Clock, clock.Real() when that is nil.
 	clock clock.Clock
 	// requireDeadline is Config.RequireDeadline.
@@ -143,7 +170,7 @@ type Gate struct {
 // New builds the gate.
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline,
+		entitlement: cfg.Entitlement, access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {
@@ -162,13 +189,19 @@ func New(cfg Config) *Gate {
 	return g
 }
 
-// checkUntil is the check Decide reads (decode): errHeld for a held person and errUncheckable when
-// it cannot decide, each wrapped with the person, and nil for everyone else, with beside a person
-// it serves the deadline of the not-held answer it served them on (not_held_until), which
-// introspection carries: the zero time for an answer naming none, as every answer outside IAP, and
-// for a person served with no answer kept. A held answer its client cannot keep is
-// errors.Join(errUncheckable, errHeld), and a passed deadline errUncheckable and
-// errDeadlinePassed. An empty person is an error. A nil *Gate answers nil.
+// checkUntil is the check Decide reads (decode): errNotEntitled for a person the entitlement view
+// refuses and *entitlementUnknown for one it cannot tell of, then errHeld for a held person and
+// errUncheckable when it cannot decide, each wrapped with the person, and nil for everyone else,
+// with beside a person it serves the deadline of the not-held answer it served them on
+// (not_held_until), which introspection carries: the zero time for an answer naming none, as every
+// answer outside IAP, for a person served with no answer kept, and for every person on a gate with
+// no Dispatch to ask. A held answer its client cannot keep is errors.Join(errUncheckable, errHeld),
+// and a passed deadline errUncheckable and errDeadlinePassed. An empty person is an error. A nil
+// *Gate answers nil.
+//
+// The view is asked first, with no I/O, and every Kind but entitlement.Entitled and
+// entitlement.NotEntitled refuses as one it cannot tell of. Dispatch is asked only of a person the
+// view entitles, and a gate with no Access serves every such person.
 //
 // It asks Dispatch about person as record.CanonicalLogin spells them, bounded by askTimeout and,
 // for a caller with a deadline, by that deadline less readReserve, and answers from Dispatch's
@@ -199,6 +232,18 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 	person = record.CanonicalLogin(person)
 	if person == "" {
 		return time.Time{}, errors.New("hold: a person's hold is checked, and none was named")
+	}
+	if g.entitlement != nil {
+		switch v := g.entitlement.Check(person); v.Kind {
+		case entitlement.Entitled:
+		case entitlement.NotEntitled:
+			return time.Time{}, fmt.Errorf("%w: %s", errNotEntitled, person)
+		default:
+			return time.Time{}, &entitlementUnknown{person: person, reason: cmp.Or(v.Reason, kindWords(EntitlementUnknown))}
+		}
+	}
+	if g.access == nil {
+		return time.Time{}, nil
 	}
 	bound := askTimeout
 	if deadline, ok := ctx.Deadline(); ok {

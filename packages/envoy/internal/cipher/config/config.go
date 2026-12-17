@@ -699,22 +699,61 @@ type Config struct {
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
 	// ends in. Unset, it is Google's own, https://admin.googleapis.com; a test sets it to its
-	// stand-in. The broker calls it only when a served secret names a group, as its owner or in
-	// its requesters, and only its members.list, with the token of the reader account
-	// BROKER_DIRECTORY_ACCOUNT names.
+	// stand-in. The broker calls it when a served secret names a group, as its owner or in its
+	// requesters, when a caller asks about a group's membership, and for the entitlement view:
+	// members.list, users.get of a roster member's end attribute, and the Reports API's watch
+	// and channel stop, which Google serves at the same address, each with the token of the
+	// reader account BROKER_DIRECTORY_ACCOUNT names.
 	DirectoryURL string
 	// BROKER_DIRECTORY_ACCOUNT: the reader account, the one Google service account whose token the
-	// broker reads group members with (internal/cipher/groups): a user-managed account, by its
-	// email, that holds Workspace's Groups Reader role and no other, and on which the broker's own
-	// credential holds roles/iam.serviceAccountTokenCreator. The broker mints its access token at
-	// IAM Service Account Credentials' generateAccessToken with the one scope
-	// admin.directory.group.member.readonly, spending its own credential, and sends that token to
-	// the Directory API alone: the Admin SDK refuses a pod's own metadata-server token. Unset, the
-	// broker reads no group, and every group a secret names admits nobody. Load refuses an address
-	// that is no user-managed service account's, a Google-managed service agent, and an account
-	// BROKER_SERVICE_ACCOUNT_SECRETS binds to a secret, since a grant of that secret would release
-	// the token the group read uses.
+	// broker reads Workspace groups with (internal/cipher/groups): a user-managed account, by its
+	// email, on which the broker's own credential holds roles/iam.serviceAccountTokenCreator. The
+	// broker mints its access token at IAM Service Account Credentials' generateAccessToken with
+	// four read-only scopes, admin.directory.group.member.readonly, admin.reports.audit.readonly,
+	// cloud-identity.groups.readonly and admin.directory.user.readonly, spending its own
+	// credential, and sends that token to Google's Workspace APIs alone: the Admin SDK refuses a
+	// pod's own metadata-server token. The account holds Workspace's Groups Reader role, and,
+	// for the entitlement view (BROKER_ENTITLEMENT_GROUPS), the Workspace admin privileges the
+	// other three reads need. Unset, the broker reads no group, and every group a secret names
+	// admits nobody. Load refuses an address that is no user-managed service account's, a
+	// Google-managed service agent, and an account BROKER_SERVICE_ACCOUNT_SECRETS binds to a
+	// secret, since a grant of that secret would release the token the group read uses.
 	DirectoryAccount string
+	// BROKER_ENTITLEMENT_GROUPS: the roster groups of the entitlement view
+	// (internal/cipher/entitlement), whitespace-separated <group address>[=<schema>.<field>]
+	// entries, each address in lowercase. A person, of the Workspace or outside it, is entitled
+	// while one of these groups lists them as a direct member, until that membership's expiry; for
+	// an entry naming a Directory custom attribute, a member whose membership names no expiry ends
+	// at the date that attribute holds. A Google service account is no person and is not judged.
+	// Every point that serves a person's credential refuses a person the view does not entitle,
+	// and every person while the view cannot tell. Set, it needs BROKER_DIRECTORY_ACCOUNT,
+	// BROKER_ENTITLEMENT_RECEIVER_URL and BROKER_ENTITLEMENT_CHANNEL_TOKEN_FILE. Unset, the broker
+	// keeps no view and judges no person by a roster.
+	EntitlementGroups []EntitlementGroup
+	// BROKER_ENTITLEMENT_RECEIVER_URL: the address Google pushes the Reports API's notifications
+	// to, which the broker gives each channel it opens: an absolute https URL whose path is
+	// /v1/entitlement/notifications, the route the broker serves on its own address and on its
+	// edge, so the address must reach one of them from the internet. Needed by, and refused
+	// without, BROKER_ENTITLEMENT_GROUPS.
+	EntitlementReceiverURL string
+	// BROKER_ENTITLEMENT_CHANNEL_TOKEN_FILE: the file holding the token the broker gives each
+	// notification channel and Google echoes on each notification, which the receiver requires,
+	// read once at start. Needed by, and refused without, BROKER_ENTITLEMENT_GROUPS.
+	EntitlementChannelTokenFile string
+	// BROKER_CLOUD_IDENTITY_URL: the base URL of the Cloud Identity API the entitlement view reads
+	// each roster group's direct memberships and their expiry at, an absolute https URL, or http
+	// to a loopback host for a run on one machine, read without the slashes it ends in. Unset, it
+	// is Google's own, https://cloudidentity.googleapis.com; a test sets it to its stand-in.
+	// Refused without BROKER_ENTITLEMENT_GROUPS.
+	CloudIdentityURL string
+	// BROKER_ENTITLEMENT_CALLERS: the services that read the entitlement view, whitespace-separated
+	// <name>=<rights>=<account>[=<issuer names>] entries. The name is what the broker logs for the
+	// caller; the rights are a comma-separated list of roster, the whole list of entitled people
+	// (GET /v1/entitlement), and group addresses, each a group whose membership the caller may ask
+	// about (POST /v1/entitlement/membership); the account and its issuer names are written as a
+	// BROKER_API_ACCOUNTS entry writes them, and the caller presents its identity token as such a
+	// caller does. Keyed by account. Unset, no caller reaches those routes.
+	EntitlementCallers map[identity.Account]api.EntitlementCaller
 	// BROKER_SERVICES: the registered services, whitespace-separated name=<service account>
 	// entries, such as legion-daemon=system:serviceaccount:legion:legion-worker. A name (lowercase
 	// letters, digits and hyphens, at most 64, not shared) is what a secret's owner tag may name; the
@@ -1971,6 +2010,9 @@ func mappedAccountRefusal(cfg *Config) error {
 		if caller, calls := cfg.APIAccounts[podAccount]; calls {
 			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_API_ACCOUNTS names it as the caller %q; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of %s", setting, account, person, caller.Name, setting)
 		}
+		if caller, calls := cfg.EntitlementCallers[podAccount]; calls {
+			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_ENTITLEMENT_CALLERS names it as the caller %q; that caller reads who is entitled and whose membership a group holds, which a person's pod reads only through its person's own access, so take the account out of BROKER_ENTITLEMENT_CALLERS or out of %s", setting, account, person, caller.Name, setting)
+		}
 		if entries, names := natsEntries[podAccount]; names {
 			named := "the BROKER_NATS_SERVICES entry " + entries[0] + " names it; the person's pod would be answered as that service"
 			if last := len(entries) - 1; last > 0 {
@@ -3213,6 +3255,22 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	// The entitlement view's callers present the identity token a BROKER_API_ACCOUNTS caller
+	// does, so each kind of entry needs that kind's issuer, and counts as that kind's caller.
+	entitlementCallers, err := parseEntitlementCallers(getenv("BROKER_ENTITLEMENT_CALLERS"), cfg.Identity)
+	if err != nil {
+		return Config{}, err
+	}
+	for _, entry := range entitlementCallers {
+		if cfg.EntitlementCallers == nil {
+			cfg.EntitlementCallers = map[identity.Account]api.EntitlementCaller{}
+		}
+		cfg.EntitlementCallers[entry.account] = entry.caller
+		callerKinds[entry.account.Kind] = true
+		if err := cfg.Identity.Serves(entry.account.Kind, identity.UseAPI, identity.Site{Setting: "BROKER_ENTITLEMENT_CALLERS", Entry: entry.text}); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
 		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
 	}
@@ -3317,6 +3375,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {
 			return Config{}, err
 		}
+	}
+	if err := loadEntitlement(getenv, &cfg); err != nil {
+		return Config{}, err
 	}
 	// What the broker's own settings know reaches a provider one way, stored once, here, where the
 	// sign-in domain is known too.

@@ -24,6 +24,7 @@ const (
 	authEdgeListener
 	authSignIn
 	authOperator
+	authEntitlement
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
@@ -50,6 +51,10 @@ type caller struct {
 	// edge is the edge-listener entry of BROKER_NATS_SERVICES whose account the identity token
 	// that authenticated the request names: the projects it may ask about.
 	edge EdgeListener
+	// entitlement is the BROKER_ENTITLEMENT_CALLERS entry whose account the identity token that
+	// authenticated the request names: whether it may read the whole list, and the groups it may
+	// ask about.
+	entitlement EntitlementCaller
 }
 
 // power is one authority over the broker a caller of an accountAuth route may hold: one bit, so
@@ -289,6 +294,18 @@ func edgeListenerAuth(h func(*server, http.ResponseWriter, *http.Request, EdgeLi
 	}}
 }
 
+// entitlementAuth is a route of the entitlement view, for a service that reads it: the namespace
+// administrator, the box maker and the boxes read the whole list, and a service that keeps an
+// allow-list asks whether a person is a member of a group. It calls with its own identity token,
+// verified as a BROKER_API_ACCOUNTS caller's is, and is known by the entry of
+// BROKER_ENTITLEMENT_CALLERS that names its account, not by BROKER_API_ACCOUNTS: reading who is
+// entitled is no authority over a person's decisions or tokens. The handler is given that entry.
+func entitlementAuth(h func(*server, http.ResponseWriter, *http.Request, EntitlementCaller)) routeHandler {
+	return routeHandler{auth: authEntitlement, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.entitlement)
+	}}
+}
+
 // signInAuth is a route of the broker's own approval page, for a person in a browser signed in to
 // the broker itself (OpenID Connect with the broker's own client, BROKER_SIGNIN_*). The handler is
 // given the session the request's __Host-broker-session cookie names, or the zero session when it
@@ -421,6 +438,27 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", serviceAuth((*server).releasePodSessions)},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
+		// The whole list of entitled people: each person of the Workspace's domains a roster group
+		// of BROKER_ENTITLEMENT_GROUPS lists as a direct member by a membership whose end has not
+		// come, with each such membership and its end, and the list's digest. With ?after=<digest>
+		// and ?wait=<seconds>, it answers once the list differs from that digest, at once when it
+		// already does, or once the wait ends, at most 30 seconds (entitlementwire.MaxWait), with the
+		// list as it then stands. A caller whose BROKER_ENTITLEMENT_CALLERS entry lacks the roster
+		// right is 403 ROSTER_NOT_ALLOWED, and while the broker cannot tell who is entitled every
+		// caller is 503 ENTITLEMENT_UNAVAILABLE. Mounted only when the broker keeps the view.
+		{http.MethodGet, "/v1/entitlement", entitlementAuth((*server).entitlementList)},
+		// Whether a person is a member of a group, direct or through nested groups, by a read of
+		// the group's members made at most ten minutes ago: {"member": true} or {"member": false}.
+		// A group the caller's BROKER_ENTITLEMENT_CALLERS entry does not list is 403
+		// GROUP_NOT_ALLOWED, with no answer; a group with no read in the last ten minutes is 503
+		// MEMBERSHIP_UNAVAILABLE. Mounted only when some entry lists a group.
+		{http.MethodPost, "/v1/entitlement/membership", entitlementAuth((*server).entitlementMembership)},
+		// The Reports API's push of a Workspace change, for a channel the broker opened: the
+		// X-Goog-Channel-Token header must be the channel token, or the push is 403 and reads
+		// nothing. A change that names a roster group makes the broker read that group again at
+		// once, in each of its processes. It needs no caller token, since Google presents none; it
+		// is served on the broker's edge too. Mounted only when the broker keeps the view.
+		{http.MethodPost, "/v1/entitlement/notifications", public((*server).entitlementNotification)},
 		// Describe the calling session's enrollment and its live grants.
 		{http.MethodGet, "/v1/enrollments/self", sessionAuth((*server).readSelf)},
 		// Request secrets: the policy grants or denies them at once, or a person must approve them.
