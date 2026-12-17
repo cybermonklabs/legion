@@ -349,79 +349,90 @@ export function retargeted(text: string, origin: string): string {
   return text.replaceAll(recordedOrigin, origin);
 }
 
-/** The route of a read of several records, which the replay answers in any order of its reads
- *  (`readsInAnotherOrder`). */
+/** The route of a read of several records, which the replay answers however the page batched its
+ *  reads (`readsBatchedAnotherWay`). */
 export const READS_ROUTE = "/api/v1/reference-reads";
 
-/** A read of several records the recording holds, answered for a GET of `url`, which names the
- *  same reads in another order: the recorded status and headers, and its members put in the order
- *  `url` names them. Undefined for any other request, which `routeFromHAR` answers or aborts
- *  itself: a read in the recording's own order, another method, another parameter beside the
- *  reads, a read named twice, or a set of reads the recording does not hold.
+/** An answer to a GET of `url`, a read of several records the recording holds under another
+ *  batch: each member the recording answered for a read `url` names, in the order `url` names
+ *  them, in the page the server would write for these reads. Undefined for every other request,
+ *  which `routeFromHAR` answers or aborts itself: the recording's own URL, another method or
+ *  origin, a parameter beside the reads, a read named twice, a read the recording never answered,
+ *  or one it answered two ways.
  *
- *  A page packs a request's reads in the order its surfaces asked them (`ReadsTogether` in
- *  `web/src/features/refs/reference-reads-together.ts`), and two surfaces of one page can ask in
- *  either order: the margin's ask card asks once it is on screen, a document's link titles once
- *  its text has built. The server answers each read alone, so only the order of its members
- *  depends on that race. Members are matched by the `read` each one names, as the page matches
- *  them; a read named twice is left out, since the server answers each occurrence on its own. */
-export function readsInAnotherOrder(
+ *  A page batches the reads its surfaces ask within one tick into one request, in the order they
+ *  asked (`ReadsTogether` in `web/src/features/refs/reference-reads-together.ts`), and two
+ *  surfaces of one page can ask in either order or in separate ticks: the margin's ask card asks
+ *  once it is on screen, a document's link titles once its text has built. The server answers
+ *  each read alone, so only the batching depends on that race, and a member stands for its read in
+ *  any batch. */
+export function readsBatchedAnotherWay(
   har: Har,
   method: string,
   url: string
 ): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
   const asked = new URL(url);
   if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
+  if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
   const reads = asked.searchParams.getAll("read");
-  if (new Set(reads).size !== reads.length) return undefined;
-  const others = otherParameters(asked);
-  const recorded = har.log.entries.flatMap((entry) => {
+  if (reads.length === 0 || new Set(reads).size !== reads.length) return undefined;
+  const answered = new Map<string, Set<string>>();
+  let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
+  for (const entry of har.log.entries) {
     const address = new URL(entry.request.url);
-    return entry.request.method === "GET" &&
-      address.origin === asked.origin &&
-      address.pathname === READS_ROUTE &&
-      otherParameters(address) === others
-      ? [{ entry, reads: address.searchParams.getAll("read") }]
-      : [];
-  });
-  if (recorded.some((one) => one.reads.join("\n") === reads.join("\n"))) return undefined;
-  const set = [...reads].sort().join("\n");
-  for (const { entry, reads: held } of recorded) {
-    if ([...held].sort().join("\n") !== set) continue;
-    const { content } = entry.response;
-    const text =
-      content.encoding === "base64"
-        ? Buffer.from(content.text ?? "", "base64").toString("utf8")
-        : (content.text ?? "");
-    const answer: unknown = JSON.parse(text);
-    if (answer === null || typeof answer !== "object" || !("items" in answer)) continue;
-    const members = Array.isArray(answer.items) ? answer.items : [];
-    const byRead = new Map<unknown, unknown>(
-      members.map((member: unknown) => [
-        member !== null && typeof member === "object" && "read" in member ? member.read : undefined,
-        member,
-      ])
-    );
-    const items = reads.map((read) => byRead.get(read));
-    if (items.some((item) => item === undefined)) continue;
-    return {
-      body: JSON.stringify({ ...answer, items }),
-      headers: entry.response.headers,
-      status: entry.response.status,
-    };
+    if (entry.request.method !== "GET" || address.origin !== asked.origin) continue;
+    if (address.pathname !== READS_ROUTE) continue;
+    if ([...address.searchParams.keys()].some((name) => name !== "read")) continue;
+    const held = address.searchParams.getAll("read");
+    if (held.join("\n") === reads.join("\n")) return undefined;
+    const answer = wholeReadsPage(entry, held);
+    if (answer === undefined) continue;
+    page ??= { entry, limit: answer.limit };
+    for (const member of answer.items) {
+      const read = String(member.read);
+      answered.set(read, (answered.get(read) ?? new Set()).add(JSON.stringify(member)));
+    }
   }
-  return undefined;
+  if (page === undefined) return undefined;
+  const items = reads.map((read) => answered.get(read));
+  if (items.some((members) => members?.size !== 1)) return undefined;
+  return {
+    body: JSON.stringify({
+      items: items.map((members) => JSON.parse([...(members ?? [])][0] ?? "null")),
+      limit: page.limit,
+      offset: 0,
+      total: reads.length,
+    }),
+    // The body is written here, so the recorded body's length and encoding do not describe it.
+    headers: page.entry.response.headers.filter(
+      ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
+    ),
+    status: page.entry.response.status,
+  };
 }
 
-/** The parameters of a reads address other than its reads, as pairs in one order, so two
- *  addresses that differ only in the order of their reads compare equal, and no value that holds
- *  `&` or `=` reads as another parameter. */
-function otherParameters(address: URL): string {
-  return JSON.stringify(
-    [...address.searchParams]
-      .filter(([name]) => name !== "read")
-      .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1))
+/** The page a recorded read of several records answered, when it holds a member for each of its
+ *  reads and each read once: a page that pages, or a read named twice that the server answered
+ *  occurrence by occurrence, stands for no other batch. */
+function wholeReadsPage(
+  entry: HarEntry,
+  reads: readonly string[]
+): { readonly items: readonly Record<string, unknown>[]; readonly limit: unknown } | undefined {
+  if (entry.response.status !== 200 || new Set(reads).size !== reads.length) return undefined;
+  const { content } = entry.response;
+  const text =
+    content.encoding === "base64"
+      ? Buffer.from(content.text ?? "", "base64").toString("utf8")
+      : (content.text ?? "");
+  const answer: unknown = JSON.parse(text);
+  if (answer === null || typeof answer !== "object" || !("items" in answer)) return undefined;
+  if (!Array.isArray(answer.items) || answer.items.length !== reads.length) return undefined;
+  const items = answer.items.filter(
+    (member: unknown): member is Record<string, unknown> =>
+      member !== null && typeof member === "object" && "read" in member
   );
+  if (items.map((member) => String(member.read)).join("\n") !== reads.join("\n")) return undefined;
+  return { items, limit: "limit" in answer ? answer.limit : undefined };
 }
 
 /** A recording as it is written to disk: two spaces and a trailing newline, so a diff reads. */

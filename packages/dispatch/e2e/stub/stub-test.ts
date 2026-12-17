@@ -48,7 +48,7 @@ import {
   type Har,
   normalise,
   READS_ROUTE,
-  readsInAnotherOrder,
+  readsBatchedAnotherWay,
   retargeted,
   written,
 } from "./recording";
@@ -189,14 +189,14 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         // HAR router with `notFound: "abort"` never falls through. Registered before it, this
         // handler would never run and the build poll would be aborted rather than answered.
         await answerTheBuildPoll(page);
-        // After the HAR router too, for the same reason: a read of several records whose reads
-        // the page packed in another order than the recording's is answered from the recording
-        // (`readsInAnotherOrder`); every other request falls through to the HAR router.
+        // After the HAR router too, for the same reason: a read of several records the page
+        // batched another way than the recording did is answered from the recording's members
+        // (`readsBatchedAnotherWay`); every other request falls through to the HAR router.
         const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         await page.route(
           (url) => url.pathname === READS_ROUTE,
           (route) => {
-            const answer = readsInAnotherOrder(
+            const answer = readsBatchedAnotherWay(
               replayed,
               route.request().method(),
               route.request().url()

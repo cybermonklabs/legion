@@ -16,7 +16,7 @@ import {
   type Har,
   type HarEntry,
   normalise,
-  readsInAnotherOrder,
+  readsBatchedAnotherWay,
   refuseACredential,
   retargeted,
   statusDrift,
@@ -273,10 +273,10 @@ describe("the drift the nightly judges", () => {
   });
 });
 
-// The page packs a request's reads in the order its surfaces asked them, and the margin's ask card
-// and a document's link titles ask in either order. The server answers each read alone, so a
-// replay answers the same records in either order, each member where the request names it, and
-// leaves every other difference to the HAR router.
+// The page batches the reads its surfaces ask within one tick, in the order they asked, and the
+// margin's ask card and a document's link titles ask in either order or in separate ticks. The
+// server answers each read alone, so a replay answers any batch of recorded reads from their
+// members, and leaves every other request to the HAR router.
 describe("a read of several records", () => {
   const ask = "/api/v1/asks/fd09";
   const summary = "/api/v1/issues/CORE-1/summary";
@@ -289,57 +289,71 @@ describe("a read of several records", () => {
     status: 200,
   };
   const recording = recorded({
-    body: JSON.stringify({ items: [askMember, summaryMember] }),
+    body: JSON.stringify({ items: [askMember, summaryMember], limit: 50, offset: 0, total: 2 }),
     url: address(ask, summary),
   });
+  const answered = (url: string) => {
+    const answer = readsBatchedAnotherWay(recording, "GET", `${from}${url}`);
+    return answer === undefined ? undefined : { ...answer, body: JSON.parse(answer.body) };
+  };
 
-  test("is answered from the recording when the page names its reads in another order", () => {
-    const answer = readsInAnotherOrder(recording, "GET", `${from}${address(summary, ask)}`);
+  test("is answered from the recording's members when the page names its reads in another order", () => {
+    const answer = answered(address(summary, ask));
     expect(answer?.status).toBe(200);
-    const members: unknown = JSON.parse(answer?.body ?? "{}");
-    expect(members).toEqual({ items: [summaryMember, askMember] });
+    expect(answer?.body).toEqual({
+      items: [summaryMember, askMember],
+      limit: 50,
+      offset: 0,
+      total: 2,
+    });
   });
 
-  test("in the recording's own order, and for other records, is left to the HAR router", () => {
-    expect(
-      readsInAnotherOrder(recording, "GET", `${from}${address(ask, summary)}`)
-    ).toBeUndefined();
-    expect(readsInAnotherOrder(recording, "GET", `${from}${address(summary)}`)).toBeUndefined();
-    expect(
-      readsInAnotherOrder(
-        recording,
-        "GET",
-        `${from}${address(summary, "/api/v1/issues/CORE-2/summary")}`
-      )
-    ).toBeUndefined();
+  test("is answered from the recording's members when the page asks its reads one at a time", () => {
+    expect(answered(address(ask))?.body).toEqual({
+      items: [askMember],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    });
+    expect(answered(address(summary))?.body).toEqual({
+      items: [summaryMember],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    });
+  });
+
+  test("at the recording's own URL, or naming a read it never answered, is left to the HAR router", () => {
+    expect(answered(address(ask, summary))).toBeUndefined();
+    expect(answered(address(summary, "/api/v1/issues/CORE-2/summary"))).toBeUndefined();
   });
 
   test("with another method, origin or parameter, or a read named twice, is left to the HAR router", () => {
-    const reversed = `${from}${address(summary, ask)}`;
-    expect(readsInAnotherOrder(recording, "POST", reversed)).toBeUndefined();
+    expect(readsBatchedAnotherWay(recording, "POST", `${from}${address(summary)}`)).toBeUndefined();
     expect(
-      readsInAnotherOrder(recording, "GET", `https://other.example${address(summary, ask)}`)
+      readsBatchedAnotherWay(recording, "GET", `https://other.example${address(summary)}`)
     ).toBeUndefined();
-    expect(readsInAnotherOrder(recording, "GET", `${reversed}&limit=1`)).toBeUndefined();
-    // One parameter whose value holds `&` and `=` is not the two parameters it spells.
-    const paged = recorded({
-      body: JSON.stringify({ items: [askMember, summaryMember] }),
-      url: `${address(ask, summary)}&limit=100&offset=0`,
-    });
-    expect(
-      readsInAnotherOrder(paged, "GET", `${reversed}&limit=${encodeURIComponent("100&offset=0")}`)
-    ).toBeUndefined();
-    expect(readsInAnotherOrder(paged, "GET", `${reversed}&offset=0&limit=100`)).toBeDefined();
-    // The server answers each occurrence of a read on its own - here a refusal, then the record -
-    // so the replay cannot say which member belongs where once the order moves.
+    expect(answered(`${address(summary)}&limit=1`)).toBeUndefined();
+    expect(answered(address(summary, summary))).toBeUndefined();
+  });
+
+  test("is left to the HAR router where the recording answered a read two ways", () => {
+    // The server answers each occurrence of a read on its own, so a recording can hold a refusal
+    // and the record for one read; neither stands for the read in another batch.
     const twice = recorded({
       body: JSON.stringify({
         items: [{ read: ask, retry_after: 2, status: 503 }, askMember, summaryMember],
       }),
       url: address(ask, ask, summary),
     });
-    expect(
-      readsInAnotherOrder(twice, "GET", `${from}${address(summary, ask, ask)}`)
-    ).toBeUndefined();
+    expect(readsBatchedAnotherWay(twice, "GET", `${from}${address(ask)}`)).toBeUndefined();
+    const first = recorded({
+      body: JSON.stringify({ items: [{ read: ask, retry_after: 2, status: 503 }] }),
+      url: address(ask),
+    });
+    const both = {
+      log: { ...recording.log, entries: [...first.log.entries, ...recording.log.entries] },
+    };
+    expect(readsBatchedAnotherWay(both, "GET", `${from}${address(summary, ask)}`)).toBeUndefined();
   });
 });
