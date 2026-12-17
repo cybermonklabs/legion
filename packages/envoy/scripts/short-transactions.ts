@@ -5369,6 +5369,7 @@ type SetupName =
   | "reader-comment"
   | "ask"
   | "snoozed-ask"
+  | "answered-ask"
   | "message"
   | "lens"
   | "pre-mortem"
@@ -7080,6 +7081,27 @@ export const SITES: Site[] = [
       sql: "select not exists (select 1 from user_ask_snooze where login = $1 and ask_id = $2::uuid) as ok",
       params: [c.login, c.o.ask ?? ""],
     }),
+  },
+  {
+    id: "answer-agreement",
+    site: "api.beginAnswerAgreement, writeAnswerAgreement (PUT /api/v1/asks/{id}/agreement)",
+    lock: "owner",
+    key: issueKey,
+    baseAbsent:
+      "31c9b42d has no agreement route and no answer_agreements: main commit 119e7ee128b46f05186ff571f4fc7c8d293a314b adds PUT /api/v1/asks/{id}/agreement",
+    setup: ["issue", "ask", "answered-ask"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/asks/${c.o.ask}/agreement`,
+      as: "person",
+      body: { answer_event_id: Number(c.o.answerEvent), agreed: true },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's mark on the ask's answer in answer_agreements",
+        "select 1 from answer_agreements where login = $1 and ask_id = $2::uuid",
+        [c.login, c.o.ask ?? ""]
+      ),
   },
   {
     id: "issue-state",
@@ -16159,6 +16181,15 @@ export async function setupSite(
       await send(name, "PUT", `/api/v1/me/asks/${c.o.ask}/snooze`, "person", {
         snoozed_until: new Date(Date.now() + 3_600_000).toISOString(),
       });
+    } else if (name === "answered-ask") {
+      await send(name, "POST", `/api/v1/asks/${c.o.ask}/answer`, "person", {
+        text: "The owner lock.",
+        expected_edited_at: null,
+      });
+      const rows: { event: string | null }[] = await phase.watch`
+        select (select max(id)::text from events
+                where type = 'ask.answered' and payload->>'id' = ${c.o.ask}) as event`;
+      c.o.answerEvent = id(rows[0]?.event, name);
     } else if (name === "message") {
       const written = await send(
         name,
