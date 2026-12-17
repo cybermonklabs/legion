@@ -75,12 +75,15 @@
 //     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged;
 //     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
-//     re-admission leaves the join wait it carries from a generation the issue left; and
+//     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
-//     merge-forward ask on it (as PullRequest.MergeForward). A LineStep is the phase it runs
-//     as, its Role, the Claim its start runs under, Implements, whether its plan step's recorded
-//     type is implementation, the type a return reads (Walk.returnTarget reads the plan's steps,
-//     not a run's), and Attests, whether its step attests its task's inputs (record.AttestingStep:
+//     merge-forward ask on it (as PullRequest.MergeForward); and PullMergedIntoIssueBase, that the
+//     pull request merged into another issue's branch, which is no merge of the task's work
+//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+//     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
+//     whether its plan step's recorded type is implementation, the type a return reads
+//     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
+//     its task's inputs (record.AttestingStep:
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
 //     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
 //     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a

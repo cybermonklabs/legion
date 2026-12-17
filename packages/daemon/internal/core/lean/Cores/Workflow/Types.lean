@@ -219,6 +219,7 @@ structure Task where
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
+  pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
   deriving DecidableEq, Repr, Inhabited
 

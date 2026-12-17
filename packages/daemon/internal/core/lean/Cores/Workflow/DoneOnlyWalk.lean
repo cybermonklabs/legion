@@ -764,7 +764,7 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
     (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns tasks, and makes none done. -/
+/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -774,7 +774,9 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       unfold lackingStep
       split
       · exact KeepsDone.returnMoved hp
-      · exact hp
+      · split
+        · exact KeepsDone.rejoinAttester hp
+        · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :

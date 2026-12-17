@@ -331,9 +331,9 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   return st
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
-work is not on main by its own pull request) and has an implementing place returns there (`returnInput`), its owed
-start carrying `base` with its id and passed head. It becomes done again only as any task does, through
-`finishAttested`. -/
+work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
+an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head. It
+becomes done again only as any task does, through `finishAttested`. -/
 def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
@@ -868,13 +868,24 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
-/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests and the tree does not
-linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge (it would
-stand as on main, `standsOnMain`), and `t` passed, or `t` merges and waits for attestation at the merge's gate, which
-has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
+/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
+`t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
+gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
+and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
+head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
+implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
+decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
-    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
+  s.attests && !s.lingers && !onMainByOwnPullRequest t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    (readLacksInput s t || implements t && unreadable s t)
+
+/-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
+runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
+main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
+2026-12-17 08:05Z). INFRA-3570. -/
+def rejoinsUnread (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMainByOwnPullRequest t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/
@@ -883,9 +894,12 @@ def lackingWhy (t u : Task) : FailedInput :=
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
-it runs again, its count of returns raised, and its start is owed or held carrying its own head as the one that
-failed, so its implementer brings the input in, and a task that merges reaches the merge's gate again only through a
-read of its new head. A task whose own pull request merged stays: it stands as on main and holds no task. -/
+it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
+its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
+can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
+(`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
+step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
+stands as merged at the merge's gate. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -895,6 +909,8 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
       st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+    else if rejoinsUnread s0 t then
+      st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
 /-- Go's `settle` (`settle.go`). -/

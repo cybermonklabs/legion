@@ -77,6 +77,15 @@ import Cores.Workflow.LackingRules
 import Cores.Workflow.Faults.LackingWaits
 import Cores.Workflow.Faults.GateWaits
 import Cores.Workflow.Faults.OnMainHolds
+import Cores.Workflow.Witnesses.MergedGate
+import Cores.Workflow.MergedGate
+import Cores.Workflow.Faults.MergedGateWaits
+import Cores.Workflow.Faults.MergedGateUnloaded
+import Cores.Workflow.Witnesses.UnreadReturn
+import Cores.Workflow.UnreadRules
+import Cores.Workflow.Faults.UnreadWaits
+import Cores.Workflow.Faults.GateUnreadWaits
+import Cores.Workflow.Faults.AttesterUnreadWaits
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

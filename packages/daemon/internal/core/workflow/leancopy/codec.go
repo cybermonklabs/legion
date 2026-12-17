@@ -497,6 +497,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullState)
 	w.String(t.PullHead)
 	PutMergeForward(w, t.PullMergeForward)
+	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
 }
 
@@ -508,7 +509,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		AgentHeldByChildren: r.Bool()}
+		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
@@ -523,8 +524,9 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		JoinAttempt:  leancodec.MarkInt64(at+12, t.JoinAttempt), Wait: leancodec.MarkString(at+13, t.Wait),
 		JoinBlocked: leancodec.MarkBool(at+14, t.JoinBlocked), JoinUnqueued: leancodec.MarkBool(at+15, t.JoinUnqueued),
 		PullState: leancodec.MarkString(at+16, t.PullState), PullHead: leancodec.MarkString(at+17, t.PullHead),
-		PullMergeForward:    MarkMergeForward(at+18, t.PullMergeForward),
-		AgentHeldByChildren: leancodec.MarkBool(at+19, t.AgentHeldByChildren)}
+		PullMergeForward:        MarkMergeForward(at+18, t.PullMergeForward),
+		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
+		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

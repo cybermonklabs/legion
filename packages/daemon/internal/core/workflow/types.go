@@ -157,9 +157,10 @@ type Task struct {
 	Wait             string
 	JoinBlocked      bool
 	JoinUnqueued     bool
-	PullState        string
-	PullHead         string
-	PullMergeForward MergeForward
+	PullState               string
+	PullHead                string
+	PullMergeForward        MergeForward
+	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
 }

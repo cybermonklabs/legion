@@ -859,7 +859,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
     unfold lackingStep
     split
     · exact KeepsStarts.returnMoved hp
-    · exact hp
+    · split
+      · exact KeepsStarts.rejoinAttester hp
+      · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
