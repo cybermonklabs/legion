@@ -418,7 +418,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
 	wake, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
-		Durable:       wakeConsumerName(spec.Project),
+		Durable:       WakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
@@ -432,7 +432,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
-	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: opened}
 	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
 }
@@ -1931,7 +1931,10 @@ func githubConsumerName(project string) string {
 	return "legion-go-" + project + "-github"
 }
 
-func wakeConsumerName(project string) string {
+// WakeConsumerName is the durable consumer of project's daemon that reads the listener's wake
+// reports (legionWakeSubject). A test that waits for the daemon to have taken a wake report reads
+// this consumer's acknowledgement floor.
+func WakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
 }
 

@@ -585,7 +585,7 @@ type sweptPass struct {
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	return &failureSweep{spec: c.spec, pool: c.pool, stream: c.stream,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), wakeConsumerName(project)}}
+		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
 }
 
 // sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
