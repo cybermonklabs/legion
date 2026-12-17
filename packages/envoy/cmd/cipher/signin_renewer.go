@@ -275,7 +275,8 @@ func notKept(person string, err error) string {
 
 // notePending records requestID, which the renewer reads back with GET /v1/requests/{id}: an id
 // that call would refuse (pathID) is refused here. The file holds note, unless it already says what
-// the request asked for and note does not: that is the more a later command can know of it.
+// the request asked for at note's own source and note does not: that is the more a later command
+// can know of it.
 func (r keptSignIn) notePending(requestID string, note pendingNote) error {
 	if err := pathID("a request id", requestID); err != nil {
 		return err
@@ -287,7 +288,7 @@ func (r keptSignIn) notePending(requestID string, note pendingNote) error {
 		return err
 	}
 	path := filepath.Join(r.dir, renewalPendingDir, requestID)
-	if kept, ok := readPendingNote(path); !ok || !kept.asked() || note.asked() {
+	if kept, ok := readPendingNote(path); !ok || !kept.asked() || note.asked() || kept.noteSource != note.noteSource {
 		body, err := json.Marshal(note)
 		if err != nil {
 			return err

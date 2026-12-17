@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 // heldRequestID is the request heldBroker refuses the first ask over, and heldRefusal the broker's
@@ -180,9 +182,9 @@ func TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore(t *testing
 // a note of the id alone, which an agent-secrets of an earlier release writes, blocks nothing.
 func TestAPendingNoteBlocksAndServesAsTheBrokerJoins(t *testing.T) {
 	t.Parallel()
-	asked := askedNote([]string{"B", "A"}, nil)
-	targeted := askedNote([]string{"GITHUB_X"}, []string{"example-org"})
-	refused := blockedNote([]string{"C", "A"})
+	asked := askedNote(noteSource{}, []string{"B", "A"}, nil)
+	targeted := askedNote(noteSource{}, []string{"GITHUB_X"}, []string{"example-org"})
+	refused := blockedNote(noteSource{}, []string{"C", "A"})
 	for _, row := range []struct {
 		name             string
 		note             pendingNote
@@ -208,6 +210,30 @@ func TestAPendingNoteBlocksAndServesAsTheBrokerJoins(t *testing.T) {
 		if got := row.note.serves(row.names, row.locations); got != row.serves {
 			t.Errorf("%s: %+v serves %q %q = %t, want %t", row.name, row.note, row.names, row.locations, got, row.serves)
 		}
+	}
+}
+
+// TestANoteNamesTheEnrollmentAndBrokerItWasAskedAt pins sourceOf, which a command compares with
+// each note's source before it reads the note: two enrollments, as a person's new sign-in makes,
+// and two broker addresses, as a broker's move to another public URL makes, each give another
+// source, and the broker's address is in it only as its SHA-256, never as text.
+func TestANoteNamesTheEnrollmentAndBrokerItWasAskedAt(t *testing.T) {
+	t.Parallel()
+	broker := newClient(cipheraddr.New("https://broker.example"))
+	moved := newClient(cipheraddr.New("https://broker-moved.example"))
+	first, next := &fileSigner{enrollmentID: "enr-first"}, &fileSigner{enrollmentID: "enr-next"}
+	source := sourceOf(broker, first)
+	if again := sourceOf(broker, &fileSigner{enrollmentID: "enr-first"}); again != source {
+		t.Errorf("one enrollment at one broker gives %+v, then %+v; want one source", source, again)
+	}
+	if other := sourceOf(broker, next); other == source || other.Broker != source.Broker {
+		t.Errorf("another enrollment at the same broker gives %+v beside %+v; want another enrollment and the same broker", other, source)
+	}
+	if other := sourceOf(moved, first); other == source || other.Enrollment != source.Enrollment {
+		t.Errorf("the same enrollment at another broker address gives %+v beside %+v; want the same enrollment and another broker", other, source)
+	}
+	if source.Enrollment != "enr-first" || len(source.Broker) != 64 || strings.Contains(source.Broker, "broker.example") {
+		t.Errorf("source = %+v; want the enrollment and the address's SHA-256 in hex alone", source)
 	}
 }
 

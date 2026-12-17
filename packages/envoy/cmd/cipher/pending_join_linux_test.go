@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -184,42 +185,132 @@ func TestAUseCommandOfASignInWaitsOnItsPendingRequestAndAsksNothing(t *testing.T
 	}
 }
 
-// TestAUseCommandAsksOnceBesideARequestItHasNoNoteOf: session A's request was left by a release
-// that noted its id alone, so session B's first use command asks, and the broker refuses it
-// REQUEST_PENDING naming A's request. The command waits on that request and asks no more: with
-// --wait 0s it exits 75 naming it, and its next run asks nothing. A run that waits longer asks for
-// its own only once A's request is decided, since it does not know what A asked for, and its own
-// request, of another lifetime, then waits for its person, who approves it.
+// TestAUseCommandAsksOnceBesideARequestItHasNoNoteOf: session A's note of its request is one
+// session B's use command cannot take as said of its own source: the id alone, as an earlier
+// release writes it; a note of another enrollment, as a sign-in's note of the enrollment before
+// its last `agent-secrets login` is; or a note of another broker address, as one written before the
+// broker moved is. So B's first use command asks, and the broker refuses it REQUEST_PENDING naming
+// A's request. The command waits on that request and asks no more: with --wait 0s it exits 75
+// naming it, and its next run, which reads the note it left, asks nothing.
 func TestAUseCommandAsksOnceBesideARequestItHasNoNoteOf(t *testing.T) {
 	t.Parallel()
-	rig := newPendingRig(t)
-	if err := os.WriteFile(filepath.Join(rig.renewalDir(), "pending", rig.first.RequestID), nil, 0o600); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name string
+		// note is what A's note holds instead of what A's command wrote, nil for the id alone.
+		note func(pendingNote) *pendingNote
+	}{
+		{name: "the id alone", note: func(pendingNote) *pendingNote { return nil }},
+		{name: "a note of another enrollment", note: func(n pendingNote) *pendingNote { n.Enrollment = "enr-before-the-last-login"; return &n }},
+		{name: "a note of another broker address", note: func(n pendingNote) *pendingNote { n.Broker = strings.Repeat("0", 64); return &n }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPendingRig(t)
+			rig.rewriteNote(row.note)
+			before := rig.asks.Load()
+			for run := 1; run <= 2; run++ {
+				code, stdout, stderr := rig.as("session-b", useB("0s")...)
+				if code != exitPending || !strings.Contains(stderr, rig.first.RequestID+" to ") ||
+					!strings.Contains(stderr, "which holds one or more of these secrets, is still waiting for approval; nothing was asked and nothing was run") {
+					t.Fatalf("session B's use command, run %d: exit %d, stdout %q, stderr %q; want %d, waiting on A's request %s", run, code, stdout, stderr, exitPending, rig.first.RequestID)
+				}
+				if asked := rig.asks.Load() - before; asked != 1 {
+					t.Fatalf("after session B's run %d its use commands asked the broker %d times; want once, refused over A's request", run, asked)
+				}
+			}
+		})
 	}
-	before := rig.asks.Load()
-	for run := 1; run <= 2; run++ {
-		code, stdout, stderr := rig.as("session-b", useB("0s")...)
-		if code != exitPending || !strings.Contains(stderr, rig.first.RequestID+" to ") ||
-			!strings.Contains(stderr, "which holds one or more of these secrets, is still waiting for approval; nothing was asked and nothing was run") {
-			t.Fatalf("session B's use command, run %d: exit %d, stdout %q, stderr %q; want %d, waiting on A's request %s", run, code, stdout, stderr, exitPending, rig.first.RequestID)
-		}
-		if asked := rig.asks.Load() - before; asked != 1 {
-			t.Fatalf("after session B's run %d its use commands asked the broker %d times; want once, refused over A's request", run, asked)
-		}
-	}
+}
 
+// rewriteNote replaces the note of session A's request with what edit makes of it, and with the
+// request's id alone where edit answers nil.
+func (r *pendingRig) rewriteNote(edit func(pendingNote) *pendingNote) {
+	r.t.Helper()
+	path := filepath.Join(r.renewalDir(), renewalPendingDir, r.first.RequestID)
+	note, ok := readPendingNote(path)
+	if !ok || !note.asked() {
+		r.t.Fatalf("the note of session A's request reads %+v (%t); want what A asked for", note, ok)
+	}
+	var body []byte
+	if edited := edit(note); edited != nil {
+		var err error
+		if body, err = json.Marshal(edited); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// TestAUseCommandAsksForItsOwnOnceTheRequestItWaitedBehindIsDecided: session B's use command waits
+// behind session A's request, which A's note names by its id alone, and asks for its own only once
+// A's request is decided, since it does not know what A asked for. Its own request, of another
+// lifetime, then waits for its person, who approves it.
+func TestAUseCommandAsksForItsOwnOnceTheRequestItWaitedBehindIsDecided(t *testing.T) {
+	t.Parallel()
+	rig := newPendingRig(t)
+	rig.rewriteNote(func(pendingNote) *pendingNote { return nil })
+	before := rig.asks.Load()
 	use := rig.startB("1m")
 	use.says(t, "asks for them once it is decided")
 	rig.broker.Decide(t, *rig.first.RecordID, true)
-	own := testwait.Until(t, "session B's own request to wait for its person", func() (requestRow, bool) {
-		got := rig.requests()
+	rig.approveB(use)
+	if asked := rig.asks.Load() - before; asked != 2 {
+		t.Errorf("session B's use command asked the broker %d times; want twice: the ask refused over A's request, and its own once A's was decided", asked)
+	}
+}
+
+// approveB approves session B's own request, the sign-in's second, once it waits for its person,
+// and requires that B's use command then runs its child with the value.
+func (r *pendingRig) approveB(use *waitingUse) {
+	r.t.Helper()
+	own := testwait.Until(r.t, "session B's own request to wait for its person", func() (requestRow, bool) {
+		got := r.requests()
 		return firstOr(got[min(1, len(got)):]), len(got) == 2 && got[1].State == "pending"
 	})
-	rig.broker.Decide(t, own.RecordID, true)
-	if code := use.end(t); code != 0 || strings.TrimSpace(use.stdout.String()) != strconv.Itoa(len(renewalSecretValue)) {
-		t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want the value once its own request was approved", code, use.stdout.String(), use.stderr.String())
+	r.broker.Decide(r.t, own.RecordID, true)
+	if code := use.end(r.t); code != 0 || strings.TrimSpace(use.stdout.String()) != strconv.Itoa(len(renewalSecretValue)) {
+		r.t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want the value once its own request was approved", code, use.stdout.String(), use.stderr.String())
 	}
-	if asked := rig.asks.Load() - before; asked != 2 {
-		t.Errorf("session B's use commands asked the broker %d times; want twice: the ask refused over A's request, and its own once A's was decided", asked)
+}
+
+// TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided: session B's use command joins
+// session A's request, which then ends with nobody's decision: the broker's sweep expires it once
+// its deadline has passed (a request past its deadline reads as pending until then), or A cancels
+// it. B then asks once for its own request, which waits for its person, who approves it.
+func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, rig *pendingRig)
+	}{
+		{name: "expired by the sweep", end: func(t *testing.T, rig *pendingRig) {
+			if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update requests set pending_expires_at = now() - interval '1 second' where id = $1`, rig.first.RequestID); err != nil {
+				t.Fatal(err)
+			}
+			if expired, err := (&requests.Machine{Store: rig.broker.Store}).ExpirePending(rig.ctx, time.Now()); err != nil || expired != 1 {
+				t.Fatalf("the broker's sweep expired %d requests (%v); want session A's", expired, err)
+			}
+		}},
+		{name: "cancelled by its session", end: func(t *testing.T, rig *pendingRig) {
+			if code, stdout, stderr := rig.as("session-a", "cancel", rig.first.RequestID); code != 0 {
+				t.Fatalf("session A cancelling its request: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPendingRig(t)
+			before := rig.asks.Load()
+			use := rig.startB("1m")
+			use.says(t, joinedLine)
+			row.end(t, rig)
+			use.says(t, "asking for these secrets now")
+			rig.approveB(use)
+			if asked := rig.asks.Load() - before; asked != 1 {
+				t.Errorf("session B's use command asked the broker %d times; want once, for its own request after A's ended", asked)
+			}
+		})
 	}
 }

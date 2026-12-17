@@ -11,6 +11,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,13 +22,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"time"
 )
 
 // pendingNote is what a file of the sign-in's pending directory (renewalPendingDir) says about the
 // request its name names: what the request asked for, where a command of this machine made it, or
-// an ask the broker refused REQUEST_PENDING over it. A file holding neither, which an agent-secrets
-// of an earlier release writes, is the request's id alone, which blocks and serves no ask.
+// an ask the broker refused REQUEST_PENDING over it, and where it was asked (noteSource). A file
+// holding neither, which an agent-secrets of an earlier release writes, is the request's id alone,
+// which blocks and serves no ask.
 type pendingNote struct {
+	noteSource
 	// Names and Locations are what the request asked for: its names and its target's locations,
 	// each sorted.
 	Names     []string `json:"names,omitempty"`
@@ -36,14 +41,36 @@ type pendingNote struct {
 	Blocked []string `json:"blocked,omitempty"`
 }
 
-// askedNote is the note of a request that asked for names and locations.
-func askedNote(names, locations []string) pendingNote {
-	return pendingNote{Names: sortedSet(names), Locations: sortedSet(locations)}
+// noteSource is where a noted request was asked: the enrollment the command signed as, and the
+// SHA-256 of the broker's address as configured (AGENT_SECRETS_URL), never the address itself,
+// which can carry a credential. A command reads only the notes of its own source. A new sign-in
+// of the same person signs as another enrollment, whose grant a request of the old one does not
+// release to it; and a request asked at another broker address reads as pending at this one until
+// the broker ends it, which it does only when a new ask comes (requests.Machine.Create).
+type noteSource struct {
+	Enrollment string `json:"enrollment,omitempty"`
+	Broker     string `json:"broker,omitempty"`
 }
 
-// blockedNote is the note of a request the broker refused an ask for names over.
-func blockedNote(names []string) pendingNote {
-	return pendingNote{Blocked: sortedSet(names)}
+// sourceOf is the source of a command that asks c's broker as signer: the enrollment signer signs
+// as now, empty for a signer that keeps no notes.
+func sourceOf(c *client, signer Signer) noteSource {
+	var enrollment string
+	if f, ok := signer.(*fileSigner); ok {
+		enrollment = f.enrollmentID
+	}
+	sum := sha256.Sum256([]byte(c.baseURL.Raw()))
+	return noteSource{Enrollment: enrollment, Broker: hex.EncodeToString(sum[:])}
+}
+
+// askedNote is the note of a request asked at source for names and locations.
+func askedNote(source noteSource, names, locations []string) pendingNote {
+	return pendingNote{noteSource: source, Names: sortedSet(names), Locations: sortedSet(locations)}
+}
+
+// blockedNote is the note of a request the broker at source refused an ask for names over.
+func blockedNote(source noteSource, names []string) pendingNote {
+	return pendingNote{noteSource: source, Blocked: sortedSet(names)}
 }
 
 // sortedSet is values sorted, each once; nil for none.
@@ -117,11 +144,12 @@ func (p pendingRequest) result() RequestResult {
 	}
 }
 
-// recordedPending is a request of signer's sign-in that this machine noted and the broker still
-// reads as pending, which holds one of names: one that asked for exactly names and locations
-// first, joined. Each note of a request the broker reads as decided, or will not read for this
-// caller (403, 404), is removed, as the sign-in's renewer removes it; a read that fails otherwise
-// passes the note over, and the command asks as it would with no note.
+// recordedPending is a request of signer's sign-in that this machine noted at the command's own
+// source (noteSource) and the broker still reads as pending, which holds one of names: one that
+// asked for exactly names and locations first, joined. Each note of a request the broker reads as
+// decided, or will not read for this caller (403, 404), is removed, as the sign-in's renewer
+// removes it; a read that fails otherwise passes the note over, and the command asks as it would
+// with no note.
 func recordedPending(ctx context.Context, c *client, signer Signer, names, locations []string) (pendingRequest, bool) {
 	dir, ok := pendingDir(signer)
 	if !ok {
@@ -131,13 +159,14 @@ func recordedPending(ctx context.Context, c *client, signer Signer, names, locat
 	if err != nil {
 		return pendingRequest{}, false
 	}
+	source := sourceOf(c, signer)
 	// A request that asks for exactly what the command asks is read first: its decision is the
 	// command's.
 	var serving, blocking []string
 	for _, entry := range entries {
 		note, ok := readPendingNote(filepath.Join(dir, entry.Name()))
 		switch {
-		case !ok || !note.blocks(names):
+		case !ok || note.noteSource != source || !note.blocks(names):
 		case note.serves(names, locations):
 			serving = append(serving, entry.Name())
 		default:
@@ -178,58 +207,125 @@ func pendingRequestOf(err error) (string, bool) {
 }
 
 // refusedOver is request id, which the broker refused an ask for names and locations over, as the
-// use form waits on it: joined where this machine noted it asking for exactly those, and noted as
-// one that ask was refused over where it noted nothing of what it asked. It answers false where the
-// request cannot be read.
+// use form waits on it: joined where this machine noted it at the command's own source asking for
+// exactly those, and noted as one that ask was refused over where it noted nothing of what it
+// asked there. It answers false where the request cannot be read.
 func refusedOver(ctx context.Context, c *client, signer Signer, id string, names, locations []string, stderr io.Writer) (pendingRequest, bool) {
 	status, _, err := c.GetRequest(ctx, signer, id, 0)
 	if err != nil {
 		return pendingRequest{}, false
 	}
+	source := sourceOf(c, signer)
 	var note pendingNote
 	if dir, ok := pendingDir(signer); ok {
-		note, _ = readPendingNote(filepath.Join(dir, id))
+		if read, ok := readPendingNote(filepath.Join(dir, id)); ok && read.noteSource == source {
+			note = read
+		}
 	}
 	joined := note.serves(names, locations)
 	if status.State == "pending" && !joined {
-		keepPending(signer, id, blockedNote(names), stderr)
+		keepPending(signer, id, blockedNote(source, names), stderr)
 	}
 	return pendingRequest{id: id, status: status, joined: joined}, true
+}
+
+// askEnd is how the use form's ask ended: with a request to go on with, or said and over, the
+// command to exit 1 or exitPending.
+type askEnd int
+
+const (
+	askGoesOn askEnd = iota
+	askRefused
+	askStillWaiting
+)
+
+// waited is the request the use form's ask and wait ended on, as cmdExec reads it: its id and the
+// id as the lines print it (idWords), its state, grant and broker's detail, and the last status
+// poll's failure where the reads were failing when --wait ran out (awaitDecision).
+type waited struct {
+	requestID, shownID, state string
+	grantID, detail           *string
+	pollErr                   error
+}
+
+// askAndWait asks for names and locations, or joins a request already pending that asks for them
+// (askOrWait), and waits up to wait for its decision. A joined request that comes back expired or
+// cancelled was no person's answer to it: a pending request past its deadline still reads as
+// pending until the sweep expires it, and its session may cancel it. The command then asks once
+// for its own request, under the same --wait.
+func askAndWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, wait time.Duration, src func() source, stderr io.Writer) (waited, askEnd) {
+	w := &waitClock{wait: wait}
+	for retried := false; ; retried = true {
+		result, joined, end := askOrWait(ctx, c, signer, names, locations, reason, ttl, w, src, stderr)
+		if end != askGoesOn {
+			return waited{}, end
+		}
+		// A request the command joined was made by an earlier call, for the lifetime that call
+		// asked: its grant lasts as long as that, and this call's --ttl is no check of it.
+		if !joined {
+			if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
+				fmt.Fprintf(stderr, "agent-secrets: %s; nothing was run\n", refusalText(src(), err))
+				return waited{}, askRefused
+			}
+		}
+		got := waited{requestID: result.RequestID, shownID: idWords(c.baseURL, result.RequestID), state: result.State, grantID: result.GrantID, detail: result.Detail}
+		if got.state == "pending" {
+			if joined {
+				fmt.Fprintf(stderr, "agent-secrets: request %s to %s, made earlier on this sign-in, already asks for these secrets, so this command waits on it and asks nothing again; its grant lasts as long as that request asked\n", got.shownID, src())
+			}
+			reportPending(stderr, c.baseURL, got.shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, wait, src())
+			keepPending(signer, got.requestID, askedNote(sourceOf(c, signer), names, locations), stderr)
+			// A renewer killed while the command waits is started again within a second: the
+			// request waits on the enrollment, which nothing else renews while no other command
+			// runs.
+			stopWatch := watchRenewer(signer)
+			status, failed, err := awaitDecision(ctx, c, signer, got.requestID, got.shownID, result.JudgeDeciding, w.deadline(), src, stderr)
+			stopWatch()
+			if err != nil {
+				refuse(stderr, "agent-secrets", src(), err)
+				return waited{}, askRefused
+			}
+			got.state, got.grantID, got.detail, got.pollErr = status.State, status.GrantID, status.Detail, failed
+		}
+		if !joined || retried || (got.state != "expired" && got.state != "cancelled") {
+			return got, askGoesOn
+		}
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s; asking for these secrets now\n", got.shownID, src(), got.state)
+	}
 }
 
 // askOrWait answers the request the use form waits on for names and locations, and whether the
 // command joined it: a request already pending that asks for exactly them, which it joins and asks
 // nothing; else the broker's answer to the command's own POST /v1/requests. While a request that
 // holds one of names but is not known to ask for exactly them and locations waits for a decision,
-// the command asks nothing and waits for that decision first (waitBehind), then asks. Its last
-// answer is the status the command exits with, the refusal said, or -1 to go on with the request.
-func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, bool, int) {
-	// waited is each request the command has waited out: a refusal that names one of them again
-	// is refused as it came, so a broker that answers otherwise than the requests it reads never
-	// keeps the command asking.
-	var waited []string
+// the command asks nothing and waits for that decision first (waitBehind), then asks.
+func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, bool, askEnd) {
+	// waitedOut is each request the command has waited out: a refusal that names one of them
+	// again is refused as it came, so a broker that answers otherwise than the requests it reads
+	// never keeps the command asking.
+	var waitedOut []string
 	for {
 		blocker, found := recordedPending(ctx, c, signer, names, locations)
 		if !found {
 			asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, requestSessionID(), locations)
 			if err == nil {
-				return asked, false, -1
+				return asked, false, askGoesOn
 			}
 			id, pending := pendingRequestOf(err)
-			if pending && !slices.Contains(waited, id) {
+			if pending && !slices.Contains(waitedOut, id) {
 				blocker, found = refusedOver(ctx, c, signer, id, names, locations, stderr)
 			}
 			if !found {
 				refuse(stderr, "agent-secrets", src(), err)
-				return RequestResult{}, false, 1
+				return RequestResult{}, false, askRefused
 			}
 		}
 		if blocker.joined {
-			return blocker.result(), true, -1
+			return blocker.result(), true, askGoesOn
 		}
-		waited = append(waited, blocker.id)
-		if exit := waitBehind(ctx, c, signer, blocker, w, src, stderr); exit >= 0 {
-			return RequestResult{}, false, exit
+		waitedOut = append(waitedOut, blocker.id)
+		if end := waitBehind(ctx, c, signer, blocker, w, src, stderr); end != askGoesOn {
+			return RequestResult{}, false, end
 		}
 	}
 }
@@ -237,10 +333,10 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 // waitBehind waits for the decision of blocker, a request that holds one of the command's names
 // and is not known to ask for exactly what the command asks: its grant may release other names or
 // another target, and its denial may be of another name, so its decision is not the command's. The
-// command asks nothing meanwhile, and says so. It answers -1 once the request is decided, for the
-// command to ask for its own; else the status the command exits with, where --wait ran out first or
-// a read was refused.
-func waitBehind(ctx context.Context, c *client, signer Signer, blocker pendingRequest, w *waitClock, src func() source, stderr io.Writer) int {
+// command asks nothing meanwhile, and says so. It answers askGoesOn once the request is decided,
+// for the command to ask for its own; else how the command ends, where --wait ran out first or a
+// read was refused.
+func waitBehind(ctx context.Context, c *client, signer Signer, blocker pendingRequest, w *waitClock, src func() source, stderr io.Writer) askEnd {
 	shownID := idWords(c.baseURL, blocker.id)
 	status := blocker.status
 	var pollErr error
@@ -253,17 +349,17 @@ func waitBehind(ctx context.Context, c *client, signer Signer, blocker pendingRe
 		stopWatch()
 		if err != nil {
 			refuse(stderr, "agent-secrets", src(), err)
-			return 1
+			return askRefused
 		}
 	}
 	if status.State == "pending" {
 		if pollErr != nil {
 			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was asked and nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, blocker.id))
-			return exitPending
+			return askStillWaiting
 		}
 		fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; nothing was asked and nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, blocker.id))
-		return exitPending
+		return askStillWaiting
 	}
 	fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s; asking for these secrets now\n", shownID, src(), c.baseURL.Words(status.State))
-	return -1
+	return askGoesOn
 }

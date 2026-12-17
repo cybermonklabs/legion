@@ -283,12 +283,13 @@ Every session of a sign-in signs with its one enrollment, and the broker keeps o
 request for each name of an enrollment, so while one session's request waits for its person the
 broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
 The note a command leaves in the renewal directory's `pending/` for each request names what it
-asked for, and the use form reads those notes before it asks: a pending request that asked for
-exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its approval
-runs the command with that request's grant; one that holds one of its names and asked for
-anything else, or that the broker names in a `REQUEST_PENDING` refusal with no note saying what
-it asked for, is waited out with no ask, and the command asks for its own once it is decided. Both
-waits count against the one `--wait`.
+asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
+reads the notes of its own enrollment and broker address before it asks: a pending request that
+asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
+approval runs the command with that request's grant, and if it ends expired or cancelled the
+command asks once for its own; one that holds one of its names and asked for anything else, or
+that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
+and the command asks for its own once it is decided. Both waits count against the one `--wait`.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,

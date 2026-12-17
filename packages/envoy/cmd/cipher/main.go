@@ -1126,7 +1126,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	}
 	switch result.State {
 	case "pending":
-		keepPending(signer, result.RequestID, askedNote(names, nil), stderr)
+		keepPending(signer, result.RequestID, askedNote(sourceOf(c, signer), names, nil), stderr)
 		return exitPending
 	case "denied":
 		projectHint(stderr, result.Detail)
@@ -1398,47 +1398,18 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	// One --wait bounds the whole run: a wait for a request already pending that holds one of the
-	// names (askOrWait), and the wait for the command's own request after it.
-	w := &waitClock{wait: *wait}
-	result, joined, code := askOrWait(ctx, c, signer, names, locations, *reason, ttl, w, src, stderr)
-	if code >= 0 {
-		return code
+	// The command asks, or joins a request already pending for these names, and waits for its
+	// decision (askAndWait). requestID is the request it ended on, which the polls asked after;
+	// shownID is that id as the lines below print it (idWords); pollErr is the last poll's failure
+	// while the polls failed in a way a retry can cure (awaitDecision).
+	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
+	switch end {
+	case askRefused:
+		return 1
+	case askStillWaiting:
+		return exitPending
 	}
-	// A request the command joined was made by an earlier call, for the lifetime that call asked:
-	// its grant lasts as long as that, and this call's --ttl is no check of it.
-	if !joined {
-		if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
-			fmt.Fprintf(stderr, "agent-secrets: %s; nothing was run\n", refusalText(src(), err))
-			return 1
-		}
-	}
-
-	state, grantID, requestID, detail := result.State, result.GrantID, result.RequestID, result.Detail
-	// shownID is the request's id as the lines below print it: the broker's, so as its address
-	// lets its answer print, and beside an address that does not, whole where it has the broker's
-	// id shape (idWords). requestID itself is what the polls ask after.
-	shownID := idWords(c.baseURL, requestID)
-	// pollErr is the last status poll's failure while the polls fail in a way a retry can cure
-	// (awaitDecision).
-	var pollErr error
-	if state == "pending" {
-		if joined {
-			fmt.Fprintf(stderr, "agent-secrets: request %s to %s, made earlier on this sign-in, already asks for these secrets, so this command waits on it and asks nothing again; its grant lasts as long as that request asked\n", shownID, src())
-		}
-		reportPending(stderr, c.baseURL, shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
-		keepPending(signer, requestID, askedNote(names, locations), stderr)
-		// A renewer killed while the command waits is started again within a second: the
-		// request waits on the enrollment, which nothing else renews while no other command runs.
-		stopWatch := watchRenewer(signer)
-		status, failed, err := awaitDecision(ctx, c, signer, requestID, shownID, result.JudgeDeciding, w.deadline(), src, stderr)
-		stopWatch()
-		if err != nil {
-			refuse(stderr, "agent-secrets", src(), err)
-			return 1
-		}
-		state, grantID, detail, pollErr = status.State, status.GrantID, status.Detail, failed
-	}
+	state, grantID, requestID, detail, shownID, pollErr := got.state, got.grantID, got.requestID, got.detail, got.shownID, got.pollErr
 	switch state {
 	case "granted":
 	case "pending":
