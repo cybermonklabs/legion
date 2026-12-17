@@ -123,8 +123,7 @@ postgres_server(
 )
 
 # The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
-# connections, as ci-job-envoy-go.yaml's pg_stat job service starts. An explicit preload replaces
-# pg_server.sh's own, so it names both.
+# connections. An explicit preload replaces pg_server.sh's own, so it names both.
 postgres_server(
     name = "server_pg_stat",
     args = [

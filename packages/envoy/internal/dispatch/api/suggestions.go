@@ -510,7 +510,7 @@ func (s *server) runRelatedCheck(
 			// keyword matches anything, so there is no query to run.
 			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, viewer, pick.terms, excluded)
+			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, viewer, pick.terms, excluded)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -803,6 +803,22 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []di
 	default:
 		return nil
 	}
+}
+
+// relatedKeywordSearch runs the check's keyword statement in a read-only transaction of its own,
+// which it rolls back. Search's builders compose relatedKeywordStatement's text, so the keyed-write
+// guard (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in
+// this transaction instead, and a transaction that is rolled back takes no commit step, so it marks
+// no Idempotency-Key.
+func (s *server) relatedKeywordSearch(
+	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, excluded []string,
+) (displaymodel.SearchResponse, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded)
 }
 
 // relatedMeaningSearch runs the check's meaning statement in a read transaction of its own

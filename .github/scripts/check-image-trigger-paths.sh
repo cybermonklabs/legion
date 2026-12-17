@@ -200,8 +200,9 @@ cd "$(dirname "$0")/../.."
 
 # The path model (workflow_paths.py) and Bazel query helper (bazel/bazel_patterns.py), in the
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
-# __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
+# __pycache__ in the tree. The caller's PYTHONPATH stays after them: a Bazel target's declared
+# PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import ast
 import functools
 import json
@@ -942,7 +943,6 @@ NON_BUILDING_ACTIONS = {
     "actions/setup-node",
     "actions/upload-artifact",
     "actions/upload-pages-artifact",
-    "aws-actions/configure-aws-credentials",
     "docker/login-action",
     "docker/metadata-action",
     "docker/setup-buildx-action",

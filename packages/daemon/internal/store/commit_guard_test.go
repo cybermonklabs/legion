@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,21 +31,23 @@ func (n namedIn) where(label string) string {
 
 // namesIn parses each non-test Go file of dir and walks every declaration, inside functions and
 // outside them, for each use of the identifier name: a call, a value taken into a variable, any
-// reference. The identifier a declaration declares is no use of it.
+// reference. The identifier a declaration declares is no use of it. It globs *.go, the only files
+// it reads: a Go test's data holds no BUILD file or document of its package (bazel/go/defs.bzl,
+// test_files).
 func namesIn(t *testing.T, dir, name string) []namedIn {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("UNKNOWN: no Go file of %s was listed (%v), so the guard would read nothing", dir, err)
 	}
 	files := token.NewFileSet()
 	var found []namedIn
-	for _, entry := range entries {
-		file := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+	for _, path := range paths {
+		file := filepath.Base(path)
+		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		parsed, err := parser.ParseFile(files, filepath.Join(dir, file), nil, 0)
+		parsed, err := parser.ParseFile(files, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
 		}

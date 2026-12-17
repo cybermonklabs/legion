@@ -160,9 +160,11 @@ answer() {
   touch "$dir/unread" "$dir/missing" "$dir/sources" "$dir/bun" "$dir/rules"
   {
     graph_rule //pkg:x_test sh_test "$(held //pkg:x_test //:.bazelversion "${READ[@]}")"
+    # A Bun target carries bazel/bun/defs.bzl's bun-runner tag; one that names tools runs
+    # with-tools.sh first, so the tag, not its srcs, is what marks it.
     while read -r target; do
       graph_rule "$target" sh_test "$(held "$target" //:.bun-version //:.bazelversion)" \
-        '{"name":"srcs","stringListValue":["//bazel/bun:runner.sh"]}'
+        '{"name":"srcs","stringListValue":["//bazel/tools:with-tools.sh"]},{"name":"tags","stringListValue":["bun-runner"]}'
     done < "$dir/bun"
     cut -d' ' -f1 "$dir/sources" | LC_ALL=C sort -u | while read -r reader; do
       graph_rule "$reader" filegroup "$(awk -v r="$reader" '$1 == r {print $2}' "$dir/sources" | json_list)"
