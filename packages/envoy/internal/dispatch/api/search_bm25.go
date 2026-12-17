@@ -369,10 +369,11 @@ func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
 }
 
 // searchBM25Path is how the read finds each kind's body candidates and scores them, chosen for a
-// search by the items its projects hold (searchBM25PathFor). pg_textsearch 1.5.1 tests every
-// narrowing of a search on the rows an index scan hands back, after the scan, and a scan
-// re-drives deeper until enough rows pass: so its cost follows the postings of the query's words
-// it walks, not the rows a search keeps. On production on 2026-12-17
+// search by what narrows it: the items its projects hold, its filters, its query's conditions and
+// its viewer (searchBM25PathFor). pg_textsearch 1.5.1 tests every narrowing of a search on the rows
+// an index scan hands back, after the scan, and a scan re-drives deeper until enough rows pass: so
+// its cost follows the postings of the query's words it walks, not the rows a search keeps. On
+// production on 2026-12-17
 // (dispatch://INFRA-8556/artifact/bm25-read-label-first-v40-3-0-production-txt) the paths read:
 //
 //	                                   before     wide      narrow    project items
@@ -1098,10 +1099,12 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 // tests keep only the few that member sees (searchBM25OwnerFilter). Of a project of 4.4% of the
 // items on production the wide read took 5.6 to 17.6 s against the narrow read's 1.0 to 2.3 s
 // (searchBM25WideShare); a narrowing other than the project, which no measurement took apart, holds
-// back the rows the scan hands back as that project's test does.
+// back the rows the scan hands back as that project's test does. While the index over every kind is
+// missing, every search reads narrow: each kind's scan then reads its own index on either path
+// (searchBM25BodyScan), and the path the read names (searchStep.Path) is the one it took.
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
 	switch {
-	case parameters.filtered() || engine.conditions != "":
+	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil
 	case parameters.projectScope() == searchOneProject && parameters.project == "":
 		if parameters.viewer.Restricted {

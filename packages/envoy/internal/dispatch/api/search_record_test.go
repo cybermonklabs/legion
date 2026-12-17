@@ -835,19 +835,21 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.take(origin, parameters)
 	// Every other column at the largest value it takes, though no one search reaches all of them at
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
-	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
-	// status and the whole time.
+	// longest fallback reason and its time, the candidate read's with the longer path name, the
+	// longest shape, a vector set beside it, a route's status and the whole time.
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
-		if step == searchStepIndexes {
+		switch step {
+		case searchStepIndexes:
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
-			continue
-		}
-		if step == searchStepEmbed {
+		case searchStepEmbed:
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
-			continue
+		case searchStepBM25Read:
+			trace.start(step).end(searchOutcomeTimedOut)
+			trace.steps[len(trace.steps)-1].Path = searchBM25Narrow.String()
+		default:
+			trace.start(step).end(searchOutcomeTimedOut)
 		}
-		trace.start(step).end(searchOutcomeTimedOut)
 	}
 	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)

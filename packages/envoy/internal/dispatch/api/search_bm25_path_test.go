@@ -159,6 +159,31 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	}
 }
 
+// While the index over every kind is missing, every search reads narrow: each kind's scan then
+// reads the kind's own index on either path (searchBM25BodyScan), so the path the read names, as
+// a search's record does (searchStep.Path), is the narrow one it took. The control is the same
+// searches with that index built, which read wide.
+func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
+	t.Parallel()
+	database := pathWorld(t)
+	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == searchBM25Index })
+	if at < 0 {
+		t.Fatalf("store.SearchIndexes holds no %s", searchBM25Index)
+	}
+	for _, parameters := range []searchParameters{pathSearch(""), pathSearch("BIG")} {
+		if got := searchPathOf(t, database, parameters); got != searchBM25Wide {
+			t.Fatalf("control: with %s built a search of %q reads on path %d, want wide (%d)", searchBM25Index, parameters.project, got, searchBM25Wide)
+		}
+		parameters.missingIndexes = store.SearchIndexSet(1) << at
+		if got := searchPathOf(t, database, parameters); got != searchBM25Narrow {
+			t.Errorf("with %s missing a search of %q reads on path %d, want narrow (%d)", searchBM25Index, parameters.project, got, searchBM25Narrow)
+		}
+	}
+}
+
 // The share is read from the statistics of the search_items the read names, the table
 // 'search_items'::regclass resolves to, and not of a table of that name in current_schema(): with
 // a schema that holds no search_items first on search_path, current_schema() is that schema, and a
