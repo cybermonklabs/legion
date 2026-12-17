@@ -32,19 +32,22 @@ const natsBoundElsewhereAccount = "nats:auth"
 // the auth service's reader and never the token; the same row bound to listenerAccount and nats is
 // admitted; and a row bound to nothing is admitted, as every token was before the setting.
 //
-// Control: answer the auth service's introspection as the reader-less one (provider.Introspect,
-// which no binding holds) and the first row fails, the bound token admitted at the hub; answer
-// every bound token not live and the second row fails.
+// Control: answer the auth service's introspection as listenerAccount, a reader the first row's
+// binding names, and the first row fails, the bound token admitted at the hub; answer every bound
+// token not live and the second row fails.
 func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		binding  string
 		admitted bool
+		// readers is how the boot's "introspection binding" line spells the row's readers, the
+		// auth service as nats; "" for a row that binds nothing, whose boot logs no such line.
+		readers string
 	}{
-		{"a row bound to listed accounts alone is refused at the hub", podAccount + "=" + listenerAccount, false},
-		{"a row whose binding names the auth service is admitted", podAccount + "=" + listenerAccount + ",nats", true},
-		{"a row bound to nothing is admitted", "", true},
+		{"a row bound to listed accounts alone is refused at the hub", podAccount + "=" + listenerAccount, false, listenerAccount},
+		{"a row whose binding names the auth service is admitted", podAccount + "=" + listenerAccount + ",nats", true, listenerAccount + " nats"},
+		{"a row bound to nothing is admitted", "", true, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,6 +64,13 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			broker := startBroker(t, brokerOptions{Env: env})
 			broker.Await(t, "token exchange")
 			broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+			// The boot says what it binds, the auth service spelled nats as the setting writes it.
+			if row.readers == "" {
+				broker.AwaitRecord(t, "introspection bindings", map[string]any{"entries": 0})
+			} else {
+				broker.AwaitRecord(t, "introspection bindings", map[string]any{"entries": 1})
+				broker.AwaitRecord(t, "introspection binding", map[string]any{"account": podAccount, "introspectors": row.readers})
+			}
 
 			key := proofKey(t)
 			live := newLiveBroker(broker.Addr, key)
