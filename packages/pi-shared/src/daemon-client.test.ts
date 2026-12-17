@@ -630,11 +630,9 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
     readonly gateRegister: (body: object) => Promise<unknown>;
-    readonly childTodo: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
-    readonly childRerun: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -807,12 +805,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "gate-register.json",
     ],
     [
-      "childTodo",
-      "/legion/v1/children/todo",
-      { grantId: "grant-208", issue: "LEGION-209" },
-      "child-todo.json",
-    ],
-    [
       "phaseBackward",
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
@@ -829,12 +821,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/signoff",
       { grantId: "grant-208", issue: "LEGION-208" },
       "signoff.json",
-    ],
-    [
-      "childRerun",
-      "/legion/v1/children/rerun",
-      { grantId: "grant-208", issue: "LEGION-209" },
-      "child-rerun.json",
     ],
     // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
     [

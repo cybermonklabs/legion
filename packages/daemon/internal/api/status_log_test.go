@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -39,7 +38,7 @@ type statusCaller func(t *testing.T, h *harness, handlers []intake.Handler, stat
 
 // statusRoutes is each member of the class of routes that write a status for a caller, by the
 // callers the daemon tells apart: set_status under a controller session's grant and under the
-// operator's, set_child_todo and rerun_child, each under an architect's grant.
+// operator's.
 var statusRoutes = []struct {
 	name string
 	call statusCaller
@@ -49,22 +48,6 @@ var statusRoutes = []struct {
 	}},
 	{"set_status under the operator's grant", func(t *testing.T, h *harness, _ []intake.Handler, _ *statusRecorder) statusCall {
 		return setStatusCall(h, controllerGrant(t, h).GrantID, "operator")
-	}},
-	{"set_child_todo", func(t *testing.T, h *harness, _ []intake.Handler, statuses *statusRecorder) statusCall {
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		statuses.issues[todoChild] = childOfStatusRoot(todoChild, "backlog", 6)
-		grant := architect.grant(t)
-		answer := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{"grantId": grant, "issue": todoChild}, nil)
-		return statusCall{route: "set_child_todo", issue: todoChild, status: "todo", caller: "architect claim " + string(architect.token),
-			sequence: 6, grant: grant, answer: answer}
-	}},
-	{"rerun_child", func(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder) statusCall {
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		personsBacklog(t, h, handlers, statuses, statusChild)
-		grant := architect.grant(t)
-		answer := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": grant, "issue": statusChild}, nil)
-		return statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim " + string(architect.token),
-			sequence: 5, grant: grant, answer: answer}
 	}},
 }
 
@@ -83,12 +66,11 @@ func childOfStatusRoot(key, status string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &root, Rank: "C", LastSeq: seq}
 }
 
-// Each status write that set_status, set_child_todo or rerun_child makes in Dispatch leaves one
-// line in the daemon's log, naming the route, the issue, the status written, the sequence it was
-// fenced on and the caller: the controller session that minted a controller grant, `operator` for
-// one the operator's bearer minted, and the claim an architect's grant was minted for. The caller
-// is built from who minted the grant, never from the grant's id, which is the bearer of its calls
-// and is never logged (credential.Grant.ID).
+// Each status write that set_status makes in Dispatch leaves one line in the daemon's log, naming
+// the route, the issue, the status written, the sequence it was fenced on and the caller: the
+// controller session that minted a controller grant, and `operator` for one the operator's bearer
+// minted. The caller is built from who minted the grant, never from the grant's id, which is the
+// bearer of its calls and is never logged (credential.Grant.ID).
 func TestStatusWritesLogTheirCaller(t *testing.T) {
 	for _, row := range statusRoutes {
 		t.Run(row.name, func(t *testing.T) {
@@ -106,18 +88,17 @@ func TestStatusWritesLogTheirCaller(t *testing.T) {
 	}
 }
 
-// A status write of set_status, set_child_todo or rerun_child that Dispatch refuses, or whose
-// answer settles nothing, leaves one line naming the route, the issue, the status, the sequence,
-// the caller, the code and the error, and the route's answer carries the cause beside its code:
-// `Dispatch's answer to the status write of <KEY> to <status> at sequence <N> leaves it unsettled
-// (<the error>), so the write may have landed.` for a write that got no answer, under the line of
-// a write whose outcome the daemon cannot tell, and `Dispatch refused the status write of <KEY>
-// to <status>: <Dispatch's message>` for Dispatch's refusal, under the line of a write that did
-// not land. The Dispatch of the first rows answers each read and fails the status write before it
-// answers: the write meets a refused connection, which the architect routes reach only after
-// their reads. A refused dial sent nothing, but the daemon reads every error that carries no
-// answer of Dispatch's as one that settles nothing (dispatch.VerdictOf) and keeps the write's row,
-// so its words keep the same rule.
+// A status write of set_status that Dispatch refuses, or whose answer settles nothing, leaves one
+// line naming the route, the issue, the status, the sequence, the caller, the code and the error,
+// and the route's answer carries the cause beside its code: `Dispatch's answer to the status write
+// of <KEY> to <status> at sequence <N> leaves it unsettled (<the error>), so the write may have
+// landed.` for a write that got no answer, under the line of a write whose outcome the daemon
+// cannot tell, and `Dispatch refused the status write of <KEY> to <status>: <Dispatch's message>`
+// for Dispatch's refusal, under the line of a write that did not land. The Dispatch of the first
+// rows answers each read and fails the status write before it answers: the write meets a refused
+// connection. A refused dial sent nothing, but the daemon reads every error that carries no answer
+// of Dispatch's as one that settles nothing (dispatch.VerdictOf) and keeps the write's row, so its
+// words keep the same rule.
 func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 	for _, row := range statusRoutes {
 		t.Run(row.name+" whose write meets a refused connection", func(t *testing.T) {

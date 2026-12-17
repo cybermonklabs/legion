@@ -145,16 +145,19 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 }
 
 // An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with the
-// rule for ending a child (record.EndChildRule), so the older plugin's tool shows its agent what to
-// do instead. The refusal reads no body, so a call with no body or with a body that does not decode
-// gets the same answer. It changes nothing: no Dispatch write, no change to the child's record, no
-// outbox row and no fact applied.
-func TestTheRemovedChildRouteAnswersWithTheEndChildRule(t *testing.T) {
+// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with what
+// the agent does instead, so the older plugin's tool shows its agent that. Dispatch alone holds the
+// writer rights on a child: the managing architect writes todo on its child itself, which Dispatch
+// takes only while the child has not started and no person or the controller paused it, and only a
+// person or the controller reopens a closed child. The refusal reads no body, so a call with no
+// body or with a body that does not decode gets the same answer. It changes nothing: no Dispatch
+// write, no change to the child's record, no outbox row and no fact applied.
+func TestTheRemovedChildRoutesAnswerWithWhatTheArchitectDoesInstead(t *testing.T) {
+	const writeTodoYourself = "This route is removed. Write todo on the child in Dispatch yourself: Dispatch lets the architect that manages a child " +
+		"set it todo while the child has not started and no person or the controller paused it."
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int
@@ -165,17 +168,26 @@ func TestTheRemovedChildRouteAnswersWithTheEndChildRule(t *testing.T) {
 	}
 	child, outbox, facts := recordedChild(t, h, statusChild), count("outbox"), count("processed_events")
 
-	for _, tc := range []struct {
-		name string
-		body any
-	}{
-		{name: "an architect's request for its running child", body: map[string]any{"grantId": grant, "issue": statusChild}},
-		{name: "no body"},
-		{name: "a body that does not decode", body: `{"grantId":`},
+	for _, route := range []struct{ path, reason string }{
+		{path: "/legion/v1/children/park", reason: "This route is removed. " + record.EndChildRule},
+		{path: "/legion/v1/waves/release", reason: writeTodoYourself},
+		{path: "/legion/v1/children/todo", reason: writeTodoYourself},
+		{path: "/legion/v1/children/rerun", reason: "This route is removed. Only a person or the controller reopens a closed child. " +
+			"Add a task to your plan for the new work, or ask a person to file a new child."},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/children/park", tc.body, nil), http.StatusGone, "ROUTE_REMOVED", reason)
-		})
+		for _, tc := range []struct {
+			name string
+			body any
+		}{
+			{name: "an architect's request for its child", body: map[string]any{"grantId": grant, "issue": statusChild}},
+			{name: "a release's request", body: map[string]any{"grantId": grant, "issues": []string{statusChild}}},
+			{name: "no body"},
+			{name: "a body that does not decode", body: `{"grantId":`},
+		} {
+			t.Run(route.path+" "+tc.name, func(t *testing.T) {
+				refusedSaying(t, h.request(http.MethodPost, route.path, tc.body, nil), http.StatusGone, "ROUTE_REMOVED", route.reason)
+			})
+		}
 	}
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none", statuses.writes)
@@ -203,29 +215,29 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 }
 
 // A person's backlog takes a running child out of the workflow at the write's own sequence, and
-// rerun_child then starts the child's next run in the record within its own request, as the todo
-// move's event would, without waiting for that event: the rerun writes todo to Dispatch, and the
-// child's entry into planning writes in_progress, the status of that phase, over it. The write's
-// echo, once it arrives, changes nothing.
-func TestAPersonsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
+// the controller's set_status todo then starts the child's next run in the record within its own
+// request, as the todo move's event would, without waiting for that event: the route writes todo
+// to Dispatch, and the child's entry into planning writes in_progress, the status of that phase,
+// over it. The write's echo, once it arrives, changes nothing.
+func TestAPersonsBacklogThenTheControllersTodoRestartsTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+	grant := controllerGrant(t, h)
 	personsBacklog(t, h, handlers, statuses, statusChild)
 	planners := superviseRows(t, h, "start", claim.RolePlanner)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "todo", ExpectedSequence: 5}, nil)
 	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
+		t.Fatalf("set_status = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
 	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v: the person's backlog is no write of the daemon", statuses.writes, want)
 	}
-	rerun := recordedChild(t, h, statusChild)
-	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", rerun)
+	restarted := recordedChild(t, h, statusChild)
+	if restarted == nil || restarted.Phase != phase.Planning || restarted.Status != "in_progress" || restarted.LastDispatchSeq != 6 || restarted.Generation != 2 {
+		t.Fatalf("the child's record once set_status answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", restarted)
 	}
 	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners+1 {
-		t.Fatalf("planner start rows = %d, want the rerun to start the planner once more than the %d before it", got, planners)
+		t.Fatalf("planner start rows = %d, want the todo to start the planner once more than the %d before it", got, planners)
 	}
 
 	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))

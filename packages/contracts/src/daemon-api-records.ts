@@ -596,13 +596,24 @@ export function daemonApiRecords(fixtureDir: string): DaemonApiRecords {
     )
   );
   const held = new Set(newest.records.map((record) => record.answer));
+  // A route an entry removed (Go's `contractEntry.removedRoutes`) answers every call with its
+  // refusal, so the served table names it on no row, while the rows, which only gain, keep it.
+  const removed = new Set<string>();
+  for (const { fixture } of entries) {
+    for (const change of fixture.routes) {
+      if (change.change === "remove") removed.add(change.route);
+      if (change.change === "add") removed.delete(change.route);
+    }
+  }
   return {
     last,
     contract: newest.contract,
     entries: entries.map(({ name, number }) => ({ name, number })),
     records: [...records, ...composed.flatMap((contract) => contract.records)],
     requests: [...requests, ...composed.flatMap((contract) => contract.requests)],
-    answers: newest.answers.filter((row) => !retired.has(row.id) || held.has(row.id)),
+    answers: newest.answers
+      .filter((row) => !retired.has(row.id) || held.has(row.id))
+      .map((row) => ({ ...row, routes: row.routes.filter((route) => !removed.has(route)) })),
     enumeratedFields: newest.enumeratedFields,
   };
 }

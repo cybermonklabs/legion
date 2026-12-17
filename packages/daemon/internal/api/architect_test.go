@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,11 +42,9 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 		"/legion/v1/gates/register",
 		"/legion/v1/plans/register",
 		"/legion/v1/tasks/stop",
-		"/legion/v1/children/todo",
 		"/legion/v1/phase/backward",
 		"/legion/v1/phase/retry",
 		"/legion/v1/signoff",
-		"/legion/v1/children/rerun",
 	} {
 		t.Run(route, func(t *testing.T) {
 			recorder := h.request(http.MethodPost, route, map[string]any{}, nil)
@@ -1193,164 +1190,6 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
 		"grantId": invalid, "issue": "LEGION-208", "artifactId": "not-a-uuid", "version": 1,
 	}, nil), http.StatusBadRequest, "INVALID_ARTIFACT_ID")
-}
-
-// set_child_todo takes children the architect created and has not set todo, which the record does
-// not hold: it records a child only once the child is todo under a live tree. So tree membership is
-// read over Dispatch's issue graph. A grandchild under a child the daemon has not recorded is
-// refused until its parent is, and an issue outside the tree, or unknown to Dispatch, is refused.
-func TestSetChildTodoReadsTreeMembershipOverTheDispatchGraph(t *testing.T) {
-	h, _, statuses := newArchitectHarness(t, nil, nil)
-	seedTree(t, h, "LEGION-208")
-	root, child := "LEGION-208", "LEGION-209"
-	statuses.issues = map[string]dispatch.Issue{
-		"LEGION-208": {Key: "LEGION-208", ResolvedRepo: "acme/widgets", Status: "in_progress", LastSeq: 7},
-		"LEGION-209": {Key: "LEGION-209", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &root, LastSeq: 5},
-		"LEGION-210": {Key: "LEGION-210", ResolvedRepo: "acme/widgets", Status: "triage", Parent: &child, LastSeq: 6},
-		"LEGION-212": {Key: "LEGION-212", ResolvedRepo: "acme/widgets", Status: "backlog", LastSeq: 9},
-	}
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	for _, tc := range []struct {
-		issue  string
-		status int
-		code   string
-	}{
-		{issue: "LEGION-210", status: http.StatusConflict, code: "PARENT_NOT_RECORDED"},
-		{issue: "LEGION-212", status: http.StatusForbidden, code: "ISSUE_OUTSIDE_TREE"},
-		{issue: "LEGION-213", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
-	} {
-		refused(t, h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
-			"grantId": architect.grant(t), "issue": tc.issue,
-		}, nil), tc.status, tc.code)
-	}
-	if len(statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
-	}
-	if recorder := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
-		"grantId": architect.grant(t), "issue": "LEGION-209",
-	}, nil); recorder.Code != http.StatusOK {
-		t.Fatalf("set_child_todo of LEGION-209 = %d: %s", recorder.Code, recorder.Body)
-	}
-	if want := []statusWrite{{issue: "LEGION-209", status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, want)
-	}
-}
-
-// set_child_todo's walk of a child's Dispatch chain ends before the first ancestor of another
-// project, as the daemon's own read of a queued root's chain does (daemon's chainOf): that
-// ancestor's own project's daemon runs its tree, so an issue under it is at the top of a tree of
-// its own, and the architect of a live tree of the issue's project above that ancestor does not
-// reach it. The refusal says why and what runs the issue. The issue of another project itself is
-// refused before the walk (issueOfOwnProject).
-func TestSetChildTodoEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
-	h, _, statuses := newArchitectHarness(t, nil, nil)
-	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
-	seedTree(t, h, root)
-	statuses.issues = map[string]dispatch.Issue{
-		root:         {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress"},
-		foreign:      {Key: foreign, Project: "OTHR", ResolvedRepo: "acme/other", Status: "in_progress", Parent: &root},
-		top:          {Key: top, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &foreign},
-		"LEGION-211": {Key: "LEGION-211", Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "backlog", Parent: &top},
-	}
-	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
-
-	for _, tc := range []struct{ issue, message string }{
-		{issue: top, message: "LEGION-210 is outside the architect tree LEGION-208: its parent OTHR-5 is of another project, " +
-			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
-		{issue: "LEGION-211", message: "LEGION-211 is outside the architect tree LEGION-208: it is under LEGION-210, whose parent OTHR-5 is of another project, " +
-			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
-	} {
-		refusedSaying(t, h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
-			"grantId": architect.grant(t), "issue": tc.issue,
-		}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", tc.message)
-	}
-	refused(t, h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{
-		"grantId": architect.grant(t), "issue": foreign,
-	}, nil), http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT")
-	if len(statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
-	}
-}
-
-// An architect runs a child that is out of the workflow again by the same Dispatch status a person
-// would move it by: todo. The route applies its own write in the request, as the write's event, at
-// the sequence Dispatch answered it with and with the daemon's own actor, so it takes the person's
-// move's path through the workflow, which starts the child's next run under the live tree
-// (reenterChild), without waiting for the event. The tree root is never a child, a running child
-// is refused until the controller or a person takes it out of the workflow, an issue of another
-// tree is outside the architect's, a child under a closed parent or in a parked tree runs nothing
-// more, and a refused write applies nothing.
-func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	seedTree(t, h, "LEGION-208", "LEGION-209", "LEGION-210")
-	setIssue(t, h, "LEGION-210", func(issue *record.Issue) {
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
-	})
-	// Dispatch shows the done child at its own sequence, which the rerun reads and writes it at.
-	statuses.issues["LEGION-210"] = dispatch.Issue{Key: "LEGION-210", Parent: new("LEGION-208"), Status: "done", LastSeq: 4}
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	rerun := func(issue string) *httptest.ResponseRecorder {
-		return h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": issue}, nil)
-	}
-
-	if recorder := rerun("LEGION-210"); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
-	}
-	want := statusWrite{issue: "LEGION-210", status: "todo", seq: 4}
-	if len(statuses.writes) != 1 || statuses.writes[0] != want {
-		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, want)
-	}
-
-	for _, tc := range []struct {
-		issue  string
-		status int
-		code   string
-	}{
-		{issue: "LEGION-208", status: http.StatusForbidden, code: "CHILD_REQUIRED"},
-		{issue: "LEGION-209", status: http.StatusConflict, code: "CHILD_RUNNING"},
-		{issue: "LEGION-777", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
-		{issue: "not a key", status: http.StatusBadRequest, code: "INVALID_ISSUE"},
-	} {
-		t.Run(tc.issue, func(t *testing.T) {
-			recorder := rerun(tc.issue)
-			if tc.status != http.StatusBadRequest && tc.status != http.StatusNotFound && !strings.Contains(recorder.Body.String(), tc.issue) {
-				t.Fatalf("refusal %s does not name %s", recorder.Body, tc.issue)
-			}
-			refused(t, recorder, tc.status, tc.code)
-		})
-	}
-	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{
-		"grantId": foreign.grant(t), "issue": "LEGION-210",
-	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{
-		"grantId": worker.grant(t), "issue": "LEGION-210",
-	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
-
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
-	refused(t, rerun("LEGION-210"), http.StatusConflict, "PARENT_CLOSED")
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "backlog" })
-	refused(t, rerun("LEGION-210"), http.StatusConflict, "TREE_LEFT_WORKFLOW")
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Implementing, "in_progress" })
-
-	// The harness's handler only records the fact, so the record still holds the child done after
-	// the rerun's todo. A person moves it back to done in Dispatch, so each rerun below reads the
-	// status the record holds and reaches the write that Dispatch fails.
-	statuses.moved("LEGION-210", "done")
-	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "UNAVAILABLE")
-	statuses.err = errors.New("connection refused")
-	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "DISPATCH_FAILED")
-
-	if len(statuses.writes) != 1 {
-		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
-	}
-	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Parent: "LEGION-208", Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true,
-		Requester: claim.RoleArchitect, StatusMoveSeq: 5, ClaimKnown: true}}
-	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
-		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
-	}
 }
 
 // setIssue rewrites one recorded issue in place, standing where its Phase says after change

@@ -10,8 +10,8 @@
  * the tool's `read_build` reads for the contract this stand-in states on it), the phase completion
  * (`handoff/complete`, the tool's `handoff_complete`), and an owner's routes: `signoff`
  * (`sign_off`), `phase/backward` (`request_backward_move`), `tasks/stop` (`stop_task`),
- * `children/todo` (`set_child_todo`), `gates/register` (`register_gate`) and `plans/register`
- * (`register_plan`). Each of the last eight redeems a grant. No credential route and no grant
+ * `gates/register` (`register_gate`) and `plans/register` (`register_plan`). Each of the last
+ * seven redeems a grant. No credential route and no grant
  * file: a pane's `gh` and `git` read the rig's token from the gh files under its `GH_CONFIG_DIR`,
  * which `daemon-pane.go` writes, and no agent runs `legion` from bash.
  *
@@ -24,7 +24,7 @@
  * `handoffId` and a positive `handoffVersion`, and is refused 400 `HANDOFF_RECORD_REQUIRED`
  * otherwise; a completion of a phase that ends with none and names one is refused 409
  * `HANDOFF_RECORD_MISMATCH`; both as the real daemon refuses them (`L/api/handoff.go`). Any other
- * completion, and every sign-off, move back, task stop, release and gate registration, answers `{}`:
+ * completion, and every sign-off, move back, task stop and gate registration, answers `{}`:
  * the stand-in moves no phase, so an issue's record keeps the phase it started in. The stand-in
  * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase its
  * own session wrote on Dispatch before posting, and the rig's scorer reads that record back from
@@ -126,7 +126,6 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
   LegionActivityRequest,
-  LegionChildRequest,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
@@ -764,8 +763,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/children/todo":
-      return parseBody("LegionChildRequest", LegionChildRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:

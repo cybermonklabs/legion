@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
-	"github.com/sjawhar/legion/daemon/internal/childstep"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -55,16 +54,6 @@ type GateRegisterRequest struct {
 
 // GateRegisterResponse confirms the gate registration fact committed.
 type GateRegisterResponse struct{}
-
-// ChildTodoResponse answers set_child_todo: the child, its Dispatch status once the request is
-// done, whether it runs a phase now, and, when it does not, why it cannot start. Why is the record
-// route's own answer for the child (Issue.Why), so read_record says the same.
-type ChildTodoResponse struct {
-	Issue   string   `json:"issue"`
-	Status  string   `json:"status"`
-	Running bool     `json:"running"`
-	Why     *WhyView `json:"why,omitempty"`
-}
 
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
 // architect to return an issue it owns from accepting. An architect may own more issues than its
@@ -128,13 +117,6 @@ type RootCloseRequest struct {
 	Reason  string `json:"reason"`
 }
 
-// ChildRequest names the child of the architect's tree that set_child_todo sets todo or
-// rerun_child runs again.
-type ChildRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-}
-
 // architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
 // take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
 // today those are one set of grants, since each owner is an architect and each architect owns the
@@ -193,60 +175,21 @@ func (s *server) recordedIssue(ctx context.Context, issue string) (*record.Issue
 // the workflow holds the giver of a stored plan to at the issue's first step. owned is false where
 // the daemon has not recorded the issue.
 func (s *server) ownedIssue(ctx context.Context, issue string, architect claim.Token) (recorded *record.Issue, owned bool, err error) {
-	recorded, _, owned, err = s.readOwnedIssue(ctx, issue, architect, false)
-	return recorded, owned, err
-}
-
-// ownedIssueInTree is ownedIssue that also answers members, every record of the issue's tree, read
-// in the same transaction and judged over (record.ArchitectOfTreeIn): what childOfTree judges the
-// rest of its request over, so that request reads the tree once.
-func (s *server) ownedIssueInTree(ctx context.Context, issue string, architect claim.Token) (recorded *record.Issue, members []record.Issue, owned bool, err error) {
-	return s.readOwnedIssue(ctx, issue, architect, true)
-}
-
-// readOwnedIssue is ownedIssue, and with tree ownedIssueInTree.
-func (s *server) readOwnedIssue(ctx context.Context, issue string, architect claim.Token, tree bool) (recorded *record.Issue, members []record.Issue, owned bool, err error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, false, errors.New("record dependencies are unavailable")
+		return nil, false, errors.New("record dependencies are unavailable")
 	}
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
 			return err
 		}
-		if tree {
-			if members, err = s.records.TreeIssues(ctx, tx, recorded.Tree); err != nil {
-				return err
-			}
-			owned, err = record.ArchitectOfTreeIn(architect, *recorded, members)
-		} else {
-			owned, err = record.ArchitectOfTree(ctx, s.records, tx, architect, *recorded)
-		}
+		owned, err = record.ArchitectOfTree(ctx, s.records, tx, architect, *recorded)
 		return err
 	})
 	if err != nil || recorded == nil {
-		return nil, nil, false, err
+		return nil, false, err
 	}
-	return recorded, members, owned, nil
-}
-
-// childAndTree is key's record, in whatever tree it is and nil where the daemon holds none, and
-// every record of tree, read in one read-only transaction: the state set_child_todo decides on.
-func (s *server) childAndTree(ctx context.Context, key, tree string) (*record.Issue, []record.Issue, error) {
-	if s.pool == nil || s.records == nil {
-		return nil, nil, errors.New("record dependencies are unavailable")
-	}
-	var recorded *record.Issue
-	var members []record.Issue
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if recorded, err = s.records.Issue(ctx, tx, key); err != nil {
-			return err
-		}
-		members, err = s.records.TreeIssues(ctx, tx, tree)
-		return err
-	})
-	return recorded, members, err
+	return recorded, owned, nil
 }
 
 // architectForIssue authorizes an architect's operation on a recorded issue it owns, an architect
@@ -277,8 +220,8 @@ func (s *server) architectOfRecord(w http.ResponseWriter, r *http.Request, grant
 }
 
 // notOwned answers the refusal of an architect's request on an issue whose read of ownership
-// (ownedIssue, ownedIssueInTree) failed, or found the issue recorded and owned by an architect of
-// another tree, and says whether it refused.
+// (ownedIssue) failed, or found the issue recorded and owned by an architect of another tree, and
+// says whether it refused.
 func (s *server) notOwned(w http.ResponseWriter, r *http.Request, recorded *record.Issue, owned bool, err error) bool {
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
@@ -613,123 +556,12 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 	return approval, true
 }
 
-// childTodoRoute is set_child_todo as its status write names it, and its answer to Dispatch's
-// ISSUE_CHANGED: the child changed after the request read it, so nothing was written.
-var childTodoRoute = statusWriteRoute{name: "set_child_todo", changed: func(reading dispatch.Issue) string {
-	return fmt.Sprintf("%[1]s changed in Dispatch after this request read it at sequence %[2]d, so it was not written todo. "+
-		"Read %[1]s again (dispatch read --issue %[1]s) and call set_child_todo again.", reading.Key, reading.LastSeq)
-}}
-
-// childTodo is set_child_todo: an architect sets a child of its tree todo, so the daemon starts it
-// as the waiting line, its links and its gate allow. It reads the state childstep.Todo decides on —
-// the child from Dispatch, the child's Dispatch chain up to the tree (treeChain, which refuses an
-// issue outside the tree), the child's record and the tree's records — and makes the effects the
-// step names: the adoption of a child recorded as a root that queued in admission (adoptChild),
-// the todo write at the request's own reading (setDispatchStatus) recorded from that write
-// (recordOwnStatusWrite), or the record of a child already todo that the daemon holds no record
-// of (observeTodoChild). The record of a written child is not the call's to fail: the write's event
-// records it. It answers from the record route's view of the child (recordState), whose why is the
-// one read_record reads.
-func (s *server) childTodo(w http.ResponseWriter, r *http.Request) {
-	var req ChildRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
-		return
-	}
-	grant, ok := s.architectGrant(w, r, req.GrantID)
-	if !ok || !s.issueOfOwnProject(w, r, req.Issue) {
-		return
-	}
-	if s.dispatch == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return
-	}
-	read := s.cachedIssueReader(childTodoRoute.name)
-	child, found := read(w, r, req.Issue)
-	if !found {
-		return
-	}
-	var below []string
-	if req.Issue != grant.Tree {
-		if below, ok = s.treeChain(w, r, req.Issue, child, grant.Tree, read); !ok {
-			return
-		}
-	}
-	recorded, members, err := s.childAndTree(r.Context(), req.Issue, grant.Tree)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the records of "+req.Issue+" and its tree")
-		return
-	}
-	state := childstep.TodoState{GrantIssue: grant.Issue, Tree: grant.Tree, Child: childstep.Reading{Key: child.Key, Status: child.Status},
-		Below: below, Members: stepMembers(members)}
-	if recorded != nil {
-		own := stepMember(*recorded)
-		state.Record = &own
-	}
-	effects, refusal := childstep.Todo(state)
-	if refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	if effects.Adopt && !s.adoptChild(w, r, grant.Tree, child) {
-		return
-	}
-	status := child.Status
-	switch {
-	case effects.Write:
-		written, ok := s.setDispatchStatus(w, r, childTodoRoute, callerOf(grant), child, "todo", claim.RoleArchitect, "")
-		if !ok {
-			return
-		}
-		status = written.Status
-		if failure := s.recordOwnStatusWrite(r.Context(), written, claim.RoleArchitect, ""); failure != nil {
-			s.log.Warn("api: set_child_todo wrote a child todo, but the record did not take the write; the write's event will record it",
-				"issue", child.Key, "code", failure.code, "reason", failure.message)
-		}
-	case effects.Observe:
-		if !s.observeTodoChild(w, r, child) {
-			return
-		}
-	}
-	view, held, _, ok := s.recordState(w, r, child.Key, nil, "")
-	if !ok {
-		return
-	}
-	var why *childstep.Why
-	if view.Why != nil {
-		why = &childstep.Why{State: string(view.Why.State), Reason: view.Why.Reason}
-	}
-	answer := childstep.TodoAnswer(child.Key, status, childstep.View{Recorded: held, Phase: view.Phase, Why: why})
-	response := ChildTodoResponse{Issue: answer.Issue, Status: answer.Status, Running: answer.Running}
-	if answer.Why != nil {
-		response.Why = &WhyView{State: WhyState(answer.Why.State), Reason: answer.Why.Reason}
-	}
-	s.writeAnswer(w, r, AnswerChildTodo, http.StatusOK, response)
-}
-
-// stepMember is issue as the child steps read it (childstep.Member).
-func stepMember(issue record.Issue) childstep.Member {
-	member := childstep.Member{Key: issue.Key, Tree: issue.Tree, Phase: issue.Phase, Status: issue.Status}
-	if issue.Parent != nil {
-		member.Parent = *issue.Parent
-	}
-	return member
-}
-
-// stepMembers is members as the child steps read them.
-func stepMembers(members []record.Issue) []childstep.Member {
-	read := make([]childstep.Member, len(members))
-	for i, member := range members {
-		read[i] = stepMember(member)
-	}
-	return read
-}
-
 // treeChain walks the Dispatch parent chain of key, as read shows it (issue), up to tree, the
 // architect's, and answers the ancestors it passed below tree, nearest first: the membership of an
 // issue the record cannot answer for, since it holds a child only once the child is todo. It is
-// the one walk set_child_todo (childTodo) and register_plan (planOwner) make, reading each
-// ancestor through read, which answers its own failures. A chain that ends, or comes round on
-// itself, before tree is answered 403 ISSUE_OUTSIDE_TREE.
+// register_plan's walk (planOwner), reading each ancestor through read, which answers its own
+// failures. A chain that ends, or comes round on itself, before tree is answered 403
+// ISSUE_OUTSIDE_TREE.
 //
 // The walk ends before the first ancestor of another project than key's, by the one rule for the
 // project of a key (claim.KeyOfProject), as the daemon's own read of a queued root's chain does
@@ -824,56 +656,6 @@ func (s *server) listedIssues(ctx context.Context) (map[string]dispatch.IssueSum
 		listed[summary.Key] = summary
 	}
 	return listed, nil
-}
-
-// adoptChild moves child into tree: a root that queued in admission (its own tree) before a person
-// made it a child of tree, which no Dispatch event moves (admit's recordObservation keeps a
-// recorded tree). It applies one ChildAdoption fact, under the Dispatch parent the request read,
-// and admission adopts the child or refuses the fact, writing nothing: a refusal is the answer.
-// The blocked-by links travel with the fact, since admission cannot read Dispatch under the fact
-// lock and its mirror of them can be older than this request's read.
-func (s *server) adoptChild(w http.ResponseWriter, r *http.Request, tree string, child dispatch.Issue) bool {
-	adopted := intake.AdoptedChild{Issue: child.Key, Parent: intake.ObservedIssue(child).Parent, Status: child.Status, BlockedBy: child.BlockedBy, Seq: child.LastSeq}
-	result, err := s.apply(r.Context(), "api", requestFactID("children/adopt"), intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{adopted}})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: adopt a child into its tree", "issue", child.Key, "tree", tree)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not adopt "+child.Key)
-		return false
-	}
-	if result.Refusal != nil {
-		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
-		return false
-	}
-	return true
-}
-
-// observeTodoChild records child, which Dispatch shows todo and the daemon records nowhere, as the
-// workflow records a child from its todo event: a child set todo before its parent was recorded
-// had that event already, and Dispatch makes no event for a status an issue already has. The view
-// applies at the child's own Dispatch sequence, and only while the child stays unrecorded
-// (intake.DispatchIssue.Observed). A repository read that fails is answered, and a later call
-// applies the view again.
-func (s *server) observeTodoChild(w http.ResponseWriter, r *http.Request, child dispatch.Issue) bool {
-	observed := intake.ObservedIssue(child)
-	if s.prepare != nil {
-		prepared, err := s.prepare(r.Context(), observed)
-		var later *intake.RetryLater
-		switch {
-		case errors.As(err, &later):
-			s.writeFailure(w, r, http.StatusConflict, "REPOSITORY_READ_BACKOFF", fmt.Sprintf("%s: %v; retry set_child_todo after %s", child.Key, err, later.After))
-			return false
-		case err != nil:
-			s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf("could not read the repository of %s: %v; retry set_child_todo", child.Key, err))
-			return false
-		}
-		observed = prepared
-	}
-	if _, err := s.apply(r.Context(), "api", requestFactID("children/todo"), observed); err != nil {
-		s.logRequestFailure(r, err, "api: record a child already todo", "issue", child.Key)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not record "+child.Key)
-		return false
-	}
-	return true
 }
 
 // phaseBackward applies a backward move: a phase worker's on its own issue (the grant's), or an
@@ -1725,9 +1507,8 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 		return ""
 	}
 	// The write back is the architect's act undone (sign_off or close_root), so it names the
-	// architect as who asked, as set_child_todo's write does: its row says so before it goes
-	// (sendOwnWrite), and its own fact below says so too, so its event names the architect
-	// whichever of the two applies first.
+	// architect as who asked: its row says so before it goes (sendOwnWrite), and its own fact below
+	// says so too, so its event names the architect whichever of the two applies first.
 	back, now, err := s.writeAtRead(ctx, read, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
 		return s.sendOwnWrite(ctx, read, record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: shown.Status,
 			Requester: claim.RoleArchitect, Operation: ownWriteKey("write_back", a.issue)})
@@ -1831,9 +1612,7 @@ func (s *server) rootArchitectOf(w http.ResponseWriter, r *http.Request, grant c
 // architectOwns says whether grant's architect owns recorded, an issue of its tree, for the
 // operation op, writing a 403 ISSUE_NOT_OWNED when it does not (owns). The fact the route then
 // applies names the architect and the generation read here, and the workflow judges the same rule
-// again under the fact lock (workflow's requestRefusal), so this is the early refusal. rerun_child,
-// which moves an issue into the workflow and which a sub-architect takes only below its own issue,
-// judges its child over the tree's records instead (childOfTree).
+// again under the fact lock (workflow's requestRefusal), so this is the early refusal.
 func (s *server) architectOwns(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) bool {
 	owns, err := s.owns(r.Context(), grant, recorded)
 	if err != nil {
@@ -1844,13 +1623,6 @@ func (s *server) architectOwns(w http.ResponseWriter, r *http.Request, grant cre
 		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf("%s of %s belongs to its own architect or one above it in the tree, not the architect of %s", op, recorded.Key, grant.Issue))
 	}
 	return owns
-}
-
-// notUnder refuses grant's sub-architect op on key, an issue of its tree that is not under the
-// grant's own issue (childOfTree), with architectOwns' status and code (403 ISSUE_NOT_OWNED),
-// naming op, in a message of its own.
-func (s *server) notUnder(w http.ResponseWriter, r *http.Request, op, key string, grant credential.Grant) {
-	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf("%s of %s is refused: the architect of %s takes it only on an issue under %s", op, key, grant.Issue, grant.Issue))
 }
 
 // owns says whether grant's architect owns recorded, an issue of its tree: the issue's own
@@ -1929,174 +1701,32 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
 }
 
+// childTodoRemoved is what an architect does in place of set_child_todo, and of
+// release_children before it: Dispatch alone holds the writer rights on a child, so no daemon
+// route sets a child's status, and the architect writes todo on its child itself, which Dispatch
+// takes only from the child's managing architect while the child has not started and no person or
+// the controller paused it.
+const childTodoRemoved = "This route is removed. Write todo on the child in Dispatch yourself: Dispatch lets the architect that manages a child " +
+	"set it todo while the child has not started and no person or the controller paused it."
+
 // removedReleaseRoute answers an older plugin's call of release_children's route as
-// removedChildRoute answers park_child's, naming the operation that replaced it.
+// removedChildRoute answers park_child's.
 func (s *server) removedReleaseRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Set each child todo with set_child_todo, one call per child "+
-		"(POST /legion/v1/children/todo with grantId and issue), which a plugin at this daemon's contract offers; "+
-		"its answer says whether the child runs a phase and, when it does not, why it cannot start.")
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", childTodoRemoved)
 }
 
-// rerunChild runs a child the architect owns (childOfTree: for a sub-architect, an issue under its
-// own) again once it is out of the workflow, by moving it to todo in Dispatch, the move a human
-// would make, and applies that move to the record before it answers (applyOwnStatusWrite), as the
-// move's event would; the event, once delivered, changes nothing. The child is at done, so the
-// todo is a request for new work, which the record decides (the workflow's RouteRequest, at its
-// requestDoor). Where the record holds the child's merge, with its base and its final head, one
-// next change of the child starts in its tree at admitted (StartRequestedChange), and its first
-// step takes no plan of an earlier generation: it takes the plan its owner gives the change, or the
-// project's default steps. Where the record holds no proof of the merge and a person confirmed
-// that the work never merged, or the child was parked and never closed, the child's next run
-// enters its tree at admitted (the workflow's ReenterChild), and its slot starts the first step of
-// its plan, the newest plan its owner gave or the project's default steps. Every other request, a
-// known merge that lacks its base or its final head among them, waits for the child's merge read,
-// and nothing starts until that read answers. A child still in the workflow is refused
-// (childRunning), and so is a child under a closed ancestor, the tree's root among them
-// (childstep.UnderClosedParent, PARENT_CLOSED), judged over the tree's records childOfTree read. A
-// tree whose root left the workflow without closing, parked at backlog, icebox or triage, runs
-// nothing more: a todo that reached its child anyway admits nothing (treerule.ObserveChild), so the
-// rerun is refused TREE_LEFT_WORKFLOW.
-//
-// Only after those judgements does it read the child from Dispatch, through the request's cached
-// reader, which reads a child whose detail read fails from the project listing. A reading whose
-// status is not the Dispatch status the record holds (record.Issue.DispatchStatus) is a move the
-// daemon has not taken yet, a person's icebox among them: the rerun answers 409 ISSUE_CHANGED
-// naming both statuses and writes nothing (rerunUntaken). Otherwise it writes todo at the sequence
-// of that reading (setDispatchStatus), not at the record's: a comment or a role-holder change on
-// the child moves its sequence with no status event the record would take. A change Dispatch
-// recorded after the reading refuses the write 409 ISSUE_CHANGED, and the record takes nothing
-// from it.
-func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
-	tree, ok := s.childOfTree(w, r)
-	if !ok {
-		return
-	}
-	child := tree.issue
-	if child.Phase != phase.Done {
-		s.writeFailure(w, r, http.StatusConflict, "CHILD_RUNNING", childRunning(child))
-		return
-	}
-	if refusal := childstep.UnderClosedParent(stepMembers(tree.members), child.Key, rerunChildRoute.name); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	at := slices.IndexFunc(tree.members, func(member record.Issue) bool { return member.Key == child.Tree })
-	if at < 0 {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the tree root")
-		return
-	}
-	if root := tree.members[at]; root.Left() {
-		s.writeFailure(w, r, http.StatusConflict, "TREE_LEFT_WORKFLOW", fmt.Sprintf("the tree %s left the workflow, so %s cannot run in it again", root.Key, child.Key))
-		return
-	}
-	if s.dispatch == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return
-	}
-	read := s.cachedIssueReader(rerunChildRoute.name)
-	reading, ok := read(w, r, child.Key)
-	if !ok {
-		return
-	}
-	if (reading.Parent == nil) != (child.Parent == nil) || reading.Parent != nil && *reading.Parent != *child.Parent {
-		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", fmt.Sprintf("%s's parent changed in Dispatch; nothing was written. Read it again after the daemon has taken the move.", child.Key))
-		return
-	}
-	below, ok := s.treeChain(w, r, child.Key, reading, tree.grant.Tree, read)
-	if !ok {
-		return
-	}
-	if tree.grant.Issue != tree.grant.Tree && !slices.Contains(below, tree.grant.Issue) {
-		s.notUnder(w, r, rerunChildRoute.name, child.Key, tree.grant)
-		return
-	}
-	if reading.Status != child.DispatchStatus {
-		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", rerunUntaken(child, reading))
-		return
-	}
-	if written, ok := s.setDispatchStatus(w, r, rerunChildRoute, callerOf(tree.grant), reading, "todo", claim.RoleArchitect, ""); ok && s.applyOwnStatusWrite(w, r, written, claim.RoleArchitect, "") {
-		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
-	}
+// removedTodoRoute answers a plugin's call of set_child_todo's route as removedChildRoute answers
+// park_child's.
+func (s *server) removedTodoRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", childTodoRemoved)
 }
 
-// rerunUntaken is rerun_child's 409 ISSUE_CHANGED for a child whose reading in the request shows
-// another status than the Dispatch status its record took: a move the daemon has not taken yet,
-// which a rerun would write over. It stands while Dispatch's status and the record's differ: it
-// clears once the record takes the move from its Dispatch event, or once Dispatch shows the
-// record's status again. read_record withholds the record's Dispatch status, so the text names
-// what the architect can read, the child in Dispatch, and when the same call is refused.
-func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
-	return fmt.Sprintf("Dispatch shows %[1]s %[2]s, but the daemon's record took %[3]s: a move that the daemon has not taken yet. Nothing was written. "+
-		"The daemon takes that move from its Dispatch event. Read %[1]s in Dispatch (dispatch read --issue %[1]s), decide on what it shows, "+
-		"and call rerun_child again once the daemon has taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ.",
-		child.Key, reading.Status, child.DispatchStatus)
-}
-
-// childRunning is why rerun_child refuses child, which the record holds in the workflow
-// (CHILD_RUNNING), told as what the architect does next: an architect writes no status on a child
-// (record.EndChildRule), so only the controller or a person takes a running child out of the
-// workflow, and the rerun follows once read_record shows it at done.
-func childRunning(child record.Issue) string {
-	return fmt.Sprintf("%[1]s is in phase %[2]s, so rerun_child cannot run it again now: rerun_child takes a child out of the workflow at done. "+
-		"To stop or restart a running child, ask the controller (escalate) or a person. Call rerun_child again when read_record shows %[1]s at phase done.",
-		child.Key, child.Phase)
-}
-
-// treeChild is rerun_child's child as childOfTree authorized it: its record, every record of its
-// tree read with it, and the architect's grant.
-type treeChild struct {
-	issue   record.Issue
-	members []record.Issue
-	grant   credential.Grant
-}
-
-// childOfTree reads rerun_child's ChildRequest and authorizes it: an architect's grant, and an
-// issue of its tree that the architect owns for the rerun (record.OwnsUnder) other than the tree
-// root, which leaves the workflow only with the whole tree. A sub-architect owns only the issues
-// under its own issue, never its own issue, the root, a sibling or an issue under a sibling: an
-// issue's run is moved by an architect above it, as set_child_todo holds one to its Dispatch chain
-// (childstep.Todo).
-//
-// It reads the issue and its tree once (ownedIssueInTree), judges the architect's place in the tree
-// and its ownership over those records, then answers them, so rerunChild makes every judgement of
-// the request over that one read. Before that read, and after the architect's grant, it takes the
-// project step (issueOfOwnProject): an issue of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, so the record of a foreign child, where the record holds one, is never
-// read and never moved. Ownership is judged first among the record's judgements, so a
-// sub-architect that names an issue not under its own is told only that, whatever the issue's run.
-// The tree root's architect owns every issue of its tree, so it gets each of the route's answers,
-// CHILD_REQUIRED for the root included. It answers the architect's grant beside the child, since
-// the rerun's status write names the claim it was minted for (callerOf).
-func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (treeChild, bool) {
-	var req ChildRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
-		return treeChild{}, false
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return treeChild{}, false
-	}
-	grant, ok := s.architectGrant(w, r, req.GrantID)
-	if !ok {
-		return treeChild{}, false
-	}
-	if !s.issueOfOwnProject(w, r, req.Issue) {
-		return treeChild{}, false
-	}
-	recorded, members, owned, err := s.ownedIssueInTree(r.Context(), req.Issue, grant.Claim)
-	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
-		return treeChild{}, false
-	}
-	child := *recorded
-	if !record.OwnsUnder(members, child.Tree, grant.Issue, child) {
-		s.notUnder(w, r, "rerun_child", child.Key, grant)
-		return treeChild{}, false
-	}
-	if claim.IsTreeRoot(child.Key, child.Tree) {
-		s.writeFailure(w, r, http.StatusForbidden, "CHILD_REQUIRED", fmt.Sprintf("%s is the tree root. rerun_child takes a child of it.", child.Key))
-		return treeChild{}, false
-	}
-	return treeChild{issue: child, members: members, grant: grant}, true
+// removedRerunRoute answers an older plugin's call of rerun_child's route as removedChildRoute
+// answers park_child's. Dispatch refuses an agent's reopen of a closed child, so new work under a
+// tree is a task of the architect's plan or a child a person files.
+func (s *server) removedRerunRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Only a person or the controller reopens a closed child. "+
+		"Add a task to your plan for the new work, or ask a person to file a new child.")
 }
 
 func validPhase(value phase.Phase) bool {

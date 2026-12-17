@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // foreignProject is the Dispatch project of the issues these tests name that are not the daemon's:
@@ -81,65 +80,6 @@ func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testi
 				t.Errorf("the refused request read %v and wrote %#v in Dispatch, want nothing", statuses.reads, statuses.writes)
 			}
 		})
-	}
-}
-
-// An architect's set_child_todo of a child of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's, before the call reads the child:
-// nothing is read, adopted, recorded or written, whether Dispatch shows the child backlog or
-// already todo, which the call would otherwise record in the tree (observeTodoChild).
-func TestSetChildTodoRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
-	const foreign = foreignProject + "-31"
-	for _, foreignStatus := range []string{"backlog", "todo"} {
-		t.Run(foreignStatus, func(t *testing.T) {
-			h, _, statuses := statusHarness(t)
-			statuses.issues[foreign] = childOfStatusRoot(foreign, foreignStatus, 9)
-			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			grant := architect.grant(t)
-			statuses.reads = nil
-
-			recorder := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{"grantId": grant, "issue": foreign}, nil)
-			wantBothProjects(t, refused(t, recorder, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"))
-			if len(statuses.reads) != 0 {
-				t.Errorf("the refused call read %v from Dispatch, want no read", statuses.reads)
-			}
-			if len(statuses.writes) != 0 {
-				t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
-			}
-			if got := recordedChild(t, h, foreign); got != nil {
-				t.Errorf("the record of %s = %#v, want none", foreign, got)
-			}
-		})
-	}
-}
-
-// An architect's rerun_child of a child of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's: the record can hold one,
-// recorded in the tree from Dispatch's todo, and the rerun neither reads it from Dispatch nor
-// writes it, and leaves its record as it was.
-func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
-	const foreign = foreignProject + "-40"
-	h, _, statuses := statusHarness(t)
-	root := statusRoot
-	seeded := record.Issue{Key: foreign, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot, Parent: &root,
-		Project: testDispatchProject, Title: foreign, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "C", LastDispatchSeq: 7}
-	h.recordIssue(seeded)
-	statuses.issues[foreign] = childOfStatusRoot(foreign, "backlog", 7)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	before := recordedChild(t, h, foreign)
-	if before == nil {
-		t.Fatalf("%s is not recorded: this case proves nothing", foreign)
-	}
-	grant := architect.grant(t)
-	statuses.reads = nil
-
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": grant, "issue": foreign}, nil)
-	wantBothProjects(t, refused(t, recorder, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"))
-	if len(statuses.reads) != 0 || len(statuses.writes) != 0 {
-		t.Errorf("the refused rerun read %v and wrote %#v in Dispatch, want nothing", statuses.reads, statuses.writes)
-	}
-	if got := recordedChild(t, h, foreign); got == nil || !reflect.DeepEqual(*got, *before) {
-		t.Errorf("the record of %s = %#v, want it as seeded, %#v", foreign, got, before)
 	}
 }
 

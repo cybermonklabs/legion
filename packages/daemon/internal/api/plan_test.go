@@ -1002,11 +1002,11 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 }
 
 // An owner gives the plan before the work starts: a root after its own start and before
-// its gate opens, and a child before set_child_todo records it, which the daemon has no record
-// of yet. The route takes a plan for such a child when Dispatch's parent chain reaches the
-// architect's tree and the child has not entered the workflow, and records it at generation 0;
-// it answers an issue whose chain does not reach the tree, a key Dispatch does not have, one in
-// the workflow already, and a recorded issue of another tree, as set_child_todo answers them.
+// its gate opens, and a child before its architect's todo in Dispatch records it, which the daemon
+// has no record of yet. The route takes a plan for such a child when Dispatch's parent chain
+// reaches the architect's tree and the child has not entered the workflow, and records it at
+// generation 0; it refuses an issue whose chain does not reach the tree, a key Dispatch does not
+// have, one in the workflow already, and a recorded issue of another tree.
 //
 // This is the route's half: what the engine does with the fact — the
 // root's gate opens and its first step is implementing, the child's first phase once it is set
@@ -1089,6 +1089,36 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: each plan naming the owner that gave it", got, want)
+	}
+}
+
+// register_plan's walk of an unrecorded child's Dispatch chain ends before the first ancestor of
+// another project, as the daemon's own read of a queued root's chain does (daemon's chainOf): that
+// ancestor's own project's daemon runs its tree, so an issue under it is at the top of a tree of
+// its own, and the architect of a live tree of the issue's project above that ancestor does not
+// reach it. The refusal says why and what runs the issue, and nothing is given.
+func TestRegisterPlanEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	root, foreign, top := "LEGION-208", "OTHR-5", "LEGION-210"
+	statuses.issues = map[string]dispatch.Issue{
+		root:         {Key: root, Project: "LEGION", Status: "todo", LastSeq: 7},
+		foreign:      {Key: foreign, Project: "OTHR", Status: "in_progress", Parent: &root},
+		top:          {Key: top, Project: "LEGION", Status: "backlog", Parent: &foreign},
+		"LEGION-211": {Key: "LEGION-211", Project: "LEGION", Status: "backlog", Parent: &top},
+	}
+	statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+
+	for _, tc := range []struct{ issue, message string }{
+		{issue: top, message: "LEGION-210 is outside the architect tree LEGION-208: its parent OTHR-5 is of another project, " +
+			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
+		{issue: "LEGION-211", message: "LEGION-211 is outside the architect tree LEGION-208: it is under LEGION-210, whose parent OTHR-5 is of another project, " +
+			"so LEGION-210 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-210 has the legion label and is todo"},
+	} {
+		refusedSaying(t, registerPlan(h, architect.grant(t), tc.issue, childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", tc.message)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none: every call was refused", got)
 	}
 }
 

@@ -135,14 +135,12 @@ function recordingDaemon(options: {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
     "gateRegister",
-    "childTodo",
     "phaseBackward",
     "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
     "rootClose",
-    "childRerun",
     "reviewAssign",
     "planRegister",
     "taskStop",
@@ -285,7 +283,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "register_gate",
         "register_plan",
         "stop_task",
-        "set_child_todo",
         "request_backward_move",
         "retry_or_escalate",
         "escalate",
@@ -293,7 +290,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "report_defect",
         "withdraw_defect",
         "close_root",
-        "rerun_child",
         "assign_review",
         "read_record",
         "read_release_records",
@@ -402,8 +398,6 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "register_gate",
     "discard_give_up",
     "replay_give_up",
-    "rerun_child",
-    "issue",
   ],
   sequence: [
     "set_status",
@@ -652,10 +646,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "phaseBackward",
     { grantId: "grant-208", to: "testing", reason: "the proof is thin", issue: "LEGION-209" },
   ]);
-  await expect(run(architect, { op: "set_child_todo", issue: "LEGION-209" })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual(["childTodo", { grantId: "grant-208", issue: "LEGION-209" }]);
   await expect(
     run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
   ).resolves.toMatchObject({ details: {} });
@@ -677,10 +667,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "close_root", issue: "LEGION-208" })).resolves.toMatchObject({
     isError: true,
   });
-  await expect(run(architect, { op: "rerun_child", issue: "LEGION-209" })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
   // assign_review records the pull request and head the reviewer of an issue of the tree reviews:
   // a pull request that is no whole number, and a head that is no full commit ID, are refused
   // before any grant is minted.
@@ -714,7 +700,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
+  for (const op of ["sign_off", "close_root", "assign_review"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -882,13 +868,10 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls).toHaveLength(before);
 });
 
-// Architects sent a child operation a `reason`, as close_root and request_backward_move take one,
-// and were told only that the field is refused: five refusals over four days of architect
-// sessions, each sent again without it and its why lost. The daemon keeps no why for a rerun, so a
-// refusal of its `reason` names the fields the operation takes and the dispatch comment on the
-// child the why goes in, before any grant is minted. Any other operation's refusal names the
-// fields it takes alone.
-test("rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in", async () => {
+// Architects sent an operation a field it does not take, such as a `reason`, as close_root and
+// request_backward_move take one, and were told only that the field is refused. Each refusal names
+// every field refused and the fields the operation takes, before any grant is minted.
+test("an operation refuses a field it does not take before any grant, naming the fields it takes", async () => {
   const { calls, daemon } = recordingDaemon({});
   const tool = createLegionTool({
     pi,
@@ -901,18 +884,10 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     session: () => claimSession("architect"),
   });
   const refusals = [
-    [
-      { op: "rerun_child", issue: "LEGION-209", reason: "The spec changed" },
-      'rerun_child does not accept field "reason"; it takes issue. Say why in a dispatch comment on the child',
-    ],
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
       'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
-    ],
-    [
-      { op: "set_child_todo", issue: "LEGION-209", reason: "wave 2" },
-      'set_child_todo does not accept field "reason"; it takes issue',
     ],
     // A field other than `reason` is refused naming what the operation takes, and nothing more.
     [
@@ -4007,7 +3982,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_gate",
       "register_plan",
       "stop_task",
-      "set_child_todo",
       "request_backward_move",
       "retry_or_escalate",
       "escalate",
@@ -4015,7 +3989,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "report_defect",
       "withdraw_defect",
       "close_root",
-      "rerun_child",
       "assign_review",
       "read_record",
       "read_release_records",

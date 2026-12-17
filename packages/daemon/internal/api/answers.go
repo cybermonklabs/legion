@@ -86,7 +86,6 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerChildTodo          AnswerID = "child-todo"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -156,14 +155,16 @@ var frozenTypedSettings = []TypedSetting{
 // Answers is one row per answer a plugin parses from this daemon: the rows of the numbered entries
 // (frozenAnswers) and then each entry's, in number order, with the routes an entry adds to an
 // older answer and the state's row typing typedSettings (contracts.go), less each answer an entry
-// retired (contractEntry.retiredAnswers), which no route writes. The operator's claim answers, the
-// operator's pause and resume answers (`legion project pause|resume`), the operator's replay and
-// discard of the intake's give-ups (`legion intake replay|discard`) and the controller's secret and
-// credential answers are no rows: no plugin parses them.
+// retired (contractEntry.retiredAnswers), which no route writes, and with each route an entry
+// removed (RemovedRoutes) taken off its row, since that route answers every call with its refusal.
+// The operator's claim answers, the operator's pause and resume answers (`legion project
+// pause|resume`), the operator's replay and discard of the intake's give-ups (`legion intake
+// replay|discard`) and the controller's secret and credential answers are no rows: no plugin
+// parses them.
 func Answers() []Answer { return registry().live }
 
-// answerRows is Answers with the rows of each retired answer kept: the rows answers.json and the
-// entry fixtures' answerRows compose, which only ever gain.
+// answerRows is Answers with the rows of each retired answer and the routes of each removed route
+// kept: the rows answers.json and the entry fixtures' answerRows compose, which only ever gain.
 func answerRows() []Answer { return registry().answers }
 
 // frozenAnswers is the rows of Answers that the numbered entries wrote. Its state's row types the
@@ -204,7 +205,10 @@ var frozenAnswers = []Answer{
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
 	// older than two of its routes. The child route that childRouteRemovedContract removed
 	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// no plugin at that contract calls it. `children/rerun` answered it until the
+	// child-routes-removed entry removed that route, which now answers every call with its refusal
+	// (removedRerunRoute): its route stays in this row, since an entry adds routes to a row and
+	// edits none it holds, and Answers() names it on no row (RemovedRoutes).
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -225,8 +229,8 @@ var frozenAnswers = []Answer{
 	// records either.
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
 	// Older than the floor: release_children's answer, which version.go's 38 gave its `started`
-	// and `held` and which 46 is the floor for here. The child-todo-replaces-release entry retired
-	// it with its route.
+	// and `held` and which 46 is the floor for here. The child-routes-removed entry retired it with
+	// its route.
 	{ID: "wave-release", Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.

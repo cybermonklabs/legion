@@ -95,11 +95,12 @@ it, though each status it writes on a child Legion runs is judged as below.
 
 On a child Legion runs, one that carries the `legion` label or has an issue of its own project above
 it that does, in a project where Dispatch keeps the rule, you, the project's controller and the
-Legion daemon move the child to backlog, icebox, triage or done. The architect of an issue above it
-sets it to todo while it is in triage, neither started nor parked. Dispatch refuses any other agent
-such a status with `403 STATUS_WRITE_NOT_PERMITTED` and changes nothing. Only you and the
-controller take the `legion` label off an issue: Dispatch refuses any other agent, the daemon
-among them, with `403 LEGION_LABEL_NOT_PERMITTED`.
+Legion daemon set the child's status. The architect of an issue above it sets it to todo while it
+is in triage, neither started nor parked. Dispatch refuses every other status write of an agent on
+such a child, a status of work and the reopen of a closed child included, with
+`403 STATUS_WRITE_NOT_PERMITTED` and changes nothing. Only you and the controller take the
+`legion` label off an issue: Dispatch refuses any other agent, the daemon among them, with
+`403 LEGION_LABEL_NOT_PERMITTED`.
 
 ## The List and the Board
 
