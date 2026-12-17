@@ -452,6 +452,27 @@ func TestARefundStopsAtAMinutesTokens(t *testing.T) {
 	})
 }
 
+// The cap's exact boundary: after a refund on a full deployment of 100,000, a call of exactly
+// 100,000 goes at once, and then not one more token does.
+func TestARefundStopsAtExactlyAMinutesTokens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		caller := chatCaller(100_000, 0)
+		first := reserve(t, caller, 45_000)
+		time.Sleep(time.Minute)
+		first.Settle(0)
+		start := time.Now()
+		reserve(t, caller, 100_000)
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("a call of 100,000 waited %s on a full deployment of 100,000", waited)
+		}
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now())
+		defer cancel()
+		if _, err := caller.Reserve(ctx, 0, 1); !errors.Is(err, ErrPastDeadline) {
+			t.Errorf("one more token after a call of a minute's whole quota: %v, want ErrPastDeadline: the refund lifted the deployment past a minute's tokens", err)
+		}
+	})
+}
+
 // A reservation never settled keeps its whole charge: the third call of 45,000 against a quota
 // of 100,000 a minute waits for the 35,000 it lacks to refill, and says how long it waited.
 func TestAReservationNeverSettledKeepsItsCharge(t *testing.T) {
