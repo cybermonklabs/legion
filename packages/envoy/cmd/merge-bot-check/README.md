@@ -84,6 +84,25 @@ the head in the checkout, and passes only when `mergebot.FindCause` finds the gr
 reaching no failed target of a complete run with no job cancelled. ci-ok then passes the run with
 the test legs still failed. `--from-file untouched.json` replays a reading.
 
+## In ci.yaml: the entries behind a failed group
+
+`entries` runs in ci.yaml's job `group-entries` (`.github/scripts/group-entries.sh`), which starts
+after ci-ok has posted on a merge group's first attempt with a failed job. It decides nothing:
+
+```sh
+bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- entries --run <run id> \
+  --self <the job's own check run id> --base <base.txt's commit> --head <the group's head> [--wait 5m] --record entries.json
+```
+
+It writes a table with one row for each failed target of the run: the entries of the group whose
+change reaches it (`mergebot.FindCause`, with one member for each commit of the queue's chain from
+the base to the head) and the earliest group ahead on that chain whose run failed the same target.
+It reads each group ahead's merge-group run again every 20 seconds until every job but
+`group-entries` has completed, for at most `--wait`, and names a group whose result it could not
+read. The checkout must hold the chain; `group-entries.sh` fetches it. `untouched` and `entries`
+leave the job `group-entries` out of every run's jobs they read, by its name (`entriesJobName`).
+`--from-file entries.json` replays a reading.
+
 ## Record and replay
 
 Every command supports `--record path.json` and `--from-file path.json`:

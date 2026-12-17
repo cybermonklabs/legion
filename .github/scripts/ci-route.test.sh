@@ -949,7 +949,7 @@ class Shape(unittest.TestCase):
         # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
         # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report", "group-entries"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
@@ -960,7 +960,22 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
+        "group-entries": "it runs after ci-ok failed, to name the entries behind each failed target, and decides nothing",
     }
+
+    def test_group_entries_runs_after_a_failed_verdict_under_the_name_merge_bot_check_leaves_out(self):
+        document = load(CI_TEXT)
+        job = document["jobs"]["group-entries"]
+        self.assertEqual(job["needs"], "ci-ok")
+        for case in CASES:
+            for failed in (False, True):
+                with self.subTest(case=case.name, failed=failed):
+                    evaluator = Evaluator(case.context(document), failure=failed)
+                    evaluator.status["success"] = not failed
+                    want = failed and case.event == "merge_group" and case.attempt == "1"
+                    self.assertEqual(runs(job, evaluator, case.name), want)
+        source = (REPO / "packages/envoy/cmd/merge-bot-check/entries.go").read_text()
+        self.assertIn(f'const entriesJobName = "{job["name"]}"', source)
 
     def verdict_faults(self, document):
         jobs = document["jobs"]

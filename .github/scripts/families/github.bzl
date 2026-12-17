@@ -76,6 +76,18 @@ def github_targets():
         ],
     )
 
+    # Job test-arm64: the group-entries job's reading after a failed merge group (a stand-in gh, a
+    # stand-in merge-bot-check and a depth-1 clone it must deepen to the base).
+    harness_test(
+        name = "group_entries_test",
+        src = "group-entries.test.sh",
+        data = [
+            "gh-read.sh",
+            "group-entries.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the quality-report check run's post from a pull request run's artifact (a
     # stand-in gh), and the refusal of an artifact whose provenance names another run, attempt or
     # head.

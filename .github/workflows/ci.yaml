@@ -1015,3 +1015,47 @@ jobs:
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
           UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
         run: .github/scripts/ci-ok-judge.sh
+
+  # After a job of a merge group's first attempt failed, which entries' changes reach each failed
+  # target, and which group ahead on the queue's chain failed it first. It decides nothing, and it
+  # starts only once ci-ok has posted, so it never delays the verdict the queue acts on. failure()
+  # holds for a failed job ci-ok needs, so it also runs where ci-ok passed a failure no entry reaches.
+  # why: .github/ci-notes/ci-job-targets.md#the-entries-behind-a-failed-group
+  group-entries:
+    # merge-bot-check holds this name (entriesJobName), to leave this job out of the runs it reads.
+    name: Name the entries behind each failed target
+    needs: ci-ok
+    if: ${{ failure() && github.event_name == 'merge_group' && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      contents: read
+      # For the jobs and artifacts of this run and of the groups ahead of it.
+      actions: read
+    steps:
+      - *checkout
+      - name: Set up Bazel
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Name the entries behind each failed target
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9
+          GH_TOKEN: ${{ github.token }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+        run: .github/scripts/group-entries.sh
+      - name: Keep the reading
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: group-entries
+          path: ${{ runner.temp }}/group-entries/record.json
+          if-no-files-found: warn
+          retention-days: 7

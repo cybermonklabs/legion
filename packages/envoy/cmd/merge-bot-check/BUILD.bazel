@@ -4,6 +4,7 @@ go_library(
     name = "merge-bot-check_lib",
     srcs = [
         "dispatch.go",
+        "entries.go",
         "failed_targets.go",
         "github.go",
         "github_groups.go",
@@ -37,6 +38,7 @@ go_binary(
 go_test(
     name = "merge-bot-check_test",
     srcs = [
+        "entries_test.go",
         "evidence_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
@@ -64,4 +66,10 @@ go_test(
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# ci-route.test.sh holds ci.yaml's name for the job group-entries equal to entriesJobName.
+exports_files(
+    ["entries.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

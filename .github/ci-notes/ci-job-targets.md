@@ -240,7 +240,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
+The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate, and `group-entries`, which runs after it ([the entries behind a failed group](#the-entries-behind-a-failed-group)); it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
@@ -264,3 +264,21 @@ On pass, `ci-ok-judge.sh` accepts the failed test jobs, and only them; on fail o
 The legs stay failed, so the run still concludes failure and counts toward the failed-run bound; the step's summary names each failed target and whether the change reaches it, and its reading is kept as the artifact `ci-ok-untouched`.
 The summary names no owner: INFRA-7800's record joins each failure to the owner of its fix in private (R10, R12).
 A test that a pull request of the group reaches still fails the group, so a new intermittent fault in a changed test blocks, as a test seeded to fail does.
+The change is measured from `base.txt`, `main` beneath the group, and not from the group ahead's head: under `HEADGREEN` a passing group also merges the entries ahead of it, so a failure that an entry ahead caused must hold the group too.
+
+## The entries behind a failed group
+
+When a job of a merge group's first attempt fails, the job `group-entries` (`.github/scripts/group-entries.sh`, which runs `merge-bot-check entries`) names, in its step summary, who is behind each failed target, so that a removal by hand takes the entry at fault rather than the group's own.
+It needs ci-ok and runs on `failure()`, so it starts only after ci-ok has posted, also where ci-ok passed a failure no entry reaches: the verdict the queue acts on never waits for it.
+It decides nothing: ci-ok does not need it (`VERDICT_EXEMPT` in `ci-route.test.sh`), and `untouched` and `entries` leave it out of every run's jobs they read, by its name.
+For each failed target it gives:
+
+- the entries whose change reaches it: `mergebot.FindCause` over the run's failed-target files, with one member for each commit of the queue's chain from `base.txt` to the group's head, each commit's own change;
+- the earliest group ahead on that chain whose run failed the same target: the queue's groups are cumulative, so the first group that fails a target is the first that holds the entry that brings the failure, or a flaky test fails there by chance.
+  A group ahead whose result for the target is not known (still running, a failed job with no failed-target file, no run found) is named beside it.
+
+The job reads the groups ahead again every 20 seconds until every job of each but its own `group-entries` has completed, for at most 5 minutes; groups that build side by side finish within a minute or two of each other.
+The checkout holds the group's head alone, so the script fetches up to 50 commits of its history to reach `base.txt`'s commit; an entry list it cannot read is UNKNOWN in the summary.
+Its reading is kept as the artifact `group-entries`.
+The reach is the coarse rule above, so an entry that reaches a target is not shown to be at fault; the first failing group is the stronger sign.
+On 2026-12-17, group run 50022824425 (#9599's) failed four targets that #9599's own change reaches, as do #7417's and #10049's; the first failing group names #7417 for `e2e_full_shard_20` and #10049 for `readme_guard`, and #9599 was the entry removed by hand.
