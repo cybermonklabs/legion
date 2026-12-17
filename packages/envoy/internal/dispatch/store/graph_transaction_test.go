@@ -71,10 +71,11 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 	})
 }
 
-// TestTheCommitPathsSealLastBeforeCommitOrPrepare traces the real driver: the seal follows every
-// BeforeCommit statement and the commit path's read of the deferred constraint groups, which finds
-// none here and so sends no flush, and comes immediately before COMMIT or PREPARE; a rollback, a
-// failed BeforeCommit and a transaction with no graph open send no group read, no flush and no seal.
+// TestTheCommitPathsSealLastBeforeCommitOrPrepare traces the real driver: after every BeforeCommit
+// statement come the head update of the node the batch wrote and the commit path's read of the
+// deferred constraint groups, which finds none here and so sends no flush, then the seal,
+// immediately before COMMIT or PREPARE; a rollback, a failed BeforeCommit and a transaction with no
+// graph open send no head update, no group read, no flush and no seal.
 func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"commit", "begin func", "prepare", "rollback", "failed BeforeCommit", "ordinary batch"} {
@@ -152,8 +153,8 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 			}
 			if operation == "rollback" || operation == "failed BeforeCommit" || operation == "ordinary batch" {
 				for _, statement := range statements {
-					if isGraphSeal(statement) || statement == graphDeferredGroupsStatement || isFlush(statement) {
-						t.Fatalf("%s sent a seal, a group read or a flush: %v", operation, statements)
+					if isGraphSeal(statement) || statement == graphDeferredGroupsStatement || statement == graphHeadsStatement || isFlush(statement) {
+						t.Fatalf("%s sent a seal, a head update, a group read or a flush: %v", operation, statements)
 					}
 				}
 				return
@@ -162,8 +163,8 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 				t.Fatalf("%s sent %d seals: %v", operation, len(seals), statements)
 			}
 			at := seals[0]
-			if at < 2 || at+1 >= len(statements) || statements[at-2] != "select 'before commit'" || statements[at-1] != graphDeferredGroupsStatement || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
-				t.Fatalf("seal was not immediately after BeforeCommit and the group read, and before COMMIT/PREPARE: %v", statements)
+			if at < 3 || at+1 >= len(statements) || statements[at-3] != "select 'before commit'" || statements[at-2] != graphHeadsStatement || statements[at-1] != graphDeferredGroupsStatement || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
+				t.Fatalf("seal was not immediately after BeforeCommit, the head update and the group read, and before COMMIT/PREPARE: %v", statements)
 			}
 		})
 	}
