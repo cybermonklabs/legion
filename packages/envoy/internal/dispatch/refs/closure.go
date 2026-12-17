@@ -484,11 +484,25 @@ var linksInQuery = sync.OnceValue(func() string {
 		ownItems = append(ownItems, own+` as (
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
+		// The blocks of each own item are read item by item, a lateral that `offset 0` keeps a
+		// nested loop keyed by the item: the read by key is the cheaper one for any issue whose
+		// items are a small share of the table, as every issue's are. Without it the planner may
+		// join the whole table: on production's database, under a custom plan, it estimated one
+		// issue's comments at 2,810 (they are 2,473) and their current blocks at 119,139, 42 each,
+		// where they hold 7,158, 2.89 each, and read all 3.8 million rows of comment_blocks by a
+		// Seq Scan for a Hash Join: 967 ms of the statement's 1,971 ms. Taking the `offset 0` out
+		// as tidying puts that back; TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem fails
+		// on it.
 		targets = append(targets,
 			`select '`+string(item)+`', o.id::text from `+own+` o`,
 			`select '`+item.BlockKind()+`', b.node_id
-			from `+own+` o join `+tables.blocks+` b on b.`+tables.item+` = o.id
-			where `+itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
+			from `+own+` o
+			cross join lateral (
+				select b.node_id from `+tables.blocks+` b
+				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
+				offset 0
+			) b
+			where `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
 					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)
