@@ -1900,6 +1900,9 @@ func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifier
 // a node route's {id} (api/node_address.go:96-100 at B).
 func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
 	values := map[string]bool{}
+	if req.Path != "" {
+		return values
+	}
 	route, segments, _, ok := identifierRouteOf(req, entries)
 	if !ok || len(route) == 0 {
 		return values
