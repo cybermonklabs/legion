@@ -44,6 +44,7 @@ go_test(
     srcs = [
         "context_cut_test.go",
         "edits_test.go",
+        "giveway_test.go",
         "identity_test.go",
         "index_drop_test.go",
         "index_session_test.go",

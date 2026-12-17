@@ -222,9 +222,11 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 }
 
 // acquireIndexBuildSession takes a shared-pool connection and tries the session advisory key.
-// If the key is held it returns held; otherwise it pins the session and disables client connection
-// checks so a sent build can outlive its caller. The caller releases the key and closes the
-// connection with finishIndexBuildSession, unless a build outlives it.
+// If the key is held it returns held; otherwise it pins the session, disables client connection
+// checks so a sent build can outlive its caller, and names the session
+// MaintenanceIndexBuildApplication, so a repair gate leaves the build out (MaintenanceBackend). The
+// caller releases the key and closes the connection with finishIndexBuildSession, unless a build
+// outlives it: the connection never goes back to the pool, so the name reaches no other caller.
 func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
@@ -243,7 +245,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, MaintenanceIndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
@@ -314,8 +316,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
-	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking := s.IndexBuildLocking()
 	var configLiteral string
 	for _, index := range indexes {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
@@ -437,6 +438,17 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 	default:
 		slog.Error(searchIndexOutlivedBuildFailedLine, "index", name, "pid", backend, "error", buildErr)
 	}
+}
+
+// IndexBuildLocking is the lock discipline the store's own concurrent index builds and drops run
+// under: the store's (locking), its give-way among it (WithGiveWay), with the lock watch and a
+// holder's diagnosis reading on a second connection of the shared pool (searchIndexWatchConn), so
+// a build or a drop adds no connection to ConnectionsPerProcess. A drop of an index a release
+// retires runs under it too (pgmigrate.Locking.ExecIndexDrop).
+func (s *Store) IndexBuildLocking() pgmigrate.Locking {
+	locking := s.locking
+	locking.WatchConn = s.searchIndexWatchConn
+	return locking
 }
 
 // searchIndexWatchConn is where an index build's lock watch, and a holder's diagnosis after a

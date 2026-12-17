@@ -32,6 +32,7 @@ go_library(
 go_test(
     name = "indexupkeep_test",
     srcs = [
+        "cleanup_vacuum_giveway_test.go",
         "cleanup_vacuum_test.go",
         "config_test.go",
         "cycle_test.go",
@@ -56,6 +57,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/vacuumreport",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
