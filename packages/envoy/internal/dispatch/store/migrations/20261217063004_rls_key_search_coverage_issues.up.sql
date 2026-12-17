@@ -14,11 +14,13 @@
 -- search_coverage_issue_refresh) until it commits, and main holds an issue move to never wait on
 -- one (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy). So issues_rekey_children
 -- (20261217063010) re-keys this table with `skip locked`, and a row it skipped takes its issue's
--- new project at that issue's next refresh, which this trigger re-derives the key on; the
--- coverage recount's periodic find of stale rows (embedqueue's staleIssueKeys) refreshes a row
--- whose key is not its issue's. No restricted request reads this table: its only readers are
--- embedqueue's counts and coverage loops, and the coverage route answers 404 to any caller who may
--- not read every project before it reads a count (api/search_coverage.go:36-58).
+-- new project at the issue's next refresh that writes the row, which this trigger re-derives the
+-- key on, or at the coverage recount's next pass, whose find of stale rows (embedqueue's
+-- staleIssueKeys) finds a row whose key is not its issue's and re-keys it (rekeyIssueStates): the
+-- refresh writes no row whose computed values are unchanged. No restricted request reads this
+-- table: its only readers are embedqueue's counts and coverage loops, and the coverage route
+-- answers 404 to any caller who may not read every project before it reads a count
+-- (api/search_coverage.go:36-58).
 --
 -- Catalog changes alone: the column has no default, so adding it writes one pg_attribute row under
 -- a brief ACCESS EXCLUSIVE on the table, and the trigger takes SHARE ROW EXCLUSIVE and reads no row.

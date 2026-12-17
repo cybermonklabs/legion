@@ -33,6 +33,9 @@ var rawQueryReaders = map[string]string{
 	"api.server.asOfGate": "the as_of gate: it runs a route the decoder reads before it reads the query, and reads as_of off " +
 		"the raw query only on a route it does not read (a route of the v1 table, a test hook, a row of the INFRA-979 tree), " +
 		"which keeps its /api/v1 rules",
+	"api.server.recordSessionProject": "session_project.go: brokerTokenActor writes the session's own row before any route's " +
+		"decoder runs, and it reads only whether the query names as_of (queryNamesAsOf), as asOfGate does, so that a read " +
+		"at a past time writes nothing; it reads no parameter's value",
 	"api.server.serveLiveSocket": "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names " +
 		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
 }

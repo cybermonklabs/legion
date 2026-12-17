@@ -14,9 +14,10 @@
 --   other transaction holds (`for update skip locked`). An embedding write holds its issue's row
 --   until it commits (search_coverage_issue_refresh), and main holds an issue move to never wait
 --   on one (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy); a row this skips takes the
---   new project at its issue's next refresh, since its key trigger fires on every update
---   (20261217063004), and the coverage recount's periodic find of stale rows refreshes a row whose
---   key is not its issue's (embedqueue's staleIssueKeys). No restricted request reads the table:
+--   new project at its issue's next refresh that writes the row, since its key trigger fires on
+--   every update (20261217063004), or at the coverage recount's next pass, which finds a row whose
+--   key is not its issue's and re-keys it (embedqueue's staleIssueKeys and rekeyIssueStates). No
+--   restricted request reads the table:
 --   its readers are embedqueue's counts and coverage loops, and the coverage route answers 404 to a
 --   caller who may not read every project before it reads a count (api/search_coverage.go:36-58);
 -- - check_result_retractions: project_key and target_project_key from the issues of its result,
