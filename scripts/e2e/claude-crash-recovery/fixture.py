@@ -4236,12 +4236,51 @@ def owned_live(c, frames, answers):
     return later, blocks
 
 
+def never_printed(row):
+    """The kind of a row Claude Code writes and never prints on its stdout, as its own failed write
+    gave it: a hook's non-blocking error or the token reminder (attachments), a turn's closing
+    stop_hook_summary, or the answer Claude Code makes up as it resumes a cut turn. None for any
+    other row."""
+    attachment = (row.get('attachment') or {}).get('type')
+    if row.get('type') == 'attachment' and attachment in ('hook_non_blocking_error', 'total_tokens_reminder'):
+        return attachment
+    if row.get('type') == 'system' and row.get('subtype') == 'stop_hook_summary':
+        return 'stop_hook_summary'
+    if row.get('type') == 'assistant' and (row.get('message') or {}).get('model') == '<synthetic>':
+        return '<synthetic>'
+    return None
+
+
+def parent_walk(rows, failed, start):
+    """The walk back by parent from row start of the transcript rows. A parent the transcript lacks
+    is stepped past only where failed, Claude Code's own rows of its failed writes, shows it of a
+    never-printed kind, by the parent that row names; any other missing parent ends the walk.
+    Answers the chain, oldest first, the rows stepped past, the missing row the walk ended at, and
+    the row it came round to again where the parents make a cycle."""
+    by_uuid = {r['uuid']: r for r in rows if r.get('uuid')}
+    gone = {r['uuid']: r for r in failed if r.get('uuid')}
+    chain, stepped, at = [], [], by_uuid.get(start)
+    while at is not None:
+        if at['uuid'] in chain:
+            return chain[::-1], stepped, None, at['uuid']
+        chain.append(at['uuid'])
+        parent = at.get('parentUuid')
+        while parent and parent not in by_uuid:
+            kind = parent in gone and never_printed(gone[parent])
+            if not kind or any(s['uuid'] == parent for s in stepped):
+                return chain[::-1], stepped, parent, None
+            stepped.append(dict(uuid=parent, kind=kind))
+            parent = gone[parent].get('parentUuid')
+        at = by_uuid.get(parent) if parent else None
+    return chain[::-1], stepped, None, None
+
+
 def owned_repaired(c, frames, wanted, later, failed):
     """The claim of the transcript once a start repaired the lost write: each lost row back once,
     labelled as Legion's, a conversation row under the uuid and with the content Claude Code's own
     failed write gave it, an answer with Claude Code's message id where its line named one and a
     display identity and no made-up id where it named none, a fold with its prompt and source;
-    every lost conversation row and the later Send's row on the chain a resume follows, in order."""
+    every lost conversation row on the walk back by parent from the later Send's row, in order."""
     targets = {f['uuid'] for f in frames}
     rows = [row for _, row in c.native_rows()]
     problems, written = [], {}
@@ -4277,36 +4316,39 @@ def owned_repaired(c, frames, wanted, later, failed):
         if row_kind(want, targets) == 'row' and len(got) == 1 and want.get('parentUuid') in present and got[0].get('parentUuid') != want['parentUuid']:
             branch.append(f"row {want['uuid']} ({want['type']}) rests on {got[0].get('parentUuid')}, Claude Code gave it parent {want['parentUuid']}, "
                           'which the transcript holds')
-    # Continuity: from the later Send's row back by parent, as a resume links the conversation,
-    # every lost conversation row comes in order. A parent no row holds ends the chain there; a
-    # loader that carries on past it by file order is no proof.
-    by_uuid = {r['uuid']: r for r in rows if r.get('uuid')}
-    chain, at = [], by_uuid.get(later['uuid'])
-    while at is not None and at['uuid'] not in chain:
-        chain.append(at['uuid'])
-        at = by_uuid.get(at.get('parentUuid'))
-    chain.reverse()
-    broken = by_uuid[chain[0]].get('parentUuid') if chain else None
+    # Continuity: from the later Send's row back by parent, as Claude Code links the conversation,
+    # every lost conversation row comes, in order. The walk steps past a missing row only of a kind
+    # Claude Code never prints, as its own failed write shows it; any other missing row ends the
+    # chain there, and a loader that carries on past it by file order or time is no proof. Native
+    # resume and its next model request judge the same continuity (owned_resume).
+    chain, stepped, stop, cycle = parent_walk(rows, failed, later['uuid'])
     order, continuity = [], []
+    if cycle:
+        continuity.append(f"the chain back from the later Send's row comes round to row {cycle} again")
+    missing = next((r for r in failed if r.get('uuid') == stop), None)
     for want in wanted:
         got = written.get(want.get('uuid')) or []
         if row_kind(want, targets) == 'fold' or len(got) != 1:
             continue
         if got[0]['uuid'] in chain:
             order.append(chain.index(got[0]['uuid']))
-        else:
-            missing = next((r for r in failed if r.get('uuid') == broken), {})
+        elif stop:
             continuity.append(f"lost row {got[0]['uuid']} ({want['type']}) is not on the chain back from the later Send's row, which ends at "
-                            f"{chain[0] if chain else None} resting on {broken}, a row no source keeps: Claude Code's {missing.get('type')} row"
-                            + (f" ({missing.get('subtype')})" if missing.get('subtype') else '')
-                            + (f" ({(missing.get('attachment') or {}).get('type')})" if missing.get('attachment') else ''))
+                              f"{chain[0] if chain else None} resting on {stop}, a missing row the walk may not step past: "
+                              + ('no failed write holds it' if missing is None else f"Claude Code's {missing.get('type')} row"
+                                 + (f" ({missing.get('subtype')})" if missing.get('subtype') else '')
+                                 + (f" ({(missing.get('attachment') or {}).get('type')})" if missing.get('attachment') else '')))
+        else:
+            continuity.append(f"lost row {got[0]['uuid']} ({want['type']}) is not on the chain back from the later Send's row, which ends at "
+                              f"{chain[0] if chain else None}" + (f", where it comes round to row {cycle}" if cycle else ', resting on no row'))
     if order != sorted(order):
         continuity.append("the lost rows are out of their order on the chain back from the later Send's row")
     return dict(repair_log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l or 'no source keeps' in l],
                 rows=[dict(uuid=w.get('uuid'), type=w['type'], kind=row_kind(w, targets), native_parent=w.get('parentUuid'),
                            written=[dict(uuid=r.get('uuid'), parent=r.get('parentUuid'), label=r.get('legion')) for r in written.get(w.get('uuid')) or []])
                       for w in wanted],
-                chain_head=chain[:3], chain_rests_on=broken, problems=problems, continuity=continuity, branch=branch)
+                chain_head=chain[:3], chain_rests_on=stop, stepped_past=stepped, cycle=cycle, problems=problems, continuity=continuity,
+                branch=branch)
 
 
 def owned_resume(c, frames, wanted, later, live, label):
@@ -4471,15 +4513,15 @@ def owned_lost_write(c, turn):
     return failed, wanted, durable
 
 
-def owned(c, fixture, variant=None, control=None, claim=None, act=None):
+def owned(c, fixture, variant=None, control=None, claims_broken=(), act=None):
     """R, the named test `a Legion-owned recovery record preserves a lost write through every
     consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
     restart, the repair at that start, then each consumer: native resume and its next model request,
     the launcher's save and restore, and another recovery after a later restart. With control, the
-    start that repairs runs that control's bridge, and claim names the claim it must break. act, where
-    set, is a keeper the later restart's restore stands for: 'old-transcript', one that restores the
-    transcript from before the repair and drops the journal's row; 'no-tool-result', one whose
-    transcript lacks the repaired tool result."""
+    start that repairs runs that control's bridge, and claims_broken names the claims it must each
+    break. act, where set, is a keeper the later restart's restore stands for: 'old-transcript', one
+    that restores the transcript from before the repair and drops the journal's row;
+    'no-tool-result', one whose transcript lacks the repaired tool result."""
     c.answer_words = True
     c.result['unreached_consumers'] = OWNED_UNREACHED
     c.prepare(trace=True)
@@ -4524,7 +4566,10 @@ def owned(c, fixture, variant=None, control=None, claim=None, act=None):
     claims['later'] = later_problems + later_repair['problems'] + owned_resume(c, frames, wanted, later, live, 'later_resume')
     claims['later_continuity'] = later_repair['continuity']
     c.fact(claims=claims)
-    problems = claims[claim] if claim else [p for ps in claims.values() for p in ps]
+    if claims_broken:
+        problems = [p for k in claims_broken for p in claims[k]] if all(claims[k] for k in claims_broken) else []
+    else:
+        problems = [p for ps in claims.values() for p in ps]
     require(not problems, 'the repaired lost write fails its consumers: ' + ' | '.join(problems))
 
 
@@ -5586,25 +5631,25 @@ for _fixture in OWNED_FIXTURES:
         ROWS['owned-' + _fixture + ('-' + _variant if _variant else '')] = lambda c, f=_fixture, v=_variant: owned(c, f, v)
 for _fixture in UNRECORDED_FIXTURES:
     ROWS['owned-' + _fixture] = lambda c, f=_fixture: owned_unrecorded(c, f)
-# R's controls: (fixture, variant, control bridge, keeper act, the claim the control must break, the
-# rule it removes). A control's row passes once its control breaks that claim.
+# R's controls: (fixture, variant, control bridge, keeper act, the claims the control must each break,
+# the rule it removes). A control's row passes once its control breaks every one of those claims.
 OWNED_CONTROLS = {
-    'owned-turn-start-ctl-parents-from-order': ('turn-start', None, 'parents-from-order', None, 'branch',
+    'owned-turn-start-ctl-parents-from-order': ('turn-start', None, 'parents-from-order', None, ('branch',),
                                                 "a record that takes a lost row's parent from the row Claude Code showed before it"),
-    'owned-turn-start-ctl-new-active-leaf': ('turn-start', None, 'repair-as-new-leaf', None, 'resume',
+    'owned-turn-start-ctl-new-active-leaf': ('turn-start', None, 'repair-as-new-leaf', None, ('continuity', 'resume'),
                                              "a repair appended as a new active leaf, after the transcript's last row"),
-    'owned-unnamed-answer-ctl-false-native-id': ('unnamed-answer', None, 'false-native-id', None, 'repair',
+    'owned-unnamed-answer-ctl-false-native-id': ('unnamed-answer', None, 'false-native-id', None, ('repair',),
                                                  'a repair that gives an answer with no message id a made-up one'),
-    'owned-turn-start-interrupted-ctl-duplicate-retry': ('turn-start', 'interrupted', 'duplicate-on-retry', None, 'repair',
+    'owned-turn-start-interrupted-ctl-duplicate-retry': ('turn-start', 'interrupted', 'duplicate-on-retry', None, ('repair',),
                                                          'a repair that writes every recorded row again without reading the transcript for it'),
-    'owned-turn-start-ctl-keeper-old-transcript': ('turn-start', None, None, 'old-transcript', 'later',
+    'owned-turn-start-ctl-keeper-old-transcript': ('turn-start', None, None, 'old-transcript', ('later',),
                                                    'a keeper that restores the transcript from before the repair and drops the Legion record'),
-    'owned-turn-start-ctl-no-tool-result': ('turn-start', None, None, 'no-tool-result', 'later',
+    'owned-turn-start-ctl-no-tool-result': ('turn-start', None, None, 'no-tool-result', ('later',),
                                             'a transcript that lacks the repaired tool result while the Send keeps its row'),
 }
-for _name, (_fixture, _variant, _control, _act, _claim, _rule) in OWNED_CONTROLS.items():
-    ROWS[_name] = lambda c, f=_fixture, v=_variant, b=_control, a=_act, k=_claim, r=_rule: refuted(
-        c, b or a, r, f'the R claim {k}', lambda: owned(c, f, v, control=b, claim=k, act=a))
+for _name, (_fixture, _variant, _control, _act, _claims, _rule) in OWNED_CONTROLS.items():
+    ROWS[_name] = lambda c, f=_fixture, v=_variant, b=_control, a=_act, k=_claims, r=_rule: refuted(
+        c, b or a, r, 'the R claims ' + ' and '.join(k), lambda: owned(c, f, v, control=b, claims_broken=k, act=a))
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
 # lose_writes fails, or of when Claude Code read and wrote a Send (send_timing).
 TRACED_ROWS = {'lost-write-probe', 'taken-unsaved', 'stalled-take-start', 'stalled-take-delta'} | {name for name in ROWS if name.startswith('owned-')}
@@ -5744,6 +5789,19 @@ def self_check():
             and instant('2026-12-16T23:34:35.000+01:00') == instant('2026-12-16T22:34:35Z'), 'RFC 3339 times misread')
     require(record_lines(durable, lambda r: r['seq'] == 2) == [({'seq': 2, 'kind': 'response', 'request': 1},
                                                                b'{"seq":2,"kind":"response","request":1}\n')], 'record lines misread')
+    first, answer = dict(type='user', uuid='q'), dict(type='assistant', uuid='a', parentUuid='q')
+    later = dict(type='user', uuid='later', parentUuid='s')
+    hook = dict(type='attachment', uuid='h', parentUuid='a', attachment=dict(type='hook_non_blocking_error'))
+    summary = dict(type='system', subtype='stop_hook_summary', uuid='s', parentUuid='h')
+    require(parent_walk([first, answer, later], [hook, summary], 'later') ==
+            (['q', 'a', 'later'], [dict(uuid='s', kind='stop_hook_summary'), dict(uuid='h', kind='hook_non_blocking_error')], None, None),
+            'the parent walk did not step past the never-printed rows of a failed write')
+    require(parent_walk([first, answer, later], [hook, dict(summary, type='user')], 'later') == (['later'], [], 's', None),
+            'the parent walk stepped past a missing row of a printed kind')
+    require(parent_walk([first, answer, later], [hook], 'later') == (['later'], [], 's', None),
+            'the parent walk stepped past a missing row no failed write holds')
+    require(parent_walk([dict(first, parentUuid='later'), answer, dict(later, parentUuid='a')], [], 'later') == (['q', 'a', 'later'], [], None, 'later'),
+            'the parent walk missed a cycle')
     require(set(CONTROLS) <= set(ROWS) and set(SEAM_ROWS) <= set(ROWS), 'a control or a seam row names no row')
     require(all((Path(__file__).parent / 'controls' / (name + '.patch')).is_file() for name, _ in controls_for(ROWS)),
             'a control has no patch')
@@ -5806,7 +5864,8 @@ def self_check():
     finally:
         shutil.rmtree(scratch)
     print('PASS observer self-check: non-consuming Linux tee, journal edits, model answers, take answers, pins, '
-          'user-text extraction, times, control refusal, controls of rows, strace log, provider timeline and answers, process group')
+          'user-text extraction, times, parent walk, control refusal, controls of rows, strace log, provider timeline and answers, '
+          'process group')
 
 
 def main():
