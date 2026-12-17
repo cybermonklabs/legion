@@ -8,11 +8,17 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 
 # rules_go's compile and link actions reserve Bazel's default 250 MB of memory, and the largest
 # packages' compiles peak at 5 to 8 GB, so four ran at once on a 16 GB CI runner and ran it out of
-# memory. The patch has each reserve memory by its size (the patch's comments give the measurements).
+# memory. The first patch has each reserve memory by its size (the patch's comments give the
+# measurements). The second names each SDK's LICENSE in its GoSDK provider, in no action's inputs,
+# so the declared go tool (bazel/tools/defs.bzl) holds it and a test that copies the standard
+# library's license (scripts/go-third-party-notices.sh) reads a declared file.
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
-    patches = ["//patches:rules_go-action-memory.patch"],
+    patches = [
+        "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-sdk-license.patch",
+    ],
     version = "0.65.0",
 )
 
@@ -499,6 +505,18 @@ npm_pinned_tarball(
     version = "{version}-linux-arm64",
 )
 
+# The source of the leak guard's push recorder: the strace archive
+# .github/actions/install-strace/source.json pins by URL and SHA-256, kept unextracted, which
+# //bazel/tools:prepush_strace builds with that directory's install.sh --archive. source.json is the
+# one pin: install.sh holds the archive to its size and SHA-256 again.
+source_manifest_archive = use_repo_rule("//bazel:ci_tools.bzl", "source_manifest_archive")
+
+source_manifest_archive(
+    name = "prepush_strace_source",
+    manifest = "//.github/actions/install-strace:source.json",
+    row = "prepush-strace",
+)
+
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
@@ -507,7 +525,12 @@ go_sdk.from_file(go_work = "//:go.work")
 # The modules go.work and its modules' go.sum files name, and those of the nats-server releases
 # forced-order.sh builds a hooked copy of (bazel/tools/nats-server-modules), as the
 # GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): a build action, keyed on
-# those files, in a repository of its own.
+# those files, in a repository of its own. raised: forced-order.sh's -server 2.15.3 builds the
+# workspace with nats-server v2.15.3 in place of the v2.15.1 it requires, which raises four modules
+# above the workspace's requirements, so go loads 11 go.mod files no download of the workspace reads
+# (x/crypto v0.52.0 among them); the tree holds them. Its -server 2.10.29 build loads none the tree
+# lacks (a `go list -m all` of that build, with a fresh module cache, fetched no file the tree does
+# not hold), so v2.10.29 is no raised entry.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
 go_module_proxy_repository(
@@ -519,6 +542,7 @@ go_module_proxy_repository(
         "@@//bazel/tools:nats-server-modules/v2.15.3/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.15.3/go.sum",
     ],
+    raised = ["github.com/nats-io/nats-server/v2@v2.15.3"],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")

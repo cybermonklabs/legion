@@ -104,12 +104,17 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # Its real-tmux rig builds legion, linking the guards' stand-in curl into it with -X (so no
+    # binary Bazel built serves it), and the stand-in OMP (testdata/omp-standin.go) with the
+    # declared go and module proxy in the tree of the files declared here (source_tree,
+    # testcheckout): legion's sources (legion_go_srcs), which hold every package the stand-in
+    # imports, and the workspace and module files (the go tool's //:go_work). Its real-binary rows
+    # run the pinned Oh My Pi, the declared omp tool, which names it in LEGION_TEST_OMP.
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "omp",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

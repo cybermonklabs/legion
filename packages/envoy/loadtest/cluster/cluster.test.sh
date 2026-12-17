@@ -99,11 +99,13 @@
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
-# sha256s, before it runs go or writes a render, and, when go is on PATH, re-renders nats.yaml from
-# the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
-# PATH could not find, equal to the committed file (else it says it skipped that). That render
-# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
-# .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
+# sha256s, before it runs go or writes a render, and, when helm or go is on PATH, re-renders
+# nats.yaml from the unchanged archive on a PATH with no curl and no jq, with no call that bash's
+# search of that PATH could not find, equal to the committed file (else it says it skipped that).
+# That render
+# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as the declared
+# helm of //packages/envoy/loadtest:cluster_test (bazel/tools/defs.bzl's helm tool) does, and
+# needs no network; otherwise it runs helm through
 # `go run`, so it needs go's module proxy, or offline
 # GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
 # fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
@@ -4095,15 +4097,15 @@ pass "render-nats.sh refuses its vendored chart with one byte changed, naming it
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
 # registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
-# answers the version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs
-# it, it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
+# answers the version render-nats.sh's HELM pins, as the declared helm of the Bazel target does,
+# it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and
 # each bash it starts, runs a command_not_found_handle that logs each command its PATH search
 # could not find, whatever that call's output was sent to, and the log must stay empty.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
-if PATH=$real_path command -v go >/dev/null; then
+if PATH=$real_path command -v helm >/dev/null || PATH=$real_path command -v go >/dev/null; then
   (
     path="" farms=0
     IFS=: read -ra dirs <<<"$real_path"
@@ -4150,7 +4152,7 @@ if PATH=$real_path command -v go >/dev/null; then
   )
   pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
 else
-  printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+  printf 'SKIP: neither helm nor go is on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
 fi
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
