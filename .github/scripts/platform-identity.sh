@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # platform-identity.sh [--manifest DIR]: prints LEGION_PLATFORM=<sha256>, the digest of the bytes of
-# the runner's own programs a cacheable test runs undeclared (.bazelrc's test:ci PATH reaches them
-# in the system directories): each program of PROGRAMS below, every file of the Debian package
-# that installs it and of the packages its shared libraries come from (glibc's among them), the
-# packages of EXTRA_PACKAGES, which hold what those programs read besides their libraries
+# the runner's own programs a cacheable test runs undeclared (bazel/rc/ci-test-env.bazelrc's test:ci
+# PATH reaches them in the system directories): each program of PROGRAMS below, every file of the
+# Debian package that installs it and of the packages its shared libraries come from (glibc's among
+# them), the packages of EXTRA_PACKAGES, which hold what those programs read besides their libraries
 # (python3's standard library and yaml module, perl's modules, file's magic database, terminfo,
-# locale data), and the installed Depends closure of CLOSURE_PACKAGES: the C toolchain go's cgo
-# runs (gcc's cc1, as, ld, crt files, libgcc and the C library's headers). setup-bazel exports it
-# and .bazelrc's test:ci puts it in every test's key. The digest is over one `<sha256>  <path>`
-# line for each regular file and one `link:<target>  <path>` line for each symbolic link, sorted,
-# so the same packages at the same versions give the same digest on every runner of a CPU.
+# locale data), and the installed Depends closure of CLOSURE_PACKAGES: the C toolchain go's cgo runs
+# (gcc's cc1, as, ld, crt files, libgcc and the C library's headers). setup-bazel exports it and
+# bazel/rc/ci-test-env.bazelrc's test:ci puts it in every test's key. The digest is over one
+# `<sha256>  <path>` line for each regular file and one `link:<target>  <path>` line for each
+# symbolic link, sorted, so the same packages at the same versions give the same digest on every
+# runner of a CPU.
 #
 # A program a cacheable test may run only as a declared tool, or not at all, is not here:
 # undeclared-tools.txt refuses it (tar and patch, which differ between runner images, are declared
