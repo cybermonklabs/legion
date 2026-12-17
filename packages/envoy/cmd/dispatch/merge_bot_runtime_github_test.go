@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -41,7 +42,8 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		path = ".github/workflows/ci-main-record.yaml"
 	}
 	// The bot's App pushed every branch a run here ran on, so GitHub names it the run's actor.
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": map[string]any{"login": "runtime[bot]"}}
+	_, writer := h.writerApp()
+	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": map[string]any{"login": writer + "[bot]"}}
 }
 
 // runtimeFailedLeg is the test leg the stand-in fails on a red staging's first push. Its
@@ -286,7 +288,12 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		_ = json.Unmarshal(body, &check)
 		h.nextCheck++
 		check.ID = h.nextCheck
+		// A check run posted with a token the broker issued is the broker's App's, and one posted
+		// with the stand-in's own installation token is that App's.
 		check.App.ID = 1
+		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && h.broker != nil && h.broker.TokenProfile(token) != "" {
+			check.App.ID = brokertokens.WriterAppID
+		}
 		h.checks = append(h.checks, check)
 		b, _ := json.Marshal(check)
 		return 201, b
@@ -513,7 +520,8 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 			}
 			enqueuer := map[string]any{"__typename": "User", "login": "octocat"}
 			if q.ByApp {
-				enqueuer = map[string]any{"__typename": "Bot", "login": "runtime"}
+				_, writer := h.writerApp()
+				enqueuer = map[string]any{"__typename": "Bot", "login": writer}
 			}
 			nodes = append(nodes, map[string]any{"id": q.ID, "enqueuedAt": q.EnqueuedAt, "enqueuer": enqueuer, "position": i + 1, "state": state, "headCommit": commit, "pullRequest": map[string]any{"number": q.Number, "headRefOid": q.Head}})
 		}

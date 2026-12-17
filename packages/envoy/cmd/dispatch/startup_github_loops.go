@@ -140,7 +140,16 @@ func (startup *startupState) startGitHubLoops() {
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
 		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
 		worker := appCtx.ConflictWorker()
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		// The bot's writes take the secrets broker's profiles, on the process's shared rate limits
+		// and count of calls to GitHub; a mode that writes refuses the start while a profile it
+		// needs is not served (openMergeBotWriter).
+		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(),
+			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
+		if err != nil {
+			slog.Error("dispatch: open the merge bot's writer", "error", err)
+			os.Exit(1)
+		}
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		bot.QueueLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.QueuePass(ctx, mergeWindowLeases, pass)

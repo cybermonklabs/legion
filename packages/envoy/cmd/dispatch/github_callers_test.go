@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -55,7 +56,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryContentsWriteToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryQueueToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -123,11 +124,13 @@ import (
 //     queue_reads.go and flaky_record.go (Bot.GitHub, StagingGitHub, TreeGitHub and Flaky) with the
 //     delivery reads they make (merge_bot_reads.go among them), the staging read of a cancelled
 //     job's annotations (listAttemptJobs) after its jobs' listing, land_writes.go's check writes
-//     (Bot.Writes) after the token mint on the context checksWrite tags, and queue_writes.go's
-//     queue entry and removal after the queue token's mint (RepositoryQueueToken). Enqueue stands
-//     for Dequeue, which sends the same mutation's shape on the same mint.
-//     CheckRunsByExternalID and Confirmed hand their context to TreeCheckRuns and Read, which tag
-//     it. Bot.Tokens (cmd/dispatch/merge_bot.go) tags its one mint, and a row drives it.
+//     (Bot.Writes) on the context checksWrite tags, and queue_writes.go's queue entry and removal.
+//     Those writes go out on the writer's App client (mergeBotWriter) with a grant of the secrets
+//     broker, which the rig stands in for with a placeholder grant (censusGrants) and the App's own
+//     client, so they reach the fake. Enqueue stands for Dequeue, which sends the same mutation's
+//     shape on the same grant. CheckRunsByExternalID and Confirmed hand their context to
+//     TreeCheckRuns and Read, which tag it. Bot.Tokens (cmd/dispatch/merge_bot_broker.go) asks the
+//     broker alone and calls no GitHub.
 //     api/gate_results.go and api/results_ci.go,
 //     the merge bot's results read (api.GateReader.ResultsAt), run on the context mergebot.Bot
 //     tags merge_bot before it calls Results: Bot.issueResults, for each ready pull request of a
@@ -342,7 +345,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		WithHeads(attributor, broker)
 	// Each merge_bot row but the first reads a repository no other row reads, so the client's
 	// repository cache holds none of it and the row's first read of it is a call the fake answers.
-	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil)
+	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{grants: censusGrants{}, gitHub: appCtx.GitHub()})
 	// stepBot runs one Step of a merge bot built as main builds it, for repo in print mode or in
 	// stage mode, after a window judgement that admits pull request #3 at the head of the results
 	// read's issue, so the bot asks that issue's results. The rig serves no conflict worker, so
@@ -360,7 +363,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stepBoot := boot
 		stepBoot.MergeBotModes = mergebot.Modes{repo: mode}
 		stepBoot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
-		stepped := newMergeBot(stepBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), conflicts.NewClient(refusingWorker.URL, nil))
+		stepped := newMergeBot(stepBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), conflicts.NewClient(refusingWorker.URL, nil), mergeBotWriter{})
 		var passAt time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 			t.Fatal(err)
@@ -601,15 +604,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = bot.GitHub.(mergebot.QueueReads).EntryRemoval(t.Context(), "acme/bot-entry-removal", 39, time.Now().Add(-time.Hour))
 		}},
 		{"merge_bot_enqueue", "the merge bot's queue entry (Bot.Writes' Enqueue)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.Writes.(mergebot.QueueWrites).Enqueue(t.Context(), "acme/bot-enqueue", "PR_node", fmt.Sprintf("%040d", 40), "intent")
-		}},
-		{"merge_bot_contents_write_token", "the merge bot's mint of a staging's Contents write token (Bot.Tokens.ContentsWriteToken)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.Tokens.ContentsWriteToken(t.Context(), "acme/bot-contents-write-token")
+			_, _ = bot.Writes.(mergebot.QueueWrites).Enqueue(t.Context(), "acme/bot-enqueue", "PR_node", fmt.Sprintf("%040d", 40), "intent", false)
 		}},
 		{"merge_bot_flaky_record", "the merge bot's read of the main record a retry is confirmed by (Bot.Flaky.Confirmed)", mergebot.GitHubCaller, func(t *testing.T) {
 			flakyBoot := boot
 			flakyBoot.MergeBotRetryRecord = "on"
-			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil).Flaky.
+			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{}).Flaky.
 				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
 		{"merge_bot_issue_results", "the merge bot's results read of each ready pull request of a window's judgement (Bot.Step, issueResults)", mergebot.GitHubCaller, func(t *testing.T) {
@@ -702,6 +702,14 @@ func (k *gitHubCallKinds) total() int64 {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return int64(k.recorded)
+}
+
+// censusGrants stands in for the merge bot's session at the secrets broker: each profile's grant
+// is a placeholder, which the census's fake GitHub takes as it takes any token.
+type censusGrants struct{}
+
+func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
+	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
 }
 
 // The CI-results runs of the rows that drive the reader of CI-results runs (delivery.CIResults):
