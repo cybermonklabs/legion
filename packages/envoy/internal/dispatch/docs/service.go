@@ -107,13 +107,6 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
-	// TaskProgressMaintenance is how often the task progress reconciliation runs a round after its
-	// boot round (RunTaskProgressReconciliation), in place of taskProgressMaintenance's minute;
-	// zero is that minute. The service reads it only with TestHooks, as the task progress worker's
-	// test hook state (testhooks_task_progress.go), and ignores it without it; cmd/dispatch sets it
-	// only from DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE, which it refuses without
-	// DISPATCH_TEST_HOOKS=1, and a deployment leaves it unset.
-	TaskProgressMaintenance time.Duration
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -1242,7 +1235,6 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
-		service.hooks.taskProgress.maintenance = deps.TaskProgressMaintenance
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
@@ -2998,17 +2990,18 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 }
 
 // documentRemoved is documentRemovedChannel's handler, on its room-sync lane (roomSync.handlers):
-// the document artifactID was marked deleted (api.deleteArtifactAs), retired (RetireDocument), or
-// removed with its row by a release before this one, in a transaction of any process whose commit
-// announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a LISTEN calls
-// too, for each room whose row it reads deleted, retired or gone (recheckRemovedRooms), and what
-// an append the gate refused for the delete calls when the refused update carries no room
-// instance (refuseDeletedDocumentAppend). A deleted document takes typing the append gate refuses
-// (gateAppend), and a settlement of it ends without a word (settlement.documentRemoved). A retired
-// document takes typing no version holds. A room whose row has gone is a room over nothing: its
-// next append would meet a foreign key that no longer resolves. CloseDeletedRoom closes the room
-// under the owner's lock while either mark still stands or the row is gone, so a delayed delete
-// notification leaves a restored, non-retired document's room open.
+// the document artifactID was removed with its row (api's removeArtifact), retired
+// (RetireDocument), or marked deleted by an earlier build's delete, in a transaction of any process
+// whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a
+// LISTEN calls too, for each room whose row it reads deleted, retired or gone
+// (recheckRemovedRooms), and what an append the gate refused for the delete calls when the refused
+// update carries no room instance (refuseDeletedDocumentAppend). A deleted document takes typing
+// the append gate refuses (gateAppend), and a settlement of it ends without a word
+// (settlement.documentRemoved). A retired document takes typing no version holds. A room whose row
+// has gone is a room over nothing: its next append would meet a foreign key that no longer
+// resolves. CloseDeletedRoom closes the room under the owner's lock while either mark still stands
+// or the row is gone, so a delayed notification of that build's delete leaves a room open where
+// that build has restored the document since and the document is not retired.
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
 		// The room stays open until this process's next close of it. The delete is announced
@@ -3020,33 +3013,35 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	}
 }
 
-// CloseDeletedRoom closes this process's room of artifactID while the document is deleted
-// (api.deleteArtifactAs), retired (RetireDocument), or its row has gone. A restored document
-// (api.restoreArtifact) keeps its room unless it is still retired. Every close of a room for a
-// delete is this one but the close of a room instance whose own append the gate refused for the
-// delete, which takes that instance whatever the mark reads (refuseDeletedDocumentAppend): the
-// deleting process's own, which the delete makes once it has committed, and the removal lane's
-// on every process (documentRemoved), which a refused update that carries no instance goes
-// through too. Retirements use that same lane. A process holding no room of the document,
-// resident or loading (roomHeld), has nothing to close, which is read first.
+// CloseDeletedRoom closes this process's room of artifactID while the document is marked deleted,
+// retired (RetireDocument), or its row has gone (api's removeArtifact). The deleted mark is one an
+// earlier build's delete wrote and that build's restore clears; no route of this build writes or
+// clears it. A document that build restored keeps its room unless it is still retired. Every close
+// of a room for a delete or a removal is this one but two: the close of a room instance whose own
+// append the gate refused for the delete, which takes that instance whatever the mark reads
+// (refuseDeletedDocumentAppend), and the removing process's own close, which this build's removal
+// makes by name once it has committed (Evict). This one is the removal lane's on every process
+// (documentRemoved), which a refused update that carries no instance goes through too.
+// Retirements use that same lane. A process holding no room of the document, resident or loading
+// (roomHeld), has nothing to close, which is read first.
 //
-// Each of those closes comes after the delete's commit, and by then the document may have been
-// restored and opened again: a browser loaded a room of the live document, or joined the room
-// another browser had held open across the delete. So the close reads the mark in a transaction
-// of its own, under the document owner's lock (lockArtifactOwner, the lock and the read a
-// settlement makes), and closes the room while that transaction still holds the lock. The restore
-// takes the same lock before it clears the mark and holds it until it commits, so the read and the
-// close are one step against it: a restore that committed first is what the read sees, and the
-// room is left open unless it is still retired; one that has not cannot commit until the close
-// has returned. Until then the deleted mark stands for every reader, and a socket's admission and
-// a room's load each refuse a deleted document (issueOpen). A retired document's socket is
-// refused too (ServeHTTP). The close by name (Evict) takes rooms either mark owes a close. A row
-// that has gone has no owner to lock, and nothing brings it back: its room is closed with no lock
-// held.
+// Each of those closes comes after the delete's commit, and by then that build may have restored
+// the document and a browser opened it again: a browser loaded a room of the live document, or
+// joined the room another browser had held open across the delete. So the close reads the mark in
+// a transaction of its own, under the document owner's lock (lockArtifactOwner, the lock and the
+// read a settlement makes), and closes the room while that transaction still holds the lock. That
+// build's restore takes the same lock before it clears the mark and holds it until it commits, so
+// the read and the close are one step against it: a restore that committed first is what the read
+// sees, and the room is left open unless it is still retired; one that has not cannot commit until
+// the close has returned. Until then the deleted mark stands for every reader, and a socket's
+// admission and a room's load each refuse a deleted document (issueOpen). A retired document's
+// socket is refused too (ServeHTTP). The close by name (Evict) takes rooms either mark owes a
+// close. A row that has gone has no owner to lock, and nothing brings it back: its room is closed
+// with no lock held.
 //
-// The lock held across the close is the owner's, not the room's (lockDocumentRoom), which the
-// restore takes too: the close flushes the room's persistence, whose appends take the room's
-// lock, so a close holding it would wait for itself. Nothing the close waits for takes the
+// The lock held across the close is the owner's, not the room's (lockDocumentRoom), which that
+// build's restore takes too: the close flushes the room's persistence, whose appends take the
+// room's lock, so a close holding it would wait for itself. Nothing the close waits for takes the
 // owner's lock or a connection of the shared pool, which this transaction holds one of. The
 // flush's appends take the room's lock alone, on a connection of the room-appends pool
 // (appendRoomTx), and a compaction its own pool's. A caller inside the room, whom the close waits
@@ -3055,12 +3050,13 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // (settlement.take), and no settlement of the document holds it to repair the room while this
 // close does. The settlement a browser's departure runs, which takes it, runs on that browser's
 // goroutine once ygo has let the close go on (settleLastPeer). Nor does the close take a
-// connection of the shared pool on this goroutine: under a ctx the pool tracks, as the delete's
-// request and the removal lane are, that would be refused (store.ErrNestedAcquire).
+// connection of the shared pool on this goroutine: under a ctx the pool tracks, as the removal
+// lane's is, that would be refused (store.ErrNestedAcquire).
 //
-// The delete took the room's lock (LockDocumentRoom) before it wrote its mark, so every append the
-// room made before then committed before the mark or waited behind it. What a closed room can
-// still hold is an update it has not appended; it is lost by this close.
+// The delete took the room's lock (LockDocumentRoom) before it wrote its mark, as this build's
+// removal takes it before it reads what the document holds, so every append the room made before
+// then committed first or waited behind it. What a closed room can still hold is an update it has
+// not appended; it is lost by this close.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -4034,11 +4030,10 @@ func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 // the load - a writer holding a connection waits for that load, so a load that waits for the
 // shared pool closes the same cycle the transaction rule closes.
 //
-// The row it reads is a live one: a document its delete marked reads as one whose row has gone,
-// an error, so no socket's admission takes it (ServeHTTP answers it not found) and no load of its
-// room does (onLoadDocument), and a write that checks its issue here (allowInject, a comment's
-// anchor) is refused it. The restore's own write into the document is owner-verified and forks
-// the stored document (WriteDocumentAskStates), so it reads nothing here.
+// The row it reads is a live one: a document an earlier build's delete marked reads as one whose
+// row has gone, an error, so no socket's admission takes it (ServeHTTP answers it not found) and no
+// load of its room does (onLoadDocument), and a write that checks its issue here (allowInject, a
+// comment's anchor) is refused it. No route of this build marks a document.
 func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
 	var open bool
 	if err := q.QueryRow(ctx, `

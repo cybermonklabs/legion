@@ -1350,8 +1350,8 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
 // current blocks of their documents' latest indexed versions. A block no current version holds
 // has no row and resolves to nothing, so every edge at it is omitted until a version holds its
-// id again; so does every block of a document its delete marked, whose block rows stay, so its
-// restore brings each edge at them back as it was. A block is made by the authors of the version
+// id again; so does every block of a document an earlier build's delete marked, whose block rows
+// stay. A block is made by the authors of the version
 // that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
 // changed version, by that version's authors. It belongs to its document at its changed version.
 // Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it

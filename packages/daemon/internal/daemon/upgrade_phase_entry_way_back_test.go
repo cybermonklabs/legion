@@ -135,7 +135,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
 		}
 	}
-	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+	for _, suffix := range []string{"_plan_run_generation_bounds.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
 		var found string
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {
@@ -287,11 +287,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each of core_runner, handoff_report, step_runs, task_held, claim_session_agent, reviewed_head
-	// and phase_entry deletes its own version, so the roll-forward must apply all seven again.
-	if recorded != len(allMigrations)-7 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the seven ways back each delete one version",
-			recorded, len(allMigrations)-7)
+	// Each of core_runner, handoff_report, plan_run_generation_bounds, step_runs, task_held,
+	// claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
+	// roll-forward must apply all eight again.
+	if recorded != len(allMigrations)-8 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the eight ways back each delete one version",
+			recorded, len(allMigrations)-8)
 	}
 }
 
@@ -379,8 +380,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 7 {
-		t.Fatalf("the roll-forward applied %d migrations, want the seven rolled-back migrations run a second time: each way back deletes its version row",
+	if applied != 8 {
+		t.Fatalf("the roll-forward applied %d migrations, want the eight rolled-back migrations run a second time: each way back deletes its version row",
 			applied)
 	}
 	var entry int64

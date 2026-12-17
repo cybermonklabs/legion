@@ -6,6 +6,7 @@ package daemon
 // (`k1: …`), failing when a count it reads is 0.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -371,13 +372,15 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
-	// No role is named stranded before ten minutes after the pacing let its launch out: read from
-	// every state the test takes, at each launch's turn and each half minute after the last.
+	// No role is named stranded before ten minutes after the pacing let its launch out: read at the
+	// resume and at each launch's turn from the daemon's own judgement of what nothing will wake
+	// (strandedClaims, which the state names), and each half minute after the last from the state,
+	// which is held to that judgement there (sameStrandedAsTheState).
 	reads := 0
-	notStranded := func(state api.State) {
+	notStranded := func(stranded []api.StrandedClaim) {
 		t.Helper()
 		now := r.clock.Now()
-		for _, c := range state.StrandedClaims {
+		for _, c := range stranded {
 			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
 			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
 				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
@@ -386,6 +389,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 		reads++
 	}
+	notStranded(r.strandedClaims())
 	// Each launch runs at its own turn. A role with a held notice is brought up at its launch, so
 	// its session holds its role topic for the notice to be delivered to.
 	r.runPacing(before, launches, func(launch waveLaunch) {
@@ -395,7 +399,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 				r.envoy.hold(launch.claim)
 			}
 		}
-	}, notStranded)
+		notStranded(r.strandedClaims())
+	}, nil)
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
 		t.Fatalf("%d launches after the resume, want %d", len(made), launches)
@@ -474,11 +479,17 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-	// On to twenty minutes after the resume, reading the state each half minute.
-	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
-		r.clock.advance(30 * time.Second)
-		time.Sleep(3 * pauseRigTick)
-		notStranded(r.state())
+	// On to twenty minutes after the resume, reading the state each half minute. The state the last
+	// turn left is read first, so the state is held to the judgement read at each turn at least
+	// once, even where the last launch leaves at the twenty minutes.
+	for first := true; first || r.clock.Now().Before(resumedAt.Add(20*time.Minute)); first = false {
+		if !first {
+			r.clock.advance(30 * time.Second)
+			time.Sleep(3 * pauseRigTick)
+		}
+		state := r.state()
+		notStranded(state.StrandedClaims)
+		r.sameStrandedAsTheState(state)
 	}
 	// No wake is warned stuck before ten minutes after the pacing let its launch out: the warning
 	// names the stuck clock it read and how long after it the warning came. Both are written to the
@@ -614,6 +625,22 @@ func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
 		return a.Claim == b.Claim && a.Kind == b.Kind && a.DueAt.Equal(b.DueAt)
 	}) {
 		r.t.Fatalf("the machines hold the wakes %+v, the state names %+v: want the same wakes at the same moments", mine, theirs)
+	}
+}
+
+// sameStrandedAsTheState fails the test unless state names in `strandedClaims` the claims the
+// daemon's own judgement (strandedClaims), read now, names: a test that reads that judgement at
+// each turn reads what the state would have named. The caller reads state with the test clock
+// standing, so both readings judge the same moment.
+func (r *pauseDaemonRig) sameStrandedAsTheState(state api.State) {
+	r.t.Helper()
+	judged := r.strandedClaims()
+	byClaim := func(a, b api.StrandedClaim) int {
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), strings.Compare(string(a.Role), string(b.Role)))
+	}
+	mine, theirs := slices.SortedStableFunc(slices.Values(judged), byClaim), slices.SortedStableFunc(slices.Values(state.StrandedClaims), byClaim)
+	if !slices.Equal(mine, theirs) {
+		r.t.Fatalf("the daemon judges %+v stranded, the state names %+v: want the same claims", mine, theirs)
 	}
 }
 

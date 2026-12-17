@@ -273,6 +273,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+        # search_origins_test.go reads the api package's pinned search sources and records.
+        "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],

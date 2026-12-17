@@ -23,7 +23,7 @@
   Run from a full checkout with `go`, `git`, `tar` and `jj`.
   Set `LEGION_TEST_PG_DSN` to dedicated loopback PostgreSQL where the test can create and drop databases.
   Never use a sessions database.
-  Leave both NATS URLs unset to use Docker, or run your own loopback JetStream server in its own terminal:
+  Run your own loopback JetStream server in its own terminal, and name it in both NATS URLs:
 
   ```bash
   nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")

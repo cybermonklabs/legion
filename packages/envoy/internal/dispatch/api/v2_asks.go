@@ -651,7 +651,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}

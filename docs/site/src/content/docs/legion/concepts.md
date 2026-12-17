@@ -770,6 +770,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   That route resolves the change's reasons through recorded results, not through this completion.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
+- Three rounds stop the loop. A tester's fail and a review's request for changes that send the
+  work back each count as a round for the roles, and after the third round no round starts again:
+  the planner, the tester and the reviewer step back, talk on Envoy and write one new plan that
+  fixes the root cause of all the findings, and then the implementer, the tester and the reviewer
+  work through it together on Envoy in one pass. The role prompts carry this rule; the daemon adds
+  no count or gate for it. On a task with no planner step the architect, who writes its plan,
+  writes the new plan with them.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
   or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a

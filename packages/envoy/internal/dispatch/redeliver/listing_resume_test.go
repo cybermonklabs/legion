@@ -16,18 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // failSpread records 1,000 attempts over the three minutes before now, oldest first, the slots of
 // failed failing and the rest OK, and returns the failed ones newest first, the order the listing
 // reaches them. GitHub lists the newest 100 on page 1, so slot s falls on page (999-s)/100+1.
-func (h *harness) failSpread(failed ...int) []githubapptest.Delivery {
+func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
 	now := h.clock.Now()
 	gap := 3 * time.Minute / 1000
-	var deliveries []githubapptest.Delivery
+	var deliveries []githubtest.Delivery
 	for slot := range 1000 {
 		at := now.Add(-3*time.Minute + time.Duration(slot)*gap)
 		if slices.Contains(failed, slot) {
@@ -40,7 +40,7 @@ func (h *harness) failSpread(failed ...int) []githubapptest.Delivery {
 	return deliveries
 }
 
-func ids(deliveries []githubapptest.Delivery) []int64 {
+func ids(deliveries []githubtest.Delivery) []int64 {
 	var ids []int64
 	for _, delivery := range deliveries {
 		ids = append(ids, delivery.ID)

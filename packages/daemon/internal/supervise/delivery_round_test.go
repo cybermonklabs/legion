@@ -14,6 +14,7 @@ import (
 // words of the same shape: a task the release before queued, or an operator's. A task of another
 // role, and the relaunch's record, which is no task, are sent as they are.
 func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
+	t.Parallel()
 	const task = "Continue. Phase: reviewing. Reason: as requested. Last reviewed commit: 5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c."
 	for _, tc := range []struct {
 		name     string

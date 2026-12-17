@@ -21,6 +21,7 @@ import (
 // and is an outage of the App rather than a fault of this workspace — spend nothing and are
 // retried for ever (INFRA-1480).
 func TestAPhaseTaskAdoptsTheRoleIdentityBeforeThePrompt(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
 		name string
@@ -89,6 +90,7 @@ const (
 // adopts nothing and so writes no such line, and an adoption the shim refuses writes its refusal
 // in this line's place.
 func TestAnAdoptionTheShimAnswersOkIsLogged(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
 		name    string
@@ -164,6 +166,7 @@ func controllerClaim() Claim {
 // identity asked for, where a workflow role's adoption would ask for an App the controller has none
 // of and keep the task from it.
 func TestTheControllersTaskReachesItWithNoWorkingCopyAdopted(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, controllerClaim())
 	var asked []claim.Role
 	h.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
@@ -205,6 +208,7 @@ func testerClaim() Claim {
 // answer came back. The agent is asked first: one that says it is in a turn records the claim
 // working, and nothing is adopted or sent. The end of that turn adopts and sends the task, once.
 func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -259,6 +263,7 @@ func TestAReceivingAgentsTurnHoldsAPhaseTaskOfAnotherCopy(t *testing.T) {
 // line, adopts and prompts nothing more, and the late agent_start confirms the task under the
 // agent-reported turn line.
 func TestAPhaseTaskWithAnOutstandingPromptLogsItsOwnTurnWhenStreaming(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -320,6 +325,7 @@ func TestAPhaseTaskWithAnOutstandingPromptLogsItsOwnTurnWhenStreaming(t *testing
 // records the claim working, so the reregister row must allow StateWorking rather than reporting a
 // move outside its destinations.
 func TestReregisterReleasingAPluginRoundRecordsAStreamingAgentWorking(t *testing.T) {
+	t.Parallel()
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	h := newHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
@@ -358,6 +364,7 @@ func TestReregisterReleasingAPluginRoundRecordsAStreamingAgentWorking(t *testing
 // copy is the issue's rather than this claim's, so nothing is asked of the App and nothing is
 // taken from the role working in that copy.
 func TestADeliveryThatIsNoPhaseTaskAdoptsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var asked []claim.Role
 	h.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {

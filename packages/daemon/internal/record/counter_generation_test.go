@@ -19,8 +19,13 @@ const legacyReviewerRunsMigration = 20261210084214
 const signOffTimeMigration = 20261215135105
 
 // noRoundCountMigration is the version of the migration that drops the counts of review rounds
-// (20261216115619_no_round_count), the newest of the four this test rolls back.
+// (20261216115619_no_round_count), the newest of the five this test rolls back.
 const noRoundCountMigration = 20261216115619
+
+// generationBoundsMigration is the migration that bounds the generation of a run and of a plan
+// (20261215102522_plan_run_generation_bounds); it replaces the check the step runs write on
+// step_starts.generation, so a rollback runs its way back before theirs.
+const generationBoundsMigration = 20261215102522
 
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
@@ -57,9 +62,10 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 	})
 
 	// A rollback runs the ways back newest first: the round counts', the sign-off moment's, which
-	// drops its column of the step runs' step_sign_offs, and the legacy reviewer runs', which
-	// deletes its version row alone, before the step runs'.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, legacyReviewerRunsMigration} {
+	// drops its column of the step runs' step_sign_offs, the generation bounds', which puts back the
+	// step runs' check on step_starts, and the legacy reviewer runs', which deletes its version row
+	// alone, before the step runs'.
+	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)

@@ -7,14 +7,29 @@
 -- the issue's first step (record/plan.go, api's planOwner), so the plan tables take 0 and refuse only
 -- a negative generation.
 --
--- This replaces step_starts' check with `check (generation >= 1)` and adds `check (generation >= 0)`
--- to issue_plans, plan_tasks and plan_steps, each NOT VALID: a check added valid reads every row of
--- its table under the migration's ACCESS EXCLUSIVE lock at boot, and 20261207052831's upgrade could
--- backfill a run of an issue the record no longer held at generation 0 (its kept rows' coalesce),
--- which a valid check would refuse and so fail the boot. NOT VALID refuses every row written from
--- here on and reads none of the rows already there. Leaving the old rows unchecked costs nothing:
--- each project boots this engine on a fresh database at its cutover (plan p-cutover step 3), so a
--- production database of this engine holds no row older than this check.
+-- A database this release upgrades can hold a run of generation 0: 20261207052831's own upgrade
+-- backfills one for a kept run whose record named no generation and whose issue the record no
+-- longer held (its coalesce). A check added NOT VALID would leave such a row standing and refuse
+-- every write that touches it, an update included, so the daemon's settle could never end it: the
+-- fact that settles it is refused, retried and refused again, and its issue stands still. So this
+-- migration moves those rows first and then adds each check valid.
+--
+-- For an issue standing above generation 1, a run of generation 0 is a run of an earlier generation:
+-- the daemon reads it as over and ends it (workflow's runOver, a run of another generation than its
+-- issue's). This migration gives each such run generation 1, the first an admission mints, and so
+-- the lowest generation that is a run's own; for that issue the run is still of an earlier
+-- generation, so it stays as it is, open or ended, and the daemon's settle ends an open one. Where
+-- the record holds the run's issue at generation 1 or 0, generation 1 is the issue's own or above
+-- it, and where it holds no issue of the run nothing reads it as over; there the migration ends an
+-- open run itself, so that no run reads as work in flight that no agent holds. A row the move would
+-- write over -- the same issue, task, kind, place and count of starts already standing at generation
+-- 1 -- is deleted instead: the row at generation 1 is the one the record reads.
+--
+-- Then step_starts' check becomes `check (generation >= 1)` and issue_plans, plan_tasks and
+-- plan_steps take `check (generation >= 0)`, each added NOT VALID and validated in the same
+-- transaction, so each is a validated check over every row: the move leaves no run below 1, and no
+-- writer of any release has written a plan below 0. A validated check refuses the row that caused
+-- the settle to retry, rather than leaving it where no writer can touch it.
 --
 -- The way back is the one transaction that closes this header, its last paragraph
 -- (migrations.WayBack), run with the daemon stopped. It puts the release before's check
@@ -22,6 +37,10 @@
 -- and drops each plan table's check where it stands, so it can run twice before a roll forward: a
 -- second run, or a run after 20261207052831's way back has dropped step_starts.generation with its
 -- check, changes nothing. Last, it deletes the row schema_version records for this migration.
+-- What the way back costs is the generation of each run this migration moved: it reads 1, not 0,
+-- and each open run the migration ended reads ended. The release before reads an ended run as no
+-- work, and reads a moved run of an issue standing above generation 1 as the run of an earlier
+-- generation, as before; a roll forward moves nothing again.
 --
 -- begin;
 -- do $$ begin
@@ -36,8 +55,21 @@
 -- alter table plan_steps drop constraint if exists plan_steps_generation_check;
 -- delete from schema_version where version = 20261215102522;
 -- commit;
+delete from step_starts a where a.generation = 0
+  and exists (select 1 from step_starts b where b.issue = a.issue and b.generation = 1 and b.task = a.task
+    and b.kind = a.kind and b.place = a.place and b.starts = a.starts);
+
+update step_starts s set generation = 1,
+  run = case when s.run = 'open' and coalesce((select i.generation from issues i where i.key = s.issue), 0) <= 1
+    then 'ended' else s.run end
+  where s.generation = 0;
+
 alter table step_starts drop constraint step_starts_generation_check,
   add constraint step_starts_generation_check check (generation >= 1) not valid;
+alter table step_starts validate constraint step_starts_generation_check;
 alter table issue_plans add constraint issue_plans_generation_check check (generation >= 0) not valid;
+alter table issue_plans validate constraint issue_plans_generation_check;
 alter table plan_tasks add constraint plan_tasks_generation_check check (generation >= 0) not valid;
+alter table plan_tasks validate constraint plan_tasks_generation_check;
 alter table plan_steps add constraint plan_steps_generation_check check (generation >= 0) not valid;
+alter table plan_steps validate constraint plan_steps_generation_check;
