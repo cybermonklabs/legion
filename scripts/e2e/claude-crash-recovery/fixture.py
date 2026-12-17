@@ -3969,9 +3969,109 @@ def lost_unnamed(c):
     return dict(frames=[c.frame], lost=lost, answers=[answer])
 
 
+def lost_fold(c, count=1):
+    """Person's Sends folded into the turn Claude Code runs for its own finished background task: a
+    Send A with a slow answer lets the task end during A's turn, the targets go to the bridge
+    during A, and the bridge hands them over at A's result, where they wait in Claude Code's queue
+    behind its own turn; that turn answers first with a tool call, so at the tool's result Claude
+    Code folds each queued target in as a queued_command attachment. Claude Code's notice of the
+    task, the call, the tool's result, each fold and the closing answer go in the lost write."""
+    c.new_attempt()
+    frames = [c.frame] + [frame_of('CF_FOLD_' + uuid.uuid4().hex) for _ in range(count - 1)]
+    wire = behind_own_turn(c)
+    wires = [wire] + [c.send(f) for f in frames[1:]]
+    time.sleep(1)
+    c.fact(fold_setup=dict(queued=enqueued(c), handed=[f['uuid'] for f in frames if any(
+        r.get('kind') == 'handover' and r.get('uuid') == f['uuid'] for r in records(c.journal))]))
+    c.fold_tool = 1
+    lost = lose_writes(c, 'shm')
+    try:
+        release_provider(c)
+        answers = [c.answer(w, 60) for w in wires]
+        turn_ends(c, frames[0]['content'])
+    finally:
+        kept_writes(c, lost)
+        c.fold_tool = 0
+    return dict(frames=frames, lost=lost, answers=answers)
+
+
+def lost_killed_turn(c):
+    """A turn a kill cut during its tool call, then, after the restart, the next Send: the rows
+    Claude Code writes as it resumes, which close the cut call, and the next Send's rows go in one
+    lost write."""
+    killed = frame_of('CF_KILLED_' + uuid.uuid4().hex)
+    c.long_tool = (killed['content'], 100)
+    c.answer(c.send(killed))
+    wait_for(lambda: any(x['kind'] == 'long_tool' for x in c.responses), "the killed turn's tool call", 60)
+    time.sleep(3)
+    c.crash()
+    c.long_tool = None
+    c.start(trace=True)
+    c.fact(killed=killed)
+    c.new_attempt()
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+    return dict(frames=[c.frame], lost=lost, answers=[answer])
+
+
+def lost_task_notice(c):
+    """Claude Code's own turn for a background task that ended, a turn with no hand-over: its notice
+    and its answer go in the lost write."""
+    c.background = True
+    starter = frame_of('CF_START_BG ' + uuid.uuid4().hex)
+    setup(taken(c.answer(c.send(starter))), 'background starter not taken')
+    c.own_gate = threading.Event()
+    wait_for(c.idle, 'background starter turn end')
+    c.background = False
+    wait_for(lambda: any(e.get('event') == 'provider_own_turn_waiting' for e in records(c.d / 'timeline.jsonl')[-400:]),
+             "Claude Code's own turn for its task asks its model", 60)
+    lost = lose_writes(c, 'shm')
+    try:
+        release_provider(c)
+        turn_ends(c, 'task-notification')
+    finally:
+        kept_writes(c, lost)
+    return dict(frames=[], lost=lost, answers=[], words='task-notification')
+
+
+def lost_plugin_prompt(c):
+    """An agent's message sent to the session through the Envoy listener, which the claude-envoy
+    server writes into the session: in a terminal session the plugin's mod submits it as a prompt
+    without asUser, a turn with no hand-over. Its rows go in the lost write."""
+    words = 'CF_CARD_' + uuid.uuid4().hex
+    lost = lose_writes(c, 'shm')
+    try:
+        body = json.dumps(dict(target_session=c.sid, message=words, source='crash-fixture-peer')).encode()
+        request = urllib.request.Request(c.args.envoy_url + '/v1/messages/send', data=body, method='POST', headers={
+            'Authorization': 'Bearer ' + c.args.envoy_token_file.read_text().strip(), 'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            sent = dict(status=reply.status, body=reply.read().decode()[:500])
+        c.fact(card=dict(words=words, sent=sent))
+        turn_ends(c, words)
+    finally:
+        kept_writes(c, lost)
+    handed = [r for r in records(c.journal) if r.get('kind') == 'handover' and words in (r.get('line') or '')]
+    setup(not handed, "in a Legion launch the claude-envoy server writes an agent's message into the bridge's inbox "
+          '(envoy-channel-server.ts, notifier = inbox ?? claude.show), so the bridge hands it over and records it, and no plugin '
+          f'prompt without asUser runs: handover {handed[0].get("uuid") if handed else None}')
+    return dict(frames=[], lost=lost, answers=[], words=words)
+
+
 OWNED_FIXTURES = {
     'turn-start': lost_turn_start,
     'unnamed-answer': lost_unnamed,
+    'fold': lost_fold,
+    'folds': lambda c: lost_fold(c, 3),
+    'killed-turn': lost_killed_turn,
+}
+# The fixtures of a turn with no hand-over, which the head does not record (decision 12(a)).
+UNRECORDED_FIXTURES = {
+    'task-notice': lost_task_notice,
+    'plugin-prompt': lost_plugin_prompt,
 }
 
 
@@ -3988,36 +4088,38 @@ def conversation(body):
     return out
 
 
-def chain_to_leaf(rows):
-    """The rows a resume follows: from the newest conversation row no row rests on, back by parent."""
-    by_uuid = {r['uuid']: r for r in rows if r.get('uuid')}
-    parents = {r.get('parentUuid') for r in rows}
-    leaves = [r for r in rows if r.get('uuid') and r['uuid'] not in parents and r.get('type') in ('user', 'assistant')
-              and not r.get('isSidechain')]
-    if not leaves:
-        return []
-    leaf = max(leaves, key=lambda r: instant(r['timestamp']) if r.get('timestamp') else 0)
-    chain, seen, at = [], set(), leaf
-    while at is not None and at['uuid'] not in seen:
-        chain.append(at)
-        seen.add(at['uuid'])
-        at = by_uuid.get(at.get('parentUuid'))
-    return list(reversed(chain))
+def results_of(row):
+    content = (row.get('message') or {}).get('content')
+    return [b for b in content if isinstance(b, dict) and b.get('type') == 'tool_result'] if isinstance(content, list) else []
 
 
-def owned_rows(frames, failed):
-    """Each conversation row of the lost write the repair must bring back, as Claude Code's own
-    failed write held it: the user rows of frames, and every assistant and tool-result row."""
-    targets = {f['uuid'] for f in frames}
-    wanted = []
-    for row in failed:
-        if row.get('isSidechain') or row.get('type') not in ('user', 'assistant'):
-            continue
-        content = (row.get('message') or {}).get('content')
-        result = isinstance(content, list) and any(b.get('type') == 'tool_result' for b in content)
-        if row.get('uuid') in targets or row.get('type') == 'assistant' or result:
-            wanted.append(row)
-    return wanted
+def row_kind(row, targets):
+    """How a row of the lost write comes back, if the repair brings it: 'fold', a queued_command
+    attachment of a target, under a uuid of Legion's own; 'cut', the result Claude Code writes for a
+    call a kill cut, under a uuid of Legion's own; 'row', a conversation row under its own uuid; or
+    None, a row Claude Code never shows on its stdout."""
+    attachment = row.get('attachment') or {}
+    if row.get('type') == 'attachment' and attachment.get('type') == 'queued_command' and attachment.get('source_uuid') in targets:
+        return 'fold'
+    if row.get('isSidechain') or row.get('isMeta') or row.get('type') not in ('user', 'assistant'):
+        return None
+    results = results_of(row)
+    if results and all('[Tool call interrupted' in json.dumps(b.get('content')) for b in results):
+        return 'cut'
+    return 'row'
+
+
+def found_rows(rows, want, targets):
+    """The rows of the transcript that bring want back."""
+    kind = row_kind(want, targets)
+    if kind == 'fold':
+        source = want['attachment']['source_uuid']
+        return [r for r in rows if r.get('type') == 'attachment' and (r.get('attachment') or {}).get('type') == 'queued_command'
+                and (r.get('attachment') or {}).get('source_uuid') == source]
+    if kind == 'cut':
+        calls = {b.get('tool_use_id') for b in results_of(want)}
+        return [r for r in rows if r.get('uuid') == want['uuid'] or any(b.get('tool_use_id') in calls for b in results_of(r))]
+    return [r for r in rows if r.get('uuid') == want['uuid']]
 
 
 def store_records(c):
@@ -4027,14 +4129,14 @@ def store_records(c):
 def owned_live(c, frames, answers):
     """The live session after the lost write: a later Send goes on, its row reaches the transcript
     on a parent the transcript lacks, its model request carries the lost turn from Claude Code's
-    memory, and the lost Send gets no settled line, its row in no synced transcript."""
+    memory, and the lost Send gets no settled line, its row in no synced transcript. Answers the
+    later Send and its model request's conversation, Claude Code's own rendering of the lost turn."""
     later = frame_of('CF_LATER_' + uuid.uuid4().hex)
     receipts = Wire(c.inbox, dict(kind='receipts', id='fixture-live'))
     c.wires.append(receipts)
     answer = c.answer(c.send(later))
     number = turn_ends(c, later['content'])
-    request = next(r for r in c.requests if r['number'] == number)
-    texts = user_texts(request['body'])
+    blocks = conversation(next(r for r in c.requests if r['number'] == number)['body'])
     lines = []
     while True:
         try:
@@ -4044,102 +4146,147 @@ def owned_live(c, frames, answers):
     rows = [row for _, row in c.native_rows()]
     later_row = next((r for r in rows if r.get('uuid') == later['uuid']), None)
     c.fact(live_session=dict(
-        later=later, later_answer=answer, lost_sends_in_later_request={f['uuid']: texts.count(f['content']) for f in frames},
+        later=later, later_answer=answer, lost_sends_in_later_request={f['uuid']: sum(f['content'] in b[2] for b in blocks) for f in frames},
         lost_send_answers=answers, receipt_lines=lines, later_row_parent=later_row and later_row.get('parentUuid'),
         later_row_parent_in_transcript=bool(later_row) and any(r.get('uuid') == later_row.get('parentUuid') for r in rows),
         gated='live-session part: no repair while Claude Code lives (decision 10(a)); fails until the root accepts the R2 reduction'))
     setup(later_row, "the later Send's row did not reach the transcript")
-    return later
+    return later, blocks
 
 
-def owned_repaired(c, wanted, later):
+def owned_repaired(c, frames, wanted, later, failed):
     """The claim of the transcript once a start repaired the lost write: each lost row back once,
-    under the uuid and with the content Claude Code's own failed write gave it, labelled as Legion's,
-    an answer with Claude Code's message id where its line named one and a display identity and no
-    made-up id where it named none; every lost row and the later Send's row on the chain a resume
-    follows, in their order, the later Send's row after them."""
+    labelled as Legion's, a conversation row under the uuid and with the content Claude Code's own
+    failed write gave it, an answer with Claude Code's message id where its line named one and a
+    display identity and no made-up id where it named none, a fold with its prompt and source;
+    every lost conversation row and the later Send's row on the chain a resume follows, in order."""
+    targets = {f['uuid'] for f in frames}
     rows = [row for _, row in c.native_rows()]
-    problems, by_uuid = [], {}
-    for row in rows:
-        by_uuid.setdefault(row.get('uuid'), []).append(row)
+    problems, written = [], {}
     for want in wanted:
-        got = by_uuid.get(want['uuid'], [])
+        got = found_rows(rows, want, targets)
+        key = want.get('uuid')
+        written[key] = got
         if len(got) != 1:
-            problems.append(f"lost row {want['uuid']} ({want['type']}) is in the transcript {len(got)} times")
+            problems.append(f"lost {row_kind(want, targets)} row {key} ({want['type']}) is in the transcript {len(got)} times")
             continue
-        row, native = got[0], want.get('message') or {}
-        label, message = row.get('legion') or {}, row.get('message') or {}
+        row, label = got[0], got[0].get('legion') or {}
         if label.get('repair') != 'lost_row':
-            problems.append(f"row {want['uuid']} is not labelled as Legion's lost row: {label}")
-        if message.get('content') != native.get('content'):
-            problems.append(f"row {want['uuid']} holds {json.dumps(message.get('content'))[:300]}, Claude Code wrote "
-                            f"{json.dumps(native.get('content'))[:300]}")
+            problems.append(f"row {key} is not labelled as Legion's lost row: {label}")
+        if row_kind(want, targets) == 'fold':
+            if (row.get('attachment') or {}).get('prompt') != want['attachment'].get('prompt'):
+                problems.append(f"fold {key} holds {json.dumps((row.get('attachment') or {}).get('prompt'))[:200]}, Claude Code wrote "
+                                f"{json.dumps(want['attachment'].get('prompt'))[:200]}")
+            continue
+        message, native = row.get('message') or {}, want.get('message') or {}
+        if row_kind(want, targets) == 'row' and message.get('content') != native.get('content'):
+            problems.append(f"row {key} holds {json.dumps(message.get('content'))[:300]}, Claude Code wrote {json.dumps(native.get('content'))[:300]}")
         if want['type'] == 'assistant' and native.get('id') and message.get('id') != native.get('id'):
-            problems.append(f"answer {want['uuid']} names message id {message.get('id')!r}, Claude Code's line named {native.get('id')!r}")
+            problems.append(f"answer {key} names message id {message.get('id')!r}, Claude Code's line named {native.get('id')!r}")
         if want['type'] == 'assistant' and not native.get('id') and (message.get('id') or not label.get('display_id')):
-            problems.append(f"answer {want['uuid']} with no message id has id {message.get('id')!r} and display identity "
-                            f"{label.get('display_id')!r}")
-    chain = [r['uuid'] for r in chain_to_leaf(rows)]
-    for want in wanted + [dict(uuid=later['uuid'], type='user')]:
-        if want['uuid'] not in chain:
-            problems.append(f"row {want['uuid']} ({want['type']}) is off the chain a resume follows")
-    positions = [chain.index(w['uuid']) for w in wanted if w['uuid'] in chain]
-    if positions != sorted(positions):
-        problems.append('the lost rows are out of their order on the chain a resume follows')
-    if later['uuid'] in chain and positions and chain.index(later['uuid']) < max(positions):
-        problems.append("the later Send's row comes before a lost row on the chain a resume follows")
-    return dict(repair_log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l],
-                rows=[dict(uuid=w['uuid'], type=w['type'], native_parent=w.get('parentUuid'),
-                           written_parent=(by_uuid.get(w['uuid']) or [{}])[0].get('parentUuid'),
-                           label=(by_uuid.get(w['uuid']) or [{}])[0].get('legion')) for w in wanted],
-                chain_tail=chain[-12:], problems=problems)
+            problems.append(f"answer {key} with no message id has id {message.get('id')!r} and display identity {label.get('display_id')!r}")
+    # Continuity: from the later Send's row back by parent, as a resume links the conversation,
+    # every lost conversation row comes in order. A parent no row holds ends the chain there; a
+    # loader that carries on past it by file order is no proof.
+    by_uuid = {r['uuid']: r for r in rows if r.get('uuid')}
+    chain, at = [], by_uuid.get(later['uuid'])
+    while at is not None and at['uuid'] not in chain:
+        chain.append(at['uuid'])
+        at = by_uuid.get(at.get('parentUuid'))
+    chain.reverse()
+    broken = by_uuid[chain[0]].get('parentUuid') if chain else None
+    order, continuity = [], []
+    for want in wanted:
+        got = written.get(want.get('uuid')) or []
+        if row_kind(want, targets) == 'fold' or len(got) != 1:
+            continue
+        if got[0]['uuid'] in chain:
+            order.append(chain.index(got[0]['uuid']))
+        else:
+            missing = next((r for r in failed if r.get('uuid') == broken), {})
+            continuity.append(f"lost row {got[0]['uuid']} ({want['type']}) is not on the chain back from the later Send's row, which ends at "
+                            f"{chain[0] if chain else None} resting on {broken}, a row no source keeps: Claude Code's {missing.get('type')} row"
+                            + (f" ({missing.get('subtype')})" if missing.get('subtype') else '')
+                            + (f" ({(missing.get('attachment') or {}).get('type')})" if missing.get('attachment') else ''))
+    if order != sorted(order):
+        continuity.append("the lost rows are out of their order on the chain back from the later Send's row")
+    return dict(repair_log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l or 'no source keeps' in l],
+                rows=[dict(uuid=w.get('uuid'), type=w['type'], kind=row_kind(w, targets), native_parent=w.get('parentUuid'),
+                           written=[dict(uuid=r.get('uuid'), parent=r.get('parentUuid'), label=r.get('legion')) for r in written.get(w.get('uuid')) or []])
+                      for w in wanted],
+                chain_head=chain[:3], chain_rests_on=broken, problems=problems, continuity=continuity)
 
 
-def owned_resume(c, frames, wanted, later, label):
-    """Native resume and its next model request: a probe Send's request carries each lost Send's
-    words once and exactly, each lost answer, tool call and tool result once and in order, the
-    later Send after them, and nothing a repair made up: no interrupt or task-stopped notice and no
-    tool call twice."""
+def owned_resume(c, frames, wanted, later, live, label):
+    """Native resume and its next model request: a probe Send's request carries the lost turn as
+    Claude Code carried it in its own memory before the restart (live, the later Send's request):
+    each block that names a lost Send, each lost answer's text, call and result, once each, in that
+    order, the later Send after them, and nothing more: no words around a lost Send, no interrupt or
+    task-stopped notice the live session did not carry, and no tool call twice."""
     probe = frame_of('CF_PROBE_' + uuid.uuid4().hex)
     answer = c.answer(c.send(probe))
     number = turn_ends(c, probe['content'])
-    request = next(r for r in c.requests if r['number'] == number)
-    blocks = conversation(request['body'])
-    problems, order = [], []
-
-    def at(role, kind, words):
-        return [i for i, b in enumerate(blocks) if b == (role, kind, words)]
+    blocks = conversation(next(r for r in c.requests if r['number'] == number)['body'])
+    if ('user', 'text', probe['content']) in blocks:
+        blocks = blocks[:blocks.index(('user', 'text', probe['content']))]
+    live_cut = live.index(('user', 'text', later['content'])) if ('user', 'text', later['content']) in live else len(live)
+    targets = {f['uuid'] for f in frames}
+    expected = []
     for want in wanted:
-        role = 'assistant' if want['type'] == 'assistant' else 'user'
-        for block in (want.get('message') or {}).get('content') or []:
-            kind = block.get('type') if isinstance(block, dict) else None
-            if kind not in ('text', 'tool_use', 'tool_result'):
-                continue
-            words = block.get('text') if kind == 'text' else block.get('id') if kind == 'tool_use' else block.get('tool_use_id')
-            found = at(role, kind, words)
-            if len(found) != 1:
-                problems.append(f'{role} {kind} {words[:60]!r} is in the next model request {len(found)} times')
-            else:
-                order.append(found[0])
+        if want['type'] == 'assistant':
+            expected += [b for b in conversation(dict(messages=[want['message']])) if b[1] in ('text', 'tool_use')]
+        elif row_kind(want, targets) in ('row', 'cut'):
+            expected += [b for b in conversation(dict(messages=[want['message']])) if b[1] == 'tool_result']
     for frame in frames:
-        near = [b for b in blocks if b[0] == 'user' and frame['content'] in b[2] and b[2] != frame['content']]
-        if near:
-            problems.append(f"the lost Send {frame['uuid']} reaches the model with words around it: {near[0][2][:200]!r}")
-        if len(at('user', 'text', frame['content'])) != 1:
-            problems.append(f"the lost Send {frame['uuid']} is in the next model request {len(at('user', 'text', frame['content']))} times")
-    later_at = at('user', 'text', later['content'])
-    if order != sorted(order):
-        problems.append('the lost turn reaches the model out of its order')
+        expected += [b for b in live[:live_cut] if b[0] == 'user' and frame['content'] in b[2]]
+    problems, order = [], []
+    for block in expected:
+        at = [i for i, b in enumerate(blocks) if b == block]
+        if len(at) != 1:
+            problems.append(f'{block[0]} {block[1]} {block[2][:80]!r} is in the next model request {len(at)} times')
+        else:
+            order.append(at[0])
+    for frame in frames:
+        extra = [b for b in blocks if frame['content'] in b[2] and b not in expected]
+        if extra:
+            problems.append(f"the lost Send {frame['uuid']} reaches the model in a block the live session did not carry: {extra[0][2][:200]!r}")
+    later_at = [i for i, b in enumerate(blocks) if b == ('user', 'text', later['content'])]
     if len(later_at) != 1 or (order and later_at[0] < max(order)):
-        problems.append(f"the later Send is in the next model request at {later_at}, after the lost turn's blocks at {order}")
-    for _, _, words in blocks:
-        if 'interrupted' in words.lower() or 'task stopped' in words.lower():
-            problems.append(f'the next model request holds a notice the repair made up: {words[:200]!r}')
+        problems.append(f"the later Send is in the next model request at {later_at}, the lost turn's blocks at {order}")
+    live_words = {b[2] for b in live}
+    for _, kind, words in blocks:
+        if kind == 'text' and ('interrupted' in words.lower() or 'task stopped' in words.lower()) and words not in live_words:
+            problems.append(f'the next model request holds a notice the live session did not: {words[:200]!r}')
     calls = [b[2] for b in blocks if b[1] == 'tool_use']
     if len(calls) != len(set(calls)):
         problems.append(f'a tool call reaches the model twice: {calls}')
-    c.fact(**{label: dict(probe=probe, answer=answer, request=number, blocks=len(blocks), problems=problems)})
+    c.fact(**{label: dict(probe=probe, answer=answer, request=number, expected=len(expected), problems=problems)})
     return problems
+
+
+def unshown_lost(c, failed, frames, label):
+    """The rows of the failed write that Claude Code never shows on its stdout and that no source
+    the repair reads keeps, each as the person meets its loss: recorded for parent review, never as
+    an accepted loss."""
+    targets = {f['uuid'] for f in frames}
+    present = {r.get('uuid') for _, r in c.native_rows()}
+    lost = []
+    for row in failed:
+        if row_kind(row, targets) is not None or not row.get('uuid') or row['uuid'] in present:
+            continue
+        attachment = row.get('attachment') or {}
+        lost.append(dict(uuid=row['uuid'], type=row.get('type'), subtype=row.get('subtype'), attachment=attachment.get('type'),
+                         hook=attachment.get('hookName') or attachment.get('hookEvent'), meta=row.get('isMeta'),
+                         producer=f"Claude Code's {row.get('type')} row" + (f" ({attachment.get('type')})" if attachment else '') +
+                         (f" ({row.get('subtype')})" if row.get('subtype') else ''),
+                         text=json.dumps(attachment or row.get('content') or row.get('message'))[:300]))
+    c.fact(**{label: dict(rows=lost, sources_inspected=["Claude Code's failed writes (strace)", "Claude Code's stdout as the journal's "
+                                                         'observed rows keep it', 'the restored and repaired transcript', "the provider's requests"],
+                          person_sees="the resumed session lacks each row: a hook's added context, a reminder or a system line the live "
+                                      'session had', review='unresolved for parent review')})
+    if lost:
+        c.result['unresolved_for_parent_review'] = lost
+    return lost
 
 
 def settled_once(c, frames, label):
@@ -4178,9 +4325,10 @@ def settled_once(c, frames, label):
     return problems
 
 
-def owned_restart(c, variant):
+def owned_restart(c, variant, control=None):
     """The restart that repairs: a fresh workspace from the session table; for a variant, first the
-    start its seam cuts, then a start on the released bridge that finishes the repair."""
+    start its seam cuts, then a start on the released bridge that finishes the repair. control, where
+    set, is the bridge of the start that finishes it."""
     if variant is not None:
         seam, why = OWNED_SEAMS[variant]
         held = 'sync_held' if variant == 'interrupted' else None
@@ -4199,62 +4347,108 @@ def owned_restart(c, variant):
             c.fact(unanswered_start=dict(appended=unanswered[-1], store_holds_repair_done=any(r.get('kind') == 'repair_done' for r in store_records(c)),
                                          log=[l for l in c.stderr().splitlines() if 'lost row' in l or 'repair' in l]))
             c.crash(stored=False)
-    c.start()
+    c.start(control=control)
 
 
-def owned(c, fixture, variant=None):
-    """R, the named test `a Legion-owned recovery record preserves a lost write through every
-    consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
-    restart, the repair at that start, then each consumer: native resume and its next model request,
-    the launcher's save and restore, and another recovery after a later restart."""
-    c.answer_words = True
-    c.result['unreached_consumers'] = OWNED_UNREACHED
-    c.prepare(trace=True)
-    turn = OWNED_FIXTURES[fixture](c)
+def owned_lost_write(c, turn):
+    """The lost write's record: Claude Code's own failed rows, the rows the repair must bring back,
+    and what the session table holds of the turn."""
     frames, lost = turn['frames'], turn['lost']
-    seen = witnessed(c, lost, frames[0]['content'])
+    seen = witnessed(c, lost, turn.get('words') or frames[0]['content'])
     setup(seen['native_failed'], "Claude Code's own write of the turn did not fail: " +
           json.dumps(dict(failed=len(seen['failed']), opens=len(seen['opens_reaching_target']))))
     failed = failed_rows(c, lost)
     targets = {f['uuid'] for f in frames}
-    setup(not any(r.get('uuid') in targets for _, r in c.native_rows()), 'a row of a lost Send reached the transcript')
-    wanted = owned_rows(frames, failed)
-    setup(all(any(w['uuid'] == f['uuid'] for w in wanted) for f in frames), "a lost Send's row is in no failed write Claude Code made")
+    wanted = [r for r in failed if row_kind(r, targets) is not None]
     durable = store_records(c)
     c.fact(lost_write=dict(method=lost['method'], target=lost['target'], native_failed=seen['native_failed'],
-                           failed_rows=[dict(uuid=r.get('uuid'), type=r.get('type'), parent=r.get('parentUuid'), branch=r.get('gitBranch'),
-                                             message_id=(r.get('message') or {}).get('id'), origin=r.get('origin')) for r in failed]),
+                           failed_rows=[dict(uuid=r.get('uuid'), type=r.get('type'), kind=row_kind(r, targets), parent=r.get('parentUuid'),
+                                             branch=r.get('gitBranch'), message_id=(r.get('message') or {}).get('id'), origin=r.get('origin'),
+                                             attachment=(r.get('attachment') or {}).get('type')) for r in failed]),
            delivered=[dict(frame=f, handover=[r for r in durable if r.get('kind') == 'handover' and r.get('uuid') == f['uuid']],
                            take=[r for r in durable if r.get('kind') == 'take' and r.get('uuid') == f['uuid']]) for f in frames],
            recovery_record=[dict(seq=r.get('seq'), row_uuid=r.get('row_uuid'), row=r.get('row'), shown=r.get('shown'))
                             for r in durable if r.get('kind') == 'observed_row'],
            sources=["the failed writes strace saw: Claude Code's own rows, their parents and branch", "the provider's answers and message ids",
                     'the frames the fixture sent', "the journal's observed rows in the session table: the Legion-owned record"])
+    setup(wanted, 'no conversation row of the turn is in a failed write')
+    return failed, wanted, durable
+
+
+def owned(c, fixture, variant=None, control=None, claim=None):
+    """R, the named test `a Legion-owned recovery record preserves a lost write through every
+    consumer`, for one fixture: the lost write while Claude Code lives, the session going on, a
+    restart, the repair at that start, then each consumer: native resume and its next model request,
+    the launcher's save and restore, and another recovery after a later restart. With control, the
+    start that repairs runs that control's bridge, and claim names the claim it must break."""
+    c.answer_words = True
+    c.result['unreached_consumers'] = OWNED_UNREACHED
+    c.prepare(trace=True)
+    turn = OWNED_FIXTURES[fixture](c)
+    frames = turn['frames']
+    targets = {f['uuid'] for f in frames}
+    failed, wanted, durable = owned_lost_write(c, turn)
+    setup(not any(r.get('uuid') in targets and r.get('type') == 'user' for _, r in c.native_rows()), 'a row of a lost Send reached the transcript')
     setup(any(r.get('kind') == 'observed_row' for r in durable), 'the session table holds no observed row of the lost turn')
-    later = owned_live(c, frames, turn['answers'])
+    later, live = owned_live(c, frames, turn['answers'])
     c.crash()
-    owned_restart(c, variant)
-    repair = owned_repaired(c, wanted, later)
+    owned_restart(c, variant, control)
+    claims = {}
+    repair = owned_repaired(c, frames, wanted, later, failed)
     c.fact(repair=repair)
-    problems = list(repair['problems'])
-    problems += settled_once(c, frames, 'repaired_settled')
-    problems += owned_resume(c, frames, wanted, later, 'resume')
+    claims['repair'] = repair['problems']
+    claims['continuity'] = repair['continuity']
+    unshown_lost(c, failed, frames, 'unshown_rows')
+    claims['settled'] = settled_once(c, frames, 'repaired_settled')
+    claims['resume'] = owned_resume(c, frames, wanted, later, live, 'resume')
     c.crash()
-    saved = c.row(c.transcript) or b''
-    c.fact(launcher_save=dict(transcript_bytes=len(saved), holds_each_lost_row=all(w['uuid'].encode() in saved for w in wanted)))
-    if not all(w['uuid'].encode() in saved for w in wanted):
-        problems.append("the launcher's save of the transcript lacks a repaired row")
+    saved = [json.loads(line) for line in (c.row(c.transcript) or b'').splitlines() if line.strip()]
+    held = all(len(found_rows(saved, w, targets)) == 1 for w in wanted)
+    c.fact(launcher_save=dict(rows=len(saved), holds_each_lost_row_once=held))
+    claims['save'] = [] if held else ["the launcher's save of the transcript does not hold each repaired row once"]
     c.start()
     log = c.stderr()
+    later_problems = []
     if 'lost rows into' in log:
-        problems.append('a later start wrote lost rows again: ' + next(l for l in log.splitlines() if 'lost rows into' in l))
+        later_problems.append('a later start wrote lost rows again: ' + next(l for l in log.splitlines() if 'lost rows into' in l))
     if any(r.get('uuid') in targets for _, r in c.committed('handover')):
-        problems.append('a later start handed a lost Send over again')
-    later_repair = owned_repaired(c, wanted, later)
+        later_problems.append('a later start handed a lost Send over again')
+    later_repair = owned_repaired(c, frames, wanted, later, failed)
     c.fact(later_recovery=later_repair)
-    problems += later_repair['problems']
-    problems += owned_resume(c, frames, wanted, later, 'later_resume')
+    claims['later'] = later_problems + later_repair['problems'] + owned_resume(c, frames, wanted, later, live, 'later_resume')
+    claims['later_continuity'] = later_repair['continuity']
+    c.fact(claims=claims)
+    problems = claims[claim] if claim else [p for ps in claims.values() for p in ps]
     require(not problems, 'the repaired lost write fails its consumers: ' + ' | '.join(problems))
+
+
+def owned_unrecorded(c, fixture):
+    """A turn with no hand-over whose write Claude Code lost (decision 12(a)): the head records none
+    of its rows, so the restart brings none back. The row fails, awaiting the root under 12(a), with
+    what the session lost."""
+    c.answer_words = True
+    c.prepare(trace=True)
+    turn = UNRECORDED_FIXTURES[fixture](c)
+    failed, wanted, durable = owned_lost_write(c, turn)
+    recorded = [r for r in durable if r.get('kind') == 'observed_row' and any(r.get('row_uuid') == w.get('uuid') for w in wanted)]
+    c.crash()
+    c.start()
+    rows = [r for _, r in c.native_rows()]
+    missing = [w for w in wanted if len(found_rows(rows, w, set())) != 1]
+    probe = frame_of('CF_PROBE_' + uuid.uuid4().hex)
+    c.answer(c.send(probe))
+    number = turn_ends(c, probe['content'])
+    blocks = conversation(next(r for r in c.requests if r['number'] == number)['body'])
+    lost_words = [b[2] for w in missing for b in conversation(dict(messages=[w['message']])) if b[1] == 'text']
+    unshown_lost(c, failed, [], 'unshown_rows')
+    c.fact(unrecorded=dict(observed_rows_recorded=len(recorded), restart_log=[l for l in c.stderr().splitlines() if 'lost row' in l],
+                           missing=[dict(uuid=w.get('uuid'), type=w['type'], origin=w.get('origin'),
+                                         words=[b[2][:200] for b in conversation(dict(messages=[w['message']])) if b[1] == 'text'])
+                                    for w in missing],
+                           missing_from_next_request=[x[:200] for x in lost_words if not any(x == b[2] for b in blocks)],
+                           gated='awaiting the root under 12(a)'))
+    require(not missing, 'awaiting the root under 12(a): the restart brought back none of the lost turn with no hand-over; the session '
+            'lost ' + '; '.join(f"{w['type']} {w.get('uuid')}" for w in missing))
 
 
 ROWS = {
