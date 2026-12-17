@@ -2023,8 +2023,9 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
-pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
+release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
+first-rollout tag must still name it). The base release, the keyed-write rollback build and this
+tree's own build are Bazel outputs a cacheable target holds, so nothing prepares them. `resolve`
 prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
 into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
 colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets

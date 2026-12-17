@@ -8,7 +8,7 @@ A new target gets a preparation by declaring its tag; no list of names in a scri
 
 ## Earlier Dispatch builds
 
-Each leg with a test fetches main's history and release tags without their files. A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout and base builds with packages/envoy/scripts/dispatch-build-prepare.sh.
+Each leg with a test fetches main's history and release tags without their files. A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous and first-rollout builds with packages/envoy/scripts/dispatch-build-prepare.sh.
 It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
 Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.

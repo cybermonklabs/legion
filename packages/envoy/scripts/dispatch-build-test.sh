@@ -10,11 +10,10 @@
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
 #
-# --build prepares <build> (previous, first-rollout, base, retry-rollback or same, as
+# --build prepares <build> (previous or first-rollout, as
 #   packages/envoy/scripts/dispatch-build-prepare.sh names them) into $TEST_TMPDIR/dispatch-<build>
-#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD,
-#   DISPATCH_FIRST_ROLLOUT_BUILD and DISPATCH_RETRY_ROLLBACK_BUILD are what cmd/dispatch's
-#   twobuild tests read.
+#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD and
+#   DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests read.
 # --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
 #   a file or a directory the target holds, or a path in such a directory), as its absolute path,
 #   and fails unless it exists: a build the target holds, or a file of this tree's current side.
@@ -53,7 +52,7 @@ test=
 while (($# > 0)); do
   case "$1" in
   --build)
-    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout|base|retry-rollback|same)$ ]] || usage
+    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout)$ ]] || usage
     builds+=("$2")
     shift 2
     ;;

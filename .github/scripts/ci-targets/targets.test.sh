@@ -1082,11 +1082,11 @@ class Legs(unittest.TestCase):
         cache = "DISPATCH_BUILD_CACHE"
         consumers = ["//packages/dispatch:e2e_multiprocess",
                      "//packages/dispatch:e2e_cross_build_previous",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
+                     "//packages/dispatch:e2e_cross_build_first_rollout",
+                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-                        "//packages/dispatch:e2e_ask_card"]
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}
                    for label in consumers}
         fixture.update({label: {"kind": "sh_test", "tags": ["x86_64"],

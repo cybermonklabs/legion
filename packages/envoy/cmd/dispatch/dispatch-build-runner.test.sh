@@ -14,7 +14,7 @@ printf 'fixture\n' > "$work/repo/.bazelversion"
 cat > "$work/repo/packages/envoy/scripts/dispatch-build-prepare.sh" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-[ "$1" = prepare ] && [ "$2" = same ]
+[ "$1" = prepare ] && [ "$2" = previous ]
 git -C "$(dirname "$0")/../../.." rev-parse --verify HEAD >/dev/null
 mkdir -p "$3"
 git -C "$(dirname "$0")/../../.." rev-parse HEAD > "$3/COMMIT"
@@ -29,7 +29,7 @@ chmod +x "$work/repo/packages/envoy/scripts/dispatch-build-prepare.sh" "$work/wr
 export TEST_SRCDIR="$work/runfiles" TEST_TMPDIR="$work/tmp"
 export EXPECTED_HEAD
 EXPECTED_HEAD=$(git -C "$work/repo" rev-parse HEAD)
-run() { bash "$runner" --build DISPATCH_PREVIOUS_BUILD=same --wrapper "$work/wrapper" --test TestExample inner; }
+run() { bash "$runner" --build DISPATCH_PREVIOUS_BUILD=previous --wrapper "$work/wrapper" --test TestExample inner; }
 # No pin and a copied pin must both fail instead of treating the runfiles tree as a checkout.
 if run >"$work/missing.out" 2>&1; then echo 'missing pin accepted' >&2; exit 1; fi
 cp "$work/repo/.bazelversion" "$work/runfiles/_main/.bazelversion"
@@ -39,6 +39,14 @@ rm "$work/runfiles/_main/.bazelversion"
 grep -qF 'not a git checkout' "$work/copy.out"
 ln -s "$work/repo/.bazelversion" "$work/runfiles/_main/.bazelversion"
 run
+# The builds no target prepares any more (base, retry-rollback, same) are a usage error.
+for gone in base retry-rollback same; do
+  if bash "$runner" --build "DISPATCH_PREVIOUS_BUILD=$gone" --wrapper "$work/wrapper" --test TestExample inner >"$work/gone.out" 2>&1; then
+    echo "--build of $gone accepted" >&2
+    exit 1
+  fi
+  grep -qF 'usage: dispatch-build-test.sh' "$work/gone.out"
+done
 
 # A held build reads no checkout: with no pin at all, --declare names the runfile by its absolute
 # path, and --tool puts the held executable first on PATH under its own name.
