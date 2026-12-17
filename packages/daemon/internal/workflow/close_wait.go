@@ -412,6 +412,23 @@ func checksJudged(issue record.Issue) bool {
 	return issue.Phase == phase.Verifying || worksOpenChange(issue)
 }
 
+// ChecksReadUsed says whether anything will read issue's next read of its checks: a judge of its
+// close or of the next change it works (checksJudged), or the next look of an open production
+// check of the issue, which reads the newest stored read and asks for a fresh one where that read
+// is unusable (lookChecks), whether or not the issue is still in the workflow. Where it answers
+// false, a read of the checks would cost Dispatch its calls for nothing: the leave drops such a
+// read that waits to run (dropUnreadRows), and the outbox finishes one it runs without reading.
+func ChecksReadUsed(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if checksJudged(issue) {
+		return true, nil
+	}
+	checks, err := store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	return len(checks) > 0, nil
+}
+
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
 // row waits for an issue at a time, and the read it makes when it runs answers every event before
 // it. A row that runs already may have read Dispatch before this event, and the read it carries
@@ -477,13 +494,18 @@ func (e *Engine) publishWait(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.enqueue(ctx, tx, issue.Key, record.CloseWaitPublish{Generation: issue.Generation})
 }
 
+// ReadAgainMost is the longest wait before a read that failed or did not decide is made again: the
+// cap of closeReadAgain's wait, and of the outbox's backoff of a failed read of an issue's checks
+// or of a linked pull request. An event that changes what the read waits for makes it at once.
+const ReadAgainMost = time.Hour
+
 // closeReadAgain is when a read that did not decide is made again (readAgainSince): one with a
 // check whose basis does not count for the recorded merge (record.CloseWait.Unread), or one with a
 // check Dispatch could not place or read. It is as long after now as the wait has stood so, between
-// a minute and an hour, so a merge Dispatch orders soon is read soon and one it never orders costs
-// a read an hour.
+// a minute and ReadAgainMost, so a merge Dispatch orders soon is read soon and one it never orders
+// costs a read an hour.
 func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
-	wait := min(max(now.Sub(unreadSince), time.Minute), time.Hour)
+	wait := min(max(now.Sub(unreadSince), time.Minute), ReadAgainMost)
 	return now.Add(wait)
 }
 
@@ -1332,7 +1354,8 @@ func sameStoredWait(a, b record.StoredWait) (bool, json.RawMessage, error) {
 // each is read again alike. The earliest of their since sets the backoff (closeReadAgain).
 // storeWait asks it for the close of an issue in verifying and for an open next change
 // (judgeOpenChange), which ends with no pull request only at a fresh read.
-// A failed read, or no read, answers false: the outbox retries the failed read's own row.
+// A failed read, or no read, answers false: the outbox retries the failed read's own row, its wait
+// doubling from a second up to ReadAgainMost, and an event that asks for a read makes it at once.
 func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) {
 	read := view.facts.Read
 	if read == nil || read.Failure != "" {
