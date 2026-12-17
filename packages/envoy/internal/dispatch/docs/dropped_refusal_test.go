@@ -78,12 +78,13 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 			parked.lift(t)
 
 			typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
-			// The room answers alice's messages in order, so its answer to the request that follows
-			// the keystroke says it has taken it and recorded its class.
-			requireRoomAnswers(t, parked.alice, "alice's room after her keystroke once the refusal was lifted")
-			if markdown := residentRoomMarkdown(t, parked.service, parked.artifactID); !strings.Contains(markdown, laterKeystrokeText) {
-				t.Fatalf("the room reads %q, without alice's keystroke once the refusal was lifted, so nothing here is tested", markdown)
-			}
+			// The room holds alice's keystroke. Its answer to a request for its document would not
+			// say so: the refused instance has failed, so it sends no document message again (the
+			// store hold, send_hold.go).
+			testwait.Until(t, "the room to hold alice's keystroke once the refusal was lifted (the room's text)", func() (string, bool) {
+				markdown := residentRoomMarkdown(t, parked.service, parked.artifactID)
+				return markdown, strings.Contains(markdown, laterKeystrokeText)
+			})
 			waitForLandedAppends(t, parked.service, parked.artifactID)
 			requireNothingOfAliceStored(t, parked)
 		})

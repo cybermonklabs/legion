@@ -163,22 +163,23 @@ func (instance *roomInstance) deliveryFailure() error {
 	return instance.delivery.failure
 }
 
-// bindSocketLocked takes admission's socket among the instance's sockets, the ones its failure
-// closes, and closes it at once where the instance has failed already: a socket that joins a
-// failed instance receives none of it. A nil admission is a socket no admission of this service
-// made. The instance's unstoredMu is held.
+// bindSocketLocked takes admission's socket among the instance's sockets, the ones the close of
+// its failed room closes (closeSocketsForStore), and closes a socket that joins the instance once
+// it has failed at once: it receives none of it. A nil admission is a socket no admission of this
+// service made. The instance's unstoredMu is held.
 func (instance *roomInstance) bindSocketLocked(admission *schemaAdmission) {
 	if admission == nil {
 		return
 	}
 	delivery := &instance.delivery
-	if _, bound := delivery.sockets[admission]; !bound {
-		if delivery.sockets == nil {
-			delivery.sockets = make(map[*schemaAdmission]struct{})
-		}
-		delivery.sockets[admission] = struct{}{}
-		admission.instance.Store(instance)
+	if _, bound := delivery.sockets[admission]; bound {
+		return
 	}
+	if delivery.sockets == nil {
+		delivery.sockets = make(map[*schemaAdmission]struct{})
+	}
+	delivery.sockets[admission] = struct{}{}
+	admission.instance.Store(instance)
 	if delivery.failure != nil {
 		admission.closeForStore(delivery.failure)
 	}
@@ -191,10 +192,13 @@ func (instance *roomInstance) unbindSocket(admission *schemaAdmission) {
 	delete(instance.delivery.sockets, admission)
 }
 
-// failDelivery records cause as the instance's failure, unless it failed already, and closes every
-// socket of it with the store hold's code (storeHoldClose): ygo drops what each holds and sends it
-// the close frame from the socket's context watcher, so none of the instance's held messages goes
-// out. It reports whether this call failed the instance. A nil instance is one no load made.
+// failDelivery records cause as the instance's failure, unless it failed already: every document
+// message it holds is dropped and every later one is held for good, so none of what the store does
+// not hold goes out, while every other message - the 0 answering the edit the store dropped, an
+// awareness update, a Pong - still does. Its sockets stay open until the close of its room, which
+// every failure starts (failInstance, the refusals' closes), closes them with the store hold's code
+// before it ends them (awaitCloseFrames). It reports whether this call failed the instance. A nil
+// instance is one no load made.
 func (instance *roomInstance) failDelivery(cause error) bool {
 	if instance == nil {
 		return false
@@ -211,13 +215,21 @@ func (instance *roomInstance) failDeliveryLocked(cause error) bool {
 		return false
 	}
 	delivery.failure = cause
-	for admission := range delivery.sockets {
-		admission.closeForStore(cause)
-	}
 	clear(delivery.waiting)
 	delivery.waiting = nil
 	delivery.stored.wake()
 	return true
+}
+
+// closeSocketsForStore closes every socket of the failed instance with the store hold's code
+// (storeHoldClose): ygo drops what each holds and sends it the close frame from the socket's
+// context watcher. A socket that joins later is closed as it joins (bindSocketLocked).
+func (instance *roomInstance) closeSocketsForStore() {
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	for admission := range instance.delivery.sockets {
+		admission.closeForStore(instance.delivery.failure)
+	}
 }
 
 // liveInstance is the instance of the room ygo holds under room now, nil while it holds none or

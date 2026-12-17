@@ -981,9 +981,6 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			return fmt.Sprintf("releasing %t", instance.delivery.releasing), instance.delivery.releasing
 		})
 		instance.failDelivery(errStoreDropped)
-		for who, frames := range readers {
-			requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
-		}
 		testwait.Until(t, "the releaser to end", func() (string, bool) {
 			instance.unstoredMu.Lock()
 			defer instance.unstoredMu.Unlock()
@@ -1168,10 +1165,10 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			close(release)
 			t.Fatalf("the room's failure left its instance failed with %v as the eviction started, want the room's failure: the instance holding only a repair was not failed with its room", failure)
 		}
+		close(release)
 		for who, frames := range readers {
 			requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
 		}
-		close(release)
 		rig.settling.Store(false)
 		rig.switches.Set(safedeletehooks.Settings{})
 		testwait.Receive(t, "the paused settlement to end", settled)
@@ -1242,10 +1239,10 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			if failure := instance.deliveryFailure(); failure == nil {
 				t.Fatal("the refusal returned with its instance not failed: its close would end the instance's sockets with no close frame")
 			}
+			close(release)
 			for who, frames := range readers {
 				requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
 			}
-			close(release)
 			waitForRefusedAppendClose(t, rig.service)
 		})
 	}
@@ -1258,11 +1255,8 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 	t.Run("a socket that comes to a failed instance is refused before it joins", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
-		readers := rig.watchedReaders(t, anEdit(heldEdit))
+		rig.watchedReaders(t)
 		rig.service.liveInstance(rig.artifactID).failDelivery(errStoreDropped)
-		for who, frames := range readers {
-			requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
-		}
 
 		connection, response, err := dialPage(t, rig.serverURL, rig.artifactID, page(pmdoc.SchemaVersion(), -1))
 		if err == nil {
@@ -1507,7 +1501,10 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 // oldest keeps its own limit, and a committed repair leaves its instance with no message sent.
 func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 	t.Parallel()
-	t.Run("a failure closes a socket that was offered no message", func(t *testing.T) {
+	// A failure keeps the instance's sockets open, so the 0 answering the dropped edit still goes
+	// out, and the close of its room closes every one of them with 4412, a socket that was offered
+	// no message among them.
+	t.Run("the close of a failed instance closes a socket that was offered no message", func(t *testing.T) {
 		t.Parallel()
 		instance := &roomInstance{}
 		ctx, cancel := context.WithCancelCause(context.Background())
@@ -1519,9 +1516,13 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		if !instance.failDelivery(errStoreDropped) {
 			t.Fatal("the instance's first failure reported it failed already")
 		}
+		if cause := context.Cause(ctx); cause != nil {
+			t.Fatalf("the failure closed the socket itself (%v): the 0 answering the dropped edit would not go out", cause)
+		}
+		instance.closeSocketsForStore()
 		var closed storeHoldClose
 		if !errors.As(context.Cause(ctx), &closed) {
-			t.Fatalf("the failure left the socket that was offered no message open (cause %v): the room's eviction would end it with no close frame", context.Cause(ctx))
+			t.Fatalf("the close of the failed instance left the socket that was offered no message open (cause %v): the room's eviction would end it with no close frame", context.Cause(ctx))
 		}
 		if code, _ := closed.CloseCode(); code != contracts.DocumentAdmissionRevokedCloseCode {
 			t.Fatalf("the failure closed the socket with %d, want %d", code, contracts.DocumentAdmissionRevokedCloseCode)

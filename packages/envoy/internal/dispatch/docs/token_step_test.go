@@ -537,16 +537,17 @@ func TestATokenIsAnsweredFromItsAdmissionWhenItsRoomHasLeftTheRoomTable(t *testi
 
 // A room instance that has dropped an update the append gate refused - a browser's keystroke on an
 // issue that closed before the room heard of it - holds that keystroke, which the store never
-// will, until the close the refusal started ends it. The refusal fails the instance before that
-// close (the store hold, send_hold.go): every socket of it is closed with 4412 at once, a socket
-// admitted writable before the refusal whose token has not come yet among them, so none of them
-// can be sent the keystroke and each page reconnects and reads the document the store holds. The
-// rows, each for a page that carries no count and one that carries a count: the page joins the
-// room while it is resident, or its own join loaded the room before the writer's. The control, in
-// the same run: a page that opens the document while the marked instance is resident is refused
-// at its admission, before any of the room reaches it, with the code on which its provider
-// reconnects.
-func TestARoomThatDroppedARefusedUpdateClosesItsSocketsBeforeItsClose(t *testing.T) {
+// will, until the close the refusal started ends it. A socket admitted writable before the
+// refusal, whose token comes after it, is answered from its admission, as the release before the
+// mark answers it: read-write, not read-only and closed, so the page keeps the saved row of another
+// client it holds (otherClientsRow) rather than prune it and sends it. The gate refuses it, as it
+// stores nothing of a marked instance, and the room's close ends the socket; the issue is closed,
+// so what the page does with the row after that is outside the token step. The rows, each for a
+// page that carries no count and one that carries a count: the page joins the room while it is
+// resident, or its own join loaded the room before the writer's. The control, in the same run: a
+// page that opens the document while the marked instance is resident is refused at its admission,
+// before any of the room reaches it, with the code on which its provider reconnects.
+func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -597,16 +598,32 @@ func TestARoomThatDroppedARefusedUpdateClosesItsSocketsBeforeItsClose(t *testing
 			// persistence drops it and marks the instance, and the close that starts waits.
 			writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 			sendUpdate(t, writer, artifactID, typedParagraph(t, "Typed after the issue closed."))
+			if flag, err := readUntil(t, writer, 8).ReadVarUint(); err != nil || flag != 0 { // Hocuspocus SyncStatus.
+				t.Fatalf("the room answered the writer's edit after the close with SyncStatus %d (%v), want 0: refused", flag, err)
+			}
 			testwait.Receive(t, "the close the refusal started to wait", refusing)
 			if instance := service.instanceOf(service.srv.GetDoc(artifactID)); instance == nil || !instance.cursor.droppedRefusal() {
 				t.Fatal("the resident room instance has dropped no refused update, so this row tests nothing")
 			}
-			for who, connection := range map[string]*gws.Conn{"the writer": writer, "the socket admitted before the refusal": socket} {
-				var closed *gws.CloseError
-				if err := awaitServerClose(t, connection, who+" closed while the refusal's close waits"); !errors.As(err, &closed) || closed.Code != documentAdmissionRevokedCloseCode {
-					t.Fatalf("%s ended with %v while the refusal's close was held, want a close with %d: the instance holds a keystroke the store never will", who, err, documentAdmissionRevokedCloseCode)
+
+			seeded := seedOtherClientsRow(t)
+			sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
+			requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "in a room that dropped a refused update")
+			// The gate refuses the seeded row too. The socket reads no 0 for it before the close:
+			// the room still holds the relay of the writer's refused keystroke for this socket,
+			// which never goes, and ygo keeps every message but awareness, Pongs and Auth answers
+			// behind it (the store hold, send_hold.go). So the row is waited for in the room's own
+			// document, and whether the store took any of it is read once the close has flushed
+			// the room's persistence, below.
+			sendUpdate(t, socket, artifactID, seeded.update)
+			testwait.Until(t, "the room to take the seeded row (its document's clock of the row's client)", func() (uint64, bool) {
+				live := service.srv.GetDoc(artifactID)
+				if live == nil {
+					t.Fatal("the marked instance left the room before its close was let go")
 				}
-			}
+				clock := live.StateVector()[crdt.ClientID(seeded.client)]
+				return clock, clock > 0
+			})
 
 			stale, response, err := dialPage(t, server.URL, artifactID, row.query())
 			if err != nil {
@@ -614,7 +631,13 @@ func TestARoomThatDroppedARefusedUpdateClosesItsSocketsBeforeItsClose(t *testing
 			}
 			testcleanup.Add(t, func() { _ = stale.Close() })
 			requireClosedBeforeAnySync(t, stale, documentAdmissionRevokedCloseCode)
+
 			release()
+			_ = awaitServerClose(t, socket, "the refusal's close of the room ending the socket")
+			waitForRefusedAppendClose(t, service)
+			if rowStored(t, database, artifactID, seeded) {
+				t.Fatalf("a stored update holds an item of the seeded row's client %d, sent to an instance that dropped a refused update", seeded.client)
+			}
 		})
 	}
 }
