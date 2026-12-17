@@ -9,9 +9,9 @@
  * other writer's. The rows of the witness records replay the captured frames, and the rows in
  * ./two-editors.ts run the real editors, each of which records its own promotion from the marker
  * its header-row delete puts on the Yjs transaction the binding writes for it
- * (src/structural-carry-plugin.ts). A page of this release is a document with a yield built as
- * the structural carry builds one; a page of the previous release and the API are writers without
- * it.
+ * (src/structural-carry-plugin.ts). A page is a document with a yield built as the structural
+ * carry builds one. The API is a writer without it, and so is the other writer of a row that reads
+ * one page's yield alone.
  */
 
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -279,7 +279,7 @@ const deleting =
     return state.tr.delete(start + from, start + to).doc;
   };
 
-type Release = "previous" | "this";
+type Yielding = "with the yield" | "without the yield";
 
 /**
  * A promotion yield on `doc` as the structural carry builds one (./structural-carry-plugin.ts):
@@ -295,7 +295,7 @@ function promotionYieldOn(doc: Y.Doc, options?: PromotionYieldOptions): Promotio
   return promotions;
 }
 
-/** A page, of this release or the previous one, or the API: one document and its held frames. */
+/** A page, or a writer without the yield such as the API: one document and its held frames. */
 class Writer {
   readonly doc = new Y.Doc();
   readonly promotions: PromotionYield | undefined;
@@ -314,7 +314,7 @@ class Writer {
     readonly name: string,
     client: number,
     seed: Uint8Array,
-    release: Release,
+    yielding: Yielding,
     options?: PromotionYieldOptions
   ) {
     this.doc.clientID = client;
@@ -322,7 +322,8 @@ class Writer {
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin !== RELAY) this.outbox.push(update);
     });
-    this.promotions = release === "this" ? promotionYieldOn(this.doc, options) : undefined;
+    this.promotions =
+      yielding === "with the yield" ? promotionYieldOn(this.doc, options) : undefined;
     this.yields = logYields(this.doc);
     // Yjs's format cleanup is a local transaction of its own, with no origin (yjs `YText.js`,
     // `cleanupYTextAfterTransaction`).
@@ -401,8 +402,13 @@ class BareRoom {
     Y.applyUpdate(this.server, seed, RELAY);
   }
 
-  join(name: string, client: number, release: Release = "this", options?: PromotionYieldOptions) {
-    const writer = new Writer(name, client, this.seed, release, options);
+  join(
+    name: string,
+    client: number,
+    yielding: Yielding = "with the yield",
+    options?: PromotionYieldOptions
+  ) {
+    const writer = new Writer(name, client, this.seed, yielding, options);
     this.writers.push(writer);
     return writer;
   }
@@ -590,17 +596,17 @@ function deliverAs(
   room.settle();
 }
 
-/** A page of this release and another writer, in a room over `markdown` that `c` describes. */
+/** A page and another writer, in a room over `markdown` that `c` describes. */
 function twoWriters(
   markdown: string,
   c: Case,
   run: (room: BareRoom, page: Writer, other: Writer) => void,
-  otherRelease: Release = "this"
+  otherYielding: Yielding = "with the yield"
 ): void {
   const [pageClient, otherClient] = clientsOf(c);
   inRoom(seedOf(markdown), c.relay, (room) => {
     const page = room.join("page", pageClient);
-    const other = room.join("other", otherClient, otherRelease);
+    const other = room.join("other", otherClient, otherYielding);
     run(room, page, other);
   });
 }
@@ -621,29 +627,19 @@ function lowerAndHigher(page: Writer, other: Writer): [Writer, Writer] {
  * The page and the other writer each promote unseen by the other, the frames are relayed as `c`
  * says, every document reads the same, and `check` reads the result.
  */
-function racePromotions(
-  markdown: string,
-  c: Case,
-  check: (race: Race) => void,
-  otherRelease: Release = "this"
-): void {
-  twoWriters(
-    markdown,
-    c,
-    (room, page, other) => {
-      page.promote();
-      other.promote();
-      exchange(room, page, other, c.order);
-      room.expectConverged();
-      const [lower, higher] = lowerAndHigher(page, other);
-      check({ higher, lower, other, page, room });
-    },
-    otherRelease
-  );
+function racePromotions(markdown: string, c: Case, check: (race: Race) => void): void {
+  twoWriters(markdown, c, (room, page, other) => {
+    page.promote();
+    other.promote();
+    exchange(room, page, other, c.order);
+    room.expectConverged();
+    const [lower, higher] = lowerAndHigher(page, other);
+    check({ higher, lower, other, page, room });
+  });
 }
 
 function promotionsOf(writer: Writer): PromotionYield {
-  if (writer.promotions === undefined) throw new Error(`${writer.name} is not of this release`);
+  if (writer.promotions === undefined) throw new Error(`${writer.name} has no yield`);
   return writer.promotions;
 }
 
@@ -682,14 +678,14 @@ function liveFormatIds(doc: Y.Doc, row: number, column: number): string[] {
 
 /**
  * The live format ids of the first header cell where the race `c` describes runs between two
- * pages of the previous release, which yield nothing: the header reads both runs, as at `main`.
+ * writers without the yield: the header reads both runs, as at `main`.
  */
 function formatsWithoutYield(markdown: string, c: Case): string[] {
   const [pageClient, otherClient] = clientsOf(c);
   let formats: string[] = [];
   inRoom(seedOf(markdown), c.relay, (room) => {
-    const page = room.join("page", pageClient, "previous").promote();
-    const other = room.join("other", otherClient, "previous").promote();
+    const page = room.join("page", pageClient, "without the yield").promote();
+    const other = room.join("other", otherClient, "without the yield").promote();
     exchange(room, page, other, c.order);
     room.expectConverged();
     expect(cellText(room.server, 0, 0)).toBe("AA1");
@@ -830,8 +826,8 @@ function editorsYield(view: EditorView): PromotionYield {
 }
 
 /**
- * Alice and Bob, pages of this release, in a room over `markdown` relaying as `relay` says, Alice
- * the lower client or the higher. Each page's editor installs its own yield.
+ * Alice and Bob in a room over `markdown` relaying as `relay` says, Alice the lower client or the
+ * higher. Each page's editor installs its own yield.
  */
 async function withPages(
   markdown: string,
@@ -988,26 +984,6 @@ describe("a page's promotion beside the API's", () => {
         });
       });
     }
-  }
-});
-
-describe("a promotion beside a page of the previous release", () => {
-  for (const c of CASES) {
-    test(caseName(c), () => {
-      racePromotions(
-        TABLE,
-        c,
-        ({ room, page, other, higher }) => {
-          expect(other.yields).toEqual([]);
-          expectYielded(page.yields, higher.runIds);
-          for (const doc of room.docs()) {
-            expect(headerTexts(doc)).toEqual(["A1", "A2"]);
-            expect(cellPieces(doc, 0, 0)).toEqual([{ marks: STRONG, text: "A1" }]);
-          }
-        },
-        "previous"
-      );
-    });
   }
 });
 
@@ -1261,9 +1237,9 @@ const MARKED_WITH_SUFFIX = [
 const THINNED_TABLE = "Peer\n\n| H tail | H2 |\n| --- | --- |\n| **A1** tail | A2 |\n| B1 | B2 |";
 
 /**
- * The page and the other writer promote, and their frames reach each other as `c.order` says
- * until a page of this release has yielded and sent its yield; a third page then takes all of it,
- * and Yjs's cleanup there deletes format items. Answers that third page.
+ * The page and the other writer promote, and the frames of the first, as `c.order` says, reach
+ * the second, which yields and sends its promotion and its yield; a third page then takes all of
+ * it, and Yjs's cleanup there deletes format items. Answers that third page.
  */
 function thinAtThirdPage(room: BareRoom, page: Writer, other: Writer, c: Case): Writer {
   const third = room.join("third page", THIRD);
@@ -1273,99 +1249,77 @@ function thinAtThirdPage(room: BareRoom, page: Writer, other: Writer, c: Case): 
   room.send(first);
   room.deliver(second);
   room.send(second);
-  if (second.promotions === undefined) {
-    room.deliver(first);
-    room.send(first);
-  }
   room.deliver(third);
   expect(third.formatsCleaned).toBeGreaterThan(0);
   return third;
 }
 
 describe("a marked promotion with a plain suffix", () => {
-  for (const otherRelease of ["this", "previous"] as const) {
-    for (const c of CASES) {
-      test(`H1 tail, beside a page of the ${otherRelease} release, ${caseName(c)}`, () => {
-        racePromotions(
-          "Peer\n\n| H1 tail | H2 |\n| --- | --- |\n| **A1** tail | A2 |\n| B1 | B2 |",
-          c,
-          ({ room }) => {
-            for (const doc of room.docs())
-              expect(cellPieces(doc, 0, 0)).toEqual(MARKED_WITH_SUFFIX);
-          },
-          otherRelease
-        );
-      });
+  for (const c of CASES) {
+    test(`H1 tail, ${caseName(c)}`, () => {
+      racePromotions(
+        "Peer\n\n| H1 tail | H2 |\n| --- | --- |\n| **A1** tail | A2 |\n| B1 | B2 |",
+        c,
+        ({ room }) => {
+          for (const doc of room.docs()) expect(cellPieces(doc, 0, 0)).toEqual(MARKED_WITH_SUFFIX);
+        }
+      );
+    });
 
-      test(`H tail, after another page's format cleanup, beside a page of the ${otherRelease} release, ${caseName(c)}`, () => {
-        twoWriters(
-          THINNED_TABLE,
-          c,
-          (room, page, other) => {
-            const third = thinAtThirdPage(room, page, other, c);
-            expect(cellPieces(third.doc, 0, 0)).toEqual(MARKED_WITH_SUFFIX);
-            // The cleanup reaches every page, and the yields not yet relayed reach them after it.
-            room.send(third);
-            room.settle();
-            room.expectConverged();
-            const [lower, higher] = lowerAndHigher(page, other);
-            for (const doc of room.docs()) {
-              expect(cellPieces(doc, 0, 0)).toEqual(MARKED_WITH_SUFFIX);
-              expect(liveIds(doc, higher.runIds)).toEqual([]);
-              expect(liveIds(doc, lower.runIds)).toEqual(lower.runIds);
-            }
-          },
-          otherRelease
-        );
+    test(`H tail, after another page's format cleanup, ${caseName(c)}`, () => {
+      twoWriters(THINNED_TABLE, c, (room, page, other) => {
+        const third = thinAtThirdPage(room, page, other, c);
+        expect(cellPieces(third.doc, 0, 0)).toEqual(MARKED_WITH_SUFFIX);
+        // The cleanup reaches every page, and the yields not yet relayed reach them after it.
+        room.send(third);
+        room.settle();
+        room.expectConverged();
+        const [lower, higher] = lowerAndHigher(page, other);
+        for (const doc of room.docs()) {
+          expect(cellPieces(doc, 0, 0)).toEqual(MARKED_WITH_SUFFIX);
+          expect(liveIds(doc, higher.runIds)).toEqual([]);
+          expect(liveIds(doc, lower.runIds)).toEqual(lower.runIds);
+        }
       });
-    }
+    });
   }
 });
 
 describe("typing after an earlier format cleanup", () => {
-  for (const otherRelease of ["this", "previous"] as const) {
-    for (const c of CASES) {
-      test(`beside a page of the ${otherRelease} release, ${caseName(c)}`, () => {
-        twoWriters(
-          THINNED_TABLE,
-          c,
-          (room, page, other) => {
-            // The typist's page, cleaned up, types an A at the end of the strong A1: Yjs puts it
-            // right after the higher run, and before that run's end of the mark.
-            const typist = thinAtThirdPage(room, page, other, c);
-            const letter = typed(typist, typing(0, 0, 2, "A"));
-            expect(letter).toHaveLength(1);
-            const [lower, higher] = lowerAndHigher(page, other);
-            const [client, clock] = letter[0].split(":").map(Number);
-            const struct = Y.getItem(typist.doc.store, Y.createID(client, clock));
-            expect(struct instanceof Y.Item ? struct.origin?.client : undefined).toBe(
-              higher.client
-            );
-            room.settle();
-            room.expectConverged();
-            for (const doc of room.docs()) {
-              expect(cellPieces(doc, 0, 0)).toEqual([
-                { marks: STRONG, text: "A1A" },
-                { marks: {}, text: " tail" },
-              ]);
-              expect(liveIds(doc, letter)).toEqual(letter);
-              expect(liveIds(doc, higher.runIds)).toEqual([]);
-              expect(liveIds(doc, lower.runIds)).toEqual(lower.runIds);
-            }
-          },
-          otherRelease
-        );
+  for (const c of CASES) {
+    test(caseName(c), () => {
+      twoWriters(THINNED_TABLE, c, (room, page, other) => {
+        // The typist's page, cleaned up, types an A at the end of the strong A1: Yjs puts it
+        // right after the higher run, and before that run's end of the mark.
+        const typist = thinAtThirdPage(room, page, other, c);
+        const letter = typed(typist, typing(0, 0, 2, "A"));
+        expect(letter).toHaveLength(1);
+        const [lower, higher] = lowerAndHigher(page, other);
+        const [client, clock] = letter[0].split(":").map(Number);
+        const struct = Y.getItem(typist.doc.store, Y.createID(client, clock));
+        expect(struct instanceof Y.Item ? struct.origin?.client : undefined).toBe(higher.client);
+        room.settle();
+        room.expectConverged();
+        for (const doc of room.docs()) {
+          expect(cellPieces(doc, 0, 0)).toEqual([
+            { marks: STRONG, text: "A1A" },
+            { marks: {}, text: " tail" },
+          ]);
+          expect(liveIds(doc, letter)).toEqual(letter);
+          expect(liveIds(doc, higher.runIds)).toEqual([]);
+          expect(liveIds(doc, lower.runIds)).toEqual(lower.runIds);
+        }
       });
-    }
+    });
   }
 });
 
 describe("a promotion followed at once by typing", () => {
-  // The second body cell reads AB2, so the second header cell's run is AB. The other writer, a
-  // page of the previous release, promotes and types an x at once; the page alone yields.
+  // The second body cell reads AB2, so the second header cell's run is AB. The other page
+  // promotes and types an x at once, before it sees the page's promotion, and both pages yield.
   const markdown = "Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | AB2 |\n| B1 | B2 |";
   const shapes = [
-    // The x right after the run: the other writer's run and x are one struct once Yjs merges.
+    // The x right after the run: the other page's run and x are one struct once Yjs merges.
     { name: "typing right after the run", offset: 2, pageLower: "ABx2", pageHigher: "ABx2" },
     // The x between the A and the B: the run is split around it.
     { name: "typing inside the run", offset: 1, pageLower: "ABx2", pageHigher: "AxB2" },
@@ -1377,48 +1331,44 @@ describe("a promotion followed at once by typing", () => {
           const relay: Relay = delivery === "as separate frames" ? "sender" : "room";
           const c: Case = { order, pageLower, relay };
           test(`${shape.name}, delivered ${delivery}, ${caseName(c)}`, () => {
-            twoWriters(
-              markdown,
-              c,
-              (room, page, other) => {
-                page.promote();
-                other.promote();
-                const run = cellRunIds(other, 0, 1);
-                expect(run).toHaveLength(2);
-                const letter = typed(other, typing(0, 1, shape.offset, "x"));
-                expect(letter).toHaveLength(1);
-                const [runStart] = run.map((id) => Number(id.split(":")[1])).sort((a, b) => a - b);
-                const struct = Y.getItem(other.doc.store, Y.createID(other.client, runStart));
-                // Right after the run, the x merges into the run's struct; inside it, it splits it.
-                expect(struct.length).toBe(shape.offset === 2 ? 3 : 1);
-                if (delivery === "as a SyncStep2") {
-                  const [first, second] =
-                    order === "the page's frames first" ? [page, other] : [other, page];
-                  room.send(first);
-                  room.send(second);
-                  // The room holds the run and the x as the other writer's document does.
-                  const held = Y.getItem(room.server.store, Y.createID(other.client, runStart));
-                  expect(held.length).toBe(shape.offset === 2 ? 3 : 1);
-                  room.reconnect(page);
-                  room.settle();
-                } else {
-                  exchange(room, page, other, order);
-                }
-                room.expectConverged();
-                const [lower, higher] = lowerAndHigher(page, other);
-                expectYielded(page.yields, higher.runIds);
-                for (const doc of room.docs()) {
-                  expect(headerTexts(doc)).toEqual([
-                    "A1",
-                    pageLower ? shape.pageLower : shape.pageHigher,
-                  ]);
-                  expect(liveIds(doc, letter)).toEqual(letter);
-                  expect(liveIds(doc, higher.runIds)).toEqual([]);
-                  expect(liveIds(doc, lower.runIds)).toEqual(lower.runIds);
-                }
-              },
-              "previous"
-            );
+            twoWriters(markdown, c, (room, page, other) => {
+              page.promote();
+              other.promote();
+              const run = cellRunIds(other, 0, 1);
+              expect(run).toHaveLength(2);
+              const letter = typed(other, typing(0, 1, shape.offset, "x"));
+              expect(letter).toHaveLength(1);
+              const [runStart] = run.map((id) => Number(id.split(":")[1])).sort((a, b) => a - b);
+              const struct = Y.getItem(other.doc.store, Y.createID(other.client, runStart));
+              // Right after the run, the x merges into the run's struct; inside it, it splits it.
+              expect(struct.length).toBe(shape.offset === 2 ? 3 : 1);
+              if (delivery === "as a SyncStep2") {
+                const [first, second] =
+                  order === "the page's frames first" ? [page, other] : [other, page];
+                room.send(first);
+                room.send(second);
+                // The room holds the run and the x as the other page's document does.
+                const held = Y.getItem(room.server.store, Y.createID(other.client, runStart));
+                expect(held.length).toBe(shape.offset === 2 ? 3 : 1);
+                room.reconnect(page);
+                room.settle();
+              } else {
+                exchange(room, page, other, order);
+              }
+              room.expectConverged();
+              const [lower, higher] = lowerAndHigher(page, other);
+              expectYielded(page.yields, higher.runIds);
+              expectYielded(other.yields, higher.runIds);
+              for (const doc of room.docs()) {
+                expect(headerTexts(doc)).toEqual([
+                  "A1",
+                  pageLower ? shape.pageLower : shape.pageHigher,
+                ]);
+                expect(liveIds(doc, letter)).toEqual(letter);
+                expect(liveIds(doc, higher.runIds)).toEqual([]);
+                expect(liveIds(doc, lower.runIds)).toEqual(lower.runIds);
+              }
+            });
           });
         }
       }
@@ -1446,8 +1396,8 @@ function promoteAAndAB(shorter: Writer, longer: Writer): [PromotionRun, Promotio
 }
 
 /**
- * A page of this release in a room over `markdown` that `c` describes, and the API's document over
- * the same seed, with the other client: the room takes each update the API writes as `inject` does.
+ * A page in a room over `markdown` that `c` describes, and the API's document over the same seed,
+ * with the other client: the room takes each update the API writes as `inject` does.
  */
 function pageAndApi(
   markdown: string,
@@ -1457,7 +1407,7 @@ function pageAndApi(
   const [pageClient, apiClient] = clientsOf(c);
   inRoom(seedOf(markdown), c.relay, (room) => {
     const page = room.join("page", pageClient);
-    const api = new Writer("API", apiClient, room.seed, "previous");
+    const api = new Writer("API", apiClient, room.seed, "without the yield");
     try {
       run(room, page, api);
     } finally {
@@ -1547,20 +1497,13 @@ describe("two promotions of one cell, one run the start of the other", () => {
       for (const pageLower of [true, false]) {
         const relay: Relay = delivery === "as separate frames" ? "sender" : "room";
         const c: Case = { order, pageLower, relay };
-        for (const otherRelease of ["this", "previous"] as const) {
-          test(`the page's run A beside the run AB of a page of the ${otherRelease} release: one A goes and the cell reads AB1, delivered ${delivery}, ${caseName(c)}`, () => {
-            twoWriters(
-              PLAIN_TABLE,
-              c,
-              (room, page, other) => {
-                const runs = promoteAAndAB(page, other);
-                deliverAs(room, page, other, order, delivery);
-                expectOneAGone(room, page, other, runs);
-              },
-              otherRelease
-            );
+        test(`the page's run A beside another page's run AB: one A goes and the cell reads AB1, delivered ${delivery}, ${caseName(c)}`, () => {
+          twoWriters(PLAIN_TABLE, c, (room, page, other) => {
+            const runs = promoteAAndAB(page, other);
+            deliverAs(room, page, other, order, delivery);
+            expectOneAGone(room, page, other, runs);
           });
-        }
+        });
 
         test(`the page's run A beside the API's run AB: one A goes and the cell reads AB1, delivered ${delivery}, ${caseName(c)}`, () => {
           pageAndApi(PLAIN_TABLE, c, (room, page, api) => {
@@ -1572,19 +1515,6 @@ describe("two promotions of one cell, one run the start of the other", () => {
 
         // Yjs puts the lower client's run first.
         const bothRuns = pageLower ? "ABA1" : "AAB1";
-        test(`the page's run AB beside the run A of a page of the previous release: both runs stay and the cell reads ${bothRuns}, delivered ${delivery}, ${caseName(c)}`, () => {
-          twoWriters(
-            PLAIN_TABLE,
-            c,
-            (room, page, other) => {
-              const runs = promoteAAndAB(other, page);
-              deliverAs(room, page, other, order, delivery);
-              expectBothRunsStay(room, page, other, runs, bothRuns);
-            },
-            "previous"
-          );
-        });
-
         test(`the page's run AB beside the API's run A: both runs stay and the cell reads ${bothRuns}, delivered ${delivery}, ${caseName(c)}`, () => {
           pageAndApi(PLAIN_TABLE, c, (room, page, api) => {
             const runs = promoteAAndAB(api, page);
@@ -1603,10 +1533,10 @@ describe("a yield during the progressive build", () => {
       let building = true;
       const [pageClient, otherClient] = clientsOf(c);
       inRoom(seedOf(TABLE), c.relay, (room) => {
-        const page = room.join("page", pageClient, "this", {
+        const page = room.join("page", pageClient, "with the yield", {
           isProgressiveBuilding: () => building,
         });
-        const other = room.join("other", otherClient, "previous");
+        const other = room.join("other", otherClient, "without the yield");
         page.promote();
         other.promote();
         exchange(room, page, other, c.order);
@@ -1718,7 +1648,7 @@ describe("the record's bound", () => {
                 expect(headerTexts(doc, last)).toEqual(["A"]);
               }
             },
-            "previous"
+            "without the yield"
           );
         } finally {
           warn.mockRestore();
@@ -1755,38 +1685,6 @@ describe("a promoter that closes", () => {
         for (const doc of room.docs()) expect(headerTexts(doc)).toEqual(["AA1", "AA2"]);
       });
     });
-  }
-});
-
-describe("an API promotion beside a page of the previous release", () => {
-  for (const relay of RELAYS) {
-    for (const first of ["the API write", "the page's write"] as const) {
-      for (const observerBelow of [true, false]) {
-        const place = observerBelow ? "below" : "above";
-        test(`${first} first, the observing page's client ${place} both, through the ${relay} relay`, () => {
-          const record = readCapture(API_RECORDS[0]);
-          const api = apiWrite(record);
-          const { client } = writtenRunIds(bytes(record.seed), api);
-          inRoom(bytes(record.seed), relay, (room) => {
-            const observer = room.join("observer", observerBelow ? LOW : HIGH);
-            const previous = room.join("previous release", client + 1, "previous");
-            expect(observerBelow ? LOW < client : HIGH > client + 1).toBe(true);
-            previous.promote();
-            if (first === "the API write") {
-              room.inject(api);
-              room.send(previous);
-            } else {
-              room.send(previous);
-              room.inject(api);
-            }
-            room.settle();
-            room.expectConverged();
-            expect(observer.yields).toEqual([]);
-            for (const doc of room.docs()) expect(headerTexts(doc)).toEqual(["AA1", "AA2"]);
-          });
-        });
-      }
-    }
   }
 });
 
@@ -1827,8 +1725,8 @@ describe("the cost of a record", () => {
     test(`1,000 remote typed updates elsewhere read no header paragraph, through the ${relay} relay`, () => {
       inRoom(seedOf(TABLE), relay, (room) => {
         const page = room.join("page", LOW);
-        const typist = room.join("typist", THIRD, "previous");
-        const other = room.join("other", HIGH, "previous");
+        const typist = room.join("typist", THIRD, "without the yield");
+        const other = room.join("other", HIGH, "without the yield");
         page.promote();
         other.promote();
         const peer = (typist.doc.getXmlFragment("prosemirror").get(0) as Y.XmlElement).get(0);
