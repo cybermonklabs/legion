@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -535,6 +536,40 @@ func TestGoalBudgetRefusesATokenWhoseLimitIsAtTheFloor(t *testing.T) {
 	err := client.get(ctx, "/repos/acme/widgets", &answer)
 	if err == nil || !strings.Contains(err.Error(), "5000 calls an hour") || requests.Load() != 1 {
 		t.Fatalf("the second read gave %v after %d requests; want a refusal naming the limit of 5000 calls an hour, and no second request", err, requests.Load())
+	}
+}
+
+// A hold for the core budget's reset can last an hour, so it ends with its context, as a signal
+// ends the run: with 4999 left until a reset an hour on, a read whose context ends after 200
+// milliseconds returns the context's error at once and sends nothing.
+func TestGoalBudgetHoldEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Limit", "15000")
+		w.Header().Set("X-RateLimit-Remaining", "4999")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+	var answer struct{}
+	if err := client.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.get(ctx, "/repos/acme/widgets", &answer) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 {
+			t.Fatalf("the held read gave %v after %d requests; want the context's deadline and no second request", err, requests.Load())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the held read did not end with its context")
 	}
 }
 
