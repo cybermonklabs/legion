@@ -117,9 +117,11 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 // listener decides it. That report asks the delivery ledger first, under the copy's own key for
 // the session, as the gone path does before its own (decideAgentMessage), so a copy another pod
 // of the machine already reported the wake of, or is reporting it now, is not reported again
-// here, and the report is recorded delivered once stored. A report the stream did not store sends
-// the copy back for the agent wait with its mark standing and its ledger attempt given up, so its
-// next delivery decides it again. At the stream's last delivery a report the stream did not store
+// here, and the report is recorded delivered once stored; at the stream's last delivery a ledger
+// that cannot be read, or another pod's attempt, sends nothing back and the wake is reported
+// there (reportLedgerAttempt). A report the stream did not store sends the copy back for the
+// agent wait with its mark standing and its ledger attempt given up, so its next delivery decides
+// it again. At the stream's last delivery a report the stream did not store
 // is logged (WARN `listener agent wake not stored`), its attempt kept, and the copy acknowledged,
 // and that wake is lost, as the gone path's is there (reportNoRecordWake): the stream delivers the
 // copy no more. A held copy reaches that only after every earlier delivery's report failed or was
@@ -214,18 +216,21 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 
 // reportConsumerCopyWake reports the wake of sessionID for a copy its consumer holds that this
 // listener held and the consumer did not take, or could not hold (decideConsumerCopy). It asks
-// the delivery ledger for the pair first (ledgerAttempt), under the copy's own key for the
+// the delivery ledger for the pair first (reportLedgerAttempt), under the copy's own key for the
 // session, as the gone path does before its own report (decideAgentMessage): a copy whose wake
 // another pod of the machine reported and recorded, or this process reported and kept, is a
-// dedupe skip, acknowledged with no second report; one another pod is reporting now is sent back
-// until that attempt can be taken over, its mark standing; and a ledger that cannot be read sends
-// the copy back for durableRetryDelay. The report then settles the attempt it took
+// dedupe skip, acknowledged with no second report. Below the stream's last delivery, one another
+// pod is reporting now is sent back until that attempt can be taken over, its mark standing, and
+// a ledger that cannot be read sends the copy back for durableRetryDelay. At the last delivery
+// (consumerMaxDeliver) neither is sent back, since the server sends the copy no more: the wake is
+// reported there under the zero attempt, and a report of it the other pod makes is the same report
+// under agentWakeID, which the stream stores once. The report then settles the attempt it took
 // (reportNoRecordWake): recorded delivered once stored, given up when the copy is sent back, and
 // kept at the stream's last delivery. The hold and a copy the consumer took ask the ledger
 // nothing, since this path handed the copy to nobody, so a session that reads its messages costs
 // the ledger no write.
 func reportConsumerCopyWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	attempt, deliver, retryIn := ledgerAttempt(cfg, message, item, sessionID)
+	attempt, deliver, retryIn := reportLedgerAttempt(cfg, message, item, sessionID)
 	if !deliver {
 		message.finish(cfg, retryIn)
 		return

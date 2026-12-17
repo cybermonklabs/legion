@@ -390,6 +390,9 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   An attempt by a pod that still holds or renews a lease, or by a live pod's role lane, less than 35 s old (`deliveryHandlingLimit` and `ledgerTakeoverMargin`) is retried later on the durable lane;
   an older one is taken over, since its writer died.
   A ledger that cannot be read NAKs the durable message for a retry; the role lane then delivers without it and logs `delivery ledger unavailable`.
+  The one exception is a report this listener owes at the stream's 20th and last delivery (`consumerMaxDeliver`), after which the server sends the message no more, so a retry there would end it with no report and no line (`reportLedgerAttempt`): the wake, or the hand-off, of a message on a session's agent subject, and the delivery exception of a recipient the fan-out refuses.
+  A ledger that cannot be read (`delivery ledger unavailable` with `"retry":false,"last_delivery":true`) and another pod's attempt (WARN `listener decides at the stream's last delivery a message another pod's attempt holds`) each have the pod make the report there, under no attempt of its own, which leaves the other pod's attempt standing.
+  Both pods may then publish the same report, which the stream stores once under its one id (the wake's `agentWakeID`, the hand-off's MsgId, the exception's `deliveryExceptionID`).
 
   - **When a session can see a message twice.**
     The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor

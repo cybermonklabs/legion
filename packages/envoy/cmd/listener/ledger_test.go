@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // settledMessage is a durable message whose ack or NAK the test reads back: its reply subject is
@@ -194,6 +195,128 @@ func TestAnUnavailableLedgerRetriesTheDurableLane(t *testing.T) {
 	if logs := harness.logs.String(); !strings.Contains(logs, `"msg":"`+ledgerUnavailableLine+`"`) {
 		t.Fatalf("no %q WARN:\n%s", ledgerUnavailableLine, logs)
 	}
+}
+
+// TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswers: the fan-out
+// reports its own refusal of a recipient nothing else reaches with a delivery_failed exception,
+// and asks the delivery ledger first (fanoutDelivery). Below the stream's last delivery a ledger
+// that cannot be read, or another pod's attempt that may still be reporting the refusal, sends the
+// message back for a later delivery, which reports it. The stream's last delivery
+// (consumerMaxDeliver) has no later delivery: the server sends the message no more, so a message
+// sent back there ended with no exception and no line. It is reported there instead, under no
+// attempt of this listener's: the exception is published, and the same exception from the other
+// pod carries the same id (deliveryExceptionID), which the stream stores once. Another pod's
+// attempt is left standing for that pod to settle.
+//
+// Each row hands one message to the durable lane's handler as JetStream delivers it, its delivery
+// count in its metadata, for a recipient on no delivery path whose entry does not advertise the
+// message's delivery mode (registerFanoutTarget). Each last-delivery row fails on a listener that
+// sends the message back at its last delivery: the settlement is then a NAK where the row wants
+// the acknowledgement, and no exception is published. The controls are the delivery before the
+// last, which still sends the message back.
+func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswers(t *testing.T) {
+	t.Parallel()
+	type rig struct {
+		harness   listenerDeliveryHarness
+		cfg       listenerDeliveryHandlerConfig
+		sessionID string
+		item      contracts.Envelope
+		probe     <-chan *natsgo.Msg
+	}
+	// newRig registers the refused recipient and returns a message for it, with the harness's
+	// delivery ledger, or an unreadable one where unreadable says so.
+	newRig := func(t *testing.T, unreadable bool) *rig {
+		t.Helper()
+		harness := newListenerDeliveryHarness(t)
+		r := &rig{harness: harness, cfg: harness.config, sessionID: "ses_fanout_last_" + id.New()}
+		if unreadable {
+			r.cfg.ledger = unavailableLedger{}
+		}
+		topic := "notifications.github.acme.fanout-last-" + id.New() + ".mention"
+		harness.registerFanoutTarget(t, r.sessionID, topic, nil)
+		// The refusal and its ledger ask are made only for a recipient whose entry the fan-out
+		// read, so the message goes to the handler once that read answers.
+		testwait.Eventually(t, "the seeded entry of "+r.sessionID+" to be readable", func() bool {
+			_, err := harness.sessions.Get(r.sessionID)
+			return err == nil
+		})
+		r.item = listenerTestEnvelope(topic, "fanout-last-"+id.New())
+		r.item.Payload = `{"delivery":{"mode":"btw"}}`
+		r.probe = subscribeExceptionFrames(t, harness.client, bus.ExceptionTopicPrefix+">")
+		return r
+	}
+	// deliver hands the message to the durable lane's handler as its delivered'th delivery and
+	// returns how the handler settled it.
+	deliver := func(t *testing.T, r *rig, delivered uint64) string {
+		t.Helper()
+		msg, settlement := settledMessage(t, r.harness.client.Conn, marshalListenerEnvelope(t, r.item))
+		listenerDeliveryHandler(r.cfg)(deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: context.Background(),
+			metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Sequence: natsgo.SequencePair{Stream: 1, Consumer: delivered}}})
+		return settlement(t)
+	}
+	anotherPodIsReporting := func(t *testing.T, r *rig) {
+		t.Helper()
+		podA := testDeliveryLedger(t, r.harness.client.Conn, "test-machine", "boot-pod-a")
+		if attempt, err := podA.Attempt(r.item.DedupeKey, r.sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
+			t.Fatalf("pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
+		}
+		if verdict := ledgerVerdict(t, r.cfg, r.item.DedupeKey, r.sessionID); verdict != dedupe.Deferred {
+			t.Fatalf("the listener's delivery ledger answers %s for pod A's attempt, want %s", verdict, dedupe.Deferred)
+		}
+	}
+	reported := func(t *testing.T, r *rig, settlement string) {
+		t.Helper()
+		if settlement != "+ACK" {
+			t.Fatalf("the handler settled the last delivery with %q, want its acknowledgement: the server delivers the message no more", settlement)
+		}
+		requireFanoutException(t, exceptionFramesThroughMarker(t, r.harness.client, r.probe, r.item.Topic), r.item, r.sessionID)
+	}
+
+	t.Run("another pod's attempt at the last delivery: the exception is published", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, false)
+		anotherPodIsReporting(t, r)
+		reported(t, r, deliver(t, r, consumerMaxDeliver))
+		if lines := linesIn(r.harness.logs.String(), lastDeliveryDecidesLine, map[string]any{"session_id": r.sessionID, "ledger": dedupe.Deferred.String(), "level": "WARN"}); len(lines) != 1 {
+			t.Errorf("want one WARN %q naming %s and the other pod's attempt, got %v", lastDeliveryDecidesLine, r.sessionID, lines)
+		}
+		if verdict := ledgerVerdict(t, r.cfg, r.item.DedupeKey, r.sessionID); verdict != dedupe.Deferred {
+			t.Errorf("the delivery ledger holds %s for %s after the last delivery, want pod A's attempt still standing (%s): the listener reports under no attempt of its own", verdict, r.sessionID, dedupe.Deferred)
+		}
+	})
+	t.Run("a ledger that cannot be read at the last delivery: the exception is published", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, true)
+		reported(t, r, deliver(t, r, consumerMaxDeliver))
+		if lines := linesIn(r.harness.logs.String(), ledgerUnavailableLine, map[string]any{"session_id": r.sessionID, "retry": false, "last_delivery": true}); len(lines) != 1 {
+			t.Errorf("want one %q line naming %s with no retry at the last delivery, got %v", ledgerUnavailableLine, r.sessionID, lines)
+		}
+	})
+
+	// The delivery before the last has a later one to report the refusal: it sends the message
+	// back, until the other pod's attempt can be taken over or after durableRetryDelay, and
+	// publishes nothing.
+	t.Run("control: another pod's attempt at an earlier delivery is deferred to", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, false)
+		anotherPodIsReporting(t, r)
+		if delay := nakDelay(t, deliver(t, r, consumerMaxDeliver-1)); delay <= 0 || delay > 5*time.Second+ledgerTakeoverMargin {
+			t.Fatalf("NAK delay = %s, want one until pod A's attempt can be taken over", delay)
+		}
+		if got := exceptionFramesThroughMarker(t, r.harness.client, r.probe, r.item.Topic); len(got) != 0 {
+			t.Fatalf("the exception lane carried %d exceptions while pod A's attempt stands, want none", len(got))
+		}
+	})
+	t.Run("control: a ledger that cannot be read at an earlier delivery is retried", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, true)
+		if delay := nakDelay(t, deliver(t, r, consumerMaxDeliver-1)); delay != durableRetryDelay {
+			t.Fatalf("NAK delay = %s, want %s", delay, durableRetryDelay)
+		}
+		if got := exceptionFramesThroughMarker(t, r.harness.client, r.probe, r.item.Topic); len(got) != 0 {
+			t.Fatalf("the exception lane carried %d exceptions while the ledger cannot be read, want none", len(got))
+		}
+	})
 }
 
 // A ledger that cannot be read on the role lane, which retries nothing, leaves the lane to forward

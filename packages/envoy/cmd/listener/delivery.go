@@ -82,14 +82,23 @@ const exceptionPublishInProcessLine = "listener exception publish in process"
 
 // ledgerUnavailableLine is the WARN a delivery logs when the delivery ledger could not be read or
 // written: the durable lane then retries the message, while a core lane delivers without the
-// ledger.
+// ledger. A report this listener owes at the stream's last delivery retries nothing either
+// (reportLedgerAttempt): the line then says retry false and last_delivery true.
 const ledgerUnavailableLine = "delivery ledger unavailable"
+
+// lastDeliveryDecidesLine is the WARN a report this listener owes logs at the stream's last
+// delivery when the delivery ledger holds another pod's attempt of the pair, which below the last
+// delivery the message would wait for (reportLedgerAttempt): the listener makes the report there
+// under no attempt of its own, and the other pod may make the same report, which the stream stores
+// once under the report's own id.
+const lastDeliveryDecidesLine = "listener decides at the stream's last delivery a message another pod's attempt holds"
 
 // durableRetryDelay is how long the durable waits before it redelivers a message whose delivery
 // asked for a retry: a topic fan-out to a live session that failed (fanoutDelivery), or a ledger
 // that could not be read (ledgerAttempt). A message on an agent subject asks for it only when its
-// ledger could not be read; one another pod's attempt holds waits until that attempt can be taken
-// over (dedupe.Attempt.RetryIn), and one sent back for the agent wait waits agentWait at most.
+// ledger could not be read below the stream's last delivery (reportLedgerAttempt); one another pod's
+// attempt holds waits until that attempt can be taken over (dedupe.Attempt.RetryIn), and one sent
+// back for the agent wait waits agentWait at most.
 const durableRetryDelay = 30 * time.Second
 
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
@@ -509,6 +518,13 @@ func (message deliveryMessage) onAgentSubject() bool {
 	return message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix)
 }
 
+// lastDelivery reports whether this is the stream's last delivery of a durable message
+// (consumerMaxDeliver): the server delivers it no more after this one, so a retry asked of it is
+// no retry. A core message, and a durable one whose metadata will not parse, report false.
+func (message deliveryMessage) lastDelivery() bool {
+	return message.metadata != nil && message.metadata.NumDelivered >= consumerMaxDeliver
+}
+
 // finalize makes core delivery's loss-on-failure semantics explicit: only a
 // durable JetStream message receives an acknowledgement or retry request. A role-lane message is
 // core NATS, sent once to whoever was subscribed, so nothing acknowledges or retries it.
@@ -633,7 +649,38 @@ func clearLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 //     a core lane delivers without the ledger, under the zero attempt, which settles nothing. The
 //     durable lane first waits for the ledger's connection (ledgerReconnected) and asks once more,
 //     so a call that failed while that connection was reconnecting costs no 30 s.
+//
+// A report this listener owes - a wake, a hand-off, a fan-out refusal's delivery exception - asks
+// through reportLedgerAttempt instead, which retries nothing at the stream's last delivery.
 func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
+	return askLedger(cfg, message, item, sessionID, false)
+}
+
+// reportLedgerAttempt is ledgerAttempt for a report this listener owes that the stream stores once
+// under the report's own id, whichever pod publishes it: the wake of a message on a session's agent
+// subject (agentWakeID), to a session with no record or whose record it could not read
+// (decideAgentMessage) or of a copy its session's consumer holds whose decision reports the wake
+// (reportConsumerCopyWake); the hand-off to a stopped Legion agent's daemon that the first of those
+// may make instead (its one MsgId, offerAgentDeliveryToLegion); and the delivery exception of a
+// recipient the fan-out refuses (fanoutDelivery), published under deliveryExceptionID as its
+// Nats-Msg-Id on a lane the stream captures (publishDeliveryException). It answers as ledgerAttempt
+// does below the stream's last delivery. At the last delivery (deliveryMessage.lastDelivery) it
+// sends nothing back: the server delivers the message no more, so a message sent back there would
+// end with no report and no line. A ledger that cannot be read, and another pod's attempt that may
+// still be making the report (lastDeliveryDecidesLine), each have the listener make it there
+// instead, under the zero attempt, which settles nothing and leaves the other pod's attempt for
+// that pod to settle. That costs at most a second publish of the same report, which the stream
+// stores once. A pair the ledger records delivered, and this process's own attempt, are still
+// skipped there: the report was made, or this process kept the attempt of one it made or could
+// not store.
+func reportLedgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
+	return askLedger(cfg, message, item, sessionID, message.lastDelivery())
+}
+
+// askLedger is ledgerAttempt, and reportLedgerAttempt where decideAtLast says the message is at the
+// stream's last delivery and owes a report, which a deferral or an unreadable ledger then has made
+// rather than retried.
+func askLedger(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, decideAtLast bool) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
 	durable := message.mode == durableDelivery
 	attempt, err := cfg.ledger.Attempt(item.DedupeKey, sessionID)
 	// Only the durable lane waits for the ledger's connection and asks again: every other ask
@@ -652,14 +699,24 @@ func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, i
 		}
 	}
 	if err != nil {
-		cfg.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.Bool("retry", durable), slog.String("error", err.Error()))
-		if durable {
+		retry := durable && !decideAtLast
+		attrs := []slog.Attr{slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.Bool("retry", retry)}
+		if decideAtLast {
+			attrs = append(attrs, slog.Bool("last_delivery", true))
+		}
+		cfg.logger.Warn(ledgerUnavailableLine, append(attrs, slog.String("error", err.Error()))...)
+		if retry {
 			return dedupe.Attempt{}, false, durableRetryDelay
 		}
 		return dedupe.Attempt{}, true, 0
 	}
 	if attempt.Verdict == dedupe.Proceed {
 		return attempt, true, 0
+	}
+	if attempt.Verdict == dedupe.Deferred && decideAtLast {
+		cfg.logger.DeliveryLog(slog.LevelWarn, lastDeliveryDecidesLine, sessionID, item.Topic, item.EventID, "last_delivery",
+			slog.String("dedupe_key", item.DedupeKey), slog.String("ledger", attempt.Verdict.String()))
+		return dedupe.Attempt{}, true, 0
 	}
 	metricStatus, line, status := "dedupe", "listener dedupe skip", "dedupe"
 	switch attempt.Verdict {
@@ -1232,8 +1289,10 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		return
 	}
 	// Every route left reaches the session through this listener's report or not at all, so the
-	// ledger is asked here, before the message is waited on or reported.
-	attempt, deliver, retryIn := ledgerAttempt(cfg, message, item, sessionID)
+	// ledger is asked here, before the message is waited on or reported. At the stream's last
+	// delivery the ask sends nothing back (reportLedgerAttempt): a ledger that cannot be read, or
+	// another pod's attempt, has the message decided here under the zero attempt.
+	attempt, deliver, retryIn := reportLedgerAttempt(cfg, message, item, sessionID)
 	if !deliver {
 		message.finish(cfg, retryIn)
 		return
@@ -1265,10 +1324,11 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 // topics. A recipient whose own consumer relays the message is asked nothing at all: a record
 // written here would have the relay's own copy of the next event under that key skipped as one
 // the session already has. The message is retried after the longest wait any recipient asks for:
-// durableRetryDelay for a failure, or until another pod's attempt can be taken over. A session
-// whose row matches the topic only through a topic its consumer filter leaves out, an earlier
-// build's row, is no recipient and is skipped with its WARN line (skipLeftOutInterest), where it
-// would otherwise be read as a session whose own consumer relays the message.
+// durableRetryDelay for a failure, or until another pod's attempt can be taken over; at the
+// stream's last delivery a refusal is reported whatever the ledger answers (reportLedgerAttempt).
+// A session whose row matches the topic only through a topic its consumer filter leaves out, an
+// earlier build's row, is no recipient and is skipped with its WARN line (skipLeftOutInterest),
+// where it would otherwise be read as a session whose own consumer relays the message.
 // Before settling the message it waits for any followed-topic wake reports to be stored.
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
@@ -1344,12 +1404,14 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		// this path would have delivered to whose resolution failed, since that names a delivery
 		// that was never made. What is left is a refusal this path reports itself, which is
 		// asked so that an identical redelivery is one skip rather than a second exception, on
-		// this pod or on another of the machine.
+		// this pod or on another of the machine. At the stream's last delivery a ledger that
+		// cannot be read, or another pod's attempt, sends nothing back: the exception is
+		// published there, under its one id (reportLedgerAttempt).
 		var attempt dedupe.Attempt
 		if !relayed && verdict != takeFollowedTopic {
 			var deliver bool
 			var wait time.Duration
-			if attempt, deliver, wait = ledgerAttempt(cfg, message, item, interest.SessionID); !deliver {
+			if attempt, deliver, wait = reportLedgerAttempt(cfg, message, item, interest.SessionID); !deliver {
 				retryIn = max(retryIn, wait)
 				continue
 			}
