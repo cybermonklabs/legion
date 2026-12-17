@@ -152,6 +152,9 @@ type Bot struct {
 	TimeoutClock clock.Timeouts
 	// Intervals are the bot's pauses; zero ones take the deployment's (intervals.go).
 	Intervals Intervals
+	// ChainDepths is each repository's chain depth D: how many of its groups may be unmerged at
+	// once, each after the first built on the staging commit of the group ahead of it.
+	ChainDepths ChainDepths
 
 	stagingLogs stagingLogState
 
