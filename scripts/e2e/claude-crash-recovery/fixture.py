@@ -4602,7 +4602,6 @@ def taken_incomplete(c):
     Control turn-ended-always: a report that says the turn reached its own result."""
     c.prepare()
     taken_incomplete_cut(c)
-    c.crash()
     refuted(c, 'turn-ended-always', 'a report of a take with its turn incomplete says the turn ended only where the journal holds '
             "the turn's own result", 'Taken by the session; the session stopped before this turn finished',
             lambda: taken_incomplete_cut(c, 'turn-ended-always'))
@@ -4643,7 +4642,6 @@ def taken_unsaved(c):
     takes a Send from a row the restored transcript holds."""
     c.prepare(trace=True)
     taken_unsaved_cut(c)
-    c.crash()
     refuted(c, 'transcript-never-takes', 'a restart takes an attempt the restored transcript holds', "the restart takes the Send from the row "
             'the start wrote back', lambda: taken_unsaved_cut(c, 'transcript-never-takes'))
 
